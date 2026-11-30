@@ -434,7 +434,7 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
     <div>
       <h1 class="brand-title">${escapeHtml(docTitle)}</h1>
       <p class="brand-sub">
-        บริษัท โทเทิ่ล วอเตอร์ ซัพพลาย แอนด์ โลจิสติกส์ จำกัด · แหล่งข้อมูล: Completed_Jobs
+        บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · แหล่งข้อมูล: Completed_Jobs
       </p>
       <p class="brand-sub">
         ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะตรวจสอบ: ${escapeHtml(checkedFilterLabel)} · ทั้งหมด ${fmtInt(rows.length)} รายการ
@@ -706,7 +706,7 @@ export async function exportCompletedJobsHiredDocumentPdf(
               ${escapeHtml(docTitle)}
             </div>
             <div style="font-size:10.5px;color:#475569;margin-top:2px;">
-              บริษัท โทเทิ่ล วอเตอร์ ซัพพลาย แอนด์ โลจิสติกส์ จำกัด · ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะเช็ค: ${escapeHtml(checkedFilterLabel)}
+              บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะเช็ค: ${escapeHtml(checkedFilterLabel)}
             </div>
           </div>
           <div style="text-align:right;font-size:10px;color:#334155;white-space:nowrap;">
@@ -920,7 +920,7 @@ function buildLegacyHiredInnerHtml(params: LegacyHiredDocumentParams): string {
     <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0F172A;padding-bottom:12px;">
       <div>
         <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:18px;font-weight:700;color:#0F172A;">TOTAL WATER &amp; LOGISTICS</div>
-        <div style="font-size:12px;color:#475569;margin-top:2px;">บริษัท โทเทิ่ล วอเตอร์ ซัพพลาย แอนด์ โลจิสติกส์ จำกัด</div>
+        <div style="font-size:12px;color:#475569;margin-top:2px;">บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด</div>
         <div style="font-size:10.5px;color:#64748B;">ระบบบริหารจัดการค่าขนส่งและค่าจ้างรถร่วมบริการ (Delivery Freight Voucher)</div>
       </div>
       <div style="text-align:right;">

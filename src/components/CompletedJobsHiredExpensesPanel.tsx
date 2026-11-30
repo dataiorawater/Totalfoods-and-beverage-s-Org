@@ -2476,6 +2476,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         ? 'รายงานสรุปค่าใช้จ่ายรถจ้าง (Completed_Jobs)'
                         : 'ใบสำคัญจ่าย / สรุปค่าขนส่งรถจ้าง'}
                     </h2>
+                    <p className="text-xs font-medium text-slate-700">
+                      บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด
+                    </p>
                     <p className="text-xs text-slate-600">
                       ช่วงข้อมูล: {activePeriodLabel} · สถานะตรวจสอบ: {checkedFilterLabel} · สถานะจัดส่ง: {deliveryStatusFilterLabel}
                     </p>

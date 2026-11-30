@@ -2175,7 +2175,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
                       TOTAL WATER & LOGISTICS
                     </h2>
                     <p className="text-xs text-slate-600 mt-1">
-                      บริษัท โทเทิ่ล วอเตอร์ ซัพพลาย แอนด์ โลจิสติกส์ จำกัด
+                      บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด
                     </p>
                     <p className="text-[10px] text-slate-500">
                       ระบบบริหารจัดการค่าขนส่งและค่าจ้างรถร่วมบริการ (Delivery Freight Voucher)
