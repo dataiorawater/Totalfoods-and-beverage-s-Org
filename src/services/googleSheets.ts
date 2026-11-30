@@ -588,6 +588,8 @@ export const ensureAllSheetsTabs = async (spreadsheetId: string, customOrderShee
 
 export interface SharedSystemConfig {
   gasUrl?: string;
+  onlineSpreadsheetId?: string;
+  onlinePhotoFolderId?: string;
   storePhotoFolderId?: string;
   checkInPhotoFolderId?: string;
   updatedAt?: string;
@@ -672,6 +674,10 @@ export const fetchSharedSystemConfig = async (
         if (!key) continue;
         if (key === 'gasUrl' && isValidSharedGasUrl(value)) {
           config.gasUrl = value;
+        } else if (key === 'onlineSpreadsheetId') {
+          config.onlineSpreadsheetId = value;
+        } else if (key === 'onlinePhotoFolderId') {
+          config.onlinePhotoFolderId = value;
         } else if (key === 'storePhotoFolderId') {
           config.storePhotoFolderId = value;
         } else if (key === 'checkInPhotoFolderId') {
@@ -682,7 +688,13 @@ export const fetchSharedSystemConfig = async (
         }
       }
 
-      if (config.gasUrl || config.storePhotoFolderId || config.checkInPhotoFolderId) {
+      if (
+        config.gasUrl ||
+        config.onlineSpreadsheetId ||
+        config.onlinePhotoFolderId ||
+        config.storePhotoFolderId ||
+        config.checkInPhotoFolderId
+      ) {
         return config;
       }
       return null;
@@ -710,6 +722,12 @@ export const saveSharedSystemConfig = async (
   const entries: Array<[string, string]> = [];
   if (isValidSharedGasUrl(config.gasUrl)) {
     entries.push(['gasUrl', config.gasUrl!.trim()]);
+  }
+  if (config.onlineSpreadsheetId !== undefined) {
+    entries.push(['onlineSpreadsheetId', String(config.onlineSpreadsheetId || '').trim()]);
+  }
+  if (config.onlinePhotoFolderId !== undefined) {
+    entries.push(['onlinePhotoFolderId', String(config.onlinePhotoFolderId || '').trim()]);
   }
   if (config.storePhotoFolderId !== undefined) {
     entries.push(['storePhotoFolderId', String(config.storePhotoFolderId || '').trim()]);

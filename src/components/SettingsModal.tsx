@@ -6,11 +6,21 @@ import { testGasConnection, fixAndAlignOrderHeaders, ORDER_HEADERS_CANONICAL } f
 import {
   DEFAULT_STORE_PHOTO_FOLDER_ID,
   DEFAULT_CHECKIN_PHOTO_FOLDER_ID,
+  DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   extractDriveFolderId,
   getDriveFolderUrl,
   testDriveFolderConnection,
   DriveFolderTestResult,
 } from '../services/googleDrive';
+import {
+  DEFAULT_ONLINE_SPREADSHEET_ID,
+  extractGoogleSheetId,
+  getGoogleSheetUrl,
+  testOnlineSheetConnection,
+  clearOnlineDeliveryCache,
+  clearOnlineDeliveryPhotosCache,
+  OnlineSheetTestResult,
+} from '../services/onlineDeliverySheet';
 import { GOOGLE_APPS_SCRIPT_CODE, GOOGLE_APPS_SCRIPT_MANIFEST } from '../data/gasScriptCode';
 import {
   X,
@@ -41,6 +51,7 @@ import {
   FolderOpen,
   Camera,
   MapPin,
+  Package,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 
@@ -92,19 +103,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Google Sheets state
   const [spreadsheetId, setSpreadsheetId] = useState(sheetsConfig?.spreadsheetId || '');
+  const [onlineSpreadsheetId, setOnlineSpreadsheetId] = useState(
+    sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID
+  );
   const [gasUrl, setGasUrl] = useState(sheetsConfig?.gasUrl || '');
   const [sheetName, setSheetName] = useState(sheetsConfig?.sheetName || 'รายการออเดอร์ (Orders)');
   const [isLoggingInGoogle, setIsLoggingInGoogle] = useState(false);
   const [sheetsMessage, setSheetsMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [driveSheets, setDriveSheets] = useState<Array<{ id: string; name: string }>>([]);
+  const [isTestingOnlineSheet, setIsTestingOnlineSheet] = useState(false);
+  const [onlineSheetTestResult, setOnlineSheetTestResult] = useState<OnlineSheetTestResult | null>(null);
 
-  // Google Drive Photo Folder state (separate storefront & check-in folders)
+  // Google Drive Photo Folder state (storefront, check-in, and online delivery Delivered_Picture)
   const [storePhotoFolderId, setStorePhotoFolderId] = useState(sheetsConfig?.storePhotoFolderId || '');
   const [checkInPhotoFolderId, setCheckInPhotoFolderId] = useState(sheetsConfig?.checkInPhotoFolderId || '');
+  const [onlinePhotoFolderId, setOnlinePhotoFolderId] = useState(
+    sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID
+  );
   const [isTestingStoreFolder, setIsTestingStoreFolder] = useState(false);
   const [storeFolderTestResult, setStoreFolderTestResult] = useState<DriveFolderTestResult | null>(null);
   const [isTestingCheckInFolder, setIsTestingCheckInFolder] = useState(false);
   const [checkInFolderTestResult, setCheckInFolderTestResult] = useState<DriveFolderTestResult | null>(null);
+  const [isTestingOnlinePhotoFolder, setIsTestingOnlinePhotoFolder] = useState(false);
+  const [onlinePhotoFolderTestResult, setOnlinePhotoFolderTestResult] =
+    useState<DriveFolderTestResult | null>(null);
   const [driveMessage, setDriveMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // GAS Test & Code state
@@ -130,10 +152,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setSpreadsheetId(sheetsConfig?.spreadsheetId || '');
+      setOnlineSpreadsheetId(sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID);
       setSheetName(sheetsConfig?.sheetName || 'รายการออเดอร์ (Orders)');
       setGasUrl(sheetsConfig?.gasUrl || '');
       setStorePhotoFolderId(sheetsConfig?.storePhotoFolderId || '');
       setCheckInPhotoFolderId(sheetsConfig?.checkInPhotoFolderId || '');
+      setOnlinePhotoFolderId(sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID);
       setLineEnabled(lineSettings?.enabled || false);
       setLineToken(lineSettings?.token || '');
       setLineWebhookUrl(lineSettings?.webhookUrl || '');
@@ -141,8 +165,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setDriveMessage(null);
       setStoreFolderTestResult(null);
       setCheckInFolderTestResult(null);
+      setOnlinePhotoFolderTestResult(null);
       setLineTestResult(null);
       setGasTestResult(null);
+      setOnlineSheetTestResult(null);
     }
   }, [isOpen, sheetsConfig, lineSettings]);
 
@@ -160,6 +186,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
     } finally {
       setIsTestingGas(false);
+    }
+  };
+
+  // Test 2nd Google Sheet (Online Delivery) Connection
+  const handleTestOnlineSheet = async () => {
+    setIsTestingOnlineSheet(true);
+    setOnlineSheetTestResult(null);
+    try {
+      const target = onlineSpreadsheetId.trim() || DEFAULT_ONLINE_SPREADSHEET_ID;
+      const res = await testOnlineSheetConnection(target, gasUrl.trim() || undefined);
+      setOnlineSheetTestResult(res);
+    } catch (err: any) {
+      setOnlineSheetTestResult({
+        success: false,
+        message: err?.message || 'เกิดข้อผิดพลาดในการทดสอบไฟล์งานออนไลน์',
+      });
+    } finally {
+      setIsTestingOnlineSheet(false);
     }
   };
 
@@ -229,6 +273,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const resolvedStoreFolderId = extractDriveFolderId(storePhotoFolderId) || DEFAULT_STORE_PHOTO_FOLDER_ID;
   const resolvedCheckInFolderId = extractDriveFolderId(checkInPhotoFolderId) || DEFAULT_CHECKIN_PHOTO_FOLDER_ID;
+  const resolvedOnlinePhotoFolderId =
+    extractDriveFolderId(onlinePhotoFolderId) || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
 
   const handleSaveSheetsConfig = () => {
     let cleanId = spreadsheetId.trim();
@@ -238,10 +284,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         cleanId = match[1];
       }
     }
-    
+
+    const rawOnline = onlineSpreadsheetId.trim();
+    const cleanOnlineId = rawOnline
+      ? extractGoogleSheetId(rawOnline)
+      : DEFAULT_ONLINE_SPREADSHEET_ID;
+
+    if (rawOnline && !cleanOnlineId) {
+      setSheetsMessage({
+        type: 'error',
+        text: 'รูปแบบลิงก์หรือรหัสไฟล์ Google Sheet งานออนไลน์ไม่ถูกต้อง กรุณาคัดลอก URL หรือ Spreadsheet ID อีกครั้ง',
+      });
+      return;
+    }
+
+    const prevOnlineId =
+      extractGoogleSheetId(sheetsConfig?.onlineSpreadsheetId) || DEFAULT_ONLINE_SPREADSHEET_ID;
+    if (cleanOnlineId !== prevOnlineId) {
+      clearOnlineDeliveryCache();
+    }
+
     const updated: SheetsConfig = {
       ...sheetsConfig,
       spreadsheetId: cleanId,
+      onlineSpreadsheetId: cleanOnlineId,
       sheetName: sheetName.trim() || 'รายการออเดอร์ (Orders)',
       spreadsheetUrl: cleanId
         ? `https://docs.google.com/spreadsheets/d/${cleanId}/edit`
@@ -249,11 +315,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       gasUrl: gasUrl.trim(),
       storePhotoFolderId: extractDriveFolderId(storePhotoFolderId) || sheetsConfig?.storePhotoFolderId || '',
       checkInPhotoFolderId: extractDriveFolderId(checkInPhotoFolderId) || sheetsConfig?.checkInPhotoFolderId || '',
+      onlinePhotoFolderId:
+        extractDriveFolderId(onlinePhotoFolderId) ||
+        sheetsConfig?.onlinePhotoFolderId ||
+        DEFAULT_ONLINE_PHOTO_FOLDER_ID,
     };
+    setOnlineSpreadsheetId(cleanOnlineId);
     onUpdateSheetsConfig(updated);
     setSheetsMessage({
       type: 'success',
-      text: 'บันทึกและซิงค์การตั้งค่าไปยัง Google Sheets เรียบร้อย (เครื่องอื่นจะได้รับลิงก์ Apps Script ล่าสุดอัตโนมัติ)',
+      text: 'บันทึกและซิงค์การตั้งค่าไปยัง Google Sheets เรียบร้อย (เครื่องอื่นจะได้รับค่าล่าสุดอัตโนมัติ)',
     });
   };
 
@@ -261,9 +332,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setDriveMessage(null);
     const rawStore = storePhotoFolderId.trim();
     const rawCheckIn = checkInPhotoFolderId.trim();
+    const rawOnlinePhoto = onlinePhotoFolderId.trim();
 
     const cleanStoreId = rawStore ? extractDriveFolderId(rawStore) : '';
     const cleanCheckInId = rawCheckIn ? extractDriveFolderId(rawCheckIn) : '';
+    const cleanOnlinePhotoId = rawOnlinePhoto
+      ? extractDriveFolderId(rawOnlinePhoto)
+      : DEFAULT_ONLINE_PHOTO_FOLDER_ID;
 
     if (rawStore && !cleanStoreId) {
       setDriveMessage({
@@ -281,6 +356,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
 
+    if (rawOnlinePhoto && !cleanOnlinePhotoId) {
+      setDriveMessage({
+        type: 'error',
+        text: 'รูปแบบ Folder ID / ลิงก์ของโฟลเดอร์รูปงานออนไลน์ (Delivered_Picture) ไม่ถูกต้อง กรุณาคัดลอก URL โฟลเดอร์ Google Drive อีกครั้ง',
+      });
+      return;
+    }
+
+    const prevOnlinePhotoId =
+      extractDriveFolderId(sheetsConfig?.onlinePhotoFolderId) || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+    if (cleanOnlinePhotoId !== prevOnlinePhotoId) {
+      clearOnlineDeliveryPhotosCache();
+    }
+
     const updated: SheetsConfig = {
       ...sheetsConfig,
       spreadsheetId: currentCleanId || sheetsConfig.spreadsheetId,
@@ -288,9 +377,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       gasUrl: gasUrl.trim() || sheetsConfig.gasUrl || '',
       storePhotoFolderId: cleanStoreId,
       checkInPhotoFolderId: cleanCheckInId,
+      onlinePhotoFolderId: cleanOnlinePhotoId,
     };
     setStorePhotoFolderId(cleanStoreId);
     setCheckInPhotoFolderId(cleanCheckInId);
+    setOnlinePhotoFolderId(cleanOnlinePhotoId);
     onUpdateSheetsConfig(updated);
     setDriveMessage({
       type: 'success',
@@ -329,6 +420,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
     } finally {
       setIsTestingCheckInFolder(false);
+    }
+  };
+
+  const handleTestOnlinePhotoFolder = async () => {
+    setIsTestingOnlinePhotoFolder(true);
+    setOnlinePhotoFolderTestResult(null);
+    try {
+      const target = onlinePhotoFolderId.trim() || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+      const res = await testDriveFolderConnection(target, gasUrl, currentCleanId);
+      setOnlinePhotoFolderTestResult(res);
+    } catch (err: any) {
+      setOnlinePhotoFolderTestResult({
+        success: false,
+        message: err?.message || 'ไม่สามารถทดสอบการเชื่อมต่อโฟลเดอร์รูปจัดส่งงานออนไลน์ได้',
+      });
+    } finally {
+      setIsTestingOnlinePhotoFolder(false);
     }
   };
 
@@ -550,6 +658,101 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     placeholder="รายการออเดอร์ (Orders)"
                     className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500"
                   />
+                </div>
+
+                {/* 2nd Google Sheet: Online Delivery (Lazy-Loaded) */}
+                <div className="p-3.5 bg-slate-50/90 border border-slate-200 rounded-xl space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Package className="w-4 h-4 text-blue-600 shrink-0" />
+                      <label
+                        htmlFor="input-online-spreadsheet-id"
+                        className="text-xs font-bold text-slate-800"
+                      >
+                        Google Sheet งานออนไลน์ (ไฟล์ที่ 2 · โหลดเฉพาะเมื่อเข้าเมนู)
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {extractGoogleSheetId(onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID) && (
+                        <a
+                          href={getGoogleSheetUrl(onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>เปิดไฟล์</span>
+                        </a>
+                      )}
+                      <button
+                        id="btn-test-online-sheet"
+                        type="button"
+                        onClick={handleTestOnlineSheet}
+                        disabled={isTestingOnlineSheet}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        {isTestingOnlineSheet ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>กำลังทดสอบ...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Activity className="w-3.5 h-3.5 text-blue-600" />
+                            <span>ทดสอบการเชื่อมต่อ</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <input
+                    id="input-online-spreadsheet-id"
+                    type="text"
+                    value={onlineSpreadsheetId}
+                    onChange={(e) => {
+                      setOnlineSpreadsheetId(e.target.value);
+                      setOnlineSheetTestResult(null);
+                    }}
+                    placeholder={`วาง URL หรือ Spreadsheet ID (ค่าเริ่มต้น: ${DEFAULT_ONLINE_SPREADSHEET_ID})`}
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500"
+                  />
+                  <span className="text-[10px] text-slate-500 block">
+                    อ่านเฉพาะแท็บ <strong>Jobs</strong> และ <strong>Completed_Jobs</strong> สำหรับเมนู <strong>งานออนไลน์ &gt; ข้อมูลการจัดส่ง</strong> เท่านั้น (ไม่โหลดตอนเปิดแอปหลัก · วาง URL เต็มหรือรหัส ID ได้ทันที)
+                  </span>
+
+                  {onlineSheetTestResult && (
+                    <div
+                      className={`p-3 rounded-xl text-xs flex items-start gap-2.5 ${
+                        onlineSheetTestResult.success
+                          ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-900 border border-rose-200'
+                      }`}
+                    >
+                      {onlineSheetTestResult.success ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      )}
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-bold">
+                          {onlineSheetTestResult.success
+                            ? 'เชื่อมต่อไฟล์ Google Sheet งานออนไลน์สำเร็จ!'
+                            : 'ไม่สามารถเชื่อมต่อไฟล์งานออนไลน์ได้'}
+                        </div>
+                        <div className="text-[11px] leading-relaxed opacity-90">
+                          {onlineSheetTestResult.message}
+                        </div>
+                        {onlineSheetTestResult.success &&
+                          onlineSheetTestResult.sampleTabNames &&
+                          onlineSheetTestResult.sampleTabNames.length > 0 && (
+                            <div className="text-[11px] text-emerald-800/80">
+                              ตัวอย่างแท็บล่าสุด: {onlineSheetTestResult.sampleTabNames.join(' · ')}
+                            </div>
+                          )}
+                      </div>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1">
@@ -1055,6 +1258,92 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </div>
 
+              {/* 3. Online Delivery Photos Folder (Delivered_Picture) */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5 shadow-2xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                      <Package className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+                        3. โฟลเดอร์รูปหลักฐานจัดส่งงานออนไลน์ (Delivered_Picture)
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        ใช้ดึงรูปใบเสร็จ รูปสินค้า และรูปสถานที่จากแท็บ Completed_Jobs เฉพาะตอนคลิกดูรายละเอียด
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {resolvedOnlinePhotoFolderId && (
+                      <a
+                        href={getDriveFolderUrl(resolvedOnlinePhotoFolderId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>เปิดโฟลเดอร์</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleTestOnlinePhotoFolder}
+                      disabled={isTestingOnlinePhotoFolder}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      {isTestingOnlinePhotoFolder ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>กำลังทดสอบ...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Activity className="w-3.5 h-3.5" />
+                          <span>ทดสอบโฟลเดอร์</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Google Drive Folder ID หรือ URL โฟลเดอร์ Delivered_Picture
+                  </label>
+                  <input
+                    type="text"
+                    value={onlinePhotoFolderId}
+                    onChange={(e) => {
+                      setOnlinePhotoFolderId(e.target.value);
+                      setOnlinePhotoFolderTestResult(null);
+                    }}
+                    placeholder={`วางลิงก์โฟลเดอร์ หรือ Folder ID (ค่าเริ่มต้น: ${DEFAULT_ONLINE_PHOTO_FOLDER_ID})`}
+                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <span className="text-[10px] text-slate-400 mt-1 block">
+                    ค่าเริ่มต้นปัจจุบัน: <code className="font-mono text-slate-600">{DEFAULT_ONLINE_PHOTO_FOLDER_ID}</code> (รองรับการอ่านรูปย้อนหลังทั้งโฟลเดอร์โดยไม่กระทบ AppSheet เดิม)
+                  </span>
+                </div>
+
+                {onlinePhotoFolderTestResult && (
+                  <div
+                    className={`p-2.5 rounded-lg text-[11px] flex items-start gap-2 ${
+                      onlinePhotoFolderTestResult.success
+                        ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                        : 'bg-rose-50 text-rose-900 border border-rose-200'
+                    }`}
+                  >
+                    {onlinePhotoFolderTestResult.success ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    )}
+                    <span>{onlinePhotoFolderTestResult.message}</span>
+                  </div>
+                )}
+              </div>
+
               {/* Save Drive Folders Button */}
               <div className="flex items-center gap-2">
                 <button
@@ -1066,7 +1355,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
-              {/* Quick Setup Guide + Copy v4 GAS Script */}
+              {/* Quick Setup Guide + Copy v5 GAS Script */}
               <div className="bg-slate-50 rounded-xl border border-slate-200 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
@@ -1093,7 +1382,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <>
                           <Copy className="w-3.5 h-3.5" />
-                          <span>คัดลอก Code.gs (v4)</span>
+                          <span>คัดลอก Code.gs (v5)</span>
                         </>
                       )}
                     </button>

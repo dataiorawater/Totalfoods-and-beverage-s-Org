@@ -6,6 +6,8 @@ import { GoogleGenAI, Type } from '@google/genai';
 
 const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
 const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
+const DEFAULT_USER_AVATAR_FOLDER_ID = '1LebjSvqY9dB9RU6jSswTRoiYMQ3uLG8_';
+const DEFAULT_ONLINE_PHOTO_FOLDER_ID = '1SQdt2sYvVfwzFqlu8j-fGJ87t2YlXv_m';
 const DEFAULT_SPREADSHEET_ID = '1a4fKQhjvqwg486PXTO7VRPU65IPaUW_gEARl9Ky7USA';
 const LEGACY_DEFAULT_GAS_URL =
   'https://script.google.com/macros/s/AKfycbzfqWujgz3EhJJ4fJ6DEf6J6RibJvyp_b8QA2OwVAhN1WG4gVEr2OnrOXtqvJnJqMU9/exec';
@@ -211,9 +213,14 @@ async function startServer() {
         });
       }
 
-      const photoCategory = category === 'checkin' ? 'checkin' : 'storefront';
+      const photoCategory =
+        category === 'checkin' ? 'checkin' : category === 'avatar' ? 'avatar' : 'storefront';
       const defaultFolderForCategory =
-        photoCategory === 'checkin' ? DEFAULT_CHECKIN_PHOTO_FOLDER_ID : PARENT_DRIVE_FOLDER_ID;
+        photoCategory === 'checkin'
+          ? DEFAULT_CHECKIN_PHOTO_FOLDER_ID
+          : photoCategory === 'avatar'
+            ? DEFAULT_USER_AVATAR_FOLDER_ID
+            : PARENT_DRIVE_FOLDER_ID;
       const targetParentFolderId =
         (parentFolderId ? validateDriveId(parentFolderId) : null) || defaultFolderForCategory;
       if (parentFolderId && !validateDriveId(parentFolderId)) {
@@ -236,7 +243,9 @@ async function startServer() {
         cleanCustomFileName ||
         (photoCategory === 'checkin'
           ? `${cleanStoreName}_checkin.jpg`
-          : `${cleanStoreName} รูปที่ ${slot}.jpg`);
+          : photoCategory === 'avatar'
+            ? `avatar_${cleanStoreName}.jpg`
+            : `${cleanStoreName} รูปที่ ${slot}.jpg`);
 
       // 1. Try Google Service Account if configured on backend
       const saToken = await getServiceAccountDriveToken();
@@ -244,8 +253,8 @@ async function startServer() {
         let folderId = targetParentFolderId;
         let folderName = cleanStoreName;
 
-        if (photoCategory === 'checkin') {
-          if (useCheckInRootSubfolder) {
+        if (photoCategory === 'checkin' || photoCategory === 'avatar') {
+          if (photoCategory === 'checkin' && useCheckInRootSubfolder) {
             folderId = await ensureSubfolderWithToken(saToken, folderId, 'รูปการเช็คอิน');
             folderName = 'รูปการเช็คอิน';
           }
@@ -344,12 +353,12 @@ async function startServer() {
           action: 'uploadDrivePhoto',
           spreadsheetId: targetSpreadsheetId,
           parentFolderId: targetParentFolderId,
-          category: photoCategory,
+          category: photoCategory === 'storefront' ? 'storefront' : 'checkin',
           storeName: cleanStoreName,
           slotNumber: slot,
           subFolderName: cleanSubFolderName || undefined,
           customFileName: cleanCustomFileName || undefined,
-          useCheckInRootSubfolder: Boolean(useCheckInRootSubfolder),
+          useCheckInRootSubfolder: photoCategory === 'checkin' && Boolean(useCheckInRootSubfolder),
           base64Data,
           mimeType,
         }),
@@ -526,6 +535,208 @@ async function startServer() {
       return res.status(500).json({
         success: false,
         error: err?.message || 'เกิดข้อผิดพลาดในการทดสอบโฟลเดอร์ Google Drive',
+      });
+    }
+  });
+
+  // Backend Google Drive on-demand photo resolver for AppSheet relative delivery photo paths
+  app.post('/api/drive/resolve-online-photos', async (req, res) => {
+    try {
+      const { rootFolderId, paths, gasUrl, spreadsheetId, includeDataUrl = true } = req.body || {};
+      const validRootFolderId = validateDriveId(rootFolderId) || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+
+      const safePaths: Record<string, string> = {};
+      if (paths && typeof paths === 'object') {
+        for (const key of ['receipt', 'product', 'location']) {
+          const val = (paths as Record<string, unknown>)[key];
+          if (typeof val === 'string' && val.trim().length > 0 && val.trim().length <= 500) {
+            safePaths[key] = val.trim();
+          }
+        }
+      }
+
+      if (Object.keys(safePaths).length === 0) {
+        return res.json({ success: true, rootFolderId: validRootFolderId, photos: {} });
+      }
+
+      // Path 1: Service Account Drive v3 API if configured on server
+      const saToken = await getServiceAccountDriveToken();
+      if (saToken) {
+        const escapeQ = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const rootMetaRes = await fetch(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(validRootFolderId)}?fields=id,name&supportsAllDrives=true`,
+          { headers: { Authorization: `Bearer ${saToken}` } }
+        );
+        if (!rootMetaRes.ok) {
+          return res.status(200).json({
+            success: false,
+            error: `ไม่สามารถเข้าถึงโฟลเดอร์รูปจัดส่งงานออนไลน์ได้ (${rootMetaRes.status})`,
+          });
+        }
+        const rootMeta = (await rootMetaRes.json()) as { id: string; name?: string };
+        const rootNameLower = String(rootMeta.name || '').trim().toLowerCase();
+        const folderIdCache = new Map<string, string | null>();
+
+        const findChildFolder = async (parentId: string, seg: string): Promise<string | null> => {
+          const cacheKey = `${parentId}::${seg}`;
+          if (folderIdCache.has(cacheKey)) return folderIdCache.get(cacheKey) || null;
+          const q = `name = '${escapeQ(seg)}' and '${escapeQ(parentId)}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+          const fRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=1`,
+            { headers: { Authorization: `Bearer ${saToken}` } }
+          );
+          if (!fRes.ok) {
+            folderIdCache.set(cacheKey, null);
+            return null;
+          }
+          const fJson = (await fRes.json()) as { files?: Array<{ id: string }> };
+          const foundId = fJson.files?.[0]?.id || null;
+          folderIdCache.set(cacheKey, foundId);
+          return foundId;
+        };
+
+        const photos: Record<string, any> = {};
+        for (const [key, rawPath] of Object.entries(safePaths)) {
+          if (/^https?:\/\//i.test(rawPath)) {
+            photos[key] = { found: true, directUrl: rawPath };
+            continue;
+          }
+          const normalized = rawPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+          const segments = normalized.split('/').filter((s) => s && s !== '.' && s !== '..');
+          if (segments.length === 0) {
+            photos[key] = { found: false, reason: 'invalid_path' };
+            continue;
+          }
+          let startIdx = 0;
+          if (segments.length > 1 && segments[0].toLowerCase() === rootNameLower) {
+            startIdx = 1;
+          }
+          let currentParent = validRootFolderId;
+          let missing = false;
+          for (let i = startIdx; i < segments.length - 1; i++) {
+            const nextId = await findChildFolder(currentParent, segments[i]);
+            if (!nextId) {
+              photos[key] = { found: false, reason: 'folder_not_found', missingSegment: segments[i] };
+              missing = true;
+              break;
+            }
+            currentParent = nextId;
+          }
+          if (missing) continue;
+
+          const fileName = segments[segments.length - 1];
+          const fq = `name = '${escapeQ(fileName)}' and '${escapeQ(currentParent)}' in parents and trashed = false`;
+          const fileRes = await fetch(
+            `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fq)}&fields=files(id,name,mimeType,size)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=1`,
+            { headers: { Authorization: `Bearer ${saToken}` } }
+          );
+          const fileJson = fileRes.ok
+            ? ((await fileRes.json()) as { files?: Array<{ id: string; name: string; mimeType?: string; size?: string }> })
+            : { files: [] };
+          const matched = fileJson.files?.[0];
+          if (!matched) {
+            photos[key] = { found: false, reason: 'file_not_found', fileName };
+            continue;
+          }
+          const mimeType = matched.mimeType || 'image/jpeg';
+          const item: Record<string, any> = {
+            found: true,
+            fileId: matched.id,
+            fileName: matched.name,
+            mimeType,
+            webViewLink: `https://drive.google.com/file/d/${matched.id}/view`,
+            thumbnailUrl: `https://drive.google.com/thumbnail?id=${matched.id}&sz=w1200`,
+          };
+          if (includeDataUrl && Number(matched.size || 0) <= 4 * 1024 * 1024) {
+            const mediaRes = await fetch(
+              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(matched.id)}?alt=media&supportsAllDrives=true`,
+              { headers: { Authorization: `Bearer ${saToken}` } }
+            );
+            if (mediaRes.ok) {
+              const buf = Buffer.from(await mediaRes.arrayBuffer());
+              item.dataUrl = `data:${mimeType};base64,${buf.toString('base64')}`;
+            }
+          }
+          photos[key] = item;
+        }
+
+        return res.json({
+          success: true,
+          rootFolderId: validRootFolderId,
+          rootFolderName: rootMeta.name || 'Delivered_Picture',
+          photos,
+        });
+      }
+
+      // Path 2: Proxy to Google Apps Script (v5)
+      const targetGasUrl = resolveValidatedGasUrl(gasUrl);
+      if (!targetGasUrl) {
+        return res.status(400).json({
+          success: false,
+          error: 'Google Apps Script URL ไม่ถูกต้อง (ต้องเป็น https://script.google.com/...)',
+        });
+      }
+
+      const targetSpreadsheetId =
+        (typeof spreadsheetId === 'string' && spreadsheetId.trim()) ||
+        process.env.SPREADSHEET_ID?.trim() ||
+        DEFAULT_SPREADSHEET_ID;
+
+      const gasRes = await fetch(targetGasUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'resolveDrivePhotosByPath',
+          spreadsheetId: targetSpreadsheetId,
+          rootFolderId: validRootFolderId,
+          paths: safePaths,
+          includeDataUrl: Boolean(includeDataUrl),
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      const rawText = await gasRes.text();
+      if (rawText.includes('<!DOCTYPE html>') || rawText.includes('<html')) {
+        return res.status(200).json({
+          success: false,
+          error:
+            'Google Apps Script ยังไม่ได้เปิดสิทธิ์ Anyone หรือยังไม่ได้อนุญาตสิทธิ์ DriveApp กรุณา Deploy ใหม่',
+        });
+      }
+
+      let gasJson: Record<string, any> = {};
+      try {
+        gasJson = JSON.parse(rawText);
+      } catch {
+        return res.status(200).json({
+          success: false,
+          error: 'การตอบกลับจาก Apps Script ไม่ถูกต้อง',
+        });
+      }
+
+      if (gasJson.error) {
+        const errStr = String(gasJson.error);
+        if (errStr === 'Invalid action' || errStr.includes('Invalid action')) {
+          return res.status(200).json({
+            success: false,
+            needsGasUpdate: true,
+            error:
+              'Google Apps Script เวอร์ชันเดิมยังไม่รองรับการดึงรูปจากโฟลเดอร์ Delivered_Picture — กรุณาคัดลอกโค้ด Apps Script เวอร์ชันใหม่ (v5) ไปวางและกด Deploy เวอร์ชันใหม่',
+          });
+        }
+        return res.status(200).json({ success: false, error: errStr });
+      }
+
+      return res.json({
+        success: true,
+        rootFolderId: gasJson.rootFolderId || validRootFolderId,
+        rootFolderName: gasJson.rootFolderName || 'Delivered_Picture',
+        photos: gasJson.photos || {},
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'เกิดข้อผิดพลาดในการโหลดรูปภาพจัดส่งงานออนไลน์',
       });
     }
   });

@@ -1,0 +1,1594 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  OnlineDeliveryDataset,
+  OnlineDeliveryPhotoKey,
+  OnlineDeliveryPhotoSlotResult,
+  OnlineDeliveryRecord,
+  ResolvedOnlineDeliveryPhotos,
+  SheetsConfig,
+} from '../types';
+import {
+  DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+  DEFAULT_ONLINE_SPREADSHEET_ID,
+  classifyOnlinePhotoValue,
+  extractGoogleSheetId,
+  fetchOnlineDeliveryFromSheet,
+  getCachedOnlineDeliveryPhotos,
+  getOnlineDeliveryCache,
+  parseGpsCoords,
+  resolveOnlineDeliveryPhotos,
+} from '../services/onlineDeliverySheet';
+import { extractDriveFolderId } from '../services/googleDrive';
+import { GOOGLE_APPS_SCRIPT_CODE } from '../data/gasScriptCode';
+import {
+  Package,
+  RefreshCw,
+  Search,
+  X,
+  Phone,
+  MapPin,
+  Truck,
+  CheckCircle2,
+  Clock,
+  AlertCircle,
+  Copy,
+  Check,
+  ExternalLink,
+  Calendar,
+  FileText,
+  ChevronRight,
+  ChevronLeft,
+  RotateCcw,
+  Camera,
+  ImageOff,
+  ZoomIn,
+  Loader2,
+} from 'lucide-react';
+
+interface OnlineDeliveryViewProps {
+  sheetsConfig: SheetsConfig;
+  onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
+}
+
+type StatusCategory = 'completed' | 'postponed' | 'cancelled' | 'pending';
+
+function classifyDeliveryStatus(rawStatus: string): {
+  category: StatusCategory;
+  label: string;
+  textClass: string;
+} {
+  const s = String(rawStatus || '').trim();
+  const lower = s.toLowerCase();
+
+  if (!s) {
+    return {
+      category: 'pending',
+      label: 'รอจัดส่ง',
+      textClass: 'text-slate-600',
+    };
+  }
+  if (
+    s.includes('สำเร็จ') ||
+    s.includes('ส่งแล้ว') ||
+    s.includes('เรียบร้อย') ||
+    lower.includes('complete') ||
+    lower.includes('delivered') ||
+    lower.includes('done')
+  ) {
+    return {
+      category: 'completed',
+      label: s,
+      textClass: 'text-emerald-700',
+    };
+  }
+  if (
+    s.includes('เลื่อน') ||
+    s.includes('ติดต่อไม่ได้') ||
+    s.includes('ไม่รับสาย') ||
+    lower.includes('postpone') ||
+    lower.includes('delay') ||
+    lower.includes('reschedule')
+  ) {
+    return {
+      category: 'postponed',
+      label: s,
+      textClass: 'text-amber-700',
+    };
+  }
+  if (s.includes('ยกเลิก') || s.includes('ตีกลับ') || lower.includes('cancel') || lower.includes('return')) {
+    return {
+      category: 'cancelled',
+      label: s,
+      textClass: 'text-rose-700',
+    };
+  }
+  return {
+    category: 'pending',
+    label: s,
+    textClass: 'text-blue-700',
+  };
+}
+
+function formatLastFetchedThai(iso?: string): string {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return new Intl.DateTimeFormat('th-TH', {
+      timeZone: 'Asia/Bangkok',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d);
+  } catch {
+    return '';
+  }
+}
+
+function getChannelAccentClass(jobType: string): string {
+  const lower = String(jobType || '').toLowerCase();
+  if (lower.includes('shopee')) return 'text-orange-600';
+  if (lower.includes('lazada')) return 'text-indigo-600';
+  if (lower.includes('tiktok')) return 'text-slate-900';
+  return 'text-blue-700';
+}
+
+export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
+  ({ sheetsConfig, onShowToast }) => {
+    const effectiveSpreadsheetId = useMemo(
+      () => extractGoogleSheetId(sheetsConfig?.onlineSpreadsheetId) || DEFAULT_ONLINE_SPREADSHEET_ID,
+      [sheetsConfig?.onlineSpreadsheetId]
+    );
+    const effectivePhotoFolderId = useMemo(
+      () => extractDriveFolderId(sheetsConfig?.onlinePhotoFolderId) || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+      [sheetsConfig?.onlinePhotoFolderId]
+    );
+
+    const [dataset, setDataset] = useState<OnlineDeliveryDataset | null>(() =>
+      getOnlineDeliveryCache(effectiveSpreadsheetId)
+    );
+    const [isLoading, setIsLoading] = useState<boolean>(() => !getOnlineDeliveryCache(effectiveSpreadsheetId));
+    const [error, setError] = useState<string | null>(null);
+
+    // Filter state
+    const [selectedTab, setSelectedTab] = useState<string>('all');
+    const [searchQuery, setSearchQuery] = useState<string>('');
+    const [channelFilter, setChannelFilter] = useState<string>('all');
+    const [statusFilter, setStatusFilter] = useState<string>('all');
+    const [checkedFilter, setCheckedFilter] = useState<string>('all');
+    const [driverFilter, setDriverFilter] = useState<string>('all');
+    const [visibleCount, setVisibleCount] = useState<number>(40);
+
+    // Detail modal & on-demand photo gallery state
+    const [selectedRecord, setSelectedRecord] = useState<OnlineDeliveryRecord | null>(null);
+    const [copiedJobId, setCopiedJobId] = useState<boolean>(false);
+    const [resolvedPhotos, setResolvedPhotos] = useState<ResolvedOnlineDeliveryPhotos | null>(null);
+    const [isLoadingPhotos, setIsLoadingPhotos] = useState<boolean>(false);
+    const [lightboxKey, setLightboxKey] = useState<OnlineDeliveryPhotoKey | null>(null);
+    const [failedImgKeys, setFailedImgKeys] = useState<Record<string, boolean>>({});
+    const [copiedGasV5, setCopiedGasV5] = useState<boolean>(false);
+
+    const loadOnlineData = useCallback(
+      async (forceRefresh = false) => {
+        setIsLoading(true);
+        setError(null);
+        try {
+          const data = await fetchOnlineDeliveryFromSheet(
+            effectiveSpreadsheetId,
+            sheetsConfig?.gasUrl,
+            { forceRefresh }
+          );
+          setDataset(data);
+          if (forceRefresh && onShowToast) {
+            const tabSummaryText = data.tabs
+              .map((t) => `${t.name} ${t.rowCount.toLocaleString()}`)
+              .join(' · ');
+            onShowToast(
+              'success',
+              'อัปเดตข้อมูลงานออนไลน์แล้ว',
+              `โหลดข้อมูลล่าสุด ${data.records.length.toLocaleString()} รายการ (${tabSummaryText})`
+            );
+          }
+        } catch (err: any) {
+          const msg = err?.message || 'ไม่สามารถโหลดข้อมูลการจัดส่งงานออนไลน์ได้';
+          setError(msg);
+          if (forceRefresh && onShowToast) {
+            onShowToast('error', 'รีเฟรชข้อมูลไม่สำเร็จ', msg);
+          }
+        } finally {
+          setIsLoading(false);
+        }
+      },
+      [effectiveSpreadsheetId, sheetsConfig?.gasUrl, onShowToast]
+    );
+
+    // Lazy-load ONLY when this view mounts (i.e. when user clicks into งานออนไลน์ -> ข้อมูลการจัดส่ง)
+    // or when onlineSpreadsheetId changes in Settings
+    useEffect(() => {
+      const cached = getOnlineDeliveryCache(effectiveSpreadsheetId);
+      if (cached) {
+        setDataset(cached);
+        setIsLoading(false);
+        setError(null);
+        return;
+      }
+      setDataset(null);
+      loadOnlineData(false);
+    }, [effectiveSpreadsheetId, loadOnlineData]);
+
+    // Reset pagination when filters change
+    useEffect(() => {
+      setVisibleCount(40);
+    }, [selectedTab, searchQuery, channelFilter, statusFilter, checkedFilter, driverFilter]);
+
+    // Reset selectedTab if current tab no longer exists in loaded dataset
+    useEffect(() => {
+      if (selectedTab !== 'all' && dataset && !dataset.tabs.some((t) => t.name === selectedTab)) {
+        setSelectedTab('all');
+      }
+    }, [dataset, selectedTab]);
+
+    // On-demand delivery photo resolver — runs ONLY when a specific record detail modal is opened
+    const loadSelectedRecordPhotos = useCallback(
+      async (record: OnlineDeliveryRecord, forceRefresh = false) => {
+        const hasAnyPhotoValue =
+          Boolean(record.photoReceipt?.trim()) ||
+          Boolean(record.photoProduct?.trim()) ||
+          Boolean(record.photoLocation?.trim());
+
+        if (!hasAnyPhotoValue) {
+          setResolvedPhotos(null);
+          setIsLoadingPhotos(false);
+          return;
+        }
+
+        if (!forceRefresh) {
+          const cached = getCachedOnlineDeliveryPhotos(record, effectivePhotoFolderId);
+          if (cached && !cached.needsGasUpdate && !cached.error) {
+            setResolvedPhotos(cached);
+            setIsLoadingPhotos(false);
+            return;
+          }
+        }
+
+        setIsLoadingPhotos(true);
+        setFailedImgKeys({});
+        try {
+          const result = await resolveOnlineDeliveryPhotos(record, {
+            rootFolderId: effectivePhotoFolderId,
+            gasUrl: sheetsConfig?.gasUrl,
+            spreadsheetId: sheetsConfig?.spreadsheetId,
+            forceRefresh,
+          });
+          setResolvedPhotos(result);
+        } catch (err: any) {
+          setResolvedPhotos({
+            rootFolderId: effectivePhotoFolderId,
+            receipt: {
+              key: 'receipt',
+              rawPath: record.photoReceipt,
+              status: record.photoReceipt ? 'error' : 'empty',
+              error: err?.message,
+            },
+            product: {
+              key: 'product',
+              rawPath: record.photoProduct,
+              status: record.photoProduct ? 'error' : 'empty',
+              error: err?.message,
+            },
+            location: {
+              key: 'location',
+              rawPath: record.photoLocation,
+              status: record.photoLocation ? 'error' : 'empty',
+              error: err?.message,
+            },
+            error: err?.message || 'ไม่สามารถโหลดรูปภาพได้',
+            resolvedAt: new Date().toISOString(),
+          });
+        } finally {
+          setIsLoadingPhotos(false);
+        }
+      },
+      [effectivePhotoFolderId, sheetsConfig?.gasUrl, sheetsConfig?.spreadsheetId]
+    );
+
+    useEffect(() => {
+      let cancelled = false;
+      setLightboxKey(null);
+      setFailedImgKeys({});
+
+      if (!selectedRecord) {
+        setResolvedPhotos(null);
+        setIsLoadingPhotos(false);
+        return;
+      }
+
+      const hasAnyPhotoValue =
+        Boolean(selectedRecord.photoReceipt?.trim()) ||
+        Boolean(selectedRecord.photoProduct?.trim()) ||
+        Boolean(selectedRecord.photoLocation?.trim());
+
+      if (!hasAnyPhotoValue) {
+        setResolvedPhotos(null);
+        setIsLoadingPhotos(false);
+        return;
+      }
+
+      const cached = getCachedOnlineDeliveryPhotos(selectedRecord, effectivePhotoFolderId);
+      if (cached && !cached.needsGasUpdate && !cached.error) {
+        setResolvedPhotos(cached);
+        setIsLoadingPhotos(false);
+        return;
+      }
+
+      setResolvedPhotos(null);
+      setIsLoadingPhotos(true);
+      resolveOnlineDeliveryPhotos(selectedRecord, {
+        rootFolderId: effectivePhotoFolderId,
+        gasUrl: sheetsConfig?.gasUrl,
+        spreadsheetId: sheetsConfig?.spreadsheetId,
+      })
+        .then((res) => {
+          if (!cancelled) {
+            setResolvedPhotos(res);
+          }
+        })
+        .catch((err: any) => {
+          if (!cancelled) {
+            setResolvedPhotos({
+              rootFolderId: effectivePhotoFolderId,
+              receipt: {
+                key: 'receipt',
+                rawPath: selectedRecord.photoReceipt,
+                status: selectedRecord.photoReceipt ? 'error' : 'empty',
+                error: err?.message,
+              },
+              product: {
+                key: 'product',
+                rawPath: selectedRecord.photoProduct,
+                status: selectedRecord.photoProduct ? 'error' : 'empty',
+                error: err?.message,
+              },
+              location: {
+                key: 'location',
+                rawPath: selectedRecord.photoLocation,
+                status: selectedRecord.photoLocation ? 'error' : 'empty',
+                error: err?.message,
+              },
+              error: err?.message || 'ไม่สามารถโหลดรูปภาพได้',
+              resolvedAt: new Date().toISOString(),
+            });
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setIsLoadingPhotos(false);
+          }
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }, [selectedRecord, effectivePhotoFolderId, sheetsConfig?.gasUrl, sheetsConfig?.spreadsheetId]);
+
+    const photoSlotDefs: Array<{
+      key: OnlineDeliveryPhotoKey;
+      label: string;
+      rawValue: string;
+    }> = useMemo(() => {
+      if (!selectedRecord) return [];
+      return [
+        { key: 'receipt', label: 'รูปใบเสร็จ', rawValue: selectedRecord.photoReceipt || '' },
+        { key: 'product', label: 'รูปสินค้า', rawValue: selectedRecord.photoProduct || '' },
+        { key: 'location', label: 'รูปสถานที่จัดส่ง', rawValue: selectedRecord.photoLocation || '' },
+      ];
+    }, [selectedRecord]);
+
+    const getSlotImageSrc = useCallback(
+      (slot?: OnlineDeliveryPhotoSlotResult | null): string => {
+        if (!slot) return '';
+        if (slot.dataUrl) return slot.dataUrl;
+        if (slot.thumbnailUrl) return slot.thumbnailUrl;
+        return '';
+      },
+      []
+    );
+
+    const viewablePhotoSlots = useMemo(() => {
+      if (!resolvedPhotos) return [];
+      return photoSlotDefs
+        .map((def) => {
+          const slot = resolvedPhotos[def.key];
+          const src = getSlotImageSrc(slot);
+          return { ...def, slot, src };
+        })
+        .filter((item) => Boolean(item.src) && !failedImgKeys[item.key]);
+    }, [resolvedPhotos, photoSlotDefs, getSlotImageSrc, failedImgKeys]);
+
+    // Keyboard navigation for fullscreen lightbox
+    useEffect(() => {
+      if (!lightboxKey) return;
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          setLightboxKey(null);
+          return;
+        }
+        if (viewablePhotoSlots.length <= 1) return;
+        const idx = viewablePhotoSlots.findIndex((p) => p.key === lightboxKey);
+        if (idx === -1) return;
+        if (e.key === 'ArrowRight') {
+          setLightboxKey(viewablePhotoSlots[(idx + 1) % viewablePhotoSlots.length].key);
+        } else if (e.key === 'ArrowLeft') {
+          setLightboxKey(
+            viewablePhotoSlots[(idx - 1 + viewablePhotoSlots.length) % viewablePhotoSlots.length].key
+          );
+        }
+      };
+      window.addEventListener('keydown', handleKeyDown);
+      return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [lightboxKey, viewablePhotoSlots]);
+
+    const handleCopyGasV5Code = async () => {
+      try {
+        await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_CODE);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = GOOGLE_APPS_SCRIPT_CODE;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedGasV5(true);
+      if (onShowToast) {
+        onShowToast(
+          'success',
+          'คัดลอกโค้ด Apps Script (v5) แล้ว',
+          'นำไปวางใน Code.gs แล้วกด Deploy เป็นเวอร์ชันใหม่ จากนั้นกดโหลดรูปอีกครั้ง'
+        );
+      }
+      setTimeout(() => setCopiedGasV5(false), 2500);
+    };
+
+    const allRecords = dataset?.records || [];
+    const tabs = dataset?.tabs || [];
+
+    // Dynamic filter options derived from loaded sheet records
+    const distinctChannels = useMemo(() => {
+      const set = new Set<string>();
+      allRecords.forEach((r) => {
+        if (r.jobType) set.add(r.jobType);
+      });
+      return Array.from(set).sort();
+    }, [allRecords]);
+
+    const distinctDrivers = useMemo(() => {
+      const set = new Set<string>();
+      allRecords.forEach((r) => {
+        if (r.driver) set.add(r.driver);
+      });
+      return Array.from(set).sort();
+    }, [allRecords]);
+
+    const distinctChecked = useMemo(() => {
+      const set = new Set<string>();
+      allRecords.forEach((r) => {
+        if (r.checkedStatus) set.add(r.checkedStatus);
+      });
+      return Array.from(set).sort();
+    }, [allRecords]);
+
+    // Scoped records by tab first
+    const tabScopedRecords = useMemo(() => {
+      if (selectedTab === 'all') return allRecords;
+      return allRecords.filter((r) => r.sheetTab === selectedTab);
+    }, [allRecords, selectedTab]);
+
+    // Full filtered records
+    const filteredRecords = useMemo(() => {
+      const q = searchQuery.trim().toLowerCase();
+      return tabScopedRecords.filter((r) => {
+        if (channelFilter !== 'all' && r.jobType !== channelFilter) return false;
+        if (driverFilter !== 'all' && r.driver !== driverFilter) return false;
+        if (checkedFilter !== 'all') {
+          if (checkedFilter === '__empty__') {
+            if (r.checkedStatus) return false;
+          } else if (r.checkedStatus !== checkedFilter) {
+            return false;
+          }
+        }
+        if (statusFilter !== 'all') {
+          const { category } = classifyDeliveryStatus(r.status);
+          if (category !== statusFilter) return false;
+        }
+        if (q) {
+          const hay = [
+            r.jobId,
+            r.jobType,
+            r.customerName,
+            r.customerPhone,
+            r.deliveryAddress,
+            r.district,
+            r.sku,
+            r.driver,
+            r.status,
+            r.driverNote,
+            r.customerNote,
+            r.sheetTab,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }, [tabScopedRecords, channelFilter, driverFilter, checkedFilter, statusFilter, searchQuery]);
+
+    // KPI summaries computed from filtered records
+    const kpi = useMemo(() => {
+      let completed = 0;
+      let postponed = 0;
+      let pending = 0;
+      let cancelled = 0;
+      let qty350 = 0;
+      let qty600 = 0;
+      let qty1500 = 0;
+
+      for (const r of filteredRecords) {
+        const { category } = classifyDeliveryStatus(r.status);
+        if (category === 'completed') completed++;
+        else if (category === 'postponed') postponed++;
+        else if (category === 'cancelled') cancelled++;
+        else pending++;
+
+        qty350 += r.qty350ml;
+        qty600 += r.qty600ml;
+        qty1500 += r.qty1500ml;
+      }
+
+      return {
+        total: filteredRecords.length,
+        completed,
+        postponed,
+        pending,
+        cancelled,
+        qty350,
+        qty600,
+        qty1500,
+        totalPacks: qty350 + qty600 + qty1500,
+      };
+    }, [filteredRecords]);
+
+    const hasActiveFilters =
+      selectedTab !== 'all' ||
+      searchQuery.trim() !== '' ||
+      channelFilter !== 'all' ||
+      statusFilter !== 'all' ||
+      checkedFilter !== 'all' ||
+      driverFilter !== 'all';
+
+    const handleResetFilters = () => {
+      setSelectedTab('all');
+      setSearchQuery('');
+      setChannelFilter('all');
+      setStatusFilter('all');
+      setCheckedFilter('all');
+      setDriverFilter('all');
+    };
+
+    const handleCopyJobId = async (jobId: string) => {
+      try {
+        await navigator.clipboard.writeText(jobId);
+        setCopiedJobId(true);
+        setTimeout(() => setCopiedJobId(false), 1800);
+      } catch {
+        // fallback ignore
+      }
+    };
+
+    const visibleRecords = useMemo(
+      () => filteredRecords.slice(0, visibleCount),
+      [filteredRecords, visibleCount]
+    );
+
+    const lastUpdatedLabel = formatLastFetchedThai(dataset?.fetchedAt);
+
+    return (
+      <div id="online-delivery-root" className="space-y-4 sm:space-y-5 max-w-full overflow-hidden">
+        {/* Page Header Card — unified Style 3 pattern matching Orders / Customers / Expenses / Dashboard */}
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 shrink-0">
+              <Package className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
+                ข้อมูลการจัดส่ง (งานออนไลน์)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
+                {isLoading && !dataset
+                  ? 'กำลังโหลดข้อมูลแท็บ Jobs และ Completed_Jobs...'
+                  : dataset
+                  ? `แสดง ${filteredRecords.length.toLocaleString()} จาก ${allRecords.length.toLocaleString()} รายการ · แท็บ Jobs · Completed_Jobs${
+                      lastUpdatedLabel ? ` · อัปเดต ${lastUpdatedLabel}` : ''
+                    }`
+                  : 'ยังไม่ได้โหลดข้อมูลจากแท็บ Jobs และ Completed_Jobs'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            id="btn-refresh-online-delivery"
+            type="button"
+            onClick={() => loadOnlineData(true)}
+            disabled={isLoading}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+            <span>{isLoading ? 'กำลังโหลดข้อมูล...' : 'รีเฟรชข้อมูล'}</span>
+          </button>
+        </div>
+
+        {/* Inline error banner when refresh fails but cached dataset exists */}
+        {error && dataset && (
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs sm:text-sm text-rose-800">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">ไม่สามารถรีเฟรชข้อมูลล่าสุดได้ (กำลังแสดงข้อมูลจากแคชเดิม)</p>
+                <p className="text-xs text-rose-700 mt-0.5">{error}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadOnlineData(true)}
+              disabled={isLoading}
+              className="px-3.5 py-2 text-xs font-semibold text-rose-700 bg-white border border-rose-200 hover:bg-rose-100 rounded-xl transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              ลองใหม่
+            </button>
+          </div>
+        )}
+
+        {/* Initial Full Loading Skeleton */}
+        {isLoading && !dataset ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+              {[0, 1, 2, 3].map((idx) => (
+                <div
+                  key={idx}
+                  className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-2.5 animate-pulse"
+                >
+                  <div className="h-3 w-24 bg-slate-200 rounded" />
+                  <div className="h-7 w-20 bg-slate-200 rounded" />
+                  <div className="h-2.5 w-32 bg-slate-100 rounded" />
+                </div>
+              ))}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 space-y-3 animate-pulse">
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <div className="h-9 flex-1 bg-slate-100 rounded-xl" />
+                <div className="h-9 w-full sm:w-44 bg-slate-100 rounded-xl" />
+              </div>
+              <div className="pt-2 space-y-2.5">
+                {[0, 1, 2, 3, 4, 5].map((r) => (
+                  <div key={r} className="h-12 w-full bg-slate-100/80 rounded-xl" />
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : error && !dataset ? (
+          /* Initial Error State */
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-6 sm:p-10 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <div className="max-w-md mx-auto space-y-1.5">
+              <h3 className="text-base font-bold text-slate-900">
+                ไม่สามารถเชื่อมต่อฐานข้อมูลงานออนไลน์ได้
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{error}</p>
+              <p className="text-xs text-slate-400 pt-1">
+                โปรดตรวจสอบว่าได้แชร์สิทธิ์ Google Sheet รหัส{' '}
+                <span className="font-mono text-slate-600">{effectiveSpreadsheetId}</span>{' '}
+                ให้บัญชีเจ้าของ Apps Script แล้ว
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadOnlineData(true)}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-sm transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>ลองเชื่อมต่อใหม่</span>
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* 4-Column Crisp KPI Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 tabular-nums">
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
+                <p className="text-xs font-medium text-slate-500">รายการจัดส่ง</p>
+                <p className="text-2xl font-bold text-[#0F172A] mt-1.5 leading-none">
+                  {kpi.total.toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-2 truncate">
+                  {selectedTab === 'all' ? 'รวมแท็บ Jobs · Completed_Jobs' : `เฉพาะแท็บ ${selectedTab}`}
+                </p>
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
+                <p className="text-xs font-medium text-slate-500">ส่งสำเร็จ</p>
+                <p className="text-2xl font-bold text-emerald-700 mt-1.5 leading-none">
+                  {kpi.completed.toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-2">
+                  {kpi.total > 0 ? `${Math.round((kpi.completed / kpi.total) * 100)}% ของรายการที่แสดง` : '0%'}
+                </p>
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
+                <p className="text-xs font-medium text-slate-500">รอจัดส่ง / เลื่อนส่ง</p>
+                <p className="text-2xl font-bold text-amber-600 mt-1.5 leading-none">
+                  {(kpi.pending + kpi.postponed).toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-2 truncate">
+                  รอส่ง {kpi.pending.toLocaleString()} · เลื่อนส่ง {kpi.postponed.toLocaleString()}
+                </p>
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
+                <p className="text-xs font-medium text-slate-500">จำนวนแพ็ครวม</p>
+                <p className="text-2xl font-bold text-[#2563EB] mt-1.5 leading-none">
+                  {kpi.totalPacks.toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-2 truncate">
+                  350: {kpi.qty350.toLocaleString()} · 600: {kpi.qty600.toLocaleString()} · 1500: {kpi.qty1500.toLocaleString()}
+                </p>
+              </div>
+            </div>
+
+            {/* Search & Filter Toolbar Card */}
+            <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-xs space-y-3">
+              {/* Row 1: Segmented 2-Tab Switcher (All / Jobs / Completed_Jobs) + Search */}
+              <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
+                <div
+                  id="online-delivery-tab-select"
+                  role="tablist"
+                  aria-label="เลือกแท็บ Google Sheet"
+                  className="inline-flex items-center bg-slate-100 p-1 rounded-xl gap-1 shrink-0 overflow-x-auto"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedTab === 'all'}
+                    onClick={() => setSelectedTab('all')}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                      selectedTab === 'all'
+                        ? 'bg-white text-blue-700 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    ทั้งหมด ({allRecords.length.toLocaleString()})
+                  </button>
+                  {tabs.map((t) => {
+                    const active = selectedTab === t.name;
+                    return (
+                      <button
+                        key={t.name}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setSelectedTab(t.name)}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                          active
+                            ? 'bg-white text-blue-700 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {t.name} ({t.rowCount.toLocaleString()})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    id="online-delivery-search"
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="ค้นหา Job ID, ชื่อลูกค้า, เบอร์โทร, เขต, SKU, ทะเบียนรถ..."
+                    className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors placeholder:text-slate-400"
+                  />
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="ล้างคำค้นหา"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Row 2: Channel, Status, Driver, Checked Filters */}
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+                <select
+                  id="online-delivery-channel-filter"
+                  value={channelFilter}
+                  onChange={(e) => setChannelFilter(e.target.value)}
+                  aria-label="กรองตามช่องทาง"
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                >
+                  <option value="all">ทุกช่องทาง</option>
+                  {distinctChannels.map((ch) => (
+                    <option key={ch} value={ch}>
+                      {ch}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  id="online-delivery-status-filter"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  aria-label="กรองตามสถานะจัดส่ง"
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                >
+                  <option value="all">ทุกสถานะ</option>
+                  <option value="pending">รอจัดส่ง / กำลังดำเนินการ</option>
+                  <option value="completed">ส่งสำเร็จ</option>
+                  <option value="postponed">เลื่อนส่ง / มีปัญหา</option>
+                  <option value="cancelled">ยกเลิก / ตีกลับ</option>
+                </select>
+
+                <select
+                  id="online-delivery-driver-filter"
+                  value={driverFilter}
+                  onChange={(e) => setDriverFilter(e.target.value)}
+                  aria-label="กรองตามพนักงานจัดส่งหรือทะเบียนรถ"
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                >
+                  <option value="all">รถ/คนขับทั้งหมด</option>
+                  {distinctDrivers.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  id="online-delivery-checked-filter"
+                  value={checkedFilter}
+                  onChange={(e) => setCheckedFilter(e.target.value)}
+                  aria-label="กรองตามสถานะการตรวจสอบ"
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                >
+                  <option value="all">การตรวจสอบทั้งหมด</option>
+                  {distinctChecked.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                  <option value="__empty__">ยังไม่ระบุ</option>
+                </select>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>ล้างตัวกรอง</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Data Empty State */}
+            {filteredRecords.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-8 sm:p-12 text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                  <Package className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-800">
+                    ไม่พบรายการจัดส่งที่ตรงกับเงื่อนไข
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {hasActiveFilters
+                      ? 'ลองเปลี่ยนคำค้นหาหรือล้างตัวกรองเพื่อดูรายการทั้งหมด'
+                      : 'ยังไม่มีข้อมูลการจัดส่งในแท็บ Jobs และ Completed_Jobs'}
+                  </p>
+                </div>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-xl transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>ล้างตัวกรองทั้งหมด</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                {/* Desktop High-Density Data Table */}
+                <div className="hidden lg:block bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50/90 border-b border-slate-200/80 text-[11px] font-semibold text-slate-500">
+                          <th className="py-3 px-4 whitespace-nowrap">แท็บ / วันที่สั่ง</th>
+                          <th className="py-3 px-4 whitespace-nowrap">รหัสงาน & ช่องทาง</th>
+                          <th className="py-3 px-4">ลูกค้า & เขตจัดส่ง</th>
+                          <th className="py-3 px-4 whitespace-nowrap">สินค้า (SKU)</th>
+                          <th className="py-3 px-4 text-right whitespace-nowrap">จำนวนแพ็ค</th>
+                          <th className="py-3 px-4 whitespace-nowrap">รถ / คนขับ</th>
+                          <th className="py-3 px-4 whitespace-nowrap">สถานะ</th>
+                          <th className="py-3 px-3 w-8" aria-label="รายละเอียด" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs">
+                        {visibleRecords.map((rec) => {
+                          const statusInfo = classifyDeliveryStatus(rec.status);
+                          const packParts: string[] = [];
+                          if (rec.qty350ml > 0) packParts.push(`350ml ×${rec.qty350ml}`);
+                          if (rec.qty600ml > 0) packParts.push(`600ml ×${rec.qty600ml}`);
+                          if (rec.qty1500ml > 0) packParts.push(`1500ml ×${rec.qty1500ml}`);
+
+                          return (
+                            <tr
+                              key={rec.uid}
+                              onClick={() => setSelectedRecord(rec)}
+                              className="hover:bg-slate-50/90 transition-colors cursor-pointer group"
+                            >
+                              <td className="py-3 px-4 align-top whitespace-nowrap tabular-nums">
+                                <div className="font-semibold text-slate-900">{rec.sheetTab}</div>
+                                <div className="text-[11px] text-slate-400 mt-0.5">
+                                  {rec.purchaseDateDisplay || '-'}
+                                </div>
+                              </td>
+
+                              <td className="py-3 px-4 align-top whitespace-nowrap">
+                                <div className="font-mono text-[12px] font-semibold text-slate-900 tabular-nums">
+                                  {rec.jobId}
+                                </div>
+                                <div className={`text-[11px] font-semibold mt-0.5 ${getChannelAccentClass(rec.jobType)}`}>
+                                  {rec.jobType}
+                                </div>
+                              </td>
+
+                              <td className="py-3 px-4 align-top max-w-[300px]">
+                                <div className="font-semibold text-slate-900 truncate">
+                                  {rec.customerName}
+                                </div>
+                                <div className="text-[11px] text-slate-500 mt-0.5 truncate tabular-nums">
+                                  {[rec.customerPhone, rec.district].filter(Boolean).join(' · ') || '-'}
+                                </div>
+                              </td>
+
+                              <td className="py-3 px-4 align-top whitespace-nowrap">
+                                <div className="font-mono text-[12px] font-medium text-slate-800">
+                                  {rec.sku || '-'}
+                                </div>
+                                <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                                  {packParts.join(' · ') || '-'}
+                                </div>
+                              </td>
+
+                              <td className="py-3 px-4 align-top text-right whitespace-nowrap tabular-nums">
+                                <span className="font-bold text-slate-900 text-[13px]">
+                                  {rec.totalQty.toLocaleString()}
+                                </span>
+                              </td>
+
+                              <td className="py-3 px-4 align-top whitespace-nowrap">
+                                <div className="font-medium text-slate-800">{rec.driver || '-'}</div>
+                                {rec.checkedStatus && (
+                                  <div className="text-[11px] text-slate-400 mt-0.5">
+                                    {rec.checkedStatus}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-4 align-top max-w-[200px]">
+                                <div className={`font-semibold ${statusInfo.textClass}`}>
+                                  {statusInfo.label}
+                                </div>
+                                {rec.driverNote && (
+                                  <div className="text-[11px] text-slate-500 mt-0.5 truncate" title={rec.driverNote}>
+                                    {rec.driverNote}
+                                  </div>
+                                )}
+                              </td>
+
+                              <td className="py-3 px-3 align-middle text-right">
+                                <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-blue-600 transition-colors inline-block" />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Mobile Clean Card List */}
+                <div className="lg:hidden space-y-2.5">
+                  {visibleRecords.map((rec) => {
+                    const statusInfo = classifyDeliveryStatus(rec.status);
+                    const packParts: string[] = [];
+                    if (rec.qty350ml > 0) packParts.push(`350ml ×${rec.qty350ml}`);
+                    if (rec.qty600ml > 0) packParts.push(`600ml ×${rec.qty600ml}`);
+                    if (rec.qty1500ml > 0) packParts.push(`1500ml ×${rec.qty1500ml}`);
+
+                    return (
+                      <button
+                        key={rec.uid}
+                        type="button"
+                        onClick={() => setSelectedRecord(rec)}
+                        className="w-full text-left bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs active:bg-slate-50 transition-colors cursor-pointer space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-slate-900 truncate">
+                              {rec.customerName}
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap tabular-nums">
+                              <span className={`font-semibold ${getChannelAccentClass(rec.jobType)}`}>
+                                {rec.jobType}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono text-[11px]">{rec.jobId}</span>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0 tabular-nums">
+                            <div className={`text-xs font-bold ${statusInfo.textClass}`}>
+                              {statusInfo.label}
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5">
+                              แท็บ {rec.sheetTab}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-xs text-slate-600 flex items-center justify-between gap-2 pt-1 border-t border-slate-100 tabular-nums">
+                          <span className="truncate">
+                            {[rec.district || 'ไม่ระบุเขต', rec.driver ? `รถ ${rec.driver}` : ''].filter(Boolean).join(' · ')}
+                          </span>
+                          <span className="font-bold text-slate-900 shrink-0">
+                            {rec.totalQty.toLocaleString()} แพ็ค
+                          </span>
+                        </div>
+
+                        {(packParts.length > 0 || rec.driverNote) && (
+                          <div className="text-[11px] text-slate-500 truncate tabular-nums">
+                            {[packParts.join(' · '), rec.driverNote].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Pagination Load More */}
+                {filteredRecords.length > visibleCount && (
+                  <div className="flex justify-center pt-1 pb-4">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((prev) => prev + 40)}
+                      className="px-5 py-2.5 bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-700 text-xs sm:text-sm font-semibold rounded-xl shadow-2xs transition-colors cursor-pointer tabular-nums"
+                    >
+                      โหลดเพิ่มอีก {Math.min(40, filteredRecords.length - visibleCount).toLocaleString()} รายการ (เหลือ {(filteredRecords.length - visibleCount).toLocaleString()} รายการ)
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {/* Record Detail Modal */}
+        {selectedRecord && (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 animate-in fade-in duration-150"
+            onClick={() => setSelectedRecord(null)}
+          >
+            <div
+              className="bg-white w-full sm:max-w-xl rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200 max-h-[88vh] flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div className="px-5 py-4 border-b border-slate-200/80 flex items-start justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums">
+                    <span className={`font-bold ${getChannelAccentClass(selectedRecord.jobType)}`}>
+                      {selectedRecord.jobType}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>แท็บ {selectedRecord.sheetTab}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>แถวที่ {selectedRecord.rowNumber}</span>
+                  </div>
+                  <div className="flex items-center gap-2 mt-1">
+                    <h3 className="text-base font-extrabold text-slate-900 font-mono truncate">
+                      {selectedRecord.jobId}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyJobId(selectedRecord.jobId)}
+                      title="คัดลอก Job ID"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer shrink-0"
+                    >
+                      {copiedJobId ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRecord(null)}
+                  aria-label="ปิดหน้าต่างรายละเอียด"
+                  className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="p-5 overflow-y-auto space-y-5 text-sm">
+                {/* Status Summary Row */}
+                {(() => {
+                  const st = classifyDeliveryStatus(selectedRecord.status);
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-400">สถานะการจัดส่ง</p>
+                        <p className={`text-sm font-bold mt-0.5 flex items-center gap-1.5 ${st.textClass}`}>
+                          {st.category === 'completed' ? (
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          ) : st.category === 'postponed' || st.category === 'cancelled' ? (
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <Clock className="w-4 h-4 shrink-0" />
+                          )}
+                          <span>{st.label}</span>
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-[11px] font-medium text-slate-400">การตรวจสอบ</p>
+                        <p className="text-sm font-semibold text-slate-700 mt-0.5">
+                          {selectedRecord.checkedStatus || 'ยังไม่ระบุ'}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Customer & Address */}
+                <div className="space-y-2.5">
+                  <h4 className="text-xs font-bold text-slate-500">ข้อมูลลูกค้าและที่อยู่จัดส่ง</h4>
+                  <div className="space-y-1.5">
+                    <p className="text-sm font-bold text-slate-900">{selectedRecord.customerName}</p>
+                    {selectedRecord.customerPhone && (
+                      <a
+                        href={`tel:${selectedRecord.customerPhone.replace(/[^\d+]/g, '')}`}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 tabular-nums"
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                        <span>{selectedRecord.customerPhone}</span>
+                      </a>
+                    )}
+                    <p className="text-xs text-slate-600 leading-relaxed pt-1">
+                      {selectedRecord.deliveryAddress || '-'}
+                    </p>
+                    {selectedRecord.district && (
+                      <p className="text-xs text-slate-500">
+                        พื้นที่: <span className="font-medium text-slate-700">{selectedRecord.district}</span>
+                      </p>
+                    )}
+                    {selectedRecord.customerNote && (
+                      <p className="text-xs text-amber-800 bg-amber-50/70 border border-amber-200/70 rounded-xl px-3 py-2 mt-2">
+                        หมายเหตุลูกค้า: {selectedRecord.customerNote}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Product Quantities */}
+                <div className="space-y-2.5 pt-4 border-t border-slate-100">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-bold text-slate-500">รายการสินค้า</h4>
+                    {selectedRecord.sku && (
+                      <span className="text-xs font-mono font-semibold text-slate-700">
+                        SKU: {selectedRecord.sku}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-4 gap-2 text-center tabular-nums">
+                    <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-200/70">
+                      <p className="text-[11px] text-slate-500">350 ML</p>
+                      <p className="text-base font-bold text-slate-900 mt-0.5">
+                        {selectedRecord.qty350ml.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-200/70">
+                      <p className="text-[11px] text-slate-500">600 ML</p>
+                      <p className="text-base font-bold text-slate-900 mt-0.5">
+                        {selectedRecord.qty600ml.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-200/70">
+                      <p className="text-[11px] text-slate-500">1500 ML</p>
+                      <p className="text-base font-bold text-slate-900 mt-0.5">
+                        {selectedRecord.qty1500ml.toLocaleString()}
+                      </p>
+                    </div>
+                    <div className="bg-blue-50/80 rounded-xl p-2.5 border border-blue-200/70">
+                      <p className="text-[11px] text-blue-700 font-medium">รวมแพ็ค</p>
+                      <p className="text-base font-extrabold text-blue-700 mt-0.5">
+                        {selectedRecord.totalQty.toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Logistics & Driver Info */}
+                <div className="space-y-2.5 pt-4 border-t border-slate-100">
+                  <h4 className="text-xs font-bold text-slate-500">ข้อมูลการจัดส่งและคนขับ</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs tabular-nums">
+                    <div className="flex items-center gap-2 text-slate-700">
+                      <Truck className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span>
+                        รถ/คนขับ:{' '}
+                        <strong className="text-slate-900">{selectedRecord.driver || '-'}</strong>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-slate-700">
+                      <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span>
+                        วันที่สั่งซื้อ:{' '}
+                        <strong className="text-slate-900">
+                          {selectedRecord.purchaseDateDisplay || '-'}
+                        </strong>
+                      </span>
+                    </div>
+                    {selectedRecord.deliveredTimeDisplay && (
+                      <div className="flex items-center gap-2 text-slate-700 sm:col-span-2">
+                        <Clock className="w-4 h-4 text-slate-400 shrink-0" />
+                        <span>
+                          เวลาบันทึกส่ง:{' '}
+                          <strong className="text-slate-900">
+                            {selectedRecord.deliveredTimeDisplay}
+                          </strong>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {selectedRecord.driverNote && (
+                    <div className="flex items-start gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2.5">
+                      <FileText className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-semibold text-slate-800">หมายเหตุคนขับ: </span>
+                        <span>{selectedRecord.driverNote}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {(() => {
+                    const gps = parseGpsCoords(selectedRecord.deliveryLocation);
+                    if (!gps) return null;
+                    return (
+                      <a
+                        href={`https://www.google.com/maps?q=${gps.lat},${gps.lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-xl transition-colors"
+                      >
+                        <MapPin className="w-4 h-4" />
+                        <span className="tabular-nums">
+                          เปิดพิกัดจัดส่งบน Google Maps ({gps.lat.toFixed(5)}, {gps.lng.toFixed(5)})
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    );
+                  })()}
+                </div>
+
+                {/* Delivery Proof Photos (On-Demand from Delivered_Picture Drive Folder) */}
+                {(() => {
+                  const hasAnyPhotoField = photoSlotDefs.some((d) => Boolean(d.rawValue.trim()));
+                  if (!hasAnyPhotoField && selectedRecord.sheetTab !== 'Completed_Jobs') {
+                    return null;
+                  }
+
+                  const foundCount = resolvedPhotos
+                    ? photoSlotDefs.filter((d) => {
+                        const s = resolvedPhotos[d.key];
+                        return s && (s.status === 'found' || s.status === 'direct_url');
+                      }).length
+                    : 0;
+
+                  return (
+                    <div className="space-y-3 pt-4 border-t border-slate-100">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Camera className="w-4 h-4 text-blue-600 shrink-0" />
+                          <h4 className="text-xs font-bold text-slate-700">
+                            รูปภาพหลักฐานการจัดส่ง
+                          </h4>
+                          {!isLoadingPhotos && resolvedPhotos && !resolvedPhotos.needsGasUpdate && (
+                            <span className="text-[11px] text-slate-400 tabular-nums">
+                              · พบ {foundCount}/3 รูป
+                            </span>
+                          )}
+                        </div>
+                        {hasAnyPhotoField && (
+                          <button
+                            type="button"
+                            onClick={() => loadSelectedRecordPhotos(selectedRecord, true)}
+                            disabled={isLoadingPhotos}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-blue-700 bg-slate-100 hover:bg-blue-50 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${isLoadingPhotos ? 'animate-spin' : ''}`} />
+                            <span>{isLoadingPhotos ? 'กำลังโหลด...' : 'โหลดรูปใหม่'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* One-time GAS v5 Upgrade Notice if deployed GAS is still on v4 */}
+                      {resolvedPhotos?.needsGasUpdate && (
+                        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200/90 space-y-2.5">
+                          <div className="flex items-start gap-2 text-xs text-amber-900">
+                            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                            <div className="space-y-1">
+                              <p className="font-bold">
+                                ต้องอัปเดต Google Apps Script เป็นเวอร์ชัน v5 (ทำครั้งเดียว)
+                              </p>
+                              <p className="text-[11px] text-amber-800 leading-relaxed">
+                                โฟลเดอร์ <span className="font-mono font-semibold">Delivered_Picture</span> เชื่อมต่อพร้อมแล้ว
+                                เพียงคัดลอกโค้ด <strong>Code.gs (v5)</strong> ไปวางทับใน Apps Script แล้วกด <strong>Deploy เวอร์ชันใหม่</strong> จากนั้นกดปุ่มโหลดรูปอีกครั้งครับ
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={handleCopyGasV5Code}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
+                                copiedGasV5
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-slate-900 hover:bg-slate-800 text-white'
+                              }`}
+                            >
+                              {copiedGasV5 ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>คัดลอก Code.gs (v5) แล้ว</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>คัดลอก Code.gs (v5)</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => loadSelectedRecordPhotos(selectedRecord, true)}
+                              disabled={isLoadingPhotos}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>ลองโหลดรูปอีกครั้ง</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {!hasAnyPhotoField ? (
+                        <p className="text-xs text-slate-400">ยังไม่มีข้อมูลรูปภาพในรายการนี้</p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          {photoSlotDefs.map((def) => {
+                            const rawClass = classifyOnlinePhotoValue(def.rawValue);
+                            const slot = resolvedPhotos ? resolvedPhotos[def.key] : null;
+                            const imgSrc = getSlotImageSrc(slot);
+                            const isImgFailed = Boolean(failedImgKeys[def.key]);
+                            const showLoading = isLoadingPhotos && rawClass === 'drive_path';
+
+                            return (
+                              <div
+                                key={def.key}
+                                className="rounded-xl border border-slate-200/90 bg-slate-50/70 overflow-hidden flex flex-col"
+                              >
+                                <div className="aspect-[4/3] relative bg-slate-100 flex items-center justify-center overflow-hidden">
+                                  {showLoading ? (
+                                    <div className="flex flex-col items-center justify-center gap-1.5 text-slate-400 animate-pulse p-3 text-center">
+                                      <Loader2 className="w-5 h-5 animate-spin text-blue-500" />
+                                      <span className="text-[11px] font-medium">กำลังดึงรูปจาก Drive...</span>
+                                    </div>
+                                  ) : imgSrc && !isImgFailed ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setLightboxKey(def.key)}
+                                      className="w-full h-full relative group cursor-pointer focus:outline-none"
+                                      aria-label={`ขยายดู${def.label}`}
+                                    >
+                                      <img
+                                        src={imgSrc}
+                                        alt={`${def.label} - ${selectedRecord.jobId}`}
+                                        loading="lazy"
+                                        onError={() =>
+                                          setFailedImgKeys((prev) => ({ ...prev, [def.key]: true }))
+                                        }
+                                        className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                                      />
+                                      <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/25 transition-colors flex items-center justify-center">
+                                        <span className="opacity-0 group-hover:opacity-100 transition-opacity w-8 h-8 rounded-full bg-white/95 text-slate-800 flex items-center justify-center shadow-sm">
+                                          <ZoomIn className="w-4 h-4" />
+                                        </span>
+                                      </div>
+                                    </button>
+                                  ) : rawClass === 'upload_error' ? (
+                                    <div className="flex flex-col items-center justify-center gap-1.5 text-amber-700 p-3 text-center">
+                                      <AlertCircle className="w-5 h-5 text-amber-500" />
+                                      <span className="text-[11px] font-medium leading-snug">
+                                        AppSheet อัปโหลดรูปไม่สำเร็จ
+                                      </span>
+                                    </div>
+                                  ) : rawClass === 'empty' ? (
+                                    <div className="flex flex-col items-center justify-center gap-1 text-slate-400 p-3 text-center">
+                                      <ImageOff className="w-5 h-5" />
+                                      <span className="text-[11px]">ไม่มีรูปภาพ</span>
+                                    </div>
+                                  ) : (
+                                    <div className="flex flex-col items-center justify-center gap-1 text-slate-400 p-3 text-center">
+                                      <ImageOff className="w-5 h-5" />
+                                      <span className="text-[11px] leading-snug">
+                                        {resolvedPhotos?.needsGasUpdate
+                                          ? 'รออัปเดต Apps Script (v5)'
+                                          : isImgFailed
+                                          ? 'ไม่สามารถแสดงรูปภาพได้'
+                                          : slot?.error || 'ไม่พบไฟล์รูปภาพ'}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+
+                                <div className="px-2.5 py-2 bg-white border-t border-slate-200/70 flex items-center justify-between gap-1.5">
+                                  <span className="text-[11px] font-semibold text-slate-700 truncate">
+                                    {def.label}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Modal Footer */}
+              <div className="px-5 py-3.5 border-t border-slate-200/80 bg-slate-50/70 flex justify-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRecord(null)}
+                  className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+                >
+                  ปิดหน้าต่าง
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Fullscreen Photo Lightbox */}
+        {selectedRecord && lightboxKey && (() => {
+          const currentIdx = viewablePhotoSlots.findIndex((p) => p.key === lightboxKey);
+          const currentItem = currentIdx >= 0 ? viewablePhotoSlots[currentIdx] : null;
+          if (!currentItem) return null;
+
+          const hasMultiple = viewablePhotoSlots.length > 1;
+          const handlePrev = (e: React.MouseEvent) => {
+            e.stopPropagation();
+            const prevIdx = (currentIdx - 1 + viewablePhotoSlots.length) % viewablePhotoSlots.length;
+            setLightboxKey(viewablePhotoSlots[prevIdx].key);
+          };
+          const handleNext = (e: React.MouseEvent) => {
+            e.stopPropagation();
+            const nextIdx = (currentIdx + 1) % viewablePhotoSlots.length;
+            setLightboxKey(viewablePhotoSlots[nextIdx].key);
+          };
+
+          return (
+            <div
+              className="fixed inset-0 z-[60] bg-slate-950/92 flex flex-col items-center justify-center p-3 sm:p-6 animate-in fade-in duration-150"
+              onClick={() => setLightboxKey(null)}
+            >
+              {/* Lightbox Top Bar */}
+              <div
+                className="w-full max-w-5xl flex items-center justify-between gap-3 text-white mb-3"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-bold truncate">
+                    {currentItem.label}
+                    {hasMultiple && (
+                      <span className="text-xs font-normal text-slate-300 ml-2 tabular-nums">
+                        ({currentIdx + 1}/{viewablePhotoSlots.length})
+                      </span>
+                    )}
+                  </p>
+                  <p className="text-xs text-slate-300 font-mono truncate">
+                    {selectedRecord.jobId} · {selectedRecord.customerName}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setLightboxKey(null)}
+                    aria-label="ปิดหน้าต่างรูปขยาย"
+                    className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Lightbox Image Stage */}
+              <div
+                className="relative flex-1 w-full max-w-5xl flex items-center justify-center min-h-0"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {hasMultiple && (
+                  <button
+                    type="button"
+                    onClick={handlePrev}
+                    aria-label="รูปก่อนหน้า"
+                    className="absolute left-1 sm:left-3 z-10 p-2.5 rounded-full bg-slate-900/75 hover:bg-slate-800 text-white border border-white/15 transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                )}
+
+                <img
+                  src={currentItem.src}
+                  alt={`${currentItem.label} - ${selectedRecord.jobId}`}
+                  className="max-h-[80vh] max-w-full object-contain rounded-xl shadow-2xl select-none"
+                />
+
+                {hasMultiple && (
+                  <button
+                    type="button"
+                    onClick={handleNext}
+                    aria-label="รูปถัดไป"
+                    className="absolute right-1 sm:right-3 z-10 p-2.5 rounded-full bg-slate-900/75 hover:bg-slate-800 text-white border border-white/15 transition-colors cursor-pointer"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+    );
+  }
+);

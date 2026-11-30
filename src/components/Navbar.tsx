@@ -20,6 +20,7 @@ import {
   Car,
   ChevronLeft,
   ChevronRight,
+  Package,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings } from '../types';
 
@@ -38,7 +39,8 @@ export type NavTabId =
   | 'deposits'
   | 'hired_vehicles'
   | 'fleet_vehicles'
-  | 'maintenance';
+  | 'maintenance'
+  | 'online_delivery';
 
 interface NavbarProps {
   activeTab: NavTabId;
@@ -306,8 +308,26 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           },
         ],
       });
+    }
 
-      if (!isDelivery) {
+    groups.push({
+      key: 'online',
+      label: 'งานออนไลน์',
+      showDividerWhenCollapsed: true,
+      items: [
+        {
+          key: 'online_delivery',
+          sidebarId: 'sidebar-tab-online-delivery',
+          tab: 'online_delivery',
+          icon: Package,
+          title: 'ข้อมูลการจัดส่ง',
+          label: 'ข้อมูลการจัดส่ง',
+          showInMobileDrawer: true,
+        },
+      ],
+    });
+
+    if (!isSales && !isDelivery) {
         const toolItems: NavItemConfig[] = [];
         if (isAdminOrManager) {
           toolItems.push(
@@ -360,7 +380,6 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           showDividerWhenCollapsed: true,
           items: toolItems,
         });
-      }
     }
 
     return groups;

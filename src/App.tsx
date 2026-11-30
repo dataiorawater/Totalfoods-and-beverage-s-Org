@@ -167,6 +167,7 @@ const DepositManagementView = lazyWithRetry(() => import('./components/DepositMa
 const HiredVehicleExpensesView = lazyWithRetry(() => import('./components/HiredVehicleExpensesView').then((m) => ({ default: m.HiredVehicleExpensesView })), 'HiredVehicleExpensesView');
 const FleetManagementView = lazyWithRetry(() => import('./components/FleetManagementView').then((m) => ({ default: m.FleetManagementView })), 'FleetManagementView');
 const VehicleMaintenanceView = lazyWithRetry(() => import('./components/VehicleMaintenanceView').then((m) => ({ default: m.VehicleMaintenanceView })), 'VehicleMaintenanceView');
+const OnlineDeliveryView = lazyWithRetry(() => import('./components/OnlineDeliveryView').then((m) => ({ default: m.OnlineDeliveryView })), 'OnlineDeliveryView');
 
 import {
   CheckCircle2,
@@ -222,7 +223,8 @@ type AppTab =
   | 'deposits'
   | 'hired_vehicles'
   | 'fleet_vehicles'
-  | 'maintenance';
+  | 'maintenance'
+  | 'online_delivery';
 
 const SALES_ALLOWED_TABS: ReadonlyArray<AppTab> = [
   'customers',
@@ -231,6 +233,7 @@ const SALES_ALLOWED_TABS: ReadonlyArray<AppTab> = [
   'expenses',
   'dashboard',
   'new_order',
+  'online_delivery',
 ];
 
 const DELIVERY_ALLOWED_TABS: ReadonlyArray<AppTab> = [
@@ -240,6 +243,7 @@ const DELIVERY_ALLOWED_TABS: ReadonlyArray<AppTab> = [
   'hired_vehicles',
   'fleet_vehicles',
   'maintenance',
+  'online_delivery',
 ];
 
 // Lightweight fallback shown briefly while a lazy tab chunk loads
@@ -714,6 +718,10 @@ export default function App() {
             ...DEFAULT_SHEETS_CONFIG, 
             ...parsed,
             spreadsheetId: parsed.spreadsheetId || DEFAULT_SHEETS_CONFIG.spreadsheetId,
+            onlineSpreadsheetId:
+              parsed.onlineSpreadsheetId || DEFAULT_SHEETS_CONFIG.onlineSpreadsheetId,
+            onlinePhotoFolderId:
+              parsed.onlinePhotoFolderId || DEFAULT_SHEETS_CONFIG.onlinePhotoFolderId,
             spreadsheetUrl: parsed.spreadsheetUrl || DEFAULT_SHEETS_CONFIG.spreadsheetUrl,
             gasUrl: resolvedGasUrl,
             storePhotoFolderId:
@@ -912,9 +920,24 @@ export default function App() {
     if (!config?.spreadsheetId) return;
     try {
       const cloud = await fetchSharedSystemConfig(config.spreadsheetId, config.gasUrl);
-      if (cloud && (cloud.gasUrl || cloud.storePhotoFolderId || cloud.checkInPhotoFolderId)) {
+      if (
+        cloud &&
+        (cloud.gasUrl ||
+          cloud.onlineSpreadsheetId ||
+          cloud.onlinePhotoFolderId ||
+          cloud.storePhotoFolderId ||
+          cloud.checkInPhotoFolderId)
+      ) {
         setSheetsConfig((prev) => {
           const nextGasUrl = cloud.gasUrl || prev.gasUrl || DEFAULT_GAS_URL;
+          const nextOnlineSheetId =
+            cloud.onlineSpreadsheetId !== undefined && cloud.onlineSpreadsheetId !== ''
+              ? cloud.onlineSpreadsheetId
+              : prev.onlineSpreadsheetId || DEFAULT_SHEETS_CONFIG.onlineSpreadsheetId || '';
+          const nextOnlinePhotoFolder =
+            cloud.onlinePhotoFolderId !== undefined && cloud.onlinePhotoFolderId !== ''
+              ? cloud.onlinePhotoFolderId
+              : prev.onlinePhotoFolderId || DEFAULT_SHEETS_CONFIG.onlinePhotoFolderId || '';
           const nextStoreFolder =
             cloud.storePhotoFolderId !== undefined && cloud.storePhotoFolderId !== ''
               ? cloud.storePhotoFolderId
@@ -926,6 +949,8 @@ export default function App() {
 
           if (
             nextGasUrl === (prev.gasUrl || '') &&
+            nextOnlineSheetId === (prev.onlineSpreadsheetId || '') &&
+            nextOnlinePhotoFolder === (prev.onlinePhotoFolderId || '') &&
             nextStoreFolder === (prev.storePhotoFolderId || '') &&
             nextCheckInFolder === (prev.checkInPhotoFolderId || '')
           ) {
@@ -935,25 +960,31 @@ export default function App() {
           const merged: SheetsConfig = {
             ...prev,
             gasUrl: nextGasUrl,
+            onlineSpreadsheetId: nextOnlineSheetId,
+            onlinePhotoFolderId: nextOnlinePhotoFolder,
             storePhotoFolderId: nextStoreFolder,
             checkInPhotoFolderId: nextCheckInFolder,
           };
           return merged;
         });
       } else {
-        // Cloud SystemConfig does not exist yet: if THIS device already has a custom v4 GAS URL
+        // Cloud SystemConfig does not exist yet: if THIS device already has a custom v4/v5 GAS URL
         // or Drive folder IDs configured locally, automatically publish them to Google Sheets
         // so all other devices receive them without manual setup.
         const hasCustomGasUrl = Boolean(config.gasUrl && config.gasUrl.trim() !== DEFAULT_GAS_URL);
         const hasCustomFolders = Boolean(
           (config.storePhotoFolderId && config.storePhotoFolderId.trim()) ||
-            (config.checkInPhotoFolderId && config.checkInPhotoFolderId.trim())
+            (config.checkInPhotoFolderId && config.checkInPhotoFolderId.trim()) ||
+            (config.onlineSpreadsheetId && config.onlineSpreadsheetId.trim()) ||
+            (config.onlinePhotoFolderId && config.onlinePhotoFolderId.trim())
         );
         if (hasCustomGasUrl || hasCustomFolders) {
           await saveSharedSystemConfig(
             config.spreadsheetId,
             {
               gasUrl: config.gasUrl,
+              onlineSpreadsheetId: config.onlineSpreadsheetId,
+              onlinePhotoFolderId: config.onlinePhotoFolderId,
               storePhotoFolderId: config.storePhotoFolderId,
               checkInPhotoFolderId: config.checkInPhotoFolderId,
             },
@@ -1016,6 +1047,8 @@ export default function App() {
         updated.spreadsheetId,
         {
           gasUrl: updated.gasUrl,
+          onlineSpreadsheetId: updated.onlineSpreadsheetId,
+          onlinePhotoFolderId: updated.onlinePhotoFolderId,
           storePhotoFolderId: updated.storePhotoFolderId,
           checkInPhotoFolderId: updated.checkInPhotoFolderId,
         },
@@ -3168,6 +3201,11 @@ export default function App() {
               onUpdateRecord={handleUpdateMaintenance}
               onDeleteRecord={handleDeleteMaintenance}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
+            />
+          ) : activeTab === 'online_delivery' ? (
+            <OnlineDeliveryView
+              sheetsConfig={sheetsConfig}
+              onShowToast={showToast}
             />
           ) : activeTab === 'new_order' ? (
             <OrderFormModal

@@ -66,6 +66,132 @@ function doPost(e) {
       }
     }
 
+    // Resolve AppSheet Relative Photo Paths (e.g. Delivered_Picture/<JobID>/<file>.jpg) from Google Drive
+    if (action === "resolveDrivePhotosByPath") {
+      const rootFolderId = String(payload.rootFolderId || "1SQdt2sYvVfwzFqlu8j-fGJ87t2YlXv_m").trim();
+      const rawPaths = payload.paths || {};
+      const includeDataUrl = payload.includeDataUrl !== false;
+
+      if (!rootFolderId) {
+        return response({ error: "Missing rootFolderId" }, 400);
+      }
+
+      let rootFolder;
+      try {
+        rootFolder = DriveApp.getFolderById(rootFolderId);
+      } catch (rootErr) {
+        return response({
+          error: "ไม่สามารถเข้าถึงโฟลเดอร์รูปจัดส่งงานออนไลน์ได้ กรุณาตรวจสอบสิทธิ์แชร์โฟลเดอร์ให้บัญชี Apps Script (" + rootErr.toString() + ")"
+        }, 400);
+      }
+
+      const rootFolderNameLower = String(rootFolder.getName() || "").trim().toLowerCase();
+      const folderCache = {};
+      const getSubFolderCached = (parent, segName) => {
+        const cacheKey = parent.getId() + "::" + segName;
+        if (Object.prototype.hasOwnProperty.call(folderCache, cacheKey)) {
+          return folderCache[cacheKey];
+        }
+        const iter = parent.getFoldersByName(segName);
+        if (iter.hasNext()) {
+          const found = iter.next();
+          folderCache[cacheKey] = found;
+          return found;
+        }
+        folderCache[cacheKey] = null;
+        return null;
+      };
+
+      const resolveSinglePath = (rawPath) => {
+        const cleanRaw = String(rawPath || "").trim();
+        if (!cleanRaw) {
+          return { found: false, reason: "empty" };
+        }
+        if (/^https?:\\/\\//i.test(cleanRaw)) {
+          return { found: true, directUrl: cleanRaw };
+        }
+
+        const normalized = cleanRaw.replace(/\\\\/g, "/").replace(/^\\/+|\\/+$/g, "");
+        const segments = normalized.split("/").filter((s) => s && s !== "." && s !== "..");
+        if (segments.length === 0) {
+          return { found: false, reason: "invalid_path" };
+        }
+
+        // Strip leading root folder name if path starts with e.g. "Delivered_Picture/..."
+        let startIdx = 0;
+        if (segments.length > 1 && segments[0].toLowerCase() === rootFolderNameLower) {
+          startIdx = 1;
+        }
+
+        let currentFolder = rootFolder;
+        for (let i = startIdx; i < segments.length - 1; i++) {
+          currentFolder = getSubFolderCached(currentFolder, segments[i]);
+          if (!currentFolder) {
+            return { found: false, reason: "folder_not_found", missingSegment: segments[i] };
+          }
+        }
+
+        const targetFileName = segments[segments.length - 1];
+        let matchedFile = null;
+        const exactIter = currentFolder.getFilesByName(targetFileName);
+        if (exactIter.hasNext()) {
+          matchedFile = exactIter.next();
+        } else {
+          // Case-insensitive fallback inside the specific job folder
+          const targetLower = targetFileName.toLowerCase();
+          const allIter = currentFolder.getFiles();
+          while (allIter.hasNext()) {
+            const candidate = allIter.next();
+            if (String(candidate.getName() || "").toLowerCase() === targetLower) {
+              matchedFile = candidate;
+              break;
+            }
+          }
+        }
+
+        if (!matchedFile) {
+          return { found: false, reason: "file_not_found", fileName: targetFileName };
+        }
+
+        const fileId = matchedFile.getId();
+        const mimeType = matchedFile.getMimeType() || "image/jpeg";
+        const item = {
+          found: true,
+          fileId: fileId,
+          fileName: matchedFile.getName(),
+          mimeType: mimeType,
+          webViewLink: "https://drive.google.com/file/d/" + fileId + "/view",
+          thumbnailUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w1200"
+        };
+
+        if (includeDataUrl) {
+          try {
+            const fileSize = matchedFile.getSize();
+            if (fileSize > 0 && fileSize <= 4 * 1024 * 1024) {
+              const bytes = matchedFile.getBlob().getBytes();
+              item.dataUrl = "data:" + mimeType + ";base64," + Utilities.base64Encode(bytes);
+            }
+          } catch (blobErr) {}
+        }
+
+        return item;
+      };
+
+      const keys = Object.keys(rawPaths);
+      const photos = {};
+      for (let k = 0; k < keys.length; k++) {
+        const key = keys[k];
+        photos[key] = resolveSinglePath(rawPaths[key]);
+      }
+
+      return response({
+        success: true,
+        rootFolderId: rootFolder.getId(),
+        rootFolderName: rootFolder.getName(),
+        photos: photos
+      });
+    }
+
     // Google Drive Photo Upload (Storefront & Check-in)
     if (action === "uploadDrivePhoto") {
       const parentFolderId = String(payload.parentFolderId || "1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4").trim();
@@ -242,6 +368,6 @@ function response(data, code = 200) {
 
 // Support GET requests for testing
 function doGet(e) {
-  return response({ status: "ok", message: "GAS Backend is running successfully v4 (Sheets + Drive Storefront & Check-in)" });
+  return response({ status: "ok", message: "GAS Backend is running successfully v5 (Sheets + Drive Storefront, Check-in & Delivery Photos)" });
 }
 `;

@@ -8,7 +8,10 @@ import {
 export const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
 export const DEFAULT_STORE_PHOTO_FOLDER_ID = PARENT_DRIVE_FOLDER_ID;
 export const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
+export const DEFAULT_USER_AVATAR_FOLDER_ID = '1LebjSvqY9dB9RU6jSswTRoiYMQ3uLG8_';
+export const DEFAULT_ONLINE_PHOTO_FOLDER_ID = '1SQdt2sYvVfwzFqlu8j-fGJ87t2YlXv_m';
 export const PARENT_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${PARENT_DRIVE_FOLDER_ID}`;
+export const DEFAULT_USER_AVATAR_FOLDER_URL = `https://drive.google.com/drive/folders/${DEFAULT_USER_AVATAR_FOLDER_ID}`;
 
 export interface DriveUploadResult {
   fileId: string;
@@ -451,9 +454,9 @@ export async function uploadUserAvatarToDrive(
   user: { id: string; name?: string }
 ): Promise<DriveUploadResult> {
   const compressedDataUrl = await compressAvatarImageFile(fileOrDataUrl, 320, 0.82);
-  const { gasUrl, spreadsheetId, storePhotoFolderId } = getConfiguredSheetsSettings();
+  const { gasUrl, spreadsheetId } = getConfiguredSheetsSettings();
 
-  const subFolderName = 'รูปโปรไฟล์ผู้ใช้งาน';
+  const avatarFolderId = DEFAULT_USER_AVATAR_FOLDER_ID;
   const safeName = sanitizeFilenamePart(user.name || '', 'user');
   const safeId = sanitizeFilenamePart(user.id || '', 'id').slice(0, 24);
   const customFileName = `avatar_${safeName}_${safeId}_${Date.now()}.jpg`;
@@ -465,15 +468,14 @@ export async function uploadUserAvatarToDrive(
   const performAvatarUpload = (cfg: {
     gasUrl?: string;
     spreadsheetId: string;
-    storePhotoFolderId: string;
   }) =>
     callDriveApiWithFallback(
       '/api/drive/upload-store-photo',
       {
         category: 'checkin',
-        parentFolderId: cfg.storePhotoFolderId,
+        parentFolderId: avatarFolderId,
         useCheckInRootSubfolder: false,
-        subFolderName,
+        subFolderName: '',
         customFileName,
         storeName: safeName,
         imageDataUrl: compressedDataUrl,
@@ -483,10 +485,10 @@ export async function uploadUserAvatarToDrive(
       {
         action: 'uploadDrivePhoto',
         spreadsheetId: cfg.spreadsheetId,
-        parentFolderId: cfg.storePhotoFolderId,
+        parentFolderId: avatarFolderId,
         category: 'checkin',
         useCheckInRootSubfolder: false,
-        subFolderName,
+        subFolderName: '',
         customFileName,
         storeName: safeName,
         base64Data,
@@ -495,7 +497,7 @@ export async function uploadUserAvatarToDrive(
       cfg.gasUrl
     );
 
-  let data = await performAvatarUpload({ gasUrl, spreadsheetId, storePhotoFolderId });
+  let data = await performAvatarUpload({ gasUrl, spreadsheetId });
 
   if (!data?.success && isStaleGasActionError(data?.error)) {
     const healed = await trySelfHealDriveSettingsFromCloud(spreadsheetId, gasUrl);
@@ -515,8 +517,8 @@ export async function uploadUserAvatarToDrive(
   return {
     fileId,
     fileName: String(data.fileName || customFileName),
-    folderId: data.folderId ? String(data.folderId) : undefined,
-    folderName: data.folderName ? String(data.folderName) : subFolderName,
+    folderId: data.folderId ? String(data.folderId) : avatarFolderId,
+    folderName: data.folderName ? String(data.folderName) : 'Profile images',
     webViewLink,
     thumbnailUrl: getDriveImageDisplayUrl(fileId || webViewLink, 320),
   };

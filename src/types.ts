@@ -200,6 +200,8 @@ export interface SheetsConfig {
   sheetName: string;
   spreadsheetUrl: string;
   gasUrl?: string;
+  onlineSpreadsheetId?: string;
+  onlinePhotoFolderId?: string;
   storePhotoFolderId?: string;
   checkInPhotoFolderId?: string;
   lastSyncTime?: string;
@@ -447,5 +449,68 @@ export interface PartnerDepositVehicleSummary extends PartnerDepositVehicle {
   deductionPercentage: number;    // เปอร์เซ็นต์ความคืบหน้า (0 - 100)
 }
 
+export interface OnlineDeliveryRecord {
+  uid: string;
+  sheetTab: string;
+  rowNumber: number;
+  jobId: string;
+  jobType: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  district: string;
+  customerNote: string;
+  sku: string;
+  qty350ml: number;
+  qty600ml: number;
+  qty1500ml: number;
+  totalQty: number;
+  purchaseDateRaw: string;
+  purchaseDateDisplay: string;
+  driver: string;
+  status: string;
+  driverNote: string;
+  deliveredTimeDisplay: string;
+  deliveryLocation: string;
+  photoReceipt: string;
+  photoProduct: string;
+  photoLocation: string;
+  checkedStatus: string;
+}
 
+export interface OnlineDeliveryTabSummary {
+  name: string;
+  rowCount: number;
+}
 
+export interface OnlineDeliveryDataset {
+  spreadsheetId: string;
+  tabs: OnlineDeliveryTabSummary[];
+  records: OnlineDeliveryRecord[];
+  fetchedAt: string;
+}
+
+export type OnlineDeliveryPhotoKey = 'receipt' | 'product' | 'location';
+
+export interface OnlineDeliveryPhotoSlotResult {
+  key: OnlineDeliveryPhotoKey;
+  rawPath: string;
+  status: 'found' | 'not_found' | 'empty' | 'upload_error' | 'direct_url' | 'error';
+  fileId?: string;
+  fileName?: string;
+  mimeType?: string;
+  webViewLink?: string;
+  thumbnailUrl?: string;
+  dataUrl?: string;
+  error?: string;
+}
+
+export interface ResolvedOnlineDeliveryPhotos {
+  rootFolderId: string;
+  receipt: OnlineDeliveryPhotoSlotResult;
+  product: OnlineDeliveryPhotoSlotResult;
+  location: OnlineDeliveryPhotoSlotResult;
+  needsGasUpdate?: boolean;
+  error?: string;
+  resolvedAt: string;
+}
