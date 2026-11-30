@@ -564,11 +564,69 @@ export interface OnlineDeliveryRecord {
   status: string;
   driverNote: string;
   deliveredTimeDisplay: string;
+  deliveredDateDisplay?: string;
+  deliveredDateIso?: string; // YYYY-MM-DD (CE, Asia/Bangkok) for accurate period filtering
   deliveryLocation: string;
   photoReceipt: string;
   photoProduct: string;
   photoLocation: string;
   checkedStatus: string;
+}
+
+export type CompletedJobWhtPercent = 0 | 1 | 3;
+
+export interface CompletedJobsRateConfig {
+  globalRatePerPack: number;
+  globalWhtPercent: CompletedJobWhtPercent;
+  driverRates: Record<string, number>;
+  driverWht: Record<string, CompletedJobWhtPercent>;
+  rowRateOverrides: Record<string, number>;
+}
+
+export interface CompletedJobExpenseRow {
+  seq: number;
+  record: OnlineDeliveryRecord;
+  deliveredDateDisplay: string;
+  deliveredDateIso: string;
+  deliveredTimeOnly: string;
+  assigneeName: string;
+  assigneeKey: string;
+  driverPlate: string;
+  customerName: string;
+  orderNumber: string;
+  locationText: string;
+  qty350ml: number;
+  qty600ml: number;
+  qty1500ml: number;
+  totalPacks: number;
+  ratePerPack: number;
+  rateSource: 'row' | 'driver' | 'global';
+  totalFreight: number;
+  whtPercent: CompletedJobWhtPercent;
+  whtSource: 'driver' | 'global';
+  whtAmount: number;
+  netPayable: number;
+  isChecked: boolean;
+}
+
+export interface CompletedJobDriverSummary {
+  assigneeKey: string;
+  assigneeName: string;
+  driverPlate: string;
+  driverPhone: string;
+  jobCount: number;
+  checkedCount: number;
+  uncheckedCount: number;
+  qty350ml: number;
+  qty600ml: number;
+  qty1500ml: number;
+  totalPacks: number;
+  totalFreight: number;
+  whtAmount: number;
+  netPayable: number;
+  configuredRate?: number;
+  configuredWht?: CompletedJobWhtPercent;
+  rows: CompletedJobExpenseRow[];
 }
 
 export interface OnlineDeliveryTabSummary {

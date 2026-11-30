@@ -319,6 +319,82 @@ function formatDateTimeValue(raw: unknown, dateOnly = false): string {
   return str;
 }
 
+/**
+ * Extracts a normalized CE ISO date string (YYYY-MM-DD) in Asia/Bangkok timezone
+ * from Excel serials, ISO timestamps (CE or Buddhist Era), or dd/mm/yyyy strings.
+ */
+export function extractIsoDateString(raw: unknown): string {
+  if (raw === null || raw === undefined || raw === '') return '';
+
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 20000 || raw > 90000) return '';
+    const wholeDays = Math.floor(raw);
+    const dateUtc = new Date(Date.UTC(1899, 11, 30 + wholeDays));
+    if (Number.isNaN(dateUtc.getTime())) return '';
+    const yyyy = String(dateUtc.getUTCFullYear()).padStart(4, '0');
+    const mm = String(dateUtc.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(dateUtc.getUTCDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  const str = String(raw).trim();
+  if (!str) return '';
+
+  if (/^-?\d+(\.\d+)?$/.test(str)) {
+    return extractIsoDateString(Number(str));
+  }
+
+  if (/^1899-12-(?:29|30|31)T/.test(str)) return '';
+
+  const isoMatch = str.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/i
+  );
+  if (isoMatch) {
+    let year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    if (year > 2400) year -= 543;
+    const yyyy = String(year).padStart(4, '0');
+    const mm = String(month).padStart(2, '0');
+    const dd = String(day).padStart(2, '0');
+
+    if (isoMatch[7]) {
+      const normalizedIso = `${yyyy}-${mm}-${dd}${str.slice(10)}`;
+      const parsed = new Date(normalizedIso);
+      if (!Number.isNaN(parsed.getTime())) {
+        try {
+          const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Bangkok',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+          }).formatToParts(parsed);
+          const pick = (t: string) => parts.find((p) => p.type === t)?.value || '';
+          const pY = pick('year');
+          const pM = pick('month').padStart(2, '0');
+          const pD = pick('day').padStart(2, '0');
+          if (pY && pM && pD) return `${pY}-${pM}-${pD}`;
+        } catch {
+          // fallback below
+        }
+      }
+    }
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  const slashMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (slashMatch) {
+    const dd = slashMatch[1].padStart(2, '0');
+    const mm = slashMatch[2].padStart(2, '0');
+    let year = Number(slashMatch[3]);
+    if (year < 100) year += 2000;
+    else if (year > 2400) year -= 543;
+    return `${String(year).padStart(4, '0')}-${mm}-${dd}`;
+  }
+
+  return '';
+}
+
 export function parseGpsCoords(raw: string): { lat: number; lng: number } | null {
   const clean = String(raw || '').trim();
   if (!clean) return null;
@@ -514,6 +590,10 @@ function parseTargetTabsPayload(
       const deliveredDateStr = formatDateTimeValue(deliveredDateVal, true);
       const deliveredTimeStr = formatDateTimeValue(deliveredTimeVal, false);
       const deliveredTimeDisplay = [deliveredDateStr, deliveredTimeStr].filter(Boolean).join(' ');
+      const deliveredDateIso =
+        extractIsoDateString(deliveredDateVal) ||
+        extractIsoDateString(deliveredDateStr) ||
+        extractIsoDateString(purchaseDateVal);
 
       const rawStatus = pickStr(row, colStatus);
       // For Completed_Jobs rows without explicit status text, keep clean fallback
@@ -548,6 +628,8 @@ function parseTargetTabsPayload(
         status,
         driverNote: colDriverNote >= 0 ? pickStr(row, colDriverNote) : '',
         deliveredTimeDisplay,
+        deliveredDateDisplay: deliveredDateStr,
+        deliveredDateIso,
         deliveryLocation: pickStr(row, colDeliveryLocation),
         photoReceipt: pickStr(row, colPhotoReceipt),
         photoProduct: pickStr(row, colPhotoProduct),

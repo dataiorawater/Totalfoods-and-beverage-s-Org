@@ -1,0 +1,1084 @@
+import {
+  CompletedJobDriverSummary,
+  CompletedJobExpenseRow,
+  HiredVehicleTripRecord,
+} from '../types';
+
+export interface CompletedJobsDocumentParams {
+  rows: CompletedJobExpenseRow[];
+  driverTarget: CompletedJobDriverSummary | null; // null = full filtered report
+  periodLabel: string;
+  checkedFilterLabel: string;
+  preparedBy: string;
+  bahtText: (num: number) => string;
+  totals: {
+    qty350ml: number;
+    qty600ml: number;
+    qty1500ml: number;
+    totalPacks: number;
+    totalFreight: number;
+    whtAmount: number;
+    netPayable: number;
+  };
+}
+
+export interface LegacyHiredDocumentParams {
+  trip: HiredVehicleTripRecord | null; // null = period summary
+  periodLabel: string;
+  vehicleScopeLabel: string;
+  preparedBy: string;
+  bahtText: (num: number) => string;
+  metrics: {
+    totalTrips: number;
+    totalDrops: number;
+    totalUnits: number;
+    totalBasePay: number;
+    totalDropFee: number;
+    totalUnitFee: number;
+    totalFuel: number;
+    totalOt: number;
+    totalGross: number;
+    totalDeductions: number;
+    totalTaxWithheld: number;
+    totalNet: number;
+    vehicleCount: number;
+  };
+}
+
+const FONT_LINK_TAG =
+  '<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">';
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtMoney(n: number): string {
+  return (Number(n) || 0).toLocaleString('th-TH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function fmtInt(n: number): string {
+  return (Number(n) || 0).toLocaleString('th-TH');
+}
+
+function formatThaiNow(): string {
+  try {
+    return new Date().toLocaleString('th-TH', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return new Date().toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+function sanitizeFileSegment(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[^\u0E00-\u0E7Fa-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+}
+
+/**
+ * Triggers native browser printing using an isolated hidden iframe so ONLY the
+ * formatted document is printed (never the app sidebar, header, or modal backdrop),
+ * and without calling window.open (safe inside sandboxed iframes).
+ */
+async function printHtmlInHiddenIframe(fullHtml: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const existing = document.getElementById('iora-hired-print-iframe');
+    if (existing && existing.parentNode) {
+      existing.parentNode.removeChild(existing);
+    }
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'iora-hired-print-iframe';
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const cleanup = () => {
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+    };
+
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    const win = iframe.contentWindow;
+    if (!doc || !win) {
+      cleanup();
+      reject(new Error('ไม่สามารถสร้างหน้าต่างเอกสารสำหรับสั่งพิมพ์ได้'));
+      return;
+    }
+
+    doc.open();
+    doc.write(fullHtml);
+    doc.close();
+
+    const triggerPrint = () => {
+      try {
+        const handleAfterPrint = () => {
+          win.removeEventListener('afterprint', handleAfterPrint);
+          window.setTimeout(cleanup, 250);
+        };
+        win.addEventListener('afterprint', handleAfterPrint);
+        // Safety cleanup in case afterprint does not fire on some browsers
+        window.setTimeout(cleanup, 60000);
+
+        win.focus();
+        win.print();
+        resolve();
+      } catch (err) {
+        cleanup();
+        reject(err);
+      }
+    };
+
+    // Wait briefly for fonts and layout to settle without hanging if offline
+    const fontWait = doc.fonts?.ready
+      ? Promise.race([
+          doc.fonts.ready,
+          new Promise<void>((r) => window.setTimeout(r, 1200)),
+        ])
+      : Promise.resolve();
+
+    void fontWait.then(() => {
+      window.setTimeout(triggerPrint, 120);
+    });
+  });
+}
+
+// ============================================================================
+// 1. Completed_Jobs 14-Column Document (Print & PDF - A4 Landscape)
+// ============================================================================
+
+const COMPLETED_JOBS_14_COL_WIDTHS = [
+  '3.0%',  // 1. ลำดับ
+  '6.6%',  // 2. วันที่จัดส่ง
+  '9.8%',  // 3. ชื่อผู้รับงาน
+  '12.0%', // 4. ชื่อลูกค้า
+  '9.2%',  // 5. หมายเลขคำสั่งซื้อ
+  '15.2%', // 6. สถานที่
+  '4.4%',  // 7. ขนาดน้ำ 350ML
+  '4.4%',  // 8. ขนาดน้ำ 600ml
+  '4.6%',  // 9. ขนาดน้ำ 1500 ml
+  '5.0%',  // 10. รวมแพ็ค
+  '5.8%',  // 11. ค่าขนส่งต่อแพ็ค
+  '6.6%',  // 12. รวมค่าขนส่ง
+  '6.4%',  // 13. หัก ณ ที่จ่าย
+  '7.0%',  // 14. คงเหลือยอดจ่าย
+] as const;
+
+function buildColGroupHtml(): string {
+  return `<colgroup>${COMPLETED_JOBS_14_COL_WIDTHS.map((w) => `<col style="width:${w};" />`).join('')}</colgroup>`;
+}
+
+/**
+ * Truncates text to a single visual line while treating Thai combining marks
+ * (vowels/tone marks above/below base characters) as 0 horizontal width so
+ * characters are never cut mid-diacritic inside html2canvas.
+ */
+function truncateSingleLineVisual(raw: unknown, maxVisualUnits: number): string {
+  const clean = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '-';
+
+  const isCombining = (ch: string) => /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/.test(ch);
+  const chars = Array.from(clean);
+
+  let totalUnits = 0;
+  for (const ch of chars) {
+    if (!isCombining(ch)) {
+      totalUnits += ch === ' ' ? 0.55 : /[A-Z0-9ก-ฮ]/.test(ch) ? 1 : 0.75;
+    }
+  }
+  if (totalUnits <= maxVisualUnits) return clean;
+
+  const limit = Math.max(2, maxVisualUnits - 1.2);
+  let units = 0;
+  let cutIdx = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (isCombining(ch)) {
+      cutIdx = i + 1;
+      continue;
+    }
+    const w = ch === ' ' ? 0.55 : /[A-Z0-9ก-ฮ]/.test(ch) ? 1 : 0.75;
+    if (units + w > limit) break;
+    units += w;
+    cutIdx = i + 1;
+  }
+  // Include any trailing combining marks belonging to the last kept base character
+  while (cutIdx < chars.length && isCombining(chars[cutIdx])) {
+    cutIdx += 1;
+  }
+  return `${chars.slice(0, cutIdx).join('').trimEnd()}…`;
+}
+
+function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): string {
+  const { rows, driverTarget, periodLabel, checkedFilterLabel, preparedBy, bahtText, totals } =
+    params;
+
+  const isDriverVoucher = Boolean(driverTarget);
+  const docTitle = isDriverVoucher
+    ? `ใบสำคัญจ่าย / สรุปค่าขนส่งรถจ้าง — ${driverTarget!.assigneeName}`
+    : 'รายงานสรุปค่าใช้จ่ายรถจ้าง (Completed_Jobs)';
+  const docCode = isDriverVoucher
+    ? `PAY-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`
+    : `RPT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
+
+  const bodyRowsHtml = rows
+    .map(
+      (r) => `
+      <tr>
+        <td class="c num">${r.seq}</td>
+        <td class="l nowrap num">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
+        <td class="l"><div class="one-line">${escapeHtml(r.assigneeName)}</div></td>
+        <td class="l"><div class="one-line">${escapeHtml(r.customerName)}</div></td>
+        <td class="l mono"><div class="one-line">${escapeHtml(r.orderNumber)}</div></td>
+        <td class="l"><div class="one-line">${escapeHtml(r.locationText)}</div></td>
+        <td class="r num">${fmtInt(r.qty350ml)}</td>
+        <td class="r num">${fmtInt(r.qty600ml)}</td>
+        <td class="r num">${fmtInt(r.qty1500ml)}</td>
+        <td class="r num bold">${fmtInt(r.totalPacks)}</td>
+        <td class="r num">${fmtMoney(r.ratePerPack)}</td>
+        <td class="r num">${fmtMoney(r.totalFreight)}</td>
+        <td class="r num amber">${fmtMoney(r.whtAmount)}</td>
+        <td class="r num bold green">${fmtMoney(r.netPayable)}</td>
+      </tr>`
+    )
+    .join('');
+
+  return `<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(docTitle)}</title>
+  ${FONT_LINK_TAG}
+  <style>
+    @page {
+      size: A4 landscape;
+      margin: 7mm 7mm;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      font-family: 'Sarabun', 'Prompt', -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #0F172A;
+      background: #FFFFFF;
+      font-size: 10.5px;
+      line-height: 1.3;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 2px solid #0F172A;
+      padding-bottom: 6px;
+      margin-bottom: 8px;
+    }
+    .brand-title {
+      font-family: 'Prompt', 'Sarabun', sans-serif;
+      font-size: 14.5px;
+      font-weight: 700;
+      color: #0F172A;
+      margin: 0;
+    }
+    .brand-sub {
+      font-size: 10.5px;
+      color: #475569;
+      margin: 2px 0 0 0;
+    }
+    .meta-right {
+      text-align: right;
+      font-size: 10px;
+      color: #334155;
+      white-space: nowrap;
+    }
+    .meta-code {
+      font-weight: 700;
+      color: #1D4ED8;
+      font-size: 10.5px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      font-size: 9.5px;
+    }
+    thead {
+      display: table-header-group;
+    }
+    tfoot {
+      display: table-row-group;
+    }
+    tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    th, td {
+      border: 1px solid #CBD5E1;
+      padding: 3.5px 4px;
+      vertical-align: middle;
+      overflow: hidden;
+    }
+    th {
+      background: #0F172A;
+      color: #FFFFFF;
+      font-weight: 600;
+      font-size: 9px;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .one-line {
+      display: block;
+      width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    tbody tr:nth-child(even) {
+      background: #F8FAFC;
+    }
+    tfoot td {
+      background: #F1F5F9;
+      font-weight: 700;
+      border-top: 2px solid #0F172A;
+      padding: 5px 4px;
+      white-space: nowrap;
+    }
+    .c { text-align: center; }
+    .l { text-align: left; }
+    .r { text-align: right; }
+    .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9px; }
+    .nowrap { white-space: nowrap; }
+    .bold { font-weight: 700; }
+    .amber { color: #B45309; }
+    .green { color: #047857; }
+    .summary-strip {
+      margin-top: 8px;
+      padding: 7px 12px;
+      background: #F8FAFC;
+      border: 1px solid #CBD5E1;
+      border-radius: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      page-break-inside: avoid;
+    }
+    .summary-baht {
+      font-size: 11px;
+      color: #334155;
+    }
+    .summary-baht strong {
+      color: #0F172A;
+    }
+    .summary-total {
+      font-family: 'Prompt', 'Sarabun', sans-serif;
+      font-size: 14.5px;
+      font-weight: 700;
+      color: #047857;
+      font-variant-numeric: tabular-nums;
+    }
+    .signatures {
+      margin-top: 22px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 28px;
+      text-align: center;
+      font-size: 10.5px;
+      color: #334155;
+      page-break-inside: avoid;
+    }
+    .sig-line {
+      border-bottom: 1px solid #64748B;
+      height: 26px;
+      margin-bottom: 5px;
+    }
+    .sig-role {
+      font-weight: 700;
+      color: #0F172A;
+    }
+    .sig-sub {
+      font-size: 9.5px;
+      color: #64748B;
+      margin-top: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1 class="brand-title">${escapeHtml(docTitle)}</h1>
+      <p class="brand-sub">
+        บริษัท โทเทิ่ล วอเตอร์ ซัพพลาย แอนด์ โลจิสติกส์ จำกัด · แหล่งข้อมูล: Completed_Jobs
+      </p>
+      <p class="brand-sub">
+        ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะตรวจสอบ: ${escapeHtml(checkedFilterLabel)} · ทั้งหมด ${fmtInt(rows.length)} รายการ
+      </p>
+    </div>
+    <div class="meta-right">
+      <div class="meta-code">${escapeHtml(docCode)}</div>
+      <div>พิมพ์เมื่อ: ${escapeHtml(formatThaiNow())}</div>
+      ${
+        driverTarget
+          ? `<div style="font-weight:700;color:#0F172A;margin-top:2px;">ผู้รับงาน: ${escapeHtml(
+              driverTarget.assigneeName
+            )}${
+              driverTarget.driverPlate && driverTarget.driverPlate !== driverTarget.assigneeName
+                ? ` (${escapeHtml(driverTarget.driverPlate)})`
+                : ''
+            }</div>`
+          : ''
+      }
+    </div>
+  </div>
+
+  <table>
+    ${buildColGroupHtml()}
+    <thead>
+      <tr>
+        <th class="c">ลำดับ</th>
+        <th class="l">วันที่จัดส่ง</th>
+        <th class="l">ชื่อผู้รับงาน</th>
+        <th class="l">ชื่อลูกค้า</th>
+        <th class="l">หมายเลขคำสั่งซื้อ</th>
+        <th class="l">สถานที่</th>
+        <th class="r">350ML</th>
+        <th class="r">600ml</th>
+        <th class="r">1500 ml</th>
+        <th class="r">รวมแพ็ค</th>
+        <th class="r">ค่าขนส่ง/แพ็ค</th>
+        <th class="r">รวมค่าขนส่ง</th>
+        <th class="r">หัก ณ ที่จ่าย</th>
+        <th class="r">คงเหลือยอดจ่าย</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${bodyRowsHtml}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="6" class="r">รวมทั้งสิ้น (${fmtInt(rows.length)} รายการ)</td>
+        <td class="r num">${fmtInt(totals.qty350ml)}</td>
+        <td class="r num">${fmtInt(totals.qty600ml)}</td>
+        <td class="r num">${fmtInt(totals.qty1500ml)}</td>
+        <td class="r num">${fmtInt(totals.totalPacks)}</td>
+        <td class="r">-</td>
+        <td class="r num">${fmtMoney(totals.totalFreight)}</td>
+        <td class="r num amber">${fmtMoney(totals.whtAmount)}</td>
+        <td class="r num green">${fmtMoney(totals.netPayable)}</td>
+      </tr>
+    </tfoot>
+  </table>
+
+  <div class="summary-strip">
+    <div class="summary-baht">
+      ยอดจ่ายสุทธิ (ตัวอักษร): <strong>(${escapeHtml(bahtText(totals.netPayable))})</strong>
+    </div>
+    <div class="summary-total">฿${fmtMoney(totals.netPayable)}</div>
+  </div>
+
+  <div class="signatures">
+    <div>
+      <div class="sig-line"></div>
+      <div class="sig-role">ผู้จัดทำเอกสาร</div>
+      <div class="sig-sub">(${escapeHtml(preparedBy || 'เจ้าหน้าที่')})</div>
+    </div>
+    <div>
+      <div class="sig-line"></div>
+      <div class="sig-role">ผู้ตรวจสอบ / ผู้อนุมัติ</div>
+      <div class="sig-sub">วันที่ ....... / ....... / .......</div>
+    </div>
+    <div>
+      <div class="sig-line"></div>
+      <div class="sig-role">ผู้รับเงิน</div>
+      <div class="sig-sub">${
+        driverTarget
+          ? `(${escapeHtml(driverTarget.assigneeName)})`
+          : 'วันที่ ....... / ....... / .......'
+      }</div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+export async function printCompletedJobsHiredDocument(
+  params: CompletedJobsDocumentParams
+): Promise<void> {
+  const html = buildCompletedJobsPrintHtml(params);
+  await printHtmlInHiddenIframe(html);
+}
+
+/**
+ * Exports Completed_Jobs 14-column report or per-driver payout voucher directly as
+ * a multi-page full-width A4 Landscape PDF (297mm × 210mm) with strict single-line
+ * row truncation on customer/assignee/location columns so every page spans 100% of
+ * A4 landscape width with zero horizontal shrinkage and zero split rows.
+ */
+export async function exportCompletedJobsHiredDocumentPdf(
+  params: CompletedJobsDocumentParams
+): Promise<void> {
+  const { rows, driverTarget, periodLabel, checkedFilterLabel, preparedBy, bahtText, totals } =
+    params;
+
+  if (document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+
+  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+    import('html2canvas'),
+    import('jspdf'),
+  ]);
+
+  const isDriverVoucher = Boolean(driverTarget);
+  const docTitle = isDriverVoucher
+    ? `ใบสำคัญจ่าย / สรุปค่าขนส่งรถจ้าง — ${driverTarget!.assigneeName}`
+    : 'รายงานสรุปค่าใช้จ่ายรถจ้าง (Completed_Jobs)';
+  const printedAt = formatThaiNow();
+
+  // Exact A4 landscape pixel canvas (297mm x 210mm ratio = 1122px x 793px at 96dpi)
+  const CANVAS_WIDTH_PX = 1122;
+  const CANVAS_HEIGHT_PX = 793;
+
+  // With strict 1-line 24px rows: 22 rows fit comfortably on body pages, 16 rows + totals + signatures on final page
+  const ROWS_PER_PAGE = 22;
+  const MAX_ROWS_ON_FINAL_WITH_FOOTER = 16;
+  const pageChunks: CompletedJobExpenseRow[][] = [];
+
+  if (rows.length === 0) {
+    pageChunks.push([]);
+  } else {
+    for (let i = 0; i < rows.length; i += ROWS_PER_PAGE) {
+      pageChunks.push(rows.slice(i, i + ROWS_PER_PAGE));
+    }
+    const lastChunk = pageChunks[pageChunks.length - 1];
+    if (lastChunk.length > MAX_ROWS_ON_FINAL_WITH_FOOTER) {
+      const keep = lastChunk.slice(0, MAX_ROWS_ON_FINAL_WITH_FOOTER);
+      const overflow = lastChunk.slice(MAX_ROWS_ON_FINAL_WITH_FOOTER);
+      pageChunks[pageChunks.length - 1] = keep;
+      pageChunks.push(overflow);
+    }
+  }
+
+  const totalPages = pageChunks.length;
+  const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageWidthMm = pdf.internal.pageSize.getWidth(); // 297mm
+  const pageHeightMm = pdf.internal.pageSize.getHeight(); // 210mm
+
+  const host = document.createElement('div');
+  host.style.position = 'fixed';
+  host.style.left = '-100000px';
+  host.style.top = '0';
+  host.style.width = `${CANVAS_WIDTH_PX}px`;
+  host.style.backgroundColor = '#FFFFFF';
+  host.style.zIndex = '-1';
+  document.body.appendChild(host);
+
+  try {
+    for (let pIdx = 0; pIdx < totalPages; pIdx++) {
+      const chunk = pageChunks[pIdx];
+      const isLastPage = pIdx === totalPages - 1;
+
+      const pageEl = document.createElement('div');
+      pageEl.style.width = `${CANVAS_WIDTH_PX}px`;
+      pageEl.style.height = `${CANVAS_HEIGHT_PX}px`;
+      pageEl.style.padding = '18px 20px 16px 20px';
+      pageEl.style.backgroundColor = '#FFFFFF';
+      pageEl.style.color = '#0F172A';
+      pageEl.style.fontFamily = "'Sarabun', 'Prompt', sans-serif";
+      pageEl.style.boxSizing = 'border-box';
+      pageEl.style.display = 'flex';
+      pageEl.style.flexDirection = 'column';
+      pageEl.style.overflow = 'hidden';
+
+      const oneLineStyle =
+        'display:block;width:100%;height:16px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+
+      const rowsHtml = chunk
+        .map((r, idx) => {
+          const safeAssignee = truncateSingleLineVisual(r.assigneeName, 17);
+          const safeCustomer = truncateSingleLineVisual(r.customerName, 21);
+          const safeOrder = truncateSingleLineVisual(r.orderNumber, 17);
+          const safeLocation = truncateSingleLineVisual(r.locationText, 27);
+
+          return `
+          <tr style="background-color:${idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF'};height:24px;">
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:center;color:#475569;white-space:nowrap;">${r.seq}</td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;white-space:nowrap;">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;font-weight:600;color:#0F172A;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeAssignee)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;color:#1E293B;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeCustomer)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;font-family:monospace;font-size:9.5px;color:#334155;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeOrder)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;color:#475569;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeLocation)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#334155;white-space:nowrap;">${fmtInt(r.qty350ml)}</td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#334155;white-space:nowrap;">${fmtInt(r.qty600ml)}</td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#334155;white-space:nowrap;">${fmtInt(r.qty1500ml)}</td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;font-weight:700;color:#0F172A;white-space:nowrap;">${fmtInt(r.totalPacks)}</td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#334155;white-space:nowrap;">${fmtMoney(r.ratePerPack)}</td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;font-weight:600;color:#0F172A;white-space:nowrap;">${fmtMoney(r.totalFreight)}</td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#B45309;white-space:nowrap;">${fmtMoney(r.whtAmount)}</td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;font-weight:700;color:#047857;white-space:nowrap;">${fmtMoney(r.netPayable)}</td>
+          </tr>`;
+        })
+        .join('');
+
+      const totalsFooterHtml = isLastPage
+        ? `
+          <tfoot>
+            <tr style="background-color:#F1F5F9;font-weight:700;height:28px;">
+              <td colspan="6" style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 6px;text-align:right;color:#0F172A;white-space:nowrap;">
+                รวมทั้งสิ้น (${fmtInt(rows.length)} รายการ)
+              </td>
+              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.qty350ml)}</td>
+              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.qty600ml)}</td>
+              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.qty1500ml)}</td>
+              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.totalPacks)}</td>
+              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#64748B;white-space:nowrap;">-</td>
+              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtMoney(totals.totalFreight)}</td>
+              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#B45309;white-space:nowrap;">${fmtMoney(totals.whtAmount)}</td>
+              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#047857;white-space:nowrap;">${fmtMoney(totals.netPayable)}</td>
+            </tr>
+          </tfoot>`
+        : '';
+
+      const lastPageFooterHtml = isLastPage
+        ? `
+          <div style="margin-top:10px;padding:8px 14px;background-color:#F8FAFC;border:1px solid #CBD5E1;border-radius:6px;display:flex;justify-content:space-between;align-items:center;">
+            <div style="font-size:11.5px;color:#334155;">
+              ยอดจ่ายสุทธิ (ตัวอักษร): <strong style="color:#0F172A;">(${escapeHtml(bahtText(totals.netPayable))})</strong>
+            </div>
+            <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:15.5px;font-weight:700;color:#047857;">
+              ฿${fmtMoney(totals.netPayable)}
+            </div>
+          </div>
+
+          <div style="margin-top:18px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:32px;text-align:center;font-size:11px;color:#334155;">
+            <div>
+              <div style="border-bottom:1px solid #64748B;height:24px;margin-bottom:5px;"></div>
+              <div style="font-weight:700;color:#0F172A;">ผู้จัดทำเอกสาร</div>
+              <div style="font-size:10px;color:#64748B;margin-top:2px;">(${escapeHtml(preparedBy || 'เจ้าหน้าที่')})</div>
+            </div>
+            <div>
+              <div style="border-bottom:1px solid #64748B;height:24px;margin-bottom:5px;"></div>
+              <div style="font-weight:700;color:#0F172A;">ผู้ตรวจสอบ / ผู้อนุมัติ</div>
+              <div style="font-size:10px;color:#64748B;margin-top:2px;">วันที่ ....... / ....... / .......</div>
+            </div>
+            <div>
+              <div style="border-bottom:1px solid #64748B;height:24px;margin-bottom:5px;"></div>
+              <div style="font-weight:700;color:#0F172A;">ผู้รับเงิน</div>
+              <div style="font-size:10px;color:#64748B;margin-top:2px;">${
+                driverTarget
+                  ? `(${escapeHtml(driverTarget.assigneeName)})`
+                  : 'วันที่ ....... / ....... / .......'
+              }</div>
+            </div>
+          </div>`
+        : '';
+
+      pageEl.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0F172A;padding-bottom:6px;margin-bottom:8px;">
+          <div>
+            <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:15px;font-weight:700;color:#0F172A;">
+              ${escapeHtml(docTitle)}
+            </div>
+            <div style="font-size:10.5px;color:#475569;margin-top:2px;">
+              บริษัท โทเทิ่ล วอเตอร์ ซัพพลาย แอนด์ โลจิสติกส์ จำกัด · ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะเช็ค: ${escapeHtml(checkedFilterLabel)}
+            </div>
+          </div>
+          <div style="text-align:right;font-size:10px;color:#334155;white-space:nowrap;">
+            <div style="font-weight:700;color:#1D4ED8;">หน้า ${pIdx + 1} / ${totalPages}</div>
+            <div>วันที่ออกเอกสาร: ${escapeHtml(printedAt)}</div>
+            ${
+              driverTarget
+                ? `<div style="font-weight:700;color:#0F172A;">ผู้รับงาน: ${escapeHtml(driverTarget.assigneeName)}</div>`
+                : `<div style="color:#475569;">จำนวนรายการทั้งหมด: ${fmtInt(rows.length)} รายการ</div>`
+            }
+          </div>
+        </div>
+
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:10px;">
+          ${buildColGroupHtml()}
+          <thead>
+            <tr style="background-color:#0F172A;color:#FFFFFF;height:26px;">
+              <th style="border:1px solid #334155;padding:4px 3px;text-align:center;font-weight:600;white-space:nowrap;">ลำดับ</th>
+              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">วันที่จัดส่ง</th>
+              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อผู้รับงาน</th>
+              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อลูกค้า</th>
+              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">หมายเลขคำสั่งซื้อ</th>
+              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">สถานที่</th>
+              <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">350ML</th>
+              <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">600ml</th>
+              <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">1500 ml</th>
+              <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">รวมแพ็ค</th>
+              <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">ค่าขนส่ง/แพ็ค</th>
+              <th style="border:1px solid #334155;padding:4px 4px;text-align:right;font-weight:600;white-space:nowrap;">รวมค่าขนส่ง</th>
+              <th style="border:1px solid #334155;padding:4px 4px;text-align:right;font-weight:600;white-space:nowrap;">หัก ณ ที่จ่าย</th>
+              <th style="border:1px solid #334155;padding:4px 4px;text-align:right;font-weight:600;white-space:nowrap;">คงเหลือยอดจ่าย</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+          </tbody>
+          ${totalsFooterHtml}
+        </table>
+
+        ${lastPageFooterHtml}
+      `;
+
+      host.innerHTML = '';
+      host.appendChild(pageEl);
+
+      const canvas = await html2canvas(pageEl, {
+        width: CANVAS_WIDTH_PX,
+        height: CANVAS_HEIGHT_PX,
+        windowWidth: CANVAS_WIDTH_PX,
+        windowHeight: CANVAS_HEIGHT_PX,
+        scale: 2,
+        backgroundColor: '#FFFFFF',
+        useCORS: true,
+        logging: false,
+      });
+
+      const imgData = canvas.toDataURL('image/png');
+      if (pIdx > 0) {
+        pdf.addPage('a4', 'landscape');
+      }
+      // Exact 1:1 full A4 landscape fit (297mm x 210mm) — zero horizontal shrinking
+      pdf.addImage(imgData, 'PNG', 0, 0, pageWidthMm, pageHeightMm);
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const scopeTag = driverTarget
+      ? sanitizeFileSegment(driverTarget.assigneeName)
+      : sanitizeFileSegment(periodLabel) || 'ทั้งหมด';
+    const fileName = driverTarget
+      ? `ใบสรุปจ่ายรถจ้าง_${scopeTag}_${today}.pdf`
+      : `รายงานค่าใช้จ่ายรถจ้าง_14คอลัมน์_${scopeTag}_${today}.pdf`;
+
+    pdf.save(fileName);
+  } finally {
+    if (host.parentNode) {
+      host.parentNode.removeChild(host);
+    }
+  }
+}
+
+// ============================================================================
+// 2. Legacy Hired Vehicle Voucher / Period Summary (Print & PDF - A4 Portrait)
+// ============================================================================
+
+function buildLegacyHiredInnerHtml(params: LegacyHiredDocumentParams): string {
+  const { trip, periodLabel, vehicleScopeLabel, preparedBy, bahtText, metrics } = params;
+  const docCode = trip
+    ? `DOC-${trip.id.slice(-8).toUpperCase()}`
+    : `SUM-${new Date().toISOString().slice(0, 10)}`;
+  const printedAt = formatThaiNow();
+  const netValue = trip ? trip.netPayout : metrics.totalNet;
+
+  const infoBoxHtml = trip
+    ? `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;padding:12px 14px;background-color:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;font-size:12px;margin-bottom:16px;">
+        <div><span style="color:#64748B;">ทะเบียนรถ:</span> <strong style="color:#0F172A;">${escapeHtml(trip.vehiclePlate)}</strong> <span style="color:#64748B;">(${escapeHtml(trip.vehicleType || 'รถร่วม')})</span></div>
+        <div><span style="color:#64748B;">พนักงานขับรถ/ผู้รับเงิน:</span> <strong style="color:#0F172A;">${escapeHtml(trip.driverName)}</strong>${trip.driverPhone ? ` (${escapeHtml(trip.driverPhone)})` : ''}</div>
+        <div><span style="color:#64748B;">สายส่งที่วิ่ง:</span> <strong style="color:#0F172A;">${escapeHtml(trip.routeName || 'สายส่งประจำ')}</strong></div>
+        <div><span style="color:#64748B;">สถานะการจ่ายเงิน:</span> <strong style="color:#0F172A;">${
+          trip.payoutStatus === 'paid'
+            ? `จ่ายแล้ว (${trip.paymentMethod === 'cash' ? 'เงินสด' : 'โอนเงิน'})`
+            : 'รอทำจ่าย'
+        }</strong></div>
+      </div>`
+    : `
+      <div style="display:flex;justify-content:space-between;gap:12px;padding:12px 14px;background-color:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;font-size:12px;margin-bottom:16px;">
+        <div><span style="color:#64748B;">รถที่วิ่งงาน:</span> <strong style="color:#0F172A;">${escapeHtml(vehicleScopeLabel)}</strong></div>
+        <div><span style="color:#64748B;">จำนวนรอบวิ่งรวม:</span> <strong style="color:#0F172A;">${fmtInt(metrics.totalTrips)} เที่ยว</strong></div>
+        <div><span style="color:#64748B;">ยอดส่งรวม:</span> <strong style="color:#0F172A;">${fmtInt(metrics.totalUnits)} ถัง/หน่วย</strong></div>
+      </div>`;
+
+  const rowsHtml = trip
+    ? `
+      <tr>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;">ค่าเที่ยวพื้นฐาน (Base Trip Rate)</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">1 เที่ยว</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">฿${fmtMoney(trip.baseTripRate)}</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">฿${fmtMoney(trip.baseTripRate)}</td>
+      </tr>
+      <tr>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;">ค่าจุดส่ง (Drop Fee)</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">${fmtInt(trip.dropCount)} จุด</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">฿${fmtMoney(trip.dropRate)}</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">฿${fmtMoney(trip.totalDropFee || 0)}</td>
+      </tr>
+      <tr>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;">ค่าคอมมิชชั่นตามยอดถัง (Unit Fee)</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">${fmtInt(trip.totalUnitsDelivered)} ถัง</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">฿${fmtMoney(trip.unitRate)}</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">฿${fmtMoney(trip.totalUnitFee || 0)}</td>
+      </tr>
+      ${
+        trip.fuelAllowance > 0
+          ? `<tr>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;">ค่าน้ำมัน / เบี้ยเลี้ยง (Fuel Allowance)</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">-</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">-</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">฿${fmtMoney(trip.fuelAllowance)}</td>
+            </tr>`
+          : ''
+      }
+      ${
+        trip.overtimeOrSpecialFee > 0
+          ? `<tr>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;">ค่าล่วงเวลา / เที่ยวพิเศษ (Overtime / Special)</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">-</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">-</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">฿${fmtMoney(trip.overtimeOrSpecialFee)}</td>
+            </tr>`
+          : ''
+      }
+      <tr style="background-color:#F8FAFC;font-weight:700;">
+        <td colspan="3" style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">รวมยอดก่อนหัก (Gross Total):</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">฿${fmtMoney(trip.grossAmount)}</td>
+      </tr>
+      ${
+        trip.deductions > 0
+          ? `<tr style="color:#BE123C;">
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;">หัก: ค่าปรับ / สินค้าชำรุดเสียหาย (${escapeHtml(trip.deductionReason || 'ชำรุด')})</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">-</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">-</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">-฿${fmtMoney(trip.deductions)}</td>
+            </tr>`
+          : ''
+      }
+      ${
+        trip.taxWithholdingAmount > 0
+          ? `<tr style="color:#BE123C;">
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;">หัก: ภาษี ณ ที่จ่าย (Withholding Tax ${trip.taxWithholdingPercent}%)</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">${trip.taxWithholdingPercent}%</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">-</td>
+              <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">-฿${fmtMoney(trip.taxWithholdingAmount)}</td>
+            </tr>`
+          : ''
+      }`
+    : `
+      <tr>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;">รวมค่าเที่ยวพื้นฐาน (${fmtInt(metrics.totalTrips)} เที่ยว)</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">${fmtInt(metrics.totalTrips)}</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">-</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">฿${fmtMoney(metrics.totalBasePay)}</td>
+      </tr>
+      <tr>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;">รวมค่าจุดส่ง (${fmtInt(metrics.totalDrops)} จุด)</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">${fmtInt(metrics.totalDrops)}</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">-</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">฿${fmtMoney(metrics.totalDropFee)}</td>
+      </tr>
+      <tr>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;">รวมค่าส่งตามยอดถัง (${fmtInt(metrics.totalUnits)} ถัง)</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">${fmtInt(metrics.totalUnits)}</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">-</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">฿${fmtMoney(metrics.totalUnitFee)}</td>
+      </tr>
+      <tr>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;">รวมค่าน้ำมัน เบี้ยเลี้ยง และ OT</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:center;">-</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">-</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">฿${fmtMoney(metrics.totalFuel + metrics.totalOt)}</td>
+      </tr>
+      <tr style="background-color:#F8FAFC;font-weight:700;">
+        <td colspan="3" style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">รวมยอดก่อนหัก (Gross Total):</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">฿${fmtMoney(metrics.totalGross)}</td>
+      </tr>
+      <tr style="color:#BE123C;">
+        <td colspan="3" style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;">รวมรายการหัก & ภาษี ณ ที่จ่าย:</td>
+        <td style="padding:8px 10px;border:1px solid #CBD5E1;text-align:right;font-weight:600;">-฿${fmtMoney(metrics.totalDeductions + metrics.totalTaxWithheld)}</td>
+      </tr>`;
+
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0F172A;padding-bottom:12px;">
+      <div>
+        <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:18px;font-weight:700;color:#0F172A;">TOTAL WATER &amp; LOGISTICS</div>
+        <div style="font-size:12px;color:#475569;margin-top:2px;">บริษัท โทเทิ่ล วอเตอร์ ซัพพลาย แอนด์ โลจิสติกส์ จำกัด</div>
+        <div style="font-size:10.5px;color:#64748B;">ระบบบริหารจัดการค่าขนส่งและค่าจ้างรถร่วมบริการ (Delivery Freight Voucher)</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="display:inline-block;font-size:11px;font-weight:700;color:#1D4ED8;border:1px solid #1D4ED8;padding:2px 8px;border-radius:4px;">เอกสารทางการเงิน</div>
+        <div style="font-family:monospace;font-size:12px;font-weight:700;color:#334155;margin-top:4px;">${escapeHtml(docCode)}</div>
+        <div style="font-size:10px;color:#64748B;">พิมพ์เมื่อ: ${escapeHtml(printedAt)}</div>
+      </div>
+    </div>
+
+    <div style="text-align:center;margin:18px 0 14px 0;">
+      <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:16px;font-weight:700;color:#0F172A;">
+        ${trip ? 'ใบสำคัญจ่ายค่าจ้างขนส่ง (Payment Voucher)' : 'ใบสรุปรายงานค่าจ้างรถจ้าง (Delivery Contractor Statement)'}
+      </div>
+      <div style="font-size:12px;color:#475569;margin-top:4px;">${escapeHtml(periodLabel)}</div>
+    </div>
+
+    ${infoBoxHtml}
+
+    <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:16px;">
+      <thead>
+        <tr style="background-color:#0F172A;color:#FFFFFF;">
+          <th style="padding:8px 10px;border:1px solid #334155;text-align:left;font-weight:600;">รายการค่าใช้จ่าย / การคำนวณ</th>
+          <th style="padding:8px 10px;border:1px solid #334155;text-align:center;font-weight:600;width:96px;">จำนวน</th>
+          <th style="padding:8px 10px;border:1px solid #334155;text-align:right;font-weight:600;width:104px;">อัตรา</th>
+          <th style="padding:8px 10px;border:1px solid #334155;text-align:right;font-weight:600;width:128px;">จำนวนเงิน (บาท)</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rowsHtml}
+        <tr style="background-color:#EFF6FF;font-weight:700;">
+          <td colspan="3" style="padding:10px;border:1px solid #94A3B8;border-top:2px solid #0F172A;text-align:right;color:#0F172A;">
+            ยอดจ่ายสุทธิทั้งสิ้น (Net Amount Payable):
+          </td>
+          <td style="padding:10px;border:1px solid #94A3B8;border-top:2px solid #0F172A;text-align:right;font-size:15px;color:#1D4ED8;">
+            ฿${fmtMoney(netValue)}
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div style="padding:10px 14px;background-color:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;font-size:12px;margin-bottom:32px;">
+      <span style="color:#64748B;font-weight:600;">จำนวนเงินตัวอักษร:</span>
+      <strong style="color:#0F172A;margin-left:6px;">(${escapeHtml(bahtText(netValue))})</strong>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:28px;text-align:center;font-size:11.5px;color:#334155;margin-top:24px;">
+      <div>
+        <div style="border-bottom:1px solid #64748B;height:36px;margin-bottom:6px;"></div>
+        <div style="font-weight:700;color:#0F172A;">ผู้จัดทำ / ผู้จ่ายเงิน</div>
+        <div style="font-size:10.5px;color:#64748B;margin-top:2px;">(${escapeHtml(preparedBy || 'เจ้าหน้าที่การเงิน')})</div>
+        <div style="font-size:10px;color:#94A3B8;margin-top:2px;">วันที่ ....... / ....... / .......</div>
+      </div>
+      <div>
+        <div style="border-bottom:1px solid #64748B;height:36px;margin-bottom:6px;"></div>
+        <div style="font-weight:700;color:#0F172A;">ผู้ตรวจสอบ / ผู้อนุมัติ</div>
+        <div style="font-size:10.5px;color:#64748B;margin-top:2px;">(ผู้จัดการฝ่ายจัดส่ง / บัญชี)</div>
+        <div style="font-size:10px;color:#94A3B8;margin-top:2px;">วันที่ ....... / ....... / .......</div>
+      </div>
+      <div>
+        <div style="border-bottom:1px solid #64748B;height:36px;margin-bottom:6px;"></div>
+        <div style="font-weight:700;color:#0F172A;">ผู้รับเงิน (Payee)</div>
+        <div style="font-size:10.5px;color:#64748B;margin-top:2px;">(${escapeHtml(trip ? trip.driverName : 'ตัวแทนรถจ้าง')})</div>
+        <div style="font-size:10px;color:#94A3B8;margin-top:2px;">วันที่ ....... / ....... / .......</div>
+      </div>
+    </div>
+  `;
+}
+
+export async function printLegacyHiredDocument(params: LegacyHiredDocumentParams): Promise<void> {
+  const title = params.trip
+    ? `ใบสำคัญจ่ายค่าจ้างรถจ้าง - ${params.trip.vehiclePlate}`
+    : 'ใบสรุปค่าใช้จ่ายรถจ้างตามงวด';
+  const html = `<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(title)}</title>
+  ${FONT_LINK_TAG}
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: 'Sarabun', 'Prompt', -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #0F172A;
+      background: #FFFFFF;
+    }
+  </style>
+</head>
+<body>
+  ${buildLegacyHiredInnerHtml(params)}
+</body>
+</html>`;
+  await printHtmlInHiddenIframe(html);
+}
+
+export async function exportLegacyHiredDocumentPdf(
+  params: LegacyHiredDocumentParams
+): Promise<void> {
+  if (document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+
+  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+    import('html2canvas'),
+    import('jspdf'),
+  ]);
+
+  const container = document.createElement('div');
+  container.style.position = 'fixed';
+  container.style.left = '-100000px';
+  container.style.top = '0';
+  container.style.width = '794px'; // A4 portrait width at 96dpi
+  container.style.padding = '36px 40px';
+  container.style.backgroundColor = '#FFFFFF';
+  container.style.color = '#0F172A';
+  container.style.fontFamily = "'Sarabun', 'Prompt', sans-serif";
+  container.style.boxSizing = 'border-box';
+  container.innerHTML = buildLegacyHiredInnerHtml(params);
+
+  document.body.appendChild(container);
+  try {
+    const canvas = await html2canvas(container, {
+      scale: 2,
+      backgroundColor: '#FFFFFF',
+      useCORS: true,
+      logging: false,
+    });
+
+    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    const pageWidthMm = pdf.internal.pageSize.getWidth();
+    const pageHeightMm = pdf.internal.pageSize.getHeight();
+    const imgWidthMm = pageWidthMm;
+    const imgHeightMm = (canvas.height * imgWidthMm) / canvas.width;
+    const imgData = canvas.toDataURL('image/png');
+
+    let heightLeft = imgHeightMm;
+    let position = 0;
+
+    pdf.addImage(imgData, 'PNG', 0, position, imgWidthMm, imgHeightMm);
+    heightLeft -= pageHeightMm;
+
+    while (heightLeft > 0) {
+      position -= pageHeightMm;
+      pdf.addPage();
+      pdf.addImage(imgData, 'PNG', 0, position, imgWidthMm, imgHeightMm);
+      heightLeft -= pageHeightMm;
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const fileName = params.trip
+      ? `ใบสำคัญจ่ายรถจ้าง_${sanitizeFileSegment(params.trip.vehiclePlate)}_${params.trip.date}.pdf`
+      : `ใบสรุปค่าใช้จ่ายรถจ้าง_${today}.pdf`;
+    pdf.save(fileName);
+  } finally {
+    if (container.parentNode) {
+      container.parentNode.removeChild(container);
+    }
+  }
+}

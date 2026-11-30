@@ -302,3 +302,165 @@ export const exportExpensesToExcel = async (
 
   XLSX.writeFile(wb, fileName);
 };
+
+function sanitizeExcelText(value: unknown): string {
+  const str = String(value ?? '').trim();
+  if (!str) return '-';
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+export const exportCompletedJobsHiredExpensesToExcel = async (
+  rows: import('../types').CompletedJobExpenseRow[],
+  driverSummaries: import('../types').CompletedJobDriverSummary[],
+  options?: {
+    periodLabel?: string;
+    checkedFilterLabel?: string;
+    driverFilterLabel?: string;
+  }
+) => {
+  const XLSX = await import('xlsx');
+  const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+  // Sheet 1: Exact 14 Columns requested by user
+  const detailRows: Record<string, string | number>[] = rows.map((row) => ({
+    'ลำดับ': row.seq,
+    'วันที่จัดส่ง': sanitizeExcelText(row.deliveredDateDisplay || '-'),
+    'ชื่อผู้รับงาน': sanitizeExcelText(row.assigneeName || '-'),
+    'ชื่อลูกค้า': sanitizeExcelText(row.customerName || '-'),
+    'หมายเลขคำสั่งซื้อ': sanitizeExcelText(row.orderNumber || '-'),
+    'สถานที่': sanitizeExcelText(row.locationText || '-'),
+    'ขนาดน้ำ 350ML': row.qty350ml,
+    'ขนาดน้ำ 600ml': row.qty600ml,
+    'ขนาดน้ำ 1500 ml': row.qty1500ml,
+    'รวมแพ็ค': row.totalPacks,
+    'ค่าขนส่งต่อแพ็ค': round2(row.ratePerPack),
+    'รวมค่าขนส่ง': round2(row.totalFreight),
+    'หัก ณ ที่จ่าย': round2(row.whtAmount),
+    'คงเหลือยอดจ่าย': round2(row.netPayable),
+  }));
+
+  const totals = rows.reduce(
+    (acc, r) => {
+      acc.qty350ml += r.qty350ml;
+      acc.qty600ml += r.qty600ml;
+      acc.qty1500ml += r.qty1500ml;
+      acc.totalPacks += r.totalPacks;
+      acc.totalFreight = round2(acc.totalFreight + r.totalFreight);
+      acc.whtAmount = round2(acc.whtAmount + r.whtAmount);
+      acc.netPayable = round2(acc.netPayable + r.netPayable);
+      return acc;
+    },
+    {
+      qty350ml: 0,
+      qty600ml: 0,
+      qty1500ml: 0,
+      totalPacks: 0,
+      totalFreight: 0,
+      whtAmount: 0,
+      netPayable: 0,
+    }
+  );
+
+  if (detailRows.length > 0) {
+    detailRows.push({
+      'ลำดับ': '',
+      'วันที่จัดส่ง': '',
+      'ชื่อผู้รับงาน': '',
+      'ชื่อลูกค้า': '',
+      'หมายเลขคำสั่งซื้อ': 'รวมทั้งสิ้น',
+      'สถานที่': `${rows.length.toLocaleString()} รายการ`,
+      'ขนาดน้ำ 350ML': totals.qty350ml,
+      'ขนาดน้ำ 600ml': totals.qty600ml,
+      'ขนาดน้ำ 1500 ml': totals.qty1500ml,
+      'รวมแพ็ค': totals.totalPacks,
+      'ค่าขนส่งต่อแพ็ค': '',
+      'รวมค่าขนส่ง': totals.totalFreight,
+      'หัก ณ ที่จ่าย': totals.whtAmount,
+      'คงเหลือยอดจ่าย': totals.netPayable,
+    });
+  }
+
+  // Sheet 2: Per-Driver Payout Summary
+  const summaryRows: Record<string, string | number>[] = driverSummaries.map((d, idx) => ({
+    'ลำดับ': idx + 1,
+    'ชื่อผู้รับงาน': sanitizeExcelText(d.assigneeName),
+    'ทะเบียน / รหัส': sanitizeExcelText(d.driverPlate || '-'),
+    'จำนวนงาน': d.jobCount,
+    'เช็คแล้ว': d.checkedCount,
+    'ยังไม่เช็ค': d.uncheckedCount,
+    'ขนาดน้ำ 350ML': d.qty350ml,
+    'ขนาดน้ำ 600ml': d.qty600ml,
+    'ขนาดน้ำ 1500 ml': d.qty1500ml,
+    'รวมแพ็ค': d.totalPacks,
+    'รวมค่าขนส่ง': round2(d.totalFreight),
+    'หัก ณ ที่จ่าย': round2(d.whtAmount),
+    'คงเหลือยอดจ่าย': round2(d.netPayable),
+  }));
+
+  if (summaryRows.length > 0) {
+    summaryRows.push({
+      'ลำดับ': '',
+      'ชื่อผู้รับงาน': 'รวมทั้งสิ้น',
+      'ทะเบียน / รหัส': `${driverSummaries.length} ราย`,
+      'จำนวนงาน': rows.length,
+      'เช็คแล้ว': driverSummaries.reduce((s, d) => s + d.checkedCount, 0),
+      'ยังไม่เช็ค': driverSummaries.reduce((s, d) => s + d.uncheckedCount, 0),
+      'ขนาดน้ำ 350ML': totals.qty350ml,
+      'ขนาดน้ำ 600ml': totals.qty600ml,
+      'ขนาดน้ำ 1500 ml': totals.qty1500ml,
+      'รวมแพ็ค': totals.totalPacks,
+      'รวมค่าขนส่ง': totals.totalFreight,
+      'หัก ณ ที่จ่าย': totals.whtAmount,
+      'คงเหลือยอดจ่าย': totals.netPayable,
+    });
+  }
+
+  const wb = XLSX.utils.book_new();
+
+  const wsDetail = XLSX.utils.json_to_sheet(detailRows);
+  wsDetail['!cols'] = [
+    { wch: 7 },  // 1. ลำดับ
+    { wch: 14 }, // 2. วันที่จัดส่ง
+    { wch: 22 }, // 3. ชื่อผู้รับงาน
+    { wch: 24 }, // 4. ชื่อลูกค้า
+    { wch: 20 }, // 5. หมายเลขคำสั่งซื้อ
+    { wch: 36 }, // 6. สถานที่
+    { wch: 14 }, // 7. ขนาดน้ำ 350ML
+    { wch: 14 }, // 8. ขนาดน้ำ 600ml
+    { wch: 15 }, // 9. ขนาดน้ำ 1500 ml
+    { wch: 12 }, // 10. รวมแพ็ค
+    { wch: 16 }, // 11. ค่าขนส่งต่อแพ็ค
+    { wch: 16 }, // 12. รวมค่าขนส่ง
+    { wch: 15 }, // 13. หัก ณ ที่จ่าย
+    { wch: 16 }, // 14. คงเหลือยอดจ่าย
+  ];
+  XLSX.utils.book_append_sheet(wb, wsDetail, 'ค่าใช้จ่ายรถจ้าง_14คอลัมน์');
+
+  const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+  wsSummary['!cols'] = [
+    { wch: 7 },
+    { wch: 24 },
+    { wch: 16 },
+    { wch: 12 },
+    { wch: 11 },
+    { wch: 11 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 15 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 15 },
+    { wch: 16 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'สรุปยอดจ่ายรายผู้รับงาน');
+
+  const periodTag = options?.periodLabel
+    ? `_${options.periodLabel.replace(/[^\u0E00-\u0E7Fa-zA-Z0-9_-]+/g, '_')}`
+    : '';
+  const fileName = `ค่าใช้จ่ายรถจ้าง_CompletedJobs${periodTag}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  XLSX.writeFile(wb, fileName);
+};
+

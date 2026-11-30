@@ -6,8 +6,14 @@ import {
   Order,
   Route,
   VehicleRateConfig,
+  SheetsConfig,
 } from '../types';
 import { TotalEmblem } from './TotalLogo';
+import { CompletedJobsHiredExpensesPanel } from './CompletedJobsHiredExpensesPanel';
+import {
+  exportLegacyHiredDocumentPdf,
+  printLegacyHiredDocument,
+} from '../services/hiredVehicleDocumentExport';
 import { formatThaiDateShort } from '../utils/dateUtils';
 import { isUserInTeam } from '../services/permissions';
 import {
@@ -39,6 +45,8 @@ import {
   Settings2,
   RotateCcw,
   Sparkles,
+  FileSpreadsheet,
+  Loader2,
 } from 'lucide-react';
 
 interface HiredVehicleExpensesViewProps {
@@ -51,6 +59,8 @@ interface HiredVehicleExpensesViewProps {
   onUpdateTrip: (trip: HiredVehicleTripRecord) => Promise<void> | void;
   onDeleteTrip: (tripId: string) => Promise<void> | void;
   sheetsConnected: boolean;
+  sheetsConfig?: SheetsConfig;
+  onShowToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 // Convert numbers to Thai Baht text
@@ -123,7 +133,14 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
   onUpdateTrip,
   onDeleteTrip,
   sheetsConnected,
+  sheetsConfig,
+  onShowToast,
 }) => {
+  // Top-level Workspace Mode: Tab 1 = Completed_Jobs 14-column calculator, Tab 2 = Legacy manual trip logger
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'completed_jobs' | 'legacy_trips'>(
+    'completed_jobs'
+  );
+
   // Period Mode: 'daily' | 'weekly' | 'monthly'
   const [periodMode, setPeriodMode] = useState<'daily' | 'weekly' | 'monthly'>('daily');
 
@@ -166,6 +183,8 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
   const [payoutModalTrip, setPayoutModalTrip] = useState<HiredVehicleTripRecord | null>(null);
   const [printVoucherTrip, setPrintVoucherTrip] = useState<HiredVehicleTripRecord | null>(null);
   const [printSummaryPeriod, setPrintSummaryPeriod] = useState<boolean>(false);
+  const [legacyDocOutputMode, setLegacyDocOutputMode] = useState<'print' | 'pdf'>('print');
+  const [isProcessingLegacyDoc, setIsProcessingLegacyDoc] = useState<boolean>(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
 
   // Form State for Add / Edit
@@ -731,6 +750,46 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
     document.body.removeChild(link);
   };
 
+  // Real Print or PDF Export for Legacy Voucher / Period Summary
+  const handleExecuteLegacyDoc = async (mode: 'print' | 'pdf') => {
+    const periodLabel = printVoucherTrip
+      ? `รอบวิ่งประจำวันที่: ${formatThaiDate(printVoucherTrip.date)} (เที่ยวที่ ${printVoucherTrip.tripNumber || 1})`
+      : periodMode === 'daily'
+      ? `งวดประจำวันที่: ${formatThaiDate(selectedDate)}`
+      : periodMode === 'weekly'
+      ? `งวดประจำสัปดาห์/วิค: ${formatThaiDate(weekStartDate)} ถึง ${formatThaiDate(weekEndDate)}`
+      : `งวดประจำเดือน: ${selectedMonth}`;
+
+    const vehicleScopeLabel =
+      filterVehicle === 'all' ? `รถทุกคัน (${metrics.vehicleCount} คัน)` : filterVehicle;
+
+    setIsProcessingLegacyDoc(true);
+    try {
+      const payload = {
+        trip: printVoucherTrip,
+        periodLabel,
+        vehicleScopeLabel,
+        preparedBy: currentUser.name || 'เจ้าหน้าที่การเงิน',
+        bahtText,
+        metrics,
+      };
+      if (mode === 'print') {
+        await printLegacyHiredDocument(payload);
+      } else {
+        await exportLegacyHiredDocumentPdf(payload);
+        onShowToast?.('ส่งออกเอกสารเป็นไฟล์ PDF เรียบร้อยแล้ว', 'success');
+      }
+    } catch (err: any) {
+      onShowToast?.(
+        err?.message ||
+          (mode === 'print' ? 'ไม่สามารถสั่งพิมพ์เอกสารได้' : 'ไม่สามารถสร้างไฟล์ PDF ได้'),
+        'error'
+      );
+    } finally {
+      setIsProcessingLegacyDoc(false);
+    }
+  };
+
   // Grouped by Vehicle (for Period Mode cards)
   const vehicleSummaries = useMemo(() => {
     const map = new Map<
@@ -790,9 +849,53 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
   }, [filteredTrips]);
 
   return (
-    <div className="space-y-6 pb-20">
-      {/* 1. Header Banner */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5 lg:p-6 transition-all">
+    <div className="space-y-5 pb-20">
+      {/* Top-Level 2-Tab Workspace Switcher */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 print:hidden">
+        <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => setActiveWorkspaceTab('completed_jobs')}
+            className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+              activeWorkspaceTab === 'completed_jobs'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>คำนวณจาก Completed_Jobs</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveWorkspaceTab('legacy_trips')}
+            className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+              activeWorkspaceTab === 'legacy_trips'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Truck className="w-4 h-4" />
+            <span>บันทึกรอบรถจ้างแบบเดิม ({trips.length})</span>
+          </button>
+        </div>
+        <span className="text-[11px] font-medium text-slate-500 px-2 hidden md:inline">
+          {activeWorkspaceTab === 'completed_jobs'
+            ? 'โหมดคำนวณค่าขนส่งต่อแพ็ค 14 คอลัมน์จากชีท Completed_Jobs'
+            : 'โหมดบันทึกรอบวิ่งรถจ้างรายเที่ยว (ค่าเที่ยว · ค่าจุดส่ง · ค่าคอมถัง)'}
+        </span>
+      </div>
+
+      {activeWorkspaceTab === 'completed_jobs' ? (
+        <CompletedJobsHiredExpensesPanel
+          currentUser={currentUser}
+          sheetsConfig={sheetsConfig}
+          bahtText={bahtText}
+          onShowToast={onShowToast}
+        />
+      ) : (
+        <div className="space-y-6">
+          {/* 1. Header Banner */}
+          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5 lg:p-6 transition-all">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-4">
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white flex items-center justify-center shrink-0 shadow-md shadow-blue-500/20">
@@ -836,11 +939,14 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
               <span>ส่งออก CSV</span>
             </button>
             <button
-              onClick={() => setPrintSummaryPeriod(true)}
+              onClick={() => {
+                setLegacyDocOutputMode('print');
+                setPrintSummaryPeriod(true);
+              }}
               className="px-3.5 py-2.5 rounded-xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100 text-blue-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
             >
               <Printer className="w-4 h-4 text-blue-600" />
-              <span>พิมพ์สรุปงวดนี้</span>
+              <span>พิมพ์ / PDF สรุปงวดนี้</span>
             </button>
             <button
               onClick={() => handleOpenAddModal()}
@@ -1975,32 +2081,87 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
       {(printVoucherTrip || printSummaryPeriod) && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-3xl w-full shadow-2xl border border-slate-200 overflow-hidden my-6">
-            {/* Header with Print button */}
-            <div className="px-6 py-4 bg-slate-800 text-white flex items-center justify-between no-print">
+            {/* Header */}
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between no-print">
               <div className="flex items-center gap-2">
                 <Printer className="w-5 h-5 text-blue-400" />
                 <span className="font-bold text-sm">
-                  {printVoucherTrip ? 'พิมพ์ใบสำคัญจ่ายค่าจ้างรถจ้าง' : 'พิมพ์ใบสรุปค่าใช้จ่ายรถจ้างตามงวด'}
+                  {printVoucherTrip ? 'ออกเอกสาร: ใบสำคัญจ่ายค่าจ้างรถจ้าง' : 'ออกเอกสาร: ใบสรุปค่าใช้จ่ายรถจ้างตามงวด'}
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => window.print()}
-                  className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>สั่งพิมพ์เอกสาร</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setPrintVoucherTrip(null);
-                    setPrintSummaryPeriod(false);
-                  }}
-                  className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrintVoucherTrip(null);
+                  setPrintSummaryPeriod(false);
+                }}
+                className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Output Method Selector (Print vs PDF) */}
+            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <span className="text-xs font-bold text-slate-700">เลือกรูปแบบการออกเอกสาร:</span>
+                <div className="inline-flex items-center p-1 bg-slate-200/80 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setLegacyDocOutputMode('print')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      legacyDocOutputMode === 'print'
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>สั่งพิมพ์เอกสาร</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLegacyDocOutputMode('pdf')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      legacyDocOutputMode === 'pdf'
+                        ? 'bg-rose-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>ส่งออกเป็นไฟล์ PDF</span>
+                  </button>
+                </div>
               </div>
+
+              <button
+                type="button"
+                disabled={isProcessingLegacyDoc}
+                onClick={() => void handleExecuteLegacyDoc(legacyDocOutputMode)}
+                className={`px-4 py-2 rounded-xl text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                  legacyDocOutputMode === 'print'
+                    ? 'bg-blue-600 hover:bg-blue-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                {isProcessingLegacyDoc ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>
+                      {legacyDocOutputMode === 'print' ? 'กำลังเตรียมพิมพ์...' : 'กำลังสร้างไฟล์ PDF...'}
+                    </span>
+                  </>
+                ) : legacyDocOutputMode === 'print' ? (
+                  <>
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>สั่งพิมพ์เอกสารทันที</span>
+                  </>
+                ) : (
+                  <>
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>ดาวน์โหลดไฟล์ PDF</span>
+                  </>
+                )}
+              </button>
             </div>
 
             {/* Printable Paper Canvas */}
@@ -2401,6 +2562,8 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
               </div>
             </div>
           </div>
+        </div>
+      )}
         </div>
       )}
     </div>

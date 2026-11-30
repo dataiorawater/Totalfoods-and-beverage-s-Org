@@ -3315,6 +3315,8 @@ export default function App() {
               onUpdateTrip={handleUpdateHiredTrip}
               onDeleteTrip={handleDeleteHiredTrip}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
+              sheetsConfig={sheetsConfig}
+              onShowToast={showToast}
             />
           ) : activeTab === 'fleet_vehicles' ? (
             <FleetManagementView
