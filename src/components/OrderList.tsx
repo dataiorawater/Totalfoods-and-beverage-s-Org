@@ -25,6 +25,7 @@ import {
   Store,
   ChevronRight,
   Receipt,
+  ListOrdered,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 
@@ -195,8 +196,41 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   const completedCount = baseOrders.filter((o) => o.status === 'completed').length;
   const cancelledCount = baseOrders.filter((o) => o.status === 'cancelled').length;
 
+  const isViewer = currentUser.role === 'viewer';
+
   return (
     <div className="space-y-4 max-w-full overflow-hidden">
+      {/* Page Header & New Order Button */}
+      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 shrink-0">
+            <ListOrdered className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
+              รายการออเดอร์
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              {isSalesRole
+                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการในความรับผิดชอบของคุณ`
+                : `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการทั้งหมดในระบบ`}
+            </p>
+          </div>
+        </div>
+
+        {!isViewer && (
+          <button
+            id="btn-orders-top-new-order"
+            type="button"
+            onClick={onOpenNewOrder}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>ลงออเดอร์ใหม่</span>
+          </button>
+        )}
+      </div>
+
       {/* Top Filter & Search Controls */}
       <div className="bg-white p-2.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-xs space-y-2.5">
         {/* Search Bar & Dropdowns Row */}
@@ -398,16 +432,9 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
           </h3>
           <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-sm mx-auto leading-relaxed">
             {isSalesRole
-              ? 'คุณยังไม่มีออเดอร์ในเงื่อนไขการค้นหานี้ กดปุ่มลงออเดอร์ใหม่เพื่อสร้างรายการได้ทันที'
-              : 'ลองปรับเปลี่ยนตัวกรองค้นหา หรือกดปุ่มลงออเดอร์ใหม่'}
+              ? 'คุณยังไม่มีออเดอร์ในเงื่อนไขการค้นหานี้ สามารถกดปุ่มลงออเดอร์ใหม่ด้านบนเพื่อสร้างรายการได้ทันที'
+              : 'ลองปรับเปลี่ยนตัวกรองค้นหา หรือกดปุ่มลงออเดอร์ใหม่ด้านบน'}
           </p>
-          <button
-            onClick={onOpenNewOrder}
-            className="mt-4 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold text-xs sm:text-sm transition-all inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-          >
-            <Plus className="w-4 h-4" />
-            <span>ลงออเดอร์ใหม่ตอนนี้</span>
-          </button>
         </div>
       ) : (
         <div className="space-y-2.5">

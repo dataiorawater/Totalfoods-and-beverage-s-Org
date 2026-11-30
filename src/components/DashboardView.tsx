@@ -12,9 +12,9 @@ import {
   Users,
   UserPlus,
   Award,
-  ChevronRight,
   ArrowUpRight,
   ArrowRight,
+  BarChart3,
 } from 'lucide-react';
 import { doesRouteBelongToUser, isCustomerBelongingToUser } from '../utils/callPlanUtils';
 import { parseDateRobust, THAI_SHORT_MONTHS } from '../utils/dateUtils';
@@ -74,7 +74,6 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   customers = [],
   routes = [],
   currentUser,
-  onOpenNewOrder,
   onNavigateToLogistics,
   onNavigateToCustomers,
 }) => {
@@ -322,19 +321,26 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   }, [customers, routes, currentUser, isSalesRole, scopedOrders, customerChartMonths]);
 
   return (
-    <div className="space-y-6 pb-8">
-      {/* Top Row: Clean Title + Floating Nordic Segmented Period Filter */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h2 className="text-xl sm:text-2xl font-semibold text-[#0F172A] tracking-tight">
-            สรุปภาพรวมยอดขาย
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            ติดตามยอดขายรายวัน ออเดอร์ ลูกค้าใหม่ และสินค้าขายดี
-          </p>
+    <div className="space-y-4 sm:space-y-5 pb-8">
+      {/* Page Header & Period Filter */}
+      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 shrink-0">
+            <BarChart3 className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
+              สรุปภาพรวมยอดขาย
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              {isSalesRole
+                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการในความรับผิดชอบของคุณ`
+                : `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการทั้งหมดในระบบ`}
+            </p>
+          </div>
         </div>
 
-        <div className="inline-flex nordic-segmented text-xs w-full sm:w-auto">
+        <div className="inline-flex nordic-segmented text-xs w-full sm:w-auto shrink-0">
           {(
             [
               { id: 'today', label: 'วันนี้' },
@@ -345,6 +351,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
           ).map((item) => (
             <button
               key={item.id}
+              type="button"
               onClick={() => setPeriod(item.id)}
               className={`flex-1 sm:flex-none text-center px-3.5 py-1.5 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
                 period === item.id
@@ -415,7 +422,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
         </div>
 
         {/* Right Focal Bento Tile (5 cols): Sales by Salesperson */}
-        <div className="lg:col-span-5 nordic-card p-5 sm:p-6 flex flex-col justify-between space-y-5 w-full overflow-hidden">
+        <div className="lg:col-span-5 nordic-card p-5 sm:p-6 flex flex-col w-full overflow-hidden">
           <div>
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-[15px] font-semibold text-[#0F172A] tracking-tight">
@@ -457,14 +464,6 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               )}
             </div>
           </div>
-
-          <button
-            onClick={onOpenNewOrder}
-            className="w-full py-2.5 px-4 nordic-btn-dark font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <span>+ ลงออเดอร์ใหม่</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
         </div>
       </div>
 

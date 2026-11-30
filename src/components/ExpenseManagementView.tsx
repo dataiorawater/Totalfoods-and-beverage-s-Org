@@ -96,18 +96,24 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
   const currentMonth = new Date().toISOString().slice(0, 7);
   if (!uniqueMonths.includes(currentMonth)) uniqueMonths.unshift(currentMonth);
 
+  const isRestrictedRole = currentUser.role === 'sales' || currentUser.role === 'delivery';
+
+  const baseExpenses = useMemo(() => {
+    if (isRestrictedRole) {
+      return expenses.filter((e) => e.salespersonId === currentUser.id);
+    }
+    return expenses;
+  }, [expenses, currentUser.id, isRestrictedRole]);
+
   const filteredExpenses = useMemo(() => {
-    return expenses
+    return baseExpenses
       .filter((e) => {
-        if (currentUser.role === 'sales' || currentUser.role === 'delivery') {
-          if (e.salespersonId !== currentUser.id) return false;
-        }
         if (filterMonth !== 'all' && !e.date.startsWith(filterMonth)) return false;
         if (filterType !== 'all' && e.expenseType !== filterType) return false;
         return true;
       })
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [expenses, filterMonth, filterType, currentUser]);
+  }, [baseExpenses, filterMonth, filterType]);
 
   const totalAmount = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
   const totalDistance = filteredExpenses.reduce((sum, e) => sum + (e.distance || 0), 0);
@@ -307,22 +313,30 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
   };
 
   return (
-    <div id="expense-management-root" className="w-full max-w-5xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl sm:text-2xl font-black text-slate-800 tracking-tight flex items-center gap-2.5">
-            <Wallet className="w-6 h-6 text-blue-600" />
-            <span>บันทึกค่าใช้จ่าย</span>
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-500 font-medium mt-1">
-            บันทึกค่าน้ำมันพร้อมสแกนไมล์รถยนต์ (ไมล์ไป-กลับ คำนวณระยะทางอัตโนมัติ) และค่าใช้จ่ายต่างๆ
-          </p>
+    <div id="expense-management-root" className="w-full max-w-5xl mx-auto space-y-4 sm:space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-300">
+      {/* Page Header & Add Expense Button */}
+      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 shrink-0">
+            <Wallet className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
+              บันทึกค่าใช้จ่าย
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              {isRestrictedRole
+                ? `แสดง ${filteredExpenses.length.toLocaleString()} จาก ${baseExpenses.length.toLocaleString()} รายการในความรับผิดชอบของคุณ`
+                : `แสดง ${filteredExpenses.length.toLocaleString()} จาก ${baseExpenses.length.toLocaleString()} รายการทั้งหมดในระบบ`}
+            </p>
+          </div>
         </div>
+
         <button
           id="btn-open-add-expense"
+          type="button"
           onClick={() => setIsAddModalOpen(true)}
-          className="flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-sm transition-colors cursor-pointer"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0"
         >
           <Plus className="w-4 h-4" />
           <span>เพิ่มค่าใช้จ่าย</span>

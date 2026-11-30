@@ -64,6 +64,8 @@ interface NavbarProps {
   maintenanceCount?: number;
   isLoadingData?: boolean;
   onRefreshDatabase?: () => void;
+  isMobileMenuOpen?: boolean;
+  onSetMobileMenuOpen?: (open: boolean) => void;
 }
 
 interface NavItemConfig {
@@ -111,8 +113,19 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
   maintenanceCount = 0,
   isLoadingData = false,
   onRefreshDatabase,
+  isMobileMenuOpen: controlledMobileMenuOpen,
+  onSetMobileMenuOpen,
 }) => {
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [internalMobileMenuOpen, setInternalMobileMenuOpen] = useState(false);
+  const isMobileMenuOpen =
+    controlledMobileMenuOpen !== undefined ? controlledMobileMenuOpen : internalMobileMenuOpen;
+  const setIsMobileMenuOpen = (open: boolean) => {
+    if (onSetMobileMenuOpen) {
+      onSetMobileMenuOpen(open);
+    } else {
+      setInternalMobileMenuOpen(open);
+    }
+  };
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('iora_sidebar_collapsed') === 'true';
@@ -149,7 +162,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         label: 'ภาพรวมยอดขาย',
         countText: todaySalesAmount > 0 ? `฿${todaySalesAmount.toLocaleString()}` : undefined,
         alertTone: 'sky',
-        showInMobileDrawer: true,
+        showInMobileDrawer: false,
       },
       {
         key: 'orders',
@@ -191,7 +204,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         icon: Wallet,
         title: 'บันทึกค่าใช้จ่าย',
         label: 'บันทึกค่าใช้จ่าย',
-        showInMobileDrawer: true,
+        showInMobileDrawer: false,
       },
     ];
 
@@ -671,22 +684,62 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
             </button>
           </div>
         ) : (
-          <div className="flex items-center justify-around">
+          <div className="grid grid-cols-5 items-center">
+            <button
+              id="mobile-tab-dashboard"
+              onClick={() => setActiveTab('dashboard')}
+              className={`flex flex-col items-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
+                activeTab === 'dashboard' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
+              }`}
+            >
+              <BarChart3 className={`w-4.5 h-4.5 ${activeTab === 'dashboard' ? 'text-[#3B82F6]' : ''}`} />
+              <span>ยอดขาย</span>
+            </button>
+
             <button
               id="mobile-tab-orders"
               onClick={() => setActiveTab('orders')}
-              className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                activeTab === 'orders' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
+              className={`flex flex-col items-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
+                activeTab === 'orders' || activeTab === 'new_order'
+                  ? 'text-white font-semibold'
+                  : 'text-slate-400 font-medium'
               }`}
             >
-              <ListOrdered className={`w-4.5 h-4.5 ${activeTab === 'orders' ? 'text-[#3B82F6]' : ''}`} />
+              <ListOrdered
+                className={`w-4.5 h-4.5 ${
+                  activeTab === 'orders' || activeTab === 'new_order' ? 'text-[#3B82F6]' : ''
+                }`}
+              />
               <span>ออเดอร์</span>
+            </button>
+
+            <button
+              id="mobile-tab-checkin"
+              onClick={() => setActiveTab('checkin')}
+              className="flex flex-col items-center -mt-5 cursor-pointer"
+            >
+              <div
+                className={`w-11 h-11 rounded-full bg-[#2563EB] text-white flex items-center justify-center shadow-md shadow-blue-950/40 border-2 border-[#0F172A] active:scale-95 transition-all ${
+                  activeTab === 'checkin' ? 'ring-2 ring-[#3B82F6]/70' : ''
+                }`}
+              >
+                <MapPin className="w-5 h-5" />
+              </div>
+              <span
+                className={`text-[9px] mt-0.5 transition-colors ${
+                  activeTab === 'checkin'
+                    ? 'font-semibold text-white'
+                    : 'font-semibold text-slate-200'
+                }`}
+              >
+                เช็คอิน
+              </span>
             </button>
 
             <button
               id="mobile-tab-customers"
               onClick={() => setActiveTab('customers')}
-              className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
+              className={`flex flex-col items-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
                 activeTab === 'customers' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
               }`}
             >
@@ -694,43 +747,15 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
               <span>ลูกค้า</span>
             </button>
 
-            {!isViewer ? (
-              <button
-                id="mobile-btn-add-order"
-                onClick={onOpenNewOrder}
-                className="flex flex-col items-center -mt-5 cursor-pointer"
-              >
-                <div className="w-11 h-11 rounded-full bg-[#2563EB] text-white flex items-center justify-center shadow-md shadow-blue-950/40 border-2 border-[#0F172A] active:scale-95 transition-transform">
-                  <Plus className="w-5 h-5" />
-                </div>
-                <span className="text-[9px] font-semibold text-white mt-0.5">ลงออเดอร์</span>
-              </button>
-            ) : (
-              <div className="w-11 h-11" />
-            )}
-
             <button
-              id="mobile-tab-checkin"
-              onClick={() => setActiveTab('checkin')}
-              className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                activeTab === 'checkin' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
+              id="mobile-tab-expenses"
+              onClick={() => setActiveTab('expenses')}
+              className={`flex flex-col items-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
+                activeTab === 'expenses' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
               }`}
             >
-              <MapPin className={`w-4.5 h-4.5 ${activeTab === 'checkin' ? 'text-[#3B82F6]' : ''}`} />
-              <span>เช็คอิน</span>
-            </button>
-
-            <button
-              id="mobile-tab-more"
-              onClick={() => setIsMobileMenuOpen(true)}
-              className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                isMobileMenuOpen || !['orders', 'customers', 'checkin'].includes(activeTab)
-                  ? 'text-white font-semibold'
-                  : 'text-slate-400 font-medium'
-              }`}
-            >
-              <Menu className="w-4.5 h-4.5" />
-              <span>เพิ่มเติม</span>
+              <Wallet className={`w-4.5 h-4.5 ${activeTab === 'expenses' ? 'text-[#3B82F6]' : ''}`} />
+              <span>ค่าใช้จ่าย</span>
             </button>
           </div>
         )}

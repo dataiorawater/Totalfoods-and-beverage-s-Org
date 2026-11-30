@@ -178,6 +178,7 @@ import {
   Store,
   Loader2,
   RefreshCw,
+  Menu,
 } from 'lucide-react';
 
 // Re-export shared date utilities for backwards compatibility with any child modules
@@ -750,6 +751,7 @@ export default function App() {
   const [preselectedCustomerForOrder, setPreselectedCustomerForOrder] = useState<Customer | null>(null);
   const [preselectedCustomerForCheckIn, setPreselectedCustomerForCheckIn] = useState<Customer | null>(null);
   const [isRoleSwitcherOpen, setIsRoleSwitcherOpen] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [selectedOrderForDetail, setSelectedOrderForDetail] = useState<Order | null>(null);
   const [savedCustomerSuccessPopup, setSavedCustomerSuccessPopup] = useState<{
@@ -2927,6 +2929,8 @@ export default function App() {
         maintenanceCount={activeMaintenanceCount}
         isLoadingData={isLoadingData}
         onRefreshDatabase={handleRefreshDatabaseFromNav}
+        isMobileMenuOpen={isMobileMenuOpen}
+        onSetMobileMenuOpen={setIsMobileMenuOpen}
       />
 
       {/* Main Content Area */}
@@ -2942,45 +2946,15 @@ export default function App() {
             </div>
 
             <h1 className="font-semibold text-[15px] sm:text-base text-white lg:text-[#0F172A] tracking-tight truncate">
-              {activeTab === 'dashboard'
-                ? 'ภาพรวมยอดขาย'
-                : activeTab === 'orders'
-                ? 'รายการออเดอร์'
-                : activeTab === 'new_order'
-                ? 'ลงออเดอร์ใหม่'
-                : activeTab === 'customers'
-                ? 'ข้อมูลลูกค้า'
-                : activeTab === 'checkin'
-                ? 'เช็คอินร้านค้า'
-                : activeTab === 'expenses'
-                ? 'บันทึกค่าใช้จ่าย'
-                : activeTab === 'logistics_dashboard'
-                ? 'ภาพรวมการจัดส่ง'
-                : activeTab === 'logistics'
-                ? 'จัดการแผนงานจัดส่ง'
-                : activeTab === 'fleet_vehicles'
-                ? 'จัดการรถ'
-                : activeTab === 'deposits'
-                ? 'จัดการเงินประกันรถร่วมขนส่ง'
-                : activeTab === 'hired_vehicles'
-                ? 'ค่าใช้จ่ายรถจ้าง'
-                : activeTab === 'maintenance'
-                ? 'บันทึกบำรุงรักษารถ'
-                : activeTab === 'users'
-                ? 'จัดการสิทธิ์ผู้ใช้งาน'
-                : activeTab === 'routes'
-                ? 'จัดการสายการเข้าเยี่ยม'
-                : activeTab === 'export'
-                ? 'ส่งออกรายงาน'
-                : 'ระบบจัดการงานภายในองค์กร'}
+              Total solution
             </h1>
           </div>
 
-          <div className="flex items-center justify-end gap-2 shrink-0 min-w-0">
+          <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 min-w-0">
             <button
               id="desktop-header-user-badge"
               onClick={handleOpenRoleSwitcherModal}
-              className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-white/[0.08] lg:hover:bg-[#F1F5F9] active:bg-white/[0.12] lg:active:bg-slate-200/60 transition-colors text-left cursor-pointer min-w-0"
+              className="flex items-center gap-2.5 px-2 sm:px-2.5 py-1.5 rounded-xl hover:bg-white/[0.08] lg:hover:bg-[#F1F5F9] active:bg-white/[0.12] lg:active:bg-slate-200/60 transition-colors text-left cursor-pointer min-w-0"
               title={`โปรไฟล์ของ ${currentUser.name} — คลิกเพื่อดูหรือแก้ไขข้อมูลส่วนตัว`}
             >
               <UserAvatar
@@ -2999,6 +2973,19 @@ export default function App() {
               </div>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             </button>
+
+            {currentUser.role !== 'delivery' && (
+              <button
+                id="mobile-header-menu-btn"
+                type="button"
+                onClick={() => setIsMobileMenuOpen(true)}
+                aria-label="เปิดเมนูเพิ่มเติม"
+                title="เมนูทั้งหมด"
+                className="lg:hidden w-9 h-9 rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors cursor-pointer shrink-0"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            )}
           </div>
         </header>
 
