@@ -13,6 +13,7 @@ import {
   classifyOnlinePhotoValue,
   extractGoogleSheetId,
   fetchOnlineDeliveryFromSheet,
+  formatOnlineDriverLabel,
   getCachedOnlineDeliveryPhotos,
   getOnlineDeliveryCache,
   parseGpsCoords,
@@ -465,11 +466,21 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
     }, [allRecords]);
 
     const distinctDrivers = useMemo(() => {
-      const set = new Set<string>();
+      const map = new Map<string, string>();
       allRecords.forEach((r) => {
-        if (r.driver) set.add(r.driver);
+        if (!r.driver) return;
+        const existingName = map.get(r.driver);
+        if (existingName === undefined || (!existingName && r.driverName)) {
+          map.set(r.driver, r.driverName || '');
+        }
       });
-      return Array.from(set).sort();
+      return Array.from(map.entries())
+        .map(([plate, name]) => ({
+          plate,
+          name,
+          label: formatOnlineDriverLabel(plate, name),
+        }))
+        .sort((a, b) => a.plate.localeCompare(b.plate, 'th'));
     }, [allRecords]);
 
     const distinctChecked = useMemo(() => {
@@ -513,6 +524,8 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
             r.district,
             r.sku,
             r.driver,
+            r.driverName,
+            r.driverPhone,
             r.status,
             r.driverNote,
             r.customerNote,
@@ -801,7 +814,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="ค้นหา Job ID, ชื่อลูกค้า, เบอร์โทร, เขต, SKU, ทะเบียนรถ..."
+                    placeholder="ค้นหา Job ID, ชื่อลูกค้า, เบอร์โทร, เขต, SKU, ทะเบียนรถ, ชื่อคนขับ..."
                     className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors placeholder:text-slate-400"
                   />
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -858,8 +871,8 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                 >
                   <option value="all">รถ/คนขับทั้งหมด</option>
                   {distinctDrivers.map((d) => (
-                    <option key={d} value={d}>
-                      {d}
+                    <option key={d.plate} value={d.plate}>
+                      {d.label}
                     </option>
                   ))}
                 </select>
@@ -992,10 +1005,15 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                                 </span>
                               </td>
 
-                              <td className="py-3 px-4 align-top whitespace-nowrap">
-                                <div className="font-medium text-slate-800">{rec.driver || '-'}</div>
+                              <td className="py-3 px-4 align-top max-w-[230px]">
+                                <div
+                                  className="font-medium text-slate-800 truncate"
+                                  title={formatOnlineDriverLabel(rec.driver, rec.driverName) || '-'}
+                                >
+                                  {formatOnlineDriverLabel(rec.driver, rec.driverName) || '-'}
+                                </div>
                                 {rec.checkedStatus && (
-                                  <div className="text-[11px] text-slate-400 mt-0.5">
+                                  <div className="text-[11px] text-slate-400 mt-0.5 truncate">
                                     {rec.checkedStatus}
                                   </div>
                                 )}
@@ -1064,7 +1082,12 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
 
                         <div className="text-xs text-slate-600 flex items-center justify-between gap-2 pt-1 border-t border-slate-100 tabular-nums">
                           <span className="truncate">
-                            {[rec.district || 'ไม่ระบุเขต', rec.driver ? `รถ ${rec.driver}` : ''].filter(Boolean).join(' · ')}
+                            {[
+                              rec.district || 'ไม่ระบุเขต',
+                              rec.driver ? `รถ ${formatOnlineDriverLabel(rec.driver, rec.driverName)}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </span>
                           <span className="font-bold text-slate-900 shrink-0">
                             {rec.totalQty.toLocaleString()} แพ็ค
@@ -1250,12 +1273,25 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                 <div className="space-y-2.5 pt-4 border-t border-slate-100">
                   <h4 className="text-xs font-bold text-slate-500">ข้อมูลการจัดส่งและคนขับ</h4>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs tabular-nums">
-                    <div className="flex items-center gap-2 text-slate-700">
-                      <Truck className="w-4 h-4 text-slate-400 shrink-0" />
-                      <span>
-                        รถ/คนขับ:{' '}
-                        <strong className="text-slate-900">{selectedRecord.driver || '-'}</strong>
-                      </span>
+                    <div className="flex items-start gap-2 text-slate-700">
+                      <Truck className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 space-y-1">
+                        <div>
+                          รถ/คนขับ:{' '}
+                          <strong className="text-slate-900">
+                            {formatOnlineDriverLabel(selectedRecord.driver, selectedRecord.driverName) || '-'}
+                          </strong>
+                        </div>
+                        {selectedRecord.driverPhone && (
+                          <a
+                            href={`tel:${selectedRecord.driverPhone.replace(/[^\d+]/g, '')}`}
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 tabular-nums"
+                          >
+                            <Phone className="w-3.5 h-3.5 shrink-0" />
+                            <span>โทรหาคนขับ: {selectedRecord.driverPhone}</span>
+                          </a>
+                        )}
+                      </div>
                     </div>
                     <div className="flex items-center gap-2 text-slate-700">
                       <Calendar className="w-4 h-4 text-slate-400 shrink-0" />

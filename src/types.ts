@@ -468,6 +468,8 @@ export interface OnlineDeliveryRecord {
   purchaseDateRaw: string;
   purchaseDateDisplay: string;
   driver: string;
+  driverName: string;
+  driverPhone: string;
   status: string;
   driverNote: string;
   deliveredTimeDisplay: string;
@@ -487,6 +489,7 @@ export interface OnlineDeliveryDataset {
   spreadsheetId: string;
   tabs: OnlineDeliveryTabSummary[];
   records: OnlineDeliveryRecord[];
+  driverCount?: number;
   fetchedAt: string;
 }
 

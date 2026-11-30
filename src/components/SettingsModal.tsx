@@ -718,7 +718,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500"
                   />
                   <span className="text-[10px] text-slate-500 block">
-                    อ่านเฉพาะแท็บ <strong>Jobs</strong> และ <strong>Completed_Jobs</strong> สำหรับเมนู <strong>งานออนไลน์ &gt; ข้อมูลการจัดส่ง</strong> เท่านั้น (ไม่โหลดตอนเปิดแอปหลัก · วาง URL เต็มหรือรหัส ID ได้ทันที)
+                    อ่านข้อมูลจากแท็บ <strong>Jobs</strong>, <strong>Completed_Jobs</strong> และจับคู่รายชื่อคนขับจากแท็บ <strong>Drivers</strong> สำหรับเมนู <strong>งานออนไลน์ &gt; ข้อมูลการจัดส่ง</strong> เท่านั้น (ไม่โหลดตอนเปิดแอปหลัก · วาง URL เต็มหรือรหัส ID ได้ทันที)
                   </span>
 
                   {onlineSheetTestResult && (

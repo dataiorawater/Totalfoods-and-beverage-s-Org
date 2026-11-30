@@ -17,9 +17,13 @@ import {
 export { DEFAULT_ONLINE_PHOTO_FOLDER_ID };
 export const DEFAULT_ONLINE_SPREADSHEET_ID = '14ZSqbTEIJZTIpDNzjx7l277VnDay1Mnzrd0HEvT_Il4';
 export const ONLINE_DELIVERY_TARGET_TABS = ['Jobs', 'Completed_Jobs'] as const;
+export const ONLINE_DELIVERY_DRIVERS_TAB = 'Drivers';
 
-const ONLINE_DELIVERY_CACHE_KEY = 'iora_online_delivery_cache_v2';
-const LEGACY_ONLINE_DELIVERY_CACHE_KEY = 'iora_online_delivery_cache_v1';
+const ONLINE_DELIVERY_CACHE_KEY = 'iora_online_delivery_cache_v3';
+const LEGACY_ONLINE_DELIVERY_CACHE_KEYS = [
+  'iora_online_delivery_cache_v1',
+  'iora_online_delivery_cache_v2',
+];
 
 // In-memory cache & in-flight deduplication per spreadsheetId
 const memoryCache = new Map<string, OnlineDeliveryDataset>();
@@ -225,12 +229,110 @@ function findColumnIndex(headers: string[], candidates: string[]): number {
   return -1;
 }
 
+function normalizeDriverLookupKey(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-_/]+/g, '');
+}
+
+export function formatOnlineDriverLabel(driver?: string | null, driverName?: string | null): string {
+  const plate = String(driver || '').trim();
+  const name = String(driverName || '').trim();
+  if (!plate && !name) return '';
+  if (!plate) return name;
+  if (!name) return plate;
+  if (normalizeDriverLookupKey(plate) === normalizeDriverLookupKey(name)) {
+    return plate;
+  }
+  return `${plate} · ${name}`;
+}
+
+interface ParsedDriverProfile {
+  driverId: string;
+  driverName: string;
+  vehiclePlate: string;
+  phoneNumber: string;
+}
+
+function buildDriverLookupMap(driverRows: any[][]): {
+  lookup: Map<string, ParsedDriverProfile>;
+  driverCount: number;
+} {
+  const lookup = new Map<string, ParsedDriverProfile>();
+  if (!Array.isArray(driverRows) || driverRows.length <= 1) {
+    return { lookup, driverCount: 0 };
+  }
+
+  // Strictly read ONLY Driver ID, Driver Name, Vehicle Plate, Phone Number (never Password/Email)
+  const headers = (driverRows[0] || []).map(normalizeHeaderKey);
+  const colDriverId = findColumnIndex(headers, ['driver id', 'driverid', 'รหัสคนขับ']);
+  const colDriverName = findColumnIndex(headers, ['driver name', 'drivername', 'ชื่อคนขับ', 'ชื่อพนักงาน']);
+  const colVehiclePlate = findColumnIndex(headers, ['vehicle plate', 'plate', 'ทะเบียนรถ', 'ป้ายทะเบียน']);
+  const colPhone = findColumnIndex(headers, ['phone number', 'phone', 'mobile', 'เบอร์โทร']);
+
+  const pickCell = (row: any[], idx: number): string =>
+    idx >= 0 && idx < row.length && row[idx] !== null && row[idx] !== undefined
+      ? String(row[idx]).trim()
+      : '';
+
+  const registerKey = (keyRaw: string, profile: ParsedDriverProfile) => {
+    const key = normalizeDriverLookupKey(keyRaw);
+    if (!key) return;
+    const existing = lookup.get(key);
+    if (!existing) {
+      lookup.set(key, profile);
+      return;
+    }
+    // Prefer row with a non-empty driverName; preserve any non-empty phoneNumber from either row
+    const hasNewName = Boolean(profile.driverName);
+    const hasExistingName = Boolean(existing.driverName);
+    if (hasNewName && !hasExistingName) {
+      lookup.set(key, {
+        ...profile,
+        phoneNumber: profile.phoneNumber || existing.phoneNumber,
+      });
+    } else if (!existing.phoneNumber && profile.phoneNumber) {
+      lookup.set(key, {
+        ...existing,
+        phoneNumber: profile.phoneNumber,
+      });
+    }
+  };
+
+  let driverCount = 0;
+  for (let i = 1; i < driverRows.length; i++) {
+    const row = driverRows[i];
+    if (!Array.isArray(row)) continue;
+    const driverId = pickCell(row, colDriverId);
+    const driverName = pickCell(row, colDriverName);
+    const vehiclePlate = pickCell(row, colVehiclePlate);
+    const phoneNumber = normalizeDisplayPhone(colPhone >= 0 ? row[colPhone] : '');
+
+    if (!driverId && !driverName && !vehiclePlate) continue;
+    driverCount++;
+
+    const profile: ParsedDriverProfile = {
+      driverId,
+      driverName,
+      vehiclePlate,
+      phoneNumber,
+    };
+    if (driverId) registerKey(driverId, profile);
+    if (vehiclePlate) registerKey(vehiclePlate, profile);
+  }
+
+  return { lookup, driverCount };
+}
+
 function parseTargetTabsPayload(
   spreadsheetId: string,
-  tabsData: Array<{ tabName: string; values: any[][] }>
+  tabsData: Array<{ tabName: string; values: any[][] }>,
+  driverRows: any[][] = []
 ): OnlineDeliveryDataset {
   const tabs: OnlineDeliveryTabSummary[] = [];
   const records: OnlineDeliveryRecord[] = [];
+  const { lookup: driverLookup, driverCount } = buildDriverLookupMap(driverRows);
 
   for (const { tabName, values } of tabsData) {
     if (!Array.isArray(values) || values.length <= 1) {
@@ -303,6 +405,11 @@ function parseTargetTabsPayload(
       // For Completed_Jobs rows without explicit status text, keep clean fallback
       const status = rawStatus || (tabName === 'Completed_Jobs' ? 'จัดส่งสำเร็จ' : '');
 
+      const driverCode = pickStr(row, colDriver);
+      const matchedDriver = driverCode
+        ? driverLookup.get(normalizeDriverLookupKey(driverCode))
+        : undefined;
+
       tabRecords.push({
         uid: `${tabName}__${rIdx + 1}__${jobId || 'row'}`,
         sheetTab: tabName,
@@ -321,7 +428,9 @@ function parseTargetTabsPayload(
         totalQty,
         purchaseDateRaw: String(purchaseDateVal ?? ''),
         purchaseDateDisplay: formatDateTimeValue(purchaseDateVal),
-        driver: pickStr(row, colDriver),
+        driver: driverCode,
+        driverName: matchedDriver?.driverName || '',
+        driverPhone: matchedDriver?.phoneNumber || '',
         status,
         driverNote: colDriverNote >= 0 ? pickStr(row, colDriverNote) : '',
         deliveredTimeDisplay,
@@ -343,6 +452,7 @@ function parseTargetTabsPayload(
     spreadsheetId,
     tabs,
     records,
+    driverCount,
     fetchedAt: new Date().toISOString(),
   };
 }
@@ -353,7 +463,7 @@ export function getOnlineDeliveryCache(spreadsheetId?: string): OnlineDeliveryDa
   if (inMem) return inMem;
 
   try {
-    localStorage.removeItem(LEGACY_ONLINE_DELIVERY_CACHE_KEY);
+    LEGACY_ONLINE_DELIVERY_CACHE_KEYS.forEach((k) => localStorage.removeItem(k));
     const raw = localStorage.getItem(ONLINE_DELIVERY_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as OnlineDeliveryDataset;
@@ -375,7 +485,7 @@ export function getOnlineDeliveryCache(spreadsheetId?: string): OnlineDeliveryDa
 function saveOnlineDeliveryCache(dataset: OnlineDeliveryDataset): void {
   memoryCache.set(dataset.spreadsheetId, dataset);
   try {
-    localStorage.removeItem(LEGACY_ONLINE_DELIVERY_CACHE_KEY);
+    LEGACY_ONLINE_DELIVERY_CACHE_KEYS.forEach((k) => localStorage.removeItem(k));
     localStorage.setItem(ONLINE_DELIVERY_CACHE_KEY, JSON.stringify(dataset));
   } catch {
     // Payload exceeds localStorage quota (e.g. 6,000+ rows) — keep safely in memory cache
@@ -395,7 +505,7 @@ export function clearOnlineDeliveryCache(spreadsheetId?: string): void {
     memoryCache.clear();
   }
   try {
-    localStorage.removeItem(LEGACY_ONLINE_DELIVERY_CACHE_KEY);
+    LEGACY_ONLINE_DELIVERY_CACHE_KEYS.forEach((k) => localStorage.removeItem(k));
     localStorage.removeItem(ONLINE_DELIVERY_CACHE_KEY);
   } catch {
     // ignore storage errors
@@ -454,23 +564,36 @@ async function fetchSingleOnlineTab(
 async function fetchTargetOnlineTabs(
   spreadsheetId: string,
   gasUrlOverride?: string
-): Promise<Array<{ tabName: string; values: any[][] }>> {
-  const results = await Promise.all(
-    ONLINE_DELIVERY_TARGET_TABS.map((tabName) =>
-      fetchSingleOnlineTab(spreadsheetId, tabName, gasUrlOverride)
-    )
-  );
+): Promise<{
+  tabsData: Array<{ tabName: string; values: any[][] }>;
+  driverRows: any[][];
+}> {
+  const [deliveryResults, driversResult] = await Promise.all([
+    Promise.all(
+      ONLINE_DELIVERY_TARGET_TABS.map((tabName) =>
+        fetchSingleOnlineTab(spreadsheetId, tabName, gasUrlOverride)
+      )
+    ),
+    fetchSingleOnlineTab(spreadsheetId, ONLINE_DELIVERY_DRIVERS_TAB, gasUrlOverride).catch(() => ({
+      tabName: ONLINE_DELIVERY_DRIVERS_TAB,
+      values: [],
+      notFound: true,
+    })),
+  ]);
 
-  const allMissing = results.every((r) => r.notFound);
+  const allMissing = deliveryResults.every((r) => r.notFound);
   if (allMissing) {
     throw new Error(
       `ไม่พบแท็บ "${ONLINE_DELIVERY_TARGET_TABS.join('" หรือ "')}" ในไฟล์ Google Sheet นี้`
     );
   }
 
-  return results
-    .filter((r) => !r.notFound)
-    .map((r) => ({ tabName: r.tabName, values: r.values }));
+  return {
+    tabsData: deliveryResults
+      .filter((r) => !r.notFound)
+      .map((r) => ({ tabName: r.tabName, values: r.values })),
+    driverRows: !driversResult.notFound ? driversResult.values : [],
+  };
 }
 
 export async function fetchOnlineDeliveryFromSheet(
@@ -490,8 +613,8 @@ export async function fetchOnlineDeliveryFromSheet(
 
   const task = (async () => {
     try {
-      const tabsData = await fetchTargetOnlineTabs(spreadsheetId, gasUrlOverride);
-      const dataset = parseTargetTabsPayload(spreadsheetId, tabsData);
+      const { tabsData, driverRows } = await fetchTargetOnlineTabs(spreadsheetId, gasUrlOverride);
+      const dataset = parseTargetTabsPayload(spreadsheetId, tabsData, driverRows);
       saveOnlineDeliveryCache(dataset);
       return dataset;
     } finally {
@@ -516,13 +639,17 @@ export async function testOnlineSheetConnection(
   }
 
   try {
-    const tabsData = await fetchTargetOnlineTabs(spreadsheetId, gasUrlOverride);
-    const dataset = parseTargetTabsPayload(spreadsheetId, tabsData);
+    const { tabsData, driverRows } = await fetchTargetOnlineTabs(spreadsheetId, gasUrlOverride);
+    const dataset = parseTargetTabsPayload(spreadsheetId, tabsData, driverRows);
     saveOnlineDeliveryCache(dataset);
 
-    const tabSummaryText = dataset.tabs
-      .map((t) => `${t.name} (${t.rowCount.toLocaleString()} รายการ)`)
-      .join(' · ');
+    const tabSummaryParts = dataset.tabs.map(
+      (t) => `${t.name} (${t.rowCount.toLocaleString()} รายการ)`
+    );
+    if (dataset.driverCount && dataset.driverCount > 0) {
+      tabSummaryParts.push(`Drivers (${dataset.driverCount.toLocaleString()} รายชื่อ)`);
+    }
+    const tabSummaryText = tabSummaryParts.join(' · ');
 
     return {
       success: true,
