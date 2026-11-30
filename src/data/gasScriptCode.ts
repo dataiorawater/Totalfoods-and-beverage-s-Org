@@ -66,40 +66,146 @@ function doPost(e) {
       }
     }
 
-    // Resolve AppSheet Relative Photo Paths (e.g. Delivered_Picture/<JobID>/<file>.jpg) from Google Drive
-    if (action === "resolveDrivePhotosByPath") {
+    // Resolve AppSheet Relative Photo Paths (Single or Batch) with ScriptCache (6h) + Single-Pass Folder Scan
+    if (action === "resolveDrivePhotosByPath" || action === "batchResolveDrivePhotos") {
       const rootFolderId = String(payload.rootFolderId || "1SQdt2sYvVfwzFqlu8j-fGJ87t2YlXv_m").trim();
-      const rawPaths = payload.paths || {};
-      const includeDataUrl = payload.includeDataUrl !== false;
+      const includeDataUrl = payload.includeDataUrl === true;
+      const forceRefresh = payload.forceRefresh === true;
 
       if (!rootFolderId) {
         return response({ error: "Missing rootFolderId" }, 400);
       }
 
-      let rootFolder;
+      let scriptCache = null;
       try {
-        rootFolder = DriveApp.getFolderById(rootFolderId);
-      } catch (rootErr) {
-        return response({
-          error: "ไม่สามารถเข้าถึงโฟลเดอร์รูปจัดส่งงานออนไลน์ได้ กรุณาตรวจสอบสิทธิ์แชร์โฟลเดอร์ให้บัญชี Apps Script (" + rootErr.toString() + ")"
-        }, 400);
+        scriptCache = CacheService.getScriptCache();
+      } catch (cacheInitErr) {}
+
+      const CACHE_TTL_SEC = 21600; // 6 hours
+      const makeCacheKey = (prefix, raw) => {
+        const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, prefix + "::" + raw);
+        let hex = "";
+        for (let i = 0; i < digest.length; i++) {
+          const v = (digest[i] + 256) % 256;
+          hex += (v < 16 ? "0" : "") + v.toString(16);
+        }
+        return prefix + "_" + hex;
+      };
+
+      const readCacheJson = (key) => {
+        if (forceRefresh || !scriptCache) return null;
+        try {
+          const hit = scriptCache.get(key);
+          return hit ? JSON.parse(hit) : null;
+        } catch (e) {
+          return null;
+        }
+      };
+
+      const writeCacheJson = (key, obj) => {
+        if (!scriptCache) return;
+        try {
+          scriptCache.put(key, JSON.stringify(obj), CACHE_TTL_SEC);
+        } catch (e) {}
+      };
+
+      let rootFolder = null;
+      let rootFolderName = "Delivered_Picture";
+      const rootMetaKey = makeCacheKey("rfm", rootFolderId);
+      const cachedRootMeta = readCacheJson(rootMetaKey);
+      if (cachedRootMeta && cachedRootMeta.name) {
+        rootFolderName = cachedRootMeta.name;
       }
 
-      const rootFolderNameLower = String(rootFolder.getName() || "").trim().toLowerCase();
-      const folderCache = {};
-      const getSubFolderCached = (parent, segName) => {
-        const cacheKey = parent.getId() + "::" + segName;
-        if (Object.prototype.hasOwnProperty.call(folderCache, cacheKey)) {
-          return folderCache[cacheKey];
+      const ensureRootFolder = () => {
+        if (rootFolder) return rootFolder;
+        rootFolder = DriveApp.getFolderById(rootFolderId);
+        rootFolderName = String(rootFolder.getName() || "Delivered_Picture");
+        writeCacheJson(rootMetaKey, { name: rootFolderName });
+        return rootFolder;
+      };
+
+      // Validate root folder on single-call miss or when cache has no root metadata
+      if (!cachedRootMeta) {
+        try {
+          ensureRootFolder();
+        } catch (rootErr) {
+          return response({
+            error: "ไม่สามารถเข้าถึงโฟลเดอร์รูปจัดส่งงานออนไลน์ได้ กรุณาตรวจสอบสิทธิ์แชร์โฟลเดอร์ให้บัญชี Apps Script (" + rootErr.toString() + ")"
+          }, 400);
         }
-        const iter = parent.getFoldersByName(segName);
+      }
+
+      const rootFolderNameLower = String(rootFolderName || "").trim().toLowerCase();
+      const folderObjCache = {};
+      const folderFilesCache = {};
+
+      const getSubFolderCached = (parentFolder, parentId, segName) => {
+        const memKey = parentId + "::" + segName;
+        if (Object.prototype.hasOwnProperty.call(folderObjCache, memKey)) {
+          return folderObjCache[memKey];
+        }
+        const cacheKey = makeCacheKey("fld", memKey);
+        const cachedFolderId = readCacheJson(cacheKey);
+        if (cachedFolderId && cachedFolderId.id) {
+          try {
+            const fById = DriveApp.getFolderById(cachedFolderId.id);
+            folderObjCache[memKey] = fById;
+            return fById;
+          } catch (e) {}
+        }
+        const iter = parentFolder.getFoldersByName(segName);
         if (iter.hasNext()) {
           const found = iter.next();
-          folderCache[cacheKey] = found;
+          folderObjCache[memKey] = found;
+          writeCacheJson(cacheKey, { id: found.getId() });
           return found;
         }
-        folderCache[cacheKey] = null;
+        folderObjCache[memKey] = null;
         return null;
+      };
+
+      // Single-pass scan: read all files in a job folder once (1 Drive call instead of 3)
+      const getFolderFilesMap = (folder) => {
+        const fId = folder.getId();
+        if (Object.prototype.hasOwnProperty.call(folderFilesCache, fId)) {
+          return folderFilesCache[fId];
+        }
+        const map = {};
+        const iter = folder.getFiles();
+        while (iter.hasNext()) {
+          const file = iter.next();
+          const name = String(file.getName() || "");
+          map[name.toLowerCase()] = file;
+        }
+        folderFilesCache[fId] = map;
+        return map;
+      };
+
+      const buildFoundResult = (fileId, fileName, mimeType, fileObj) => {
+        const item = {
+          found: true,
+          fileId: fileId,
+          fileName: fileName,
+          mimeType: mimeType || "image/jpeg",
+          webViewLink: "https://drive.google.com/file/d/" + fileId + "/view",
+          previewUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w480",
+          thumbnailUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w1200",
+          fullUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w1600"
+        };
+
+        if (includeDataUrl) {
+          try {
+            const targetFile = fileObj || DriveApp.getFileById(fileId);
+            const fileSize = targetFile.getSize();
+            if (fileSize > 0 && fileSize <= 4 * 1024 * 1024) {
+              const bytes = targetFile.getBlob().getBytes();
+              item.dataUrl = "data:" + item.mimeType + ";base64," + Utilities.base64Encode(bytes);
+            }
+          } catch (blobErr) {}
+        }
+
+        return item;
       };
 
       const resolveSinglePath = (rawPath) => {
@@ -117,66 +223,72 @@ function doPost(e) {
           return { found: false, reason: "invalid_path" };
         }
 
+        const pathCacheKey = makeCacheKey("pth", rootFolderId + "::" + normalized.toLowerCase());
+        const cachedFile = readCacheJson(pathCacheKey);
+        if (cachedFile && cachedFile.fileId) {
+          return buildFoundResult(cachedFile.fileId, cachedFile.fileName || segments[segments.length - 1], cachedFile.mimeType || "image/jpeg", null);
+        }
+
         // Strip leading root folder name if path starts with e.g. "Delivered_Picture/..."
         let startIdx = 0;
         if (segments.length > 1 && segments[0].toLowerCase() === rootFolderNameLower) {
           startIdx = 1;
         }
 
-        let currentFolder = rootFolder;
+        let currentFolder;
+        try {
+          currentFolder = ensureRootFolder();
+        } catch (rootErr) {
+          return { found: false, reason: "root_error" };
+        }
+        let currentParentId = rootFolderId;
+
         for (let i = startIdx; i < segments.length - 1; i++) {
-          currentFolder = getSubFolderCached(currentFolder, segments[i]);
+          currentFolder = getSubFolderCached(currentFolder, currentParentId, segments[i]);
           if (!currentFolder) {
             return { found: false, reason: "folder_not_found", missingSegment: segments[i] };
           }
+          currentParentId = currentFolder.getId();
         }
 
         const targetFileName = segments[segments.length - 1];
-        let matchedFile = null;
-        const exactIter = currentFolder.getFilesByName(targetFileName);
-        if (exactIter.hasNext()) {
-          matchedFile = exactIter.next();
-        } else {
-          // Case-insensitive fallback inside the specific job folder
-          const targetLower = targetFileName.toLowerCase();
-          const allIter = currentFolder.getFiles();
-          while (allIter.hasNext()) {
-            const candidate = allIter.next();
-            if (String(candidate.getName() || "").toLowerCase() === targetLower) {
-              matchedFile = candidate;
-              break;
-            }
-          }
-        }
+        const filesMap = getFolderFilesMap(currentFolder);
+        const matchedFile = filesMap[targetFileName.toLowerCase()] || null;
 
         if (!matchedFile) {
           return { found: false, reason: "file_not_found", fileName: targetFileName };
         }
 
         const fileId = matchedFile.getId();
+        const fileName = matchedFile.getName();
         const mimeType = matchedFile.getMimeType() || "image/jpeg";
-        const item = {
-          found: true,
-          fileId: fileId,
-          fileName: matchedFile.getName(),
-          mimeType: mimeType,
-          webViewLink: "https://drive.google.com/file/d/" + fileId + "/view",
-          thumbnailUrl: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w1200"
-        };
-
-        if (includeDataUrl) {
-          try {
-            const fileSize = matchedFile.getSize();
-            if (fileSize > 0 && fileSize <= 4 * 1024 * 1024) {
-              const bytes = matchedFile.getBlob().getBytes();
-              item.dataUrl = "data:" + mimeType + ";base64," + Utilities.base64Encode(bytes);
-            }
-          } catch (blobErr) {}
-        }
-
-        return item;
+        writeCacheJson(pathCacheKey, { fileId: fileId, fileName: fileName, mimeType: mimeType });
+        return buildFoundResult(fileId, fileName, mimeType, matchedFile);
       };
 
+      if (action === "batchResolveDrivePhotos") {
+        const items = Array.isArray(payload.items) ? payload.items.slice(0, 15) : [];
+        const results = {};
+        for (let i = 0; i < items.length; i++) {
+          const entry = items[i];
+          if (!entry || !entry.id || !entry.paths) continue;
+          const entryPhotos = {};
+          const slotKeys = Object.keys(entry.paths);
+          for (let k = 0; k < slotKeys.length; k++) {
+            const sk = slotKeys[k];
+            entryPhotos[sk] = resolveSinglePath(entry.paths[sk]);
+          }
+          results[String(entry.id)] = entryPhotos;
+        }
+        return response({
+          success: true,
+          rootFolderId: rootFolderId,
+          rootFolderName: rootFolderName,
+          results: results
+        });
+      }
+
+      const rawPaths = payload.paths || {};
       const keys = Object.keys(rawPaths);
       const photos = {};
       for (let k = 0; k < keys.length; k++) {
@@ -186,8 +298,8 @@ function doPost(e) {
 
       return response({
         success: true,
-        rootFolderId: rootFolder.getId(),
-        rootFolderName: rootFolder.getName(),
+        rootFolderId: rootFolderId,
+        rootFolderName: rootFolderName,
         photos: photos
       });
     }
@@ -341,6 +453,78 @@ function doPost(e) {
       sheet.getRange(rowIndex, 1, 1, rowData.length).setValues([rowData]);
       return response({ success: true });
     }
+    else if (action === "updateCell") {
+      if (!sheet) return response({ error: "Sheet not found: " + sheetName }, 404);
+      const lastRow = sheet.getLastRow();
+      const lastCol = sheet.getLastColumn();
+      if (lastRow < 2 || lastCol < 1) {
+        return response({ error: "Sheet has no data rows" }, 404);
+      }
+
+      const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
+        return String(h || "").trim().toLowerCase();
+      });
+
+      let targetCol = Number(payload.columnIndex) || 0;
+      if (payload.columnName) {
+        const wantCol = String(payload.columnName).trim().toLowerCase();
+        const foundColIdx = headers.indexOf(wantCol);
+        if (foundColIdx !== -1) {
+          targetCol = foundColIdx + 1;
+        }
+      }
+      if (!targetCol || targetCol < 1 || targetCol > lastCol) {
+        return response({ error: "Column not found: " + (payload.columnName || payload.columnIndex) }, 400);
+      }
+
+      let targetRow = Number(payload.rowIndex) || 0;
+      const matchColName = payload.matchColumnName ? String(payload.matchColumnName).trim().toLowerCase() : "";
+      const matchVal = payload.matchValue !== undefined && payload.matchValue !== null
+        ? String(payload.matchValue).trim()
+        : "";
+
+      if (matchColName && matchVal) {
+        const matchColIdx = headers.indexOf(matchColName);
+        if (matchColIdx !== -1) {
+          const matchCol = matchColIdx + 1;
+          let matched = false;
+          if (targetRow >= 2 && targetRow <= lastRow) {
+            const currentKey = String(sheet.getRange(targetRow, matchCol).getValue() || "").trim();
+            if (currentKey === matchVal) {
+              matched = true;
+            }
+          }
+          if (!matched) {
+            // Fallback scan from newest (bottom) to top in case rows shifted
+            const colVals = sheet.getRange(2, matchCol, lastRow - 1, 1).getValues();
+            for (let i = colVals.length - 1; i >= 0; i--) {
+              if (String(colVals[i][0] || "").trim() === matchVal) {
+                targetRow = i + 2;
+                matched = true;
+                break;
+              }
+            }
+          }
+          if (!matched) {
+            return response({ error: "Row not found for " + payload.matchColumnName + ": " + matchVal }, 404);
+          }
+        }
+      }
+
+      if (!targetRow || targetRow < 2 || targetRow > lastRow) {
+        return response({ error: "Invalid rowIndex: " + targetRow }, 400);
+      }
+
+      const cellValue = payload.value !== undefined ? payload.value : "";
+      sheet.getRange(targetRow, targetCol).setValue(cellValue);
+      return response({
+        success: true,
+        sheet: sheetName,
+        rowIndex: targetRow,
+        columnIndex: targetCol,
+        value: cellValue
+      });
+    }
     else if (action === "deleteRow") {
       if (!sheet) return response({ error: "Sheet not found" }, 404);
       const rowIndex = payload.rowIndex;
@@ -368,6 +552,6 @@ function response(data, code = 200) {
 
 // Support GET requests for testing
 function doGet(e) {
-  return response({ status: "ok", message: "GAS Backend is running successfully v5 (Sheets + Drive Storefront, Check-in & Delivery Photos)" });
+  return response({ status: "ok", message: "GAS Backend is running successfully v6 (Sheets + updateCell + Drive Storefront, Check-in & Delivery Photos)" });
 }
 `;

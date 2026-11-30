@@ -539,11 +539,219 @@ async function startServer() {
     }
   });
 
-  // Backend Google Drive on-demand photo resolver for AppSheet relative delivery photo paths
+  // Shared server-side LRU cache for online delivery photo metadata (fileId only, shared across all staff)
+  const ONLINE_PHOTO_SERVER_CACHE_MAX = 2000;
+  const ONLINE_PHOTO_SERVER_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+  const onlinePhotoPathCache = new Map<string, { item: Record<string, any>; cachedAt: number }>();
+
+  const normalizePhotoPathKey = (rootFolderId: string, rawPath: string): string =>
+    `${rootFolderId}::${rawPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase()}`;
+
+  const getCachedPhotoMeta = (rootFolderId: string, rawPath: string): Record<string, any> | null => {
+    const key = normalizePhotoPathKey(rootFolderId, rawPath);
+    const entry = onlinePhotoPathCache.get(key);
+    if (!entry) return null;
+    if (Date.now() - entry.cachedAt > ONLINE_PHOTO_SERVER_CACHE_TTL_MS) {
+      onlinePhotoPathCache.delete(key);
+      return null;
+    }
+    // Refresh LRU order
+    onlinePhotoPathCache.delete(key);
+    onlinePhotoPathCache.set(key, entry);
+    return entry.item;
+  };
+
+  const setCachedPhotoMeta = (rootFolderId: string, rawPath: string, item: Record<string, any>): void => {
+    if (!item || !item.found) return;
+    const key = normalizePhotoPathKey(rootFolderId, rawPath);
+    const lightweight: Record<string, any> = {
+      found: true,
+      ...(item.directUrl ? { directUrl: item.directUrl } : {}),
+      ...(item.fileId ? { fileId: item.fileId } : {}),
+      ...(item.fileName ? { fileName: item.fileName } : {}),
+      ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+      ...(item.webViewLink ? { webViewLink: item.webViewLink } : {}),
+      ...(item.fileId
+        ? {
+            previewUrl: `https://drive.google.com/thumbnail?id=${item.fileId}&sz=w480`,
+            thumbnailUrl: `https://drive.google.com/thumbnail?id=${item.fileId}&sz=w1200`,
+            fullUrl: `https://drive.google.com/thumbnail?id=${item.fileId}&sz=w1600`,
+          }
+        : item.thumbnailUrl
+          ? { thumbnailUrl: item.thumbnailUrl }
+          : {}),
+    };
+    if (onlinePhotoPathCache.has(key)) {
+      onlinePhotoPathCache.delete(key);
+    } else if (onlinePhotoPathCache.size >= ONLINE_PHOTO_SERVER_CACHE_MAX) {
+      const oldestKey = onlinePhotoPathCache.keys().next().value;
+      if (oldestKey) onlinePhotoPathCache.delete(oldestKey);
+    }
+    onlinePhotoPathCache.set(key, { item: lightweight, cachedAt: Date.now() });
+  };
+
+  const evictCachedPhotoMeta = (rootFolderId: string, rawPath: string): void => {
+    onlinePhotoPathCache.delete(normalizePhotoPathKey(rootFolderId, rawPath));
+  };
+
+  const enrichResolvedPhotoItem = (item: Record<string, any>): Record<string, any> => {
+    if (!item || !item.found || !item.fileId) return item;
+    return {
+      ...item,
+      previewUrl: item.previewUrl || `https://drive.google.com/thumbnail?id=${item.fileId}&sz=w480`,
+      thumbnailUrl: item.thumbnailUrl || `https://drive.google.com/thumbnail?id=${item.fileId}&sz=w1200`,
+      fullUrl: item.fullUrl || `https://drive.google.com/thumbnail?id=${item.fileId}&sz=w1600`,
+    };
+  };
+
+  const resolvePathsWithServiceAccount = async (
+    saToken: string,
+    validRootFolderId: string,
+    safePaths: Record<string, string>,
+    includeDataUrl: boolean
+  ): Promise<{ rootFolderName: string; photos: Record<string, any>; error?: string }> => {
+    const escapeQ = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const rootMetaRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(validRootFolderId)}?fields=id,name&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${saToken}` } }
+    );
+    if (!rootMetaRes.ok) {
+      return {
+        rootFolderName: 'Delivered_Picture',
+        photos: {},
+        error: `ไม่สามารถเข้าถึงโฟลเดอร์รูปจัดส่งงานออนไลน์ได้ (${rootMetaRes.status})`,
+      };
+    }
+    const rootMeta = (await rootMetaRes.json()) as { id: string; name?: string };
+    const rootNameLower = String(rootMeta.name || '').trim().toLowerCase();
+    const folderIdCache = new Map<string, string | null>();
+    const folderFilesCache = new Map<
+      string,
+      Map<string, { id: string; name: string; mimeType?: string; size?: string }>
+    >();
+
+    const findChildFolder = async (parentId: string, seg: string): Promise<string | null> => {
+      const cacheKey = `${parentId}::${seg}`;
+      if (folderIdCache.has(cacheKey)) return folderIdCache.get(cacheKey) || null;
+      const q = `name = '${escapeQ(seg)}' and '${escapeQ(parentId)}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+      const fRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=1`,
+        { headers: { Authorization: `Bearer ${saToken}` } }
+      );
+      if (!fRes.ok) {
+        folderIdCache.set(cacheKey, null);
+        return null;
+      }
+      const fJson = (await fRes.json()) as { files?: Array<{ id: string }> };
+      const foundId = fJson.files?.[0]?.id || null;
+      folderIdCache.set(cacheKey, foundId);
+      return foundId;
+    };
+
+    const listFolderFilesOnce = async (
+      folderId: string
+    ): Promise<Map<string, { id: string; name: string; mimeType?: string; size?: string }>> => {
+      const existing = folderFilesCache.get(folderId);
+      if (existing) return existing;
+      const fq = `'${escapeQ(folderId)}' in parents and trashed = false`;
+      const fileRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fq)}&fields=files(id,name,mimeType,size)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=100`,
+        { headers: { Authorization: `Bearer ${saToken}` } }
+      );
+      const map = new Map<string, { id: string; name: string; mimeType?: string; size?: string }>();
+      if (fileRes.ok) {
+        const fileJson = (await fileRes.json()) as {
+          files?: Array<{ id: string; name: string; mimeType?: string; size?: string }>;
+        };
+        for (const f of fileJson.files || []) {
+          if (f.name) map.set(f.name.toLowerCase(), f);
+        }
+      }
+      folderFilesCache.set(folderId, map);
+      return map;
+    };
+
+    const photos: Record<string, any> = {};
+    for (const [key, rawPath] of Object.entries(safePaths)) {
+      if (/^https?:\/\//i.test(rawPath)) {
+        photos[key] = { found: true, directUrl: rawPath };
+        continue;
+      }
+      const normalized = rawPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const segments = normalized.split('/').filter((s) => s && s !== '.' && s !== '..');
+      if (segments.length === 0) {
+        photos[key] = { found: false, reason: 'invalid_path' };
+        continue;
+      }
+      let startIdx = 0;
+      if (segments.length > 1 && segments[0].toLowerCase() === rootNameLower) {
+        startIdx = 1;
+      }
+      let currentParent = validRootFolderId;
+      let missing = false;
+      for (let i = startIdx; i < segments.length - 1; i++) {
+        const nextId = await findChildFolder(currentParent, segments[i]);
+        if (!nextId) {
+          photos[key] = { found: false, reason: 'folder_not_found', missingSegment: segments[i] };
+          missing = true;
+          break;
+        }
+        currentParent = nextId;
+      }
+      if (missing) continue;
+
+      const fileName = segments[segments.length - 1];
+      const filesMap = await listFolderFilesOnce(currentParent);
+      const matched = filesMap.get(fileName.toLowerCase());
+      if (!matched) {
+        photos[key] = { found: false, reason: 'file_not_found', fileName };
+        continue;
+      }
+      const mimeType = matched.mimeType || 'image/jpeg';
+      const item: Record<string, any> = {
+        found: true,
+        fileId: matched.id,
+        fileName: matched.name,
+        mimeType,
+        webViewLink: `https://drive.google.com/file/d/${matched.id}/view`,
+        previewUrl: `https://drive.google.com/thumbnail?id=${matched.id}&sz=w480`,
+        thumbnailUrl: `https://drive.google.com/thumbnail?id=${matched.id}&sz=w1200`,
+        fullUrl: `https://drive.google.com/thumbnail?id=${matched.id}&sz=w1600`,
+      };
+      if (includeDataUrl && Number(matched.size || 0) <= 4 * 1024 * 1024) {
+        const mediaRes = await fetch(
+          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(matched.id)}?alt=media&supportsAllDrives=true`,
+          { headers: { Authorization: `Bearer ${saToken}` } }
+        );
+        if (mediaRes.ok) {
+          const buf = Buffer.from(await mediaRes.arrayBuffer());
+          item.dataUrl = `data:${mimeType};base64,${buf.toString('base64')}`;
+        }
+      }
+      setCachedPhotoMeta(validRootFolderId, rawPath, item);
+      photos[key] = item;
+    }
+
+    return {
+      rootFolderName: rootMeta.name || 'Delivered_Picture',
+      photos,
+    };
+  };
+
+  // Backend Google Drive on-demand photo resolver (Light-first CDN metadata + Shared RAM LRU Cache)
   app.post('/api/drive/resolve-online-photos', async (req, res) => {
     try {
-      const { rootFolderId, paths, gasUrl, spreadsheetId, includeDataUrl = true } = req.body || {};
+      const {
+        rootFolderId,
+        paths,
+        gasUrl,
+        spreadsheetId,
+        includeDataUrl = false,
+        forceRefresh = false,
+      } = req.body || {};
       const validRootFolderId = validateDriveId(rootFolderId) || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+      const wantDataUrl = includeDataUrl === true;
+      const wantForceRefresh = forceRefresh === true;
 
       const safePaths: Record<string, string> = {};
       if (paths && typeof paths === 'object') {
@@ -559,116 +767,57 @@ async function startServer() {
         return res.json({ success: true, rootFolderId: validRootFolderId, photos: {} });
       }
 
-      // Path 1: Service Account Drive v3 API if configured on server
-      const saToken = await getServiceAccountDriveToken();
-      if (saToken) {
-        const escapeQ = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-        const rootMetaRes = await fetch(
-          `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(validRootFolderId)}?fields=id,name&supportsAllDrives=true`,
-          { headers: { Authorization: `Bearer ${saToken}` } }
-        );
-        if (!rootMetaRes.ok) {
-          return res.status(200).json({
-            success: false,
-            error: `ไม่สามารถเข้าถึงโฟลเดอร์รูปจัดส่งงานออนไลน์ได้ (${rootMetaRes.status})`,
-          });
+      // Check shared server RAM cache first when light metadata is requested
+      const mergedPhotos: Record<string, any> = {};
+      const missingPaths: Record<string, string> = {};
+
+      for (const [key, rawPath] of Object.entries(safePaths)) {
+        if (wantForceRefresh) {
+          evictCachedPhotoMeta(validRootFolderId, rawPath);
+          missingPaths[key] = rawPath;
+          continue;
         }
-        const rootMeta = (await rootMetaRes.json()) as { id: string; name?: string };
-        const rootNameLower = String(rootMeta.name || '').trim().toLowerCase();
-        const folderIdCache = new Map<string, string | null>();
-
-        const findChildFolder = async (parentId: string, seg: string): Promise<string | null> => {
-          const cacheKey = `${parentId}::${seg}`;
-          if (folderIdCache.has(cacheKey)) return folderIdCache.get(cacheKey) || null;
-          const q = `name = '${escapeQ(seg)}' and '${escapeQ(parentId)}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
-          const fRes = await fetch(
-            `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=1`,
-            { headers: { Authorization: `Bearer ${saToken}` } }
-          );
-          if (!fRes.ok) {
-            folderIdCache.set(cacheKey, null);
-            return null;
-          }
-          const fJson = (await fRes.json()) as { files?: Array<{ id: string }> };
-          const foundId = fJson.files?.[0]?.id || null;
-          folderIdCache.set(cacheKey, foundId);
-          return foundId;
-        };
-
-        const photos: Record<string, any> = {};
-        for (const [key, rawPath] of Object.entries(safePaths)) {
-          if (/^https?:\/\//i.test(rawPath)) {
-            photos[key] = { found: true, directUrl: rawPath };
+        if (!wantDataUrl) {
+          const hit = getCachedPhotoMeta(validRootFolderId, rawPath);
+          if (hit) {
+            mergedPhotos[key] = hit;
             continue;
           }
-          const normalized = rawPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-          const segments = normalized.split('/').filter((s) => s && s !== '.' && s !== '..');
-          if (segments.length === 0) {
-            photos[key] = { found: false, reason: 'invalid_path' };
-            continue;
-          }
-          let startIdx = 0;
-          if (segments.length > 1 && segments[0].toLowerCase() === rootNameLower) {
-            startIdx = 1;
-          }
-          let currentParent = validRootFolderId;
-          let missing = false;
-          for (let i = startIdx; i < segments.length - 1; i++) {
-            const nextId = await findChildFolder(currentParent, segments[i]);
-            if (!nextId) {
-              photos[key] = { found: false, reason: 'folder_not_found', missingSegment: segments[i] };
-              missing = true;
-              break;
-            }
-            currentParent = nextId;
-          }
-          if (missing) continue;
-
-          const fileName = segments[segments.length - 1];
-          const fq = `name = '${escapeQ(fileName)}' and '${escapeQ(currentParent)}' in parents and trashed = false`;
-          const fileRes = await fetch(
-            `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fq)}&fields=files(id,name,mimeType,size)&supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=1`,
-            { headers: { Authorization: `Bearer ${saToken}` } }
-          );
-          const fileJson = fileRes.ok
-            ? ((await fileRes.json()) as { files?: Array<{ id: string; name: string; mimeType?: string; size?: string }> })
-            : { files: [] };
-          const matched = fileJson.files?.[0];
-          if (!matched) {
-            photos[key] = { found: false, reason: 'file_not_found', fileName };
-            continue;
-          }
-          const mimeType = matched.mimeType || 'image/jpeg';
-          const item: Record<string, any> = {
-            found: true,
-            fileId: matched.id,
-            fileName: matched.name,
-            mimeType,
-            webViewLink: `https://drive.google.com/file/d/${matched.id}/view`,
-            thumbnailUrl: `https://drive.google.com/thumbnail?id=${matched.id}&sz=w1200`,
-          };
-          if (includeDataUrl && Number(matched.size || 0) <= 4 * 1024 * 1024) {
-            const mediaRes = await fetch(
-              `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(matched.id)}?alt=media&supportsAllDrives=true`,
-              { headers: { Authorization: `Bearer ${saToken}` } }
-            );
-            if (mediaRes.ok) {
-              const buf = Buffer.from(await mediaRes.arrayBuffer());
-              item.dataUrl = `data:${mimeType};base64,${buf.toString('base64')}`;
-            }
-          }
-          photos[key] = item;
         }
+        missingPaths[key] = rawPath;
+      }
 
+      if (Object.keys(missingPaths).length === 0) {
         return res.json({
           success: true,
+          cached: true,
           rootFolderId: validRootFolderId,
-          rootFolderName: rootMeta.name || 'Delivered_Picture',
-          photos,
+          rootFolderName: 'Delivered_Picture',
+          photos: mergedPhotos,
         });
       }
 
-      // Path 2: Proxy to Google Apps Script (v5)
+      // Path 1: Service Account Drive v3 API if configured on server
+      const saToken = await getServiceAccountDriveToken();
+      if (saToken) {
+        const saRes = await resolvePathsWithServiceAccount(
+          saToken,
+          validRootFolderId,
+          missingPaths,
+          wantDataUrl
+        );
+        if (saRes.error) {
+          return res.status(200).json({ success: false, error: saRes.error });
+        }
+        return res.json({
+          success: true,
+          rootFolderId: validRootFolderId,
+          rootFolderName: saRes.rootFolderName,
+          photos: { ...mergedPhotos, ...saRes.photos },
+        });
+      }
+
+      // Path 2: Proxy to Google Apps Script (works with both v5 and v6)
       const targetGasUrl = resolveValidatedGasUrl(gasUrl);
       if (!targetGasUrl) {
         return res.status(400).json({
@@ -689,8 +838,9 @@ async function startServer() {
           action: 'resolveDrivePhotosByPath',
           spreadsheetId: targetSpreadsheetId,
           rootFolderId: validRootFolderId,
-          paths: safePaths,
-          includeDataUrl: Boolean(includeDataUrl),
+          paths: missingPaths,
+          includeDataUrl: wantDataUrl,
+          forceRefresh: wantForceRefresh,
         }),
         signal: AbortSignal.timeout(25000),
       });
@@ -721,22 +871,212 @@ async function startServer() {
             success: false,
             needsGasUpdate: true,
             error:
-              'Google Apps Script เวอร์ชันเดิมยังไม่รองรับการดึงรูปจากโฟลเดอร์ Delivered_Picture — กรุณาคัดลอกโค้ด Apps Script เวอร์ชันใหม่ (v5) ไปวางและกด Deploy เวอร์ชันใหม่',
+              'Google Apps Script เวอร์ชันเดิมยังไม่รองรับการดึงรูปจากโฟลเดอร์ Delivered_Picture — กรุณาคัดลอกโค้ด Apps Script เวอร์ชันใหม่ (v6) ไปวางและกด Deploy เวอร์ชันใหม่',
           });
         }
         return res.status(200).json({ success: false, error: errStr });
+      }
+
+      const freshPhotos: Record<string, any> = {};
+      const gasPhotos = (gasJson.photos || {}) as Record<string, any>;
+      for (const [key, rawPath] of Object.entries(missingPaths)) {
+        const item = enrichResolvedPhotoItem(gasPhotos[key]);
+        if (item?.found) {
+          setCachedPhotoMeta(validRootFolderId, rawPath, item);
+        }
+        freshPhotos[key] = item;
       }
 
       return res.json({
         success: true,
         rootFolderId: gasJson.rootFolderId || validRootFolderId,
         rootFolderName: gasJson.rootFolderName || 'Delivered_Picture',
-        photos: gasJson.photos || {},
+        photos: { ...mergedPhotos, ...freshPhotos },
       });
     } catch (err: any) {
       return res.status(500).json({
         success: false,
         error: err?.message || 'เกิดข้อผิดพลาดในการโหลดรูปภาพจัดส่งงานออนไลน์',
+      });
+    }
+  });
+
+  // Batch photo File ID prefetcher (up to 15 jobs per round-trip, shared server cache + GAS v6 batchResolveDrivePhotos)
+  app.post('/api/drive/batch-resolve-online-photos', async (req, res) => {
+    try {
+      const { rootFolderId, items, gasUrl, spreadsheetId, forceRefresh = false } = req.body || {};
+      const validRootFolderId = validateDriveId(rootFolderId) || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+      const wantForceRefresh = forceRefresh === true;
+
+      if (!Array.isArray(items) || items.length === 0) {
+        return res.json({ success: true, rootFolderId: validRootFolderId, results: {} });
+      }
+
+      const sanitizedItems: Array<{ id: string; paths: Record<string, string> }> = [];
+      for (const rawItem of items.slice(0, 15)) {
+        if (!rawItem || typeof rawItem.id !== 'string' || !rawItem.id.trim() || !rawItem.paths) {
+          continue;
+        }
+        const safePaths: Record<string, string> = {};
+        for (const key of ['receipt', 'product', 'location']) {
+          const val = rawItem.paths[key];
+          if (typeof val === 'string' && val.trim().length > 0 && val.trim().length <= 500) {
+            safePaths[key] = val.trim();
+          }
+        }
+        if (Object.keys(safePaths).length > 0) {
+          sanitizedItems.push({ id: rawItem.id.trim(), paths: safePaths });
+        }
+      }
+
+      if (sanitizedItems.length === 0) {
+        return res.json({ success: true, rootFolderId: validRootFolderId, results: {} });
+      }
+
+      const finalResults: Record<string, Record<string, any>> = {};
+      const uncachedItems: Array<{ id: string; paths: Record<string, string> }> = [];
+
+      for (const item of sanitizedItems) {
+        const cachedSlots: Record<string, any> = {};
+        const missingSlots: Record<string, string> = {};
+        for (const [slotKey, rawPath] of Object.entries(item.paths)) {
+          if (wantForceRefresh) {
+            evictCachedPhotoMeta(validRootFolderId, rawPath);
+            missingSlots[slotKey] = rawPath;
+            continue;
+          }
+          const hit = getCachedPhotoMeta(validRootFolderId, rawPath);
+          if (hit) {
+            cachedSlots[slotKey] = hit;
+          } else {
+            missingSlots[slotKey] = rawPath;
+          }
+        }
+        if (Object.keys(cachedSlots).length > 0) {
+          finalResults[item.id] = cachedSlots;
+        }
+        if (Object.keys(missingSlots).length > 0) {
+          uncachedItems.push({ id: item.id, paths: missingSlots });
+        }
+      }
+
+      if (uncachedItems.length === 0) {
+        return res.json({
+          success: true,
+          cached: true,
+          rootFolderId: validRootFolderId,
+          results: finalResults,
+        });
+      }
+
+      // Path 1: Service Account Drive v3 API
+      const saToken = await getServiceAccountDriveToken();
+      if (saToken) {
+        await Promise.all(
+          uncachedItems.map(async (item) => {
+            const saRes = await resolvePathsWithServiceAccount(
+              saToken,
+              validRootFolderId,
+              item.paths,
+              false
+            );
+            if (!saRes.error) {
+              finalResults[item.id] = { ...(finalResults[item.id] || {}), ...saRes.photos };
+            }
+          })
+        );
+        return res.json({
+          success: true,
+          rootFolderId: validRootFolderId,
+          results: finalResults,
+        });
+      }
+
+      // Path 2: Google Apps Script v6 batchResolveDrivePhotos
+      const targetGasUrl = resolveValidatedGasUrl(gasUrl);
+      if (!targetGasUrl) {
+        return res.status(400).json({
+          success: false,
+          error: 'Google Apps Script URL ไม่ถูกต้อง',
+        });
+      }
+
+      const targetSpreadsheetId =
+        (typeof spreadsheetId === 'string' && spreadsheetId.trim()) ||
+        process.env.SPREADSHEET_ID?.trim() ||
+        DEFAULT_SPREADSHEET_ID;
+
+      const gasRes = await fetch(targetGasUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'batchResolveDrivePhotos',
+          spreadsheetId: targetSpreadsheetId,
+          rootFolderId: validRootFolderId,
+          items: uncachedItems,
+          includeDataUrl: false,
+          forceRefresh: wantForceRefresh,
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      const rawText = await gasRes.text();
+      if (rawText.includes('<!DOCTYPE html>') || rawText.includes('<html')) {
+        return res.status(200).json({
+          success: false,
+          error: 'Google Apps Script ยังไม่ได้เปิดสิทธิ์ Anyone',
+          results: finalResults,
+        });
+      }
+
+      let gasJson: Record<string, any> = {};
+      try {
+        gasJson = JSON.parse(rawText);
+      } catch {
+        return res.status(200).json({
+          success: false,
+          error: 'การตอบกลับจาก Apps Script ไม่ถูกต้อง',
+          results: finalResults,
+        });
+      }
+
+      if (gasJson.error) {
+        const errStr = String(gasJson.error);
+        if (errStr === 'Invalid action' || errStr.includes('Invalid action')) {
+          // Deployed GAS is still on v5 (no batch action yet) — signal graceful fallback without failing UI
+          return res.status(200).json({
+            success: false,
+            batchUnsupported: true,
+            rootFolderId: validRootFolderId,
+            results: finalResults,
+          });
+        }
+        return res.status(200).json({ success: false, error: errStr, results: finalResults });
+      }
+
+      const batchResults = (gasJson.results || {}) as Record<string, Record<string, any>>;
+      for (const item of uncachedItems) {
+        const resolvedSlots = batchResults[item.id] || {};
+        const enriched: Record<string, any> = {};
+        for (const [slotKey, rawPath] of Object.entries(item.paths)) {
+          const slotObj = enrichResolvedPhotoItem(resolvedSlots[slotKey]);
+          if (slotObj?.found) {
+            setCachedPhotoMeta(validRootFolderId, rawPath, slotObj);
+          }
+          enriched[slotKey] = slotObj;
+        }
+        finalResults[item.id] = { ...(finalResults[item.id] || {}), ...enriched };
+      }
+
+      return res.json({
+        success: true,
+        rootFolderId: gasJson.rootFolderId || validRootFolderId,
+        results: finalResults,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'เกิดข้อผิดพลาดในการโหลดรูปภาพแบบกลุ่ม',
       });
     }
   });

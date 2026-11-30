@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Customer, Order, StaffUser, StoreCheckIn } from '../types';
 import { exportOrdersToExcel, exportCheckInsToExcel } from '../services/excelExport';
 import { calculateDistanceMeters, extractCustomerCoords, formatDistance } from '../utils/geoUtils';
+import { isUserInTeam } from '../services/permissions';
 import {
   FileSpreadsheet,
   Download,
@@ -207,7 +208,7 @@ export const ExportReportView: React.FC<ExportReportViewProps> = ({
                 >
                   <option value="all">ดูผลงานรวมเซลล์ทุกคน</option>
                   {staffList
-                    .filter((s) => s.role === 'sales')
+                    .filter((s) => isUserInTeam(s, 'sales'))
                     .map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.name}

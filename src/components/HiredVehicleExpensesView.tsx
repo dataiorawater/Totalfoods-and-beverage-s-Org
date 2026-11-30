@@ -9,6 +9,7 @@ import {
 } from '../types';
 import { TotalEmblem } from './TotalLogo';
 import { formatThaiDateShort } from '../utils/dateUtils';
+import { isUserInTeam } from '../services/permissions';
 import {
   CircleDollarSign,
   Truck,
@@ -234,7 +235,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
       if (o.deliveryDriverName) set.add(o.deliveryDriverName.trim());
     });
     staffList
-      .filter((s) => s.role === 'delivery')
+      .filter((s) => isUserInTeam(s, 'delivery'))
       .forEach((s) => set.add(s.name.trim()));
     return Array.from(set).filter(Boolean);
   }, [trips, orders, staffList]);

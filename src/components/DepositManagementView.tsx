@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
+import { hasPermission } from '../services/permissions';
 import {
   FleetVehicle,
   PartnerDepositDeduction,
@@ -118,7 +119,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
   onDeleteWithdrawal,
   onShowToast,
 }) => {
-  const isReadOnly = currentUser.role === 'viewer';
+  const isReadOnly = !hasPermission(currentUser, 'deposits:edit');
   const historySectionRef = useRef<HTMLDivElement | null>(null);
 
   // Filters & view state

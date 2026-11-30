@@ -1,25 +1,30 @@
 import { StaffRole } from '../types';
+import { getRoleDisplayName, getRoleShortDisplayName } from '../services/permissions';
 
-export const ROLE_SHORT_LABELS: Record<StaffRole, string> = {
+export const ROLE_SHORT_LABELS: Record<string, string> = {
   admin: 'Admin สูงสุด',
   manager: 'ผู้จัดการฝ่าย',
   sales: 'พนักงานขาย',
   delivery: 'ทีมจัดส่ง',
+  online_admin: 'แอดมินงานออนไลน์',
+  accounting: 'ฝ่ายบัญชี',
   viewer: 'ผู้ตรวจสอบ',
 };
 
-export const ROLE_FULL_LABELS: Record<StaffRole, string> = {
+export const ROLE_FULL_LABELS: Record<string, string> = {
   admin: 'ผู้ดูแลระบบสูงสุด (Admin)',
   manager: 'ผู้จัดการฝ่ายขาย (Manager)',
   sales: 'พนักงานขาย (Sales)',
   delivery: 'ทีมจัดส่ง (Logistics)',
-  viewer: 'ผู้ตรวจสอบ / บัญชี (Viewer)',
+  online_admin: 'แอดมินงานออนไลน์ (Online Admin)',
+  accounting: 'ฝ่ายบัญชี / การเงิน (Accounting)',
+  viewer: 'ผู้ตรวจสอบ (Viewer)',
 };
 
 export function getRoleShortLabel(role: StaffRole): string {
-  return ROLE_SHORT_LABELS[role] || role;
+  return getRoleShortDisplayName(role) || ROLE_SHORT_LABELS[role] || role;
 }
 
 export function getRoleFullLabel(role: StaffRole): string {
-  return ROLE_FULL_LABELS[role] || role;
+  return getRoleDisplayName(role) || ROLE_FULL_LABELS[role] || role;
 }

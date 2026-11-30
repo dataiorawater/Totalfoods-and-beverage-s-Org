@@ -1,12 +1,20 @@
-import React, { useState } from 'react';
-import { StaffUser, StaffRole, SheetsConfig } from '../types';
+import React, { useMemo, useState } from 'react';
+import {
+  DataScope,
+  DataScopeKey,
+  PermissionKey,
+  RoleColorTone,
+  RoleDefinition,
+  SheetsConfig,
+  StaffRole,
+  StaffUser,
+  TeamGroup,
+  UserPermissionOverrides,
+} from '../types';
 import {
   Users,
   UserPlus,
   Shield,
-  Briefcase,
-  Truck,
-  Eye,
   CheckCircle2,
   X,
   Edit2,
@@ -14,98 +22,172 @@ import {
   Phone,
   Mail,
   Calendar,
-  AlertCircle,
-  FileSpreadsheet,
   Lock,
+  Search,
+  Copy,
+  Trash2,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  AlertCircle,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { UserAvatar } from './UserAvatar';
-import { saveUserToSheet, fetchUsersFromSheets, USERS_TAB_NAME } from '../services/googleSheets';
+import { PermissionMatrixEditor } from './PermissionMatrixEditor';
+import { ConfirmModal } from './ConfirmModal';
+import {
+  ROLES_TAB_NAME,
+  USERS_TAB_NAME,
+  deleteRoleFromSheet,
+  fetchRolesFromSheets,
+  fetchUsersFromSheets,
+  saveRoleToSheet,
+  saveUserToSheet,
+} from '../services/googleSheets';
+import {
+  ALL_PERMISSION_KEYS,
+  ROLE_COLOR_OPTIONS,
+  TEAM_GROUP_OPTIONS,
+  computeEffectiveAccess,
+  countActiveUserManagers,
+  getRoleColorStyle,
+  getTeamGroupLabel,
+  mergeRolesWithDefaults,
+  normalizeUserOverridesAgainstRole,
+  resolveRoleDefinition,
+} from '../services/permissions';
 
 interface UserManagementViewProps {
   staffList: StaffUser[];
   onUpdateStaffList: (users: StaffUser[]) => void;
+  roleList: RoleDefinition[];
+  onUpdateRoleList: (roles: RoleDefinition[]) => void;
   currentUser: StaffUser;
   sheetsConfig: SheetsConfig;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
+type ActiveSubTab = 'users' | 'roles';
+
 export const UserManagementView: React.FC<UserManagementViewProps> = ({
   staffList,
   onUpdateStaffList,
+  roleList,
+  onUpdateRoleList,
   currentUser,
   sheetsConfig,
   onShowToast,
 }) => {
-  const [isAddingNew, setIsAddingNew] = useState(false);
-  const [editingUser, setEditingUser] = useState<StaffUser | null>(null);
+  const [subTab, setSubTab] = useState<ActiveSubTab>('users');
   const [isSyncing, setIsSyncing] = useState(false);
 
-  // Form states
+  // Users tab state
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<string>('all');
+  const [isUserFormOpen, setIsUserFormOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<StaffUser | null>(null);
+  const [showUserOverrides, setShowUserOverrides] = useState(false);
+
   const [formEmail, setFormEmail] = useState('');
   const [formName, setFormName] = useState('');
   const [formRole, setFormRole] = useState<StaffRole>('sales');
+  const [formTeamGroup, setFormTeamGroup] = useState<TeamGroup>('sales');
   const [formPhone, setFormPhone] = useState('');
   const [formPosition, setFormPosition] = useState('');
   const [formPassword, setFormPassword] = useState('');
   const [formStatus, setFormStatus] = useState<'active' | 'inactive'>('active');
+  const [formOverrides, setFormOverrides] = useState<UserPermissionOverrides | undefined>(undefined);
 
+  // Roles tab state
+  const [isRoleFormOpen, setIsRoleFormOpen] = useState(false);
+  const [editingRole, setEditingRole] = useState<RoleDefinition | null>(null);
+  const [roleName, setRoleName] = useState('');
+  const [roleDescription, setRoleDescription] = useState('');
+  const [roleColor, setRoleColor] = useState<RoleColorTone>('blue');
+  const [roleBaseTeam, setRoleBaseTeam] = useState<TeamGroup>('general');
+  const [rolePermissions, setRolePermissions] = useState<PermissionKey[]>([]);
+  const [roleScopes, setRoleScopes] = useState<Record<DataScopeKey, DataScope>>({
+    sales: 'own',
+    expenses: 'own',
+  });
+  const [roleToDelete, setRoleToDelete] = useState<RoleDefinition | null>(null);
 
-  const roleDescriptions: Record<StaffRole, { title: string; desc: string; icon: any; color: string }> = {
-    admin: {
-      title: 'ผู้ดูแลระบบสูงสุด (Admin)',
-      desc: 'สิทธิ์เต็มทุกฟังก์ชัน: จัดการผู้ใช้งาน, จัดการสินค้า, เชื่อมต่อ Sheets & LINE, ดูและแก้ไขออเดอร์ทั้งหมด',
-      icon: Shield,
-      color: 'bg-purple-100 text-purple-800 border-purple-200',
-    },
-    manager: {
-      title: 'ผู้จัดการฝ่ายขาย (Manager)',
-      desc: 'ดูออเดอร์ของเซลล์ทุกคน, ดูแดชบอร์ดภาพรวมบริษัท, อัปเดตสถานะออเดอร์, ส่งออกรายงาน Excel ได้',
-      icon: Briefcase,
-      color: 'bg-indigo-100 text-indigo-800 border-indigo-200',
-    },
-    sales: {
-      title: 'พนักงานขาย (Sales)',
-      desc: 'ลงออเดอร์ใหม่รวดเร็ว, ดูเฉพาะออเดอร์และยอดขายของตนเอง, ส่งออก Excel เฉพาะส่วนของตนเอง',
-      icon: Briefcase,
-      color: 'bg-blue-100 text-blue-800 border-blue-200',
-    },
-    delivery: {
-      title: 'ทีมจัดส่ง (Delivery / Logistics)',
-      desc: 'เข้าถึงเฉพาะเมนูโลจิสติกส์: แดชบอร์ดสรุปงานจัดส่ง, แผนงานจัดส่ง, จัดการเงินประกัน, ค่าใช้จ่ายรถจ้าง, จัดการรถ และบันทึกบำรุงรักษารถ',
-      icon: Truck,
-      color: 'bg-amber-100 text-amber-800 border-amber-200',
-    },
-    viewer: {
-      title: 'ผู้ตรวจสอบ / บัญชี (Viewer)',
-      desc: 'ดูรายการออเดอร์และสรุปยอดขายทั้งหมด (อ่านอย่างเดียว ไม่สามารถแก้ไขหรือลงออเดอร์ได้)',
-      icon: Eye,
-      color: 'bg-slate-100 text-slate-700 border-slate-200',
-    },
-  };
+  const normalizedRoles = useMemo(() => mergeRolesWithDefaults(roleList), [roleList]);
 
-  const handleStartAdd = () => {
+  const roleUsageCountMap = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const u of staffList) {
+      const def = resolveRoleDefinition(u.role, normalizedRoles);
+      counts.set(def.id, (counts.get(def.id) || 0) + 1);
+    }
+    return counts;
+  }, [staffList, normalizedRoles]);
+
+  const filteredStaffList = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return staffList.filter((u) => {
+      const roleDef = resolveRoleDefinition(u.role, normalizedRoles);
+      if (userRoleFilter !== 'all' && roleDef.id !== userRoleFilter) return false;
+      if (!q) return true;
+      const hay = [u.name, u.email, u.phone, u.position, roleDef.name]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [staffList, userSearch, userRoleFilter, normalizedRoles]);
+
+  const selectedFormRoleDef = useMemo(
+    () => resolveRoleDefinition(formRole, normalizedRoles),
+    [formRole, normalizedRoles]
+  );
+
+  // ============================================================
+  // User Form Handlers
+  // ============================================================
+
+  const handleStartAddUser = () => {
+    const defaultRole = resolveRoleDefinition('sales', normalizedRoles);
     setEditingUser(null);
     setFormEmail('');
     setFormName('');
-    setFormRole('sales');
+    setFormRole(defaultRole.id);
+    setFormTeamGroup(defaultRole.baseTeam);
     setFormPhone('');
     setFormPosition('');
     setFormPassword('');
     setFormStatus('active');
-    setIsAddingNew(true);
+    setFormOverrides(undefined);
+    setShowUserOverrides(false);
+    setIsUserFormOpen(true);
+    setSubTab('users');
   };
 
-  const handleStartEdit = (user: StaffUser) => {
+  const handleStartEditUser = (user: StaffUser) => {
+    const roleDef = resolveRoleDefinition(user.role, normalizedRoles);
+    const cleanedOverrides = normalizeUserOverridesAgainstRole(user.permissionOverrides, roleDef);
     setEditingUser(user);
     setFormEmail(user.email);
     setFormName(user.name);
-    setFormRole(user.role);
+    setFormRole(roleDef.id);
+    setFormTeamGroup(user.teamGroup || roleDef.baseTeam);
     setFormPhone(user.phone || '');
     setFormPosition(user.position || '');
     setFormPassword(user.password || '');
     setFormStatus(user.status || 'active');
-    setIsAddingNew(true);
+    setFormOverrides(cleanedOverrides);
+    setShowUserOverrides(Boolean(cleanedOverrides));
+    setIsUserFormOpen(true);
+  };
+
+  const handleFormRoleChange = (nextRoleId: string) => {
+    const nextRoleDef = resolveRoleDefinition(nextRoleId, normalizedRoles);
+    setFormRole(nextRoleDef.id);
+    if (!editingUser) {
+      setFormTeamGroup(nextRoleDef.baseTeam);
+    }
+    setFormOverrides((prev) => normalizeUserOverridesAgainstRole(prev, nextRoleDef));
   };
 
   const handleSaveUser = async (e: React.FormEvent) => {
@@ -120,26 +202,30 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       return;
     }
 
-    const isEdit = !!editingUser;
+    const isEdit = Boolean(editingUser);
+    const roleDef = resolveRoleDefinition(formRole, normalizedRoles);
+    const cleanedOverrides = normalizeUserOverridesAgainstRole(formOverrides, roleDef);
+
     const userToSave: StaffUser = {
-      id: isEdit ? editingUser.id : `staff-${Date.now()}`,
+      id: isEdit ? editingUser!.id : `staff-${Date.now()}`,
       email: cleanEmail,
       name: formName.trim(),
-      role: formRole,
+      role: roleDef.id,
+      teamGroup: formTeamGroup,
       phone: formPhone.trim(),
       position: formPosition.trim(),
-      password: formPassword.trim() || (isEdit ? editingUser.password : undefined),
+      password: formPassword.trim() || (isEdit ? editingUser!.password : undefined),
       status: formStatus,
-      avatar: isEdit ? editingUser.avatar : undefined,
-      createdAt: isEdit ? editingUser.createdAt : new Date().toISOString(),
-      lastLogin: isEdit ? editingUser.lastLogin : undefined,
+      avatar: isEdit ? editingUser!.avatar : undefined,
+      createdAt: isEdit ? editingUser!.createdAt : new Date().toISOString(),
+      lastLogin: isEdit ? editingUser!.lastLogin : undefined,
+      permissionOverrides: cleanedOverrides,
     };
 
     let updatedList: StaffUser[];
     if (isEdit) {
       updatedList = staffList.map((u) => (u.id === userToSave.id ? userToSave : u));
     } else {
-      // Check duplicate email
       if (staffList.some((u) => u.email.toLowerCase() === cleanEmail)) {
         onShowToast('error', 'อีเมลซ้ำ', `อีเมล ${cleanEmail} มีอยู่ในระบบแล้ว`);
         return;
@@ -147,35 +233,211 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       updatedList = [...staffList, userToSave];
     }
 
+    // Security Guardrail: ensure at least 1 active account retains `users:manage`
+    if (countActiveUserManagers(updatedList, normalizedRoles) === 0) {
+      onShowToast(
+        'error',
+        'ไม่สามารถบันทึกได้',
+        'ระบบต้องมีผู้ใช้งานที่เปิดใช้งานและมีสิทธิ์จัดการผู้ใช้งานอย่างน้อย 1 บัญชีเพื่อป้องกันการล็อกระบบ'
+      );
+      return;
+    }
+
     onUpdateStaffList(updatedList);
-    setIsAddingNew(false);
+    setIsUserFormOpen(false);
     setEditingUser(null);
 
     onShowToast(
       'success',
-      isEdit ? 'แก้ไขผู้ใช้งานสำเร็จ' : 'เพิ่มผู้ใช้งานสำเร็จ',
-      `${userToSave.name} (${userToSave.role})`
+      isEdit ? 'บันทึกข้อมูลผู้ใช้งานสำเร็จ' : 'เพิ่มผู้ใช้งานใหม่สำเร็จ',
+      `${userToSave.name} · ${roleDef.name.split('(')[0].trim()}`
     );
 
-    // Sync to Google Sheet if connected
     if (sheetsConfig?.spreadsheetId) {
       setIsSyncing(true);
       try {
         await saveUserToSheet(sheetsConfig.spreadsheetId, userToSave);
         onShowToast(
           'success',
-          'บันทึกลง Google Sheet แล้ว',
-          `อัปเดตลงแท็บ "${USERS_TAB_NAME}" บน Google Sheet เรียบร้อย`
+          'ซิงค์ลง Google Sheets แล้ว',
+          `อัปเดตข้อมูลและสิทธิ์ลงแท็บ "${USERS_TAB_NAME}" เรียบร้อย`
         );
       } catch (err: any) {
         console.warn('Sync user to sheet failed:', err);
+        onShowToast(
+          'error',
+          'บันทึกในแอปแล้วแต่ซิงค์ Sheets ไม่สำเร็จ',
+          err?.message || 'กรุณากดซิงค์ใหม่อีกครั้ง'
+        );
       } finally {
         setIsSyncing(false);
       }
     }
   };
 
-  // Sync / Refresh users from Google Sheet
+  // ============================================================
+  // Role Template Form Handlers
+  // ============================================================
+
+  const handleStartAddRole = () => {
+    setEditingRole(null);
+    setRoleName('');
+    setRoleDescription('');
+    setRoleColor('emerald');
+    setRoleBaseTeam('general');
+    setRolePermissions(['online_delivery:view']);
+    setRoleScopes({ sales: 'own', expenses: 'own' });
+    setIsRoleFormOpen(true);
+    setSubTab('roles');
+  };
+
+  const handleStartEditRole = (role: RoleDefinition) => {
+    setEditingRole(role);
+    setRoleName(role.name);
+    setRoleDescription(role.description || '');
+    setRoleColor(role.color || 'slate');
+    setRoleBaseTeam(role.baseTeam || 'general');
+    setRolePermissions([...role.permissions]);
+    setRoleScopes({ ...role.scopes });
+    setIsRoleFormOpen(true);
+    setSubTab('roles');
+  };
+
+  const handleDuplicateRole = (role: RoleDefinition) => {
+    setEditingRole(null);
+    setRoleName(`${role.name.split('(')[0].trim()} (สำเนา)`);
+    setRoleDescription(role.description || '');
+    setRoleColor(role.color || 'blue');
+    setRoleBaseTeam(role.baseTeam || 'general');
+    setRolePermissions([...role.permissions]);
+    setRoleScopes({ ...role.scopes });
+    setIsRoleFormOpen(true);
+    setSubTab('roles');
+  };
+
+  const handleSaveRole = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = roleName.trim();
+    if (!trimmedName) {
+      onShowToast('error', 'กรุณาระบุชื่อบทบาท', 'ชื่อบทบาทไม่สามารถเว้นว่างได้');
+      return;
+    }
+
+    const isEdit = Boolean(editingRole);
+    const isSystemAdmin = editingRole?.id === 'admin';
+
+    const duplicateName = normalizedRoles.some(
+      (r) =>
+        r.name.trim().toLowerCase() === trimmedName.toLowerCase() &&
+        (!isEdit || r.id !== editingRole!.id)
+    );
+    if (duplicateName) {
+      onShowToast('error', 'ชื่อบทบาทซ้ำ', `มีบทบาทชื่อ "${trimmedName}" อยู่ในระบบแล้ว`);
+      return;
+    }
+
+    const roleId = isEdit ? editingRole!.id : `role_${Date.now()}`;
+    const roleToSave: RoleDefinition = {
+      id: roleId,
+      name: trimmedName,
+      description: roleDescription.trim(),
+      color: roleColor,
+      isSystem: isEdit ? Boolean(editingRole!.isSystem) : false,
+      baseTeam: roleBaseTeam,
+      permissions: isSystemAdmin ? [...ALL_PERMISSION_KEYS] : [...rolePermissions],
+      scopes: isSystemAdmin ? { sales: 'all', expenses: 'all' } : { ...roleScopes },
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextRoles = isEdit
+      ? normalizedRoles.map((r) => (r.id === roleToSave.id ? roleToSave : r))
+      : [...normalizedRoles, roleToSave];
+
+    // Security Guardrail: prevent removing `users:manage` if it leaves 0 active admins
+    if (countActiveUserManagers(staffList, nextRoles) === 0) {
+      onShowToast(
+        'error',
+        'ไม่สามารถบันทึกบทบาทนี้ได้',
+        'การถอดสิทธิ์จัดการผู้ใช้งานจะทำให้ไม่มีผู้ดูแลระบบเหลืออยู่ กรุณาตรวจสอบสิทธิ์ผู้ดูแลระบบก่อน'
+      );
+      return;
+    }
+
+    onUpdateRoleList(nextRoles);
+    setIsRoleFormOpen(false);
+    setEditingRole(null);
+
+    const affectedUsers = roleUsageCountMap.get(roleToSave.id) || 0;
+    onShowToast(
+      'success',
+      isEdit ? 'อัปเดตบทบาทสำเร็จ' : 'สร้างบทบาทใหม่สำเร็จ',
+      isEdit && affectedUsers > 0
+        ? `อัปเดต "${roleToSave.name}" มีผลกับผู้ใช้ ${affectedUsers} คนทันที (คงจุดที่ปรับรายบุคคลไว้)`
+        : `บันทึกแม่แบบ "${roleToSave.name}" เรียบร้อยแล้ว`
+    );
+
+    if (sheetsConfig?.spreadsheetId) {
+      setIsSyncing(true);
+      try {
+        await saveRoleToSheet(sheetsConfig.spreadsheetId, roleToSave, nextRoles);
+        onShowToast(
+          'success',
+          'ซิงค์บทบาทลง Google Sheets แล้ว',
+          `บันทึกข้อมูลลงแท็บ "${ROLES_TAB_NAME}" เรียบร้อย`
+        );
+      } catch (err: any) {
+        console.warn('Sync role to sheet failed:', err);
+        onShowToast(
+          'error',
+          'บันทึกในแอปแล้วแต่ซิงค์ Sheets ไม่สำเร็จ',
+          err?.message || 'กรุณาลองซิงค์อีกครั้ง'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    }
+  };
+
+  const handleConfirmDeleteRole = async () => {
+    if (!roleToDelete) return;
+    const target = roleToDelete;
+    setRoleToDelete(null);
+
+    if (target.isSystem || target.id === 'admin') {
+      onShowToast('error', 'ไม่สามารถลบได้', 'บทบาทตั้งต้นของระบบไม่สามารถลบได้ แต่แก้ไขสิทธิ์ได้');
+      return;
+    }
+
+    const assignedCount = roleUsageCountMap.get(target.id) || 0;
+    if (assignedCount > 0) {
+      onShowToast(
+        'error',
+        'ยังมีผู้ใช้งานอยู่ในบทบาทนี้',
+        `กรุณาย้ายผู้ใช้งานทั้ง ${assignedCount} คนไปบทบาทอื่นก่อนลบบทบาท "${target.name}"`
+      );
+      return;
+    }
+
+    const nextRoles = normalizedRoles.filter((r) => r.id !== target.id);
+    onUpdateRoleList(nextRoles);
+    onShowToast('success', 'ลบบทบาทสำเร็จ', `ลบบทบาท "${target.name}" ออกจากระบบแล้ว`);
+
+    if (sheetsConfig?.spreadsheetId) {
+      setIsSyncing(true);
+      try {
+        await deleteRoleFromSheet(sheetsConfig.spreadsheetId, target.id);
+      } catch (err: any) {
+        console.warn('Delete role from sheet failed:', err);
+      } finally {
+        setIsSyncing(false);
+      }
+    }
+  };
+
+  // ============================================================
+  // Sync Both Users & Roles From Google Sheets
+  // ============================================================
+
   const handleRefreshFromSheet = async () => {
     if (!sheetsConfig?.spreadsheetId) {
       onShowToast('info', 'ยังไม่ได้เชื่อมต่อ Sheets', 'กรุณาเชื่อมต่อ Google Sheets ในหน้าตั้งค่า');
@@ -184,343 +446,803 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
     setIsSyncing(true);
     try {
-      const fetched = await fetchUsersFromSheets(sheetsConfig.spreadsheetId);
-      if (fetched && fetched.length > 0) {
-        onUpdateStaffList(fetched);
-        onShowToast(
-          'success',
-          'ซิงค์ผู้ใช้งานสำเร็จ',
-          `ดึงข้อมูลผู้ใช้จาก Google Sheet มาได้ ${fetched.length} รายการ`
-        );
-      } else {
-        onShowToast('info', 'ไม่พบข้อมูลใหม่', 'ข้อมูลบน Google Sheet ตรงกับระบบแล้ว');
+      const [fetchedUsers, fetchedRoles] = await Promise.all([
+        fetchUsersFromSheets(sheetsConfig.spreadsheetId),
+        fetchRolesFromSheets(sheetsConfig.spreadsheetId),
+      ]);
+
+      if (fetchedRoles && fetchedRoles.length > 0) {
+        onUpdateRoleList(mergeRolesWithDefaults(fetchedRoles));
       }
+      if (fetchedUsers && fetchedUsers.length > 0) {
+        onUpdateStaffList(fetchedUsers);
+      }
+
+      onShowToast(
+        'success',
+        'ซิงค์ข้อมูลสิทธิ์สำเร็จ',
+        `อัปเดตผู้ใช้ ${fetchedUsers.length} บัญชี · บทบาท ${
+          fetchedRoles.length > 0 ? mergeRolesWithDefaults(fetchedRoles).length : normalizedRoles.length
+        } แม่แบบ`
+      );
     } catch (e: any) {
-      onShowToast('error', 'เกิดข้อผิดพลาด', e.message || 'ไม่สามารถดึงข้อมูลจาก Sheets ได้');
+      onShowToast('error', 'เกิดข้อผิดพลาด', e?.message || 'ไม่สามารถดึงข้อมูลจาก Sheets ได้');
     } finally {
       setIsSyncing(false);
     }
   };
 
   return (
-    <div className="w-full max-w-4xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
+    <div className="w-full max-w-5xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-300 space-y-4">
       <div
         id="user-mgmt-card"
-        className="w-full bg-white rounded-2xl shadow-sm border border-slate-200/80 overflow-hidden flex flex-col"
+        className="w-full bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden flex flex-col"
       >
-        {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center shrink-0">
-              <Users className="w-5 h-5" />
+        {/* Top Header */}
+        <div className="p-4 sm:p-5 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs shrink-0">
+              <Shield className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-2">
-                <span>จัดการผู้ใช้งานและระดับสิทธิ์</span>
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-100 text-purple-800">
-                  {staffList.length} ผู้ใช้
-                </span>
-              </h3>
-              <p className="text-xs text-slate-500">
-                กำหนดสิทธิ์ตาม Email และบันทึกข้อมูลบน Google Sheets แท็บเดียวกัน
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
+                จัดการผู้ใช้งานและระดับสิทธิ์
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
+                {staffList.length} ผู้ใช้งาน · {normalizedRoles.length} บทบาท · รองรับปรับสิทธิ์รายบุคคล
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {sheetsConfig?.spreadsheetId && (
               <button
                 id="btn-sync-users-from-sheet"
+                type="button"
                 onClick={handleRefreshFromSheet}
                 disabled={isSyncing}
-                title="ดึงข้อมูลผู้ใช้ล่าสุดจาก Google Sheets"
-                className="p-2 rounded-xl border border-slate-200 hover:border-blue-400 hover:bg-blue-50 text-slate-700 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                title="ดึงข้อมูลผู้ใช้และบทบาทล่าสุดจาก Google Sheets"
+                className="px-3 py-2 rounded-xl border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
-                <RefreshCw className={`w-4 h-4 text-blue-600 ${isSyncing ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 text-blue-600 ${isSyncing ? 'animate-spin' : ''}`} />
                 <span className="hidden sm:inline">ซิงค์จาก Sheets</span>
               </button>
             )}
 
-            <button
-              id="btn-open-add-user"
-              onClick={handleStartAdd}
-              className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs cursor-pointer"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>เพิ่มผู้ใช้ใหม่</span>
-            </button>
-
-
+            {subTab === 'users' ? (
+              <button
+                id="btn-open-add-user"
+                type="button"
+                onClick={handleStartAddUser}
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>เพิ่มผู้ใช้ใหม่</span>
+              </button>
+            ) : (
+              <button
+                id="btn-open-add-role"
+                type="button"
+                onClick={handleStartAddRole}
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                <span>สร้างบทบาทใหม่</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Content Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-6">
-          {/* Add / Edit Form Drawer */}
-          {isAddingNew && (
-            <form
-              onSubmit={handleSaveUser}
-              className="p-4 sm:p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4 animate-in fade-in"
+        {/* Sub-tab Segmented Bar */}
+        <div className="px-4 sm:px-5 py-3 bg-slate-50/70 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div
+            role="tablist"
+            aria-label="หมวดจัดการสิทธิ์"
+            className="inline-flex items-center bg-slate-200/70 p-1 rounded-xl gap-1 self-start"
+          >
+            <button
+              id="tab-rbac-users"
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'users'}
+              onClick={() => setSubTab('users')}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums inline-flex items-center gap-1.5 ${
+                subTab === 'users'
+                  ? 'bg-white text-blue-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              <div className="flex items-center justify-between">
-                <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                  <UserPlus className="w-4 h-4 text-blue-600" />
-                  <span>{editingUser ? 'แก้ไขข้อมูลผู้ใช้งาน' : 'เพิ่มผู้ใช้งานใหม่เข้าสู่ระบบ'}</span>
-                </h4>
-                <button
-                  type="button"
-                  onClick={() => setIsAddingNew(false)}
-                  className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+              <Users className="w-3.5 h-3.5" />
+              <span>ผู้ใช้งาน ({staffList.length})</span>
+            </button>
+            <button
+              id="tab-rbac-roles"
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'roles'}
+              onClick={() => setSubTab('roles')}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums inline-flex items-center gap-1.5 ${
+                subTab === 'roles'
+                  ? 'bg-white text-blue-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>บทบาทและแม่แบบสิทธิ์ ({normalizedRoles.length})</span>
+            </button>
+          </div>
+
+          {subTab === 'users' && (
+            <div className="flex items-center gap-2 flex-1 sm:max-w-md justify-end">
+              <div className="relative flex-1 min-w-0">
+                <input
+                  type="text"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="ค้นหาชื่อ, อีเมล, ตำแหน่ง..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    อีเมล (สำหรับใช้ Login Google / Email) *
-                  </label>
-                  <input
-                    id="input-user-email"
-                    type="email"
-                    required
-                    placeholder="เช่น somchai@iorawater.com"
-                    value={formEmail}
-                    onChange={(e) => setFormEmail(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 bg-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    ชื่อ-นามสกุล (แสดงในระบบและบิลออเดอร์) *
-                  </label>
-                  <input
-                    id="input-user-name"
-                    type="text"
-                    required
-                    placeholder="เช่น สมชาย ใจดี"
-                    value={formName}
-                    onChange={(e) => setFormName(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 bg-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    ระดับสิทธิ์การใช้งาน (Role) *
-                  </label>
-                  <select
-                    id="select-user-role"
-                    value={formRole}
-                    onChange={(e) => setFormRole(e.target.value as StaffRole)}
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 bg-white font-medium"
-                  >
-                    <option value="admin">ผู้ดูแลระบบสูงสุด (Admin)</option>
-                    <option value="manager">ผู้จัดการฝ่ายขาย (Manager)</option>
-                    <option value="sales">พนักงานขาย / เซลล์ (Sales)</option>
-                    <option value="delivery">ทีมจัดส่ง / โลจิสติกส์ (Delivery)</option>
-                    <option value="viewer">ผู้ตรวจสอบ / บัญชี (Viewer - อ่านอย่างเดียว)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    เบอร์โทรศัพท์ติดต่อ
-                  </label>
-                  <input
-                    id="input-user-phone"
-                    type="tel"
-                    placeholder="เช่น 081-234-5678"
-                    value={formPhone}
-                    onChange={(e) => setFormPhone(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 bg-white tabular-nums"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    ตำแหน่งงาน
-                  </label>
-                  <input
-                    id="input-user-position"
-                    type="text"
-                    placeholder="เช่น พนักงานขายอาวุโส, หัวหน้าทีมจัดส่ง"
-                    value={formPosition}
-                    onChange={(e) => setFormPosition(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 bg-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
-                    <span>รหัสผ่านเข้าใช้งาน (Password)</span>
-                    <span className="text-[10px] text-slate-400 font-normal">เว้นว่างได้ถ้าไม่ต้องการ</span>
-                  </label>
-                  <input
-                    id="input-user-password"
-                    type="text"
-                    placeholder="เช่น 1234 หรือรหัสเฉพาะบุคคล"
-                    value={formPassword}
-                    onChange={(e) => setFormPassword(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 bg-white font-mono"
-                  />
-                </div>
-              </div>
-
-              {/* Role detail badge helper */}
-              <div className="p-3 rounded-xl bg-white border border-slate-200/80 text-xs">
-                <div className="font-semibold text-slate-800 flex items-center gap-1.5 mb-1">
-                  <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                  <span>คำอธิบายสิทธิ์: {roleDescriptions[formRole].title}</span>
-                </div>
-                <p className="text-slate-600 text-[11px] leading-relaxed">
-                  {roleDescriptions[formRole].desc}
-                </p>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setIsAddingNew(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-medium hover:bg-slate-100 transition-colors"
-                >
-                  ยกเลิก
-                </button>
-                <button
-                  id="btn-save-user-submit"
-                  type="submit"
-                  disabled={isSyncing}
-                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-xs"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{editingUser ? 'บันทึกการแก้ไข' : 'บันทึกและซิงค์ลง Google Sheet'}</span>
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* User Table / Cards */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
-              <span>รายชื่อผู้ใช้งานทั้งหมดในระบบ ({staffList.length})</span>
-              <span className="text-[11px] text-slate-400">
-                แท็บใน Google Sheets: "{USERS_TAB_NAME}"
-              </span>
+              <select
+                value={userRoleFilter}
+                onChange={(e) => setUserRoleFilter(e.target.value)}
+                aria-label="กรองตามบทบาท"
+                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-700 focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
+              >
+                <option value="all">ทุกบทบาท</option>
+                {normalizedRoles.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name.split('(')[0].trim()}
+                  </option>
+                ))}
+              </select>
             </div>
+          )}
+        </div>
 
-            <div className="grid grid-cols-1 gap-2.5">
-              {staffList.map((user) => {
-                const isCurrent = user.id === currentUser.id;
-                const roleInfo = roleDescriptions[user.role] || roleDescriptions.sales;
-                const RoleIcon = roleInfo.icon;
-
-                return (
-                  <div
-                    key={user.id}
-                    id={`user-item-${user.id}`}
-                    className={`p-4 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                      isCurrent
-                        ? 'border-blue-500 bg-blue-50/30 ring-1 ring-blue-500/20'
-                        : 'border-slate-200 hover:border-slate-300 bg-white'
-                    }`}
+        {/* ============================================================
+            SUB-TAB 1: USERS MANAGEMENT + PER-USER OVERRIDE MATRIX
+            ============================================================ */}
+        {subTab === 'users' && (
+          <div className="p-4 sm:p-6 space-y-5">
+            {isUserFormOpen && (
+              <form
+                onSubmit={handleSaveUser}
+                className="p-4 sm:p-5 rounded-2xl bg-slate-50/90 border border-slate-200 space-y-4 animate-in fade-in duration-150"
+              >
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+                  <h4 className="text-sm font-bold text-slate-900">
+                    {editingUser ? `แก้ไขผู้ใช้งาน: ${editingUser.name}` : 'เพิ่มผู้ใช้งานใหม่เข้าสู่ระบบ'}
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserFormOpen(false);
+                      setEditingUser(null);
+                    }}
+                    className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
                   >
-                    <div className="flex items-start gap-3">
-                      <UserAvatar
-                        name={user.name}
-                        avatar={user.avatar}
-                        size="md"
-                        className="border border-slate-200"
-                        fallbackClassName="bg-[#2563EB] text-white"
-                      />
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
 
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-bold text-slate-900 truncate">
-                            {user.name}
-                          </span>
-                          {user.position?.trim() && (
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#F1F5F9] text-slate-700 border border-slate-200">
-                              {user.position.trim()}
-                            </span>
-                          )}
-                          {isCurrent && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">
-                              (คุณกำลังใช้งาน)
-                            </span>
-                          )}
-                          <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${roleInfo.color}`}
-                          >
-                            <RoleIcon className="w-3 h-3" />
-                            {roleInfo.title.split(' ')[0]}
-                          </span>
-                          {user.password ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                              <Lock className="w-3 h-3 text-slate-500 shrink-0" />
-                              <span>รหัสผ่าน: ••••</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] text-slate-400 bg-slate-50 border border-slate-200/60">
-                              ยังไม่ตั้งรหัส
-                            </span>
-                          )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      อีเมล (สำหรับ Login) *
+                    </label>
+                    <input
+                      id="input-user-email"
+                      type="email"
+                      required
+                      placeholder="เช่น somchai@iorawater.com"
+                      value={formEmail}
+                      onChange={(e) => setFormEmail(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      ชื่อ-นามสกุล *
+                    </label>
+                    <input
+                      id="input-user-name"
+                      type="text"
+                      required
+                      placeholder="เช่น สมชาย ใจดี"
+                      value={formName}
+                      onChange={(e) => setFormName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      บทบาทหลัก (Role Template) *
+                    </label>
+                    <select
+                      id="select-user-role"
+                      value={formRole}
+                      onChange={(e) => handleFormRoleChange(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-semibold"
+                    >
+                      {normalizedRoles.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      กลุ่มทีมงาน (สำหรับตัวกรองเซลล์/คนขับ)
+                    </label>
+                    <select
+                      id="select-user-team"
+                      value={formTeamGroup}
+                      onChange={(e) => setFormTeamGroup(e.target.value as TeamGroup)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                    >
+                      {TEAM_GROUP_OPTIONS.map((t) => (
+                        <option key={t.value} value={t.value}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      ตำแหน่งงาน
+                    </label>
+                    <input
+                      id="input-user-position"
+                      type="text"
+                      placeholder="เช่น พนักงานขายอาวุโส, แอดมินออนไลน์"
+                      value={formPosition}
+                      onChange={(e) => setFormPosition(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      เบอร์โทรศัพท์ติดต่อ
+                    </label>
+                    <input
+                      id="input-user-phone"
+                      type="tel"
+                      placeholder="เช่น 081-234-5678"
+                      value={formPhone}
+                      onChange={(e) => setFormPhone(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      รหัสผ่านเข้าใช้งาน (เว้นว่างได้)
+                    </label>
+                    <input
+                      id="input-user-password"
+                      type="text"
+                      placeholder="เช่น 1234 หรือรหัสเฉพาะบุคคล"
+                      value={formPassword}
+                      onChange={(e) => setFormPassword(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      สถานะบัญชี
+                    </label>
+                    <select
+                      id="select-user-status"
+                      value={formStatus}
+                      onChange={(e) => setFormStatus(e.target.value as 'active' | 'inactive')}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                    >
+                      <option value="active">ใช้งานปกติ (Active)</option>
+                      <option value="inactive">ระงับการใช้งาน (Inactive)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Role Template Summary */}
+                <div className="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200/80 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-slate-900">{selectedFormRoleDef.name}</span>
+                    {selectedFormRoleDef.description && (
+                      <span className="text-slate-500"> · {selectedFormRoleDef.description}</span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Collapsible Per-User Sparse Override Matrix */}
+                <div className="rounded-xl border border-slate-200/90 bg-white overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowUserOverrides((prev) => !prev)}
+                    className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50/80 transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        <span>ปรับสิทธิ์เฉพาะบุคคล (Override จากบทบาทหลัก)</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        ไม่ต้องตั้งค่าก็ได้ — หากไม่ปรับ ระบบจะสืบทอดสิทธิ์ตามบทบาทหลักอัตโนมัติเมื่อมีการแก้แม่แบบ
+                      </p>
+                    </div>
+                    {showUserOverrides ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                  </button>
+
+                  {showUserOverrides && (
+                    <div className="p-4 border-t border-slate-200/80 bg-slate-50/40">
+                      <PermissionMatrixEditor
+                        mode="user_override"
+                        baseRole={selectedFormRoleDef}
+                        overrides={formOverrides}
+                        disabled={selectedFormRoleDef.id === 'admin'}
+                        disabledNotice="บทบาทผู้ดูแลระบบสูงสุด (Admin) ถูกล็อกให้มีสิทธิ์ครบทุกฟังก์ชันเสมอ เพื่อป้องกันการล็อกระบบ"
+                        onChangeOverrides={setFormOverrides}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsUserFormOpen(false);
+                      setEditingUser(null);
+                    }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    id="btn-save-user-submit"
+                    type="submit"
+                    disabled={isSyncing}
+                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{editingUser ? 'บันทึกการแก้ไข' : 'บันทึกและซิงค์ลง Sheets'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* User List Table/Rows (Zero-Pill Clean Metadata) */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums">
+                <span className="font-semibold text-slate-700">
+                  แสดง {filteredStaffList.length} จาก {staffList.length} บัญชี
+                </span>
+                <span className="text-[11px]">แท็บ Google Sheets: {USERS_TAB_NAME}</span>
+              </div>
+
+              {filteredStaffList.length === 0 ? (
+                <div className="py-10 text-center border border-slate-200/80 rounded-2xl bg-slate-50/50 space-y-2">
+                  <p className="text-sm font-semibold text-slate-700">ไม่พบผู้ใช้งานที่ตรงกับคำค้นหา</p>
+                  <p className="text-xs text-slate-500">ลองเปลี่ยนคำค้นหาหรือเลือกดูทุกบทบาท</p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-2xl overflow-hidden bg-white">
+                  {filteredStaffList.map((user) => {
+                    const isCurrent = user.id === currentUser.id;
+                    const access = computeEffectiveAccess(user, normalizedRoles);
+                    const colorStyle = getRoleColorStyle(access.roleDef.color);
+                    const isInactive = user.status === 'inactive';
+
+                    return (
+                      <div
+                        key={user.id}
+                        id={`user-item-${user.id}`}
+                        className={`px-4 py-3.5 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          isCurrent ? 'bg-blue-50/40' : 'hover:bg-slate-50/70'
+                        } ${isInactive ? 'opacity-65' : ''}`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <UserAvatar
+                            name={user.name}
+                            avatar={user.avatar}
+                            size="md"
+                            className="border border-slate-200 shrink-0"
+                            fallbackClassName="bg-[#2563EB] text-white"
+                          />
+
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap">
+                              <span className="text-sm font-bold text-slate-900 truncate">
+                                {user.name}
+                              </span>
+                              {isCurrent && (
+                                <span className="text-[11px] font-bold text-blue-600">
+                                  (คุณกำลังใช้งาน)
+                                </span>
+                              )}
+                              {isInactive && (
+                                <span className="text-[11px] font-semibold text-rose-600">
+                                  · ระงับการใช้งาน
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Clean Zero-Pill Metadata Line */}
+                            <div className="text-xs text-slate-600 flex items-center flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
+                              <span className={`font-bold ${colorStyle.textClass}`}>
+                                {access.roleDef.name.split('(')[0].trim()}
+                              </span>
+                              <span aria-hidden="true" className="text-slate-300">
+                                ·
+                              </span>
+                              <span>ทีม{getTeamGroupLabel(access.teamGroup)}</span>
+                              {user.position?.trim() && (
+                                <>
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  <span>{user.position.trim()}</span>
+                                </>
+                              )}
+                              <span aria-hidden="true" className="text-slate-300">
+                                ·
+                              </span>
+                              <span className="text-slate-500">
+                                {access.permissions.size}/{ALL_PERMISSION_KEYS.length} สิทธิ์
+                              </span>
+                              {access.overrideSummary.totalOverrides > 0 && (
+                                <>
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  <span className="font-semibold text-amber-700">
+                                    ปรับเฉพาะบุคคล {access.overrideSummary.totalOverrides} จุด
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 flex-wrap tabular-nums">
+                              <span className="inline-flex items-center gap-1">
+                                <Mail className="w-3 h-3 text-slate-400" />
+                                {user.email}
+                              </span>
+                              {user.phone && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Phone className="w-3 h-3 text-slate-400" />
+                                  {user.phone}
+                                </span>
+                              )}
+                              <span className="inline-flex items-center gap-1">
+                                <Lock className="w-3 h-3 text-slate-400" />
+                                {user.password ? 'ตั้งรหัสผ่านแล้ว' : 'ยังไม่ตั้งรหัส'}
+                              </span>
+                              {user.lastLogin && (
+                                <span className="inline-flex items-center gap-1 text-slate-400">
+                                  <Calendar className="w-3 h-3" />
+                                  เข้าล่าสุด {new Date(user.lastLogin).toLocaleDateString('th-TH')}
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-3 text-xs text-slate-500 mt-1 flex-wrap">
-                          <span className="flex items-center gap-1 text-slate-600 font-medium">
-                            <Mail className="w-3.5 h-3.5 text-slate-400" />
-                            {user.email}
-                          </span>
-                          {user.phone && (
-                            <span className="flex items-center gap-1">
-                              <Phone className="w-3.5 h-3.5 text-slate-400" />
-                              {user.phone}
-                            </span>
-                          )}
-                          {user.lastLogin && (
-                            <span className="flex items-center gap-1 text-[11px] text-slate-400">
-                              <Calendar className="w-3 h-3" />
-                              เข้าล่าสุด: {new Date(user.lastLogin).toLocaleDateString('th-TH')}
-                            </span>
-                          )}
+                        <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+                          <button
+                            id={`btn-edit-user-${user.id}`}
+                            type="button"
+                            onClick={() => handleStartEditUser(user)}
+                            className="px-3 py-1.5 rounded-xl border border-slate-200 hover:border-blue-300 hover:bg-blue-50/60 text-slate-700 hover:text-blue-700 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>แก้ไขและปรับสิทธิ์</span>
+                          </button>
                         </div>
                       </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
-                      <button
-                        id={`btn-edit-user-${user.id}`}
-                        onClick={() => handleStartEdit(user)}
-                        className="p-2 rounded-xl border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors flex items-center gap-1 cursor-pointer"
-                        title="แก้ไขข้อมูลผู้ใช้และสิทธิ์"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                        <span>แก้ไข</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
-        </div>
+        )}
+
+        {/* ============================================================
+            SUB-TAB 2: DYNAMIC ROLE TEMPLATES & PERMISSION MATRIX
+            ============================================================ */}
+        {subTab === 'roles' && (
+          <div className="p-4 sm:p-6 space-y-5">
+            {isRoleFormOpen && (
+              <form
+                onSubmit={handleSaveRole}
+                className="p-4 sm:p-5 rounded-2xl bg-slate-50/90 border border-slate-200 space-y-4 animate-in fade-in duration-150"
+              >
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900">
+                      {editingRole ? `แก้ไขแม่แบบบทบาท: ${editingRole.name}` : 'สร้างบทบาทใหม่'}
+                    </h4>
+                    {editingRole && (roleUsageCountMap.get(editingRole.id) || 0) > 0 && (
+                      <p className="text-[11px] text-blue-700 mt-0.5 tabular-nums">
+                        การบันทึกจะมีผลกับผู้ใช้ {roleUsageCountMap.get(editingRole.id)} คนในบทบาทนี้ทันที (ยกเว้นจุดที่ปรับเฉพาะบุคคลไว้)
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsRoleFormOpen(false);
+                      setEditingRole(null);
+                    }}
+                    className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      ชื่อบทบาท (Role Name) *
+                    </label>
+                    <input
+                      id="input-role-name"
+                      type="text"
+                      required
+                      placeholder="เช่น หัวหน้าทีมโลจิสติกส์, แอดมินออนไลน์กะบ่าย"
+                      value={roleName}
+                      onChange={(e) => setRoleName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-semibold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      กลุ่มทีมงานเริ่มต้น
+                    </label>
+                    <select
+                      id="select-role-team"
+                      value={roleBaseTeam}
+                      onChange={(e) => setRoleBaseTeam(e.target.value as TeamGroup)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                    >
+                      {TEAM_GROUP_OPTIONS.map((t) => (
+                        <option key={t.value} value={t.value}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      โทนสีประจำบทบาท
+                    </label>
+                    <select
+                      id="select-role-color"
+                      value={roleColor}
+                      onChange={(e) => setRoleColor(e.target.value as RoleColorTone)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                    >
+                      {ROLE_COLOR_OPTIONS.map((c) => (
+                        <option key={c.value} value={c.value}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2 lg:col-span-4">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      คำอธิบายขอบเขตหน้าที่
+                    </label>
+                    <input
+                      id="input-role-description"
+                      type="text"
+                      placeholder="อธิบายสั้นๆ ว่าตำแหน่งนี้เข้าถึงและทำอะไรได้บ้าง"
+                      value={roleDescription}
+                      onChange={(e) => setRoleDescription(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                    />
+                  </div>
+                </div>
+
+                {/* Permission Matrix Editor for Role */}
+                <div className="p-4 rounded-xl bg-white border border-slate-200/90">
+                  <PermissionMatrixEditor
+                    mode="role"
+                    permissions={rolePermissions}
+                    scopes={roleScopes}
+                    disabled={editingRole?.id === 'admin'}
+                    disabledNotice="บทบาท Admin หลักของระบบถูกล็อกสิทธิ์เต็มทุกฟังก์ชันเพื่อความปลอดภัย สามารถแก้ไขได้เฉพาะชื่อและคำอธิบาย"
+                    onChangePermissions={setRolePermissions}
+                    onChangeScopes={setRoleScopes}
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsRoleFormOpen(false);
+                      setEditingRole(null);
+                    }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    id="btn-save-role-submit"
+                    type="submit"
+                    disabled={isSyncing}
+                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{editingRole ? 'บันทึกการแก้ไขบทบาท' : 'สร้างบทบาทและซิงค์ลง Sheets'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Role Catalog List */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums">
+                <span className="font-semibold text-slate-700">
+                  บทบาททั้งหมด ({normalizedRoles.length} แม่แบบ)
+                </span>
+                <span className="text-[11px]">แท็บ Google Sheets: {ROLES_TAB_NAME}</span>
+              </div>
+
+              <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-2xl overflow-hidden bg-white">
+                {normalizedRoles.map((role) => {
+                  const colorStyle = getRoleColorStyle(role.color);
+                  const assignedUsers = roleUsageCountMap.get(role.id) || 0;
+                  const canDeleteRole = !role.isSystem && role.id !== 'admin';
+
+                  return (
+                    <div
+                      key={role.id}
+                      id={`role-item-${role.id}`}
+                      className="px-4 py-3.5 hover:bg-slate-50/70 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`text-sm font-bold ${colorStyle.textClass}`}>
+                            {role.name}
+                          </span>
+                          {role.isSystem && (
+                            <span className="text-[11px] font-medium text-slate-400">
+                              · บทบาทตั้งต้น
+                            </span>
+                          )}
+                        </div>
+
+                        {role.description && (
+                          <p className="text-xs text-slate-600 leading-relaxed">
+                            {role.description}
+                          </p>
+                        )}
+
+                        <div className="text-[11px] text-slate-500 flex items-center flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
+                          <span className="font-semibold text-slate-700">
+                            {assignedUsers} ผู้ใช้งาน
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300">
+                            ·
+                          </span>
+                          <span>
+                            {role.permissions.length}/{ALL_PERMISSION_KEYS.length} สิทธิ์
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300">
+                            ·
+                          </span>
+                          <span>
+                            ข้อมูลขาย: {role.scopes.sales === 'all' ? 'ทั้งบริษัท' : 'เฉพาะของตนเอง'}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300">
+                            ·
+                          </span>
+                          <span>
+                            ค่าใช้จ่าย:{' '}
+                            {role.scopes.expenses === 'all' ? 'ทั้งบริษัท' : 'เฉพาะของตนเอง'}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-300">
+                            ·
+                          </span>
+                          <span>ทีม{getTeamGroupLabel(role.baseTeam)}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 self-end md:self-center shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateRole(role)}
+                          title="คัดลอกเป็นบทบาทใหม่"
+                          className="px-2.5 py-1.5 rounded-xl border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-600 text-xs font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>คัดลอก</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditRole(role)}
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 hover:border-blue-300 hover:bg-blue-50/60 text-slate-700 hover:text-blue-700 text-xs font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                          <span>แก้ไขสิทธิ์</span>
+                        </button>
+
+                        {canDeleteRole && (
+                          <button
+                            type="button"
+                            onClick={() => setRoleToDelete(role)}
+                            title={
+                              assignedUsers > 0
+                                ? `ยังมีผู้ใช้ ${assignedUsers} คนในบทบาทนี้`
+                                : 'ลบบทบาทนี้'
+                            }
+                            className="p-1.5 rounded-xl border border-slate-200 hover:border-rose-300 hover:bg-rose-50 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-start gap-2 text-[11px] text-slate-500 pt-1">
+                <AlertCircle className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                <span>
+                  เมื่อแก้ไขสิทธิ์ในแม่แบบบทบาท ระบบจะอัปเดตสิทธิ์ให้พนักงานทุกคนในบทบาทนั้นทันที ยกเว้นรายการที่มีการกำหนดปรับสิทธิ์เฉพาะบุคคลไว้
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Footer */}
-        <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+        <div className="px-4 sm:px-5 py-3.5 bg-slate-50/80 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
           <div className="flex items-center gap-1.5">
             <BrandLogo brand="google-sheets" className="w-4 h-4 text-[#34A853] shrink-0" />
             <span>
               {sheetsConfig?.spreadsheetId
-                ? `บันทึกแบบรวมศูนย์ใน Google Sheets เดียวกัน (${sheetsConfig.spreadsheetId.slice(0, 8)}...)`
-                : 'ยังไม่ได้เชื่อมต่อ Google Sheets'}
+                ? `ซิงค์รวมศูนย์บน Google Sheets · แท็บ "${USERS_TAB_NAME}" และ "${ROLES_TAB_NAME}"`
+                : 'ยังไม่ได้เชื่อมต่อ Google Sheets (บันทึกไว้ในเครื่องชั่วคราว)'}
             </span>
           </div>
-
-
         </div>
       </div>
+
+      {/* Delete Role Confirmation Modal */}
+      <ConfirmModal
+        isOpen={Boolean(roleToDelete)}
+        title="ยืนยันการลบบทบาท"
+        message={
+          roleToDelete
+            ? `ต้องการลบบทบาท "${roleToDelete.name}" ออกจากระบบและแท็บ "${ROLES_TAB_NAME}" ใช่หรือไม่?`
+            : ''
+        }
+        confirmText="ลบบทบาท"
+        cancelText="ยกเลิก"
+        type="danger"
+        onConfirm={handleConfirmDeleteRole}
+        onCancel={() => setRoleToDelete(null)}
+      />
     </div>
   );
 };

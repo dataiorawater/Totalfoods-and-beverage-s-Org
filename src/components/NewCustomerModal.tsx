@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { isOwnDataScope } from '../services/permissions';
 import {
   X,
   UserPlus,
@@ -55,8 +56,7 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const canViewAllRoutes =
-    !currentUser || currentUser.role === 'admin' || currentUser.role === 'manager';
+  const canViewAllRoutes = !currentUser || !isOwnDataScope(currentUser, 'sales');
 
   const scopedRoutes = useMemo(() => {
     const filtered = canViewAllRoutes

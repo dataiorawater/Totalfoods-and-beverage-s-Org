@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { doesRouteBelongToUser, isCustomerBelongingToUser } from '../utils/callPlanUtils';
 import { parseDateRobust, THAI_SHORT_MONTHS } from '../utils/dateUtils';
+import { isOwnDataScope } from '../services/permissions';
 
 interface DashboardViewProps {
   orders: Order[];
@@ -81,8 +82,8 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   const [customerChartMonths, setCustomerChartMonths] = useState<6 | 12>(6);
   const [activeCustomerMonthKey, setActiveCustomerMonthKey] = useState<string | null>(null);
 
-  // If currentUser is sales, scope orders to that salesperson
-  const isSalesRole = currentUser.role === 'sales';
+  // Scope orders & customers according to user's effective sales data scope ('own' vs 'all')
+  const isSalesRole = isOwnDataScope(currentUser, 'sales');
   const scopedOrders = isSalesRole
     ? orders.filter(
         (ord) =>

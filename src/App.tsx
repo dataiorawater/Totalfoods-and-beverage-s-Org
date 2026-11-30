@@ -21,7 +21,17 @@ import {
   PartnerDepositDeduction,
   PartnerDepositWithdrawal,
   PartnerDepositStatus,
+  RoleDefinition,
 } from './types';
+import {
+  canAccessTab,
+  getDefaultLandingTab,
+  getRoleShortDisplayName,
+  hasAnyPermission,
+  hasPermission,
+  mergeRolesWithDefaults,
+  setActiveRolesRegistry,
+} from './services/permissions';
 import {
   INITIAL_ORDERS,
   INITIAL_STAFF_USERS,
@@ -53,6 +63,7 @@ import {
   migrateRouteHeaders,
   fetchAllDataBulk,
   fetchUsersFromSheets,
+  fetchRolesFromSheets,
   saveUserToSheet,
   recordUserLoginInSheet,
   fetchProductsFromSheet,
@@ -225,26 +236,6 @@ type AppTab =
   | 'fleet_vehicles'
   | 'maintenance'
   | 'online_delivery';
-
-const SALES_ALLOWED_TABS: ReadonlyArray<AppTab> = [
-  'customers',
-  'checkin',
-  'orders',
-  'expenses',
-  'dashboard',
-  'new_order',
-  'online_delivery',
-];
-
-const DELIVERY_ALLOWED_TABS: ReadonlyArray<AppTab> = [
-  'logistics_dashboard',
-  'logistics',
-  'deposits',
-  'hired_vehicles',
-  'fleet_vehicles',
-  'maintenance',
-  'online_delivery',
-];
 
 // Lightweight fallback shown briefly while a lazy tab chunk loads
 const ViewLoadingFallback: React.FC = () => (
@@ -436,6 +427,54 @@ export default function App() {
     }
     return INITIAL_STAFF_USERS[0];
   });
+
+  // Dynamic RBAC Role Templates (persisted locally + synced with Google Sheets "ระดับสิทธิ์ (Roles)")
+  const [roleList, setRoleList] = useState<RoleDefinition[]>(() => {
+    let initial = mergeRolesWithDefaults(null);
+    const saved = localStorage.getItem('iora_role_list');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          initial = mergeRolesWithDefaults(parsed);
+        }
+      } catch (e) {}
+    }
+    setActiveRolesRegistry(initial);
+    return initial;
+  });
+
+  // Keep global permission registry synced immediately so deep components always reflect live edits
+  useEffect(() => {
+    setActiveRolesRegistry(roleList);
+    safeSave('iora_role_list', roleList);
+  }, [roleList]);
+
+  const handleUpdateRoleList = useCallback((nextRoles: RoleDefinition[]) => {
+    const merged = mergeRolesWithDefaults(nextRoles);
+    setActiveRolesRegistry(merged);
+    setRoleList(merged);
+  }, []);
+
+  const handleUpdateStaffList = useCallback(
+    (nextStaff: StaffUser[]) => {
+      setStaffList(nextStaff);
+      // Immediately reflect edits to the currently logged-in user (role, overrides, teamGroup, profile)
+      setCurrentUser((prev) => {
+        const matched = nextStaff.find(
+          (u) =>
+            (prev.id && u.id === prev.id) ||
+            (prev.email && u.email?.toLowerCase() === prev.email.toLowerCase())
+        );
+        if (!matched) return prev;
+        return {
+          ...prev,
+          ...matched,
+        };
+      });
+    },
+    []
+  );
 
   // Login Session state (defaults to true if user was already logged in)
   const [isLoadingData, setIsLoadingData] = useState(false);
@@ -677,30 +716,28 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<AppTab>(() =>
-    currentUser.role === 'delivery' ? 'logistics_dashboard' : 'dashboard'
+    getDefaultLandingTab(currentUser, roleList)
   );
   const [checkInEntryCount, setCheckInEntryCount] = useState<number>(0);
 
-  const handleSelectTab = useCallback((tab: AppTab) => {
-    if (currentUser.role === 'sales' && !SALES_ALLOWED_TABS.includes(tab)) {
-      return;
-    }
-    if (currentUser.role === 'delivery' && !DELIVERY_ALLOWED_TABS.includes(tab)) {
-      return;
-    }
-    if (tab === 'checkin') {
-      setCheckInEntryCount((prev) => prev + 1);
-    }
-    setActiveTab(tab);
-  }, [currentUser.role]);
+  const handleSelectTab = useCallback(
+    (tab: AppTab) => {
+      if (!canAccessTab(currentUser, tab, roleList)) {
+        return;
+      }
+      if (tab === 'checkin') {
+        setCheckInEntryCount((prev) => prev + 1);
+      }
+      setActiveTab(tab);
+    },
+    [currentUser, roleList]
+  );
 
   useEffect(() => {
-    if (currentUser.role === 'sales' && !SALES_ALLOWED_TABS.includes(activeTab)) {
-      setActiveTab('dashboard');
-    } else if (currentUser.role === 'delivery' && !DELIVERY_ALLOWED_TABS.includes(activeTab)) {
-      setActiveTab('logistics_dashboard');
+    if (!canAccessTab(currentUser, activeTab, roleList)) {
+      setActiveTab(getDefaultLandingTab(currentUser, roleList));
     }
-  }, [currentUser.role, activeTab]);
+  }, [currentUser, roleList, activeTab]);
 
   // 2. Integration Configs
   const [sheetsConfig, setSheetsConfig] = useState<SheetsConfig>(() => {
@@ -1092,6 +1129,7 @@ export default function App() {
       // 2. Try bulk fetch first (fastest, single roundtrip)
       let sheetOrders: Order[] | null = null;
       let sheetUsers: StaffUser[] | null = null;
+      let sheetRoles: RoleDefinition[] | null = null;
       let sheetProducts: Product[] | null = null;
       let sheetCustomers: Customer[] | null = null;
       let sheetRoutes: Route[] | null = null;
@@ -1111,6 +1149,7 @@ export default function App() {
         if (bulkData) {
           sheetOrders = bulkData.orders;
           sheetUsers = bulkData.users;
+          if (Array.isArray((bulkData as any).roles)) sheetRoles = (bulkData as any).roles;
           sheetProducts = bulkData.products;
           sheetCustomers = bulkData.customers;
           sheetRoutes = bulkData.routes;
@@ -1139,28 +1178,41 @@ export default function App() {
 
       options?.onProgress?.('กำลังตรวจสอบและอัปเดตข้อมูลแยกแท็บ...', 60);
 
-      // 3. If any tables are missing from bulk, fetch in parallel (skip logistics-only tables for sales role)
-      const isSalesOnly = currentUser?.role === 'sales';
+      // 3. If any tables are missing from bulk, fetch in parallel (skip logistics-only tables if user has no logistics permissions)
+      const canAccessLogisticsTables = hasAnyPermission(
+        currentUser,
+        [
+          'logistics_dashboard:view',
+          'logistics:view',
+          'fleet_vehicles:view',
+          'deposits:view',
+          'hired_vehicles:view',
+          'maintenance:view',
+        ],
+        roleList
+      );
       const needsOrders = !sheetOrders;
       const needsUsers = !sheetUsers;
+      const needsRoles = !sheetRoles;
       const needsProducts = !sheetProducts;
       const needsCustomers = !sheetCustomers;
       const needsRoutes = !sheetRoutes;
       const needsCheckIns = !sheetCheckIns;
       const needsExpenses = !sheetExpenses;
-      const needsDeposits = !isSalesOnly && !sheetDeposits;
-      const needsHiredVehicles = !isSalesOnly && !sheetHiredVehicles;
-      const needsMaintenance = !isSalesOnly && !sheetMaintenance;
-      const needsFleetVehicles = !isSalesOnly && !sheetFleetVehicles;
+      const needsDeposits = canAccessLogisticsTables && !sheetDeposits;
+      const needsHiredVehicles = canAccessLogisticsTables && !sheetHiredVehicles;
+      const needsMaintenance = canAccessLogisticsTables && !sheetMaintenance;
+      const needsFleetVehicles = canAccessLogisticsTables && !sheetFleetVehicles;
       const needsDailySchedules = !sheetDailySchedules;
       const needsRouteHistory = !sheetRouteHistory;
       const needsPartnerDeposits =
-        !isSalesOnly &&
+        canAccessLogisticsTables &&
         (!sheetPartnerDepositDeductions || !sheetPartnerDepositWithdrawals);
 
       const [
         ordersRes,
         usersRes,
+        rolesRes,
         productsRes,
         customersRes,
         routesRes,
@@ -1176,6 +1228,7 @@ export default function App() {
       ] = await Promise.allSettled([
         needsOrders ? fetchOrdersFromSheet(sheetsConfig) : Promise.resolve(sheetOrders),
         needsUsers ? fetchUsersFromSheets(sheetsConfig.spreadsheetId) : Promise.resolve(sheetUsers),
+        needsRoles ? fetchRolesFromSheets(sheetsConfig.spreadsheetId) : Promise.resolve(sheetRoles),
         needsProducts ? fetchProductsFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetProducts),
         needsCustomers ? fetchCustomersFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetCustomers),
         needsRoutes ? fetchRoutesFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetRoutes),
@@ -1198,6 +1251,12 @@ export default function App() {
 
       options?.onProgress?.('กำลังประมวลผลข้อมูลและเตรียมระบบ...', 85);
 
+      if (rolesRes.status === 'fulfilled' && Array.isArray(rolesRes.value) && rolesRes.value.length > 0) {
+        const mergedRoles = mergeRolesWithDefaults(rolesRes.value);
+        setActiveRolesRegistry(mergedRoles);
+        setRoleList(mergedRoles);
+      }
+
       if (ordersRes.status === 'fulfilled' && Array.isArray(ordersRes.value)) {
         setOrders(sanitizeOrderData(ordersRes.value));
       }
@@ -1213,7 +1272,10 @@ export default function App() {
             matched.name !== currentUser.name ||
             (matched.avatar || '') !== (currentUser.avatar || '') ||
             (matched.position || '') !== (currentUser.position || '') ||
-            (matched.phone || '') !== (currentUser.phone || ''))
+            (matched.phone || '') !== (currentUser.phone || '') ||
+            (matched.teamGroup || '') !== (currentUser.teamGroup || '') ||
+            JSON.stringify(matched.permissionOverrides || null) !==
+              JSON.stringify(currentUser.permissionOverrides || null))
         ) {
           setCurrentUser((prev) => ({
             ...prev,
@@ -1223,6 +1285,8 @@ export default function App() {
             avatar: matched.avatar || '',
             position: matched.position || '',
             phone: matched.phone || '',
+            teamGroup: matched.teamGroup,
+            permissionOverrides: matched.permissionOverrides,
           }));
         }
       }
@@ -1490,13 +1554,21 @@ export default function App() {
   // Handle Switch User / Role
   const handleSwitchUser = (user: StaffUser) => {
     setCurrentUser(user);
-    showToast('info', 'เปลี่ยนผู้ใช้งานแล้ว', `เข้าใช้งานในฐานะ: ${user.name} (${user.role})`);
+    showToast(
+      'info',
+      'เปลี่ยนผู้ใช้งานแล้ว',
+      `เข้าใช้งานในฐานะ: ${user.name} (${getRoleShortDisplayName(user.role, roleList)})`
+    );
   };
 
   // Create New Order Handler
   const handleCreateOrder = async (
     orderData: Omit<Order, 'id' | 'orderNumber' | 'syncedToSheets'>
   ) => {
+    if (!hasPermission(currentUser, 'orders:create', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์สร้างออเดอร์ใหม่');
+      return;
+    }
     const today = new Date();
     const dateStr = today.toISOString().slice(0, 10).replace(/-/g, '');
     const randomSuffix = Math.floor(100 + Math.random() * 900);
@@ -1550,6 +1622,10 @@ export default function App() {
 
   // Open edit order form modal directly from details popup
   const handleStartEditOrder = (order: Order) => {
+    if (!hasPermission(currentUser, 'orders:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขออเดอร์');
+      return;
+    }
     if (order.status === 'delivering' || order.status === 'completed') {
       showToast(
         'error',
@@ -1565,6 +1641,10 @@ export default function App() {
 
   // Update existing order handler (syncs local state and Google Sheets)
   const handleUpdateOrder = async (updatedOrder: Order) => {
+    if (!hasAnyPermission(currentUser, ['orders:edit', 'logistics:edit'], roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขออเดอร์หรือแผนจัดส่ง');
+      return;
+    }
     // 1. Optimistically update local state
     setOrders((prev) =>
       prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
@@ -1605,6 +1685,10 @@ export default function App() {
 
   // Handle Save Expense
   const handleSaveExpense = async (expense: import('./types').Expense) => {
+    if (!hasPermission(currentUser, 'expenses:create', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์บันทึกค่าใช้จ่าย');
+      return false;
+    }
     try {
       if (sheetsConfig?.spreadsheetId) {
         await syncExpenseToSheets(sheetsConfig.spreadsheetId, expense);
@@ -1815,6 +1899,10 @@ export default function App() {
 
   // Handle Save Check-in (Optimistic instant save + background Drive upload & Sheets sync)
   const handleSaveCheckIn = async (checkIn: StoreCheckIn) => {
+    if (!hasPermission(currentUser, 'checkin:create', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์บันทึกการเช็คอิน');
+      return false;
+    }
     const optimisticCheckIn: StoreCheckIn = {
       ...checkIn,
       syncedToSheets: !sheetsConfig?.spreadsheetId,
@@ -1844,6 +1932,10 @@ export default function App() {
 
   // Status Change Handler
   const handleUpdateStatus = (orderId: string, newStatus: OrderStatus) => {
+    if (!hasAnyPermission(currentUser, ['orders:update_status', 'logistics:edit'], roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์เปลี่ยนสถานะออเดอร์');
+      return;
+    }
     const targetOrder = orders.find((o) => o.id === orderId);
     if (!targetOrder) return;
 
@@ -2098,11 +2190,11 @@ export default function App() {
   };
 
   const handleDeleteCustomer = async (customer: Customer): Promise<boolean> => {
-    if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'manager')) {
+    if (!currentUser || !hasPermission(currentUser, 'customers:delete', roleList)) {
       showToast(
         'error',
         'ไม่มีสิทธิ์ดำเนินการ',
-        'เฉพาะผู้ดูแลระบบและผู้จัดการฝ่ายขายเท่านั้นที่สามารถลบข้อมูลลูกค้าได้'
+        'บัญชีของคุณไม่มีสิทธิ์ลบข้อมูลลูกค้า'
       );
       return false;
     }
@@ -2144,6 +2236,10 @@ export default function App() {
   };
 
   const handleSaveRoute = async (routeData: import('./types').Route): Promise<boolean> => {
+    if (!hasPermission(currentUser, 'routes:manage', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์จัดการสายการเข้าเยี่ยม');
+      return false;
+    }
     setIsLoadingData(true);
     try {
       if (sheetsConfig?.spreadsheetId) {
@@ -2168,6 +2264,10 @@ export default function App() {
   };
 
   const handleDeleteRoute = async (routeId: string): Promise<boolean> => {
+    if (!hasPermission(currentUser, 'routes:manage', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบสายการเข้าเยี่ยม');
+      return false;
+    }
     setIsLoadingData(true);
     try {
       if (sheetsConfig?.spreadsheetId) {
@@ -2694,6 +2794,10 @@ export default function App() {
 
   // Hired Vehicle Handlers
   const handleSaveHiredTrip = async (newTrip: HiredVehicleTripRecord) => {
+    if (!hasPermission(currentUser, 'hired_vehicles:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์บันทึกค่าใช้จ่ายรถจ้าง');
+      return;
+    }
     setHiredVehicles((prev) => [newTrip, ...prev]);
     showToast('success', 'บันทึกสำเร็จ', `บันทึกรอบวิ่งของ ${newTrip.vehiclePlate} เรียบร้อยแล้ว`);
 
@@ -2705,6 +2809,10 @@ export default function App() {
   };
 
   const handleUpdateHiredTrip = async (updatedTrip: HiredVehicleTripRecord) => {
+    if (!hasPermission(currentUser, 'hired_vehicles:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขค่าใช้จ่ายรถจ้าง');
+      return;
+    }
     setHiredVehicles((prev) => prev.map((t) => (t.id === updatedTrip.id ? updatedTrip : t)));
     showToast('success', 'อัปเดตสำเร็จ', `บันทึกข้อมูลรถ ${updatedTrip.vehiclePlate} เรียบร้อยแล้ว`);
 
@@ -2716,6 +2824,10 @@ export default function App() {
   };
 
   const handleDeleteHiredTrip = async (tripId: string) => {
+    if (!hasPermission(currentUser, 'hired_vehicles:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบรายการรถจ้าง');
+      return;
+    }
     setHiredVehicles((prev) => prev.filter((t) => t.id !== tripId));
     showToast('success', 'ลบสำเร็จ', 'ลบรายการรอบวิ่งงานเรียบร้อยแล้ว');
   };
@@ -2732,6 +2844,10 @@ export default function App() {
 
   // Fleet Management Handlers
   const handleSaveFleetVehicle = async (newVehicle: FleetVehicle) => {
+    if (!hasPermission(currentUser, 'fleet_vehicles:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์เพิ่มข้อมูลรถ');
+      return;
+    }
     setFleetVehicles((prev) => [newVehicle, ...prev]);
     showToast('success', 'บันทึกข้อมูลรถสำเร็จ', `เพิ่มทะเบียน ${newVehicle.plateNumber} เข้าสู่กองรถเรียบร้อยแล้ว`);
 
@@ -2743,6 +2859,10 @@ export default function App() {
   };
 
   const handleUpdateFleetVehicle = async (updatedVehicle: FleetVehicle) => {
+    if (!hasPermission(currentUser, 'fleet_vehicles:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขข้อมูลรถ');
+      return;
+    }
     setFleetVehicles((prev) => prev.map((v) => (v.id === updatedVehicle.id ? updatedVehicle : v)));
     showToast('success', 'อัปเดตข้อมูลรถสำเร็จ', `บันทึกข้อมูลรถ ${updatedVehicle.plateNumber} เรียบร้อยแล้ว`);
 
@@ -2754,6 +2874,10 @@ export default function App() {
   };
 
   const handleDeleteFleetVehicle = async (vehicleId: string) => {
+    if (!hasPermission(currentUser, 'fleet_vehicles:delete', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบข้อมูลรถ');
+      return;
+    }
     setFleetVehicles((prev) => prev.filter((v) => v.id !== vehicleId));
     showToast('success', 'ลบข้อมูลรถสำเร็จ', 'ลบทะเบียนรถออกจากกองรถเรียบร้อยแล้ว');
 
@@ -2784,6 +2908,10 @@ export default function App() {
   };
 
   const handleSaveMaintenance = async (newRecord: VehicleMaintenanceRecord) => {
+    if (!hasPermission(currentUser, 'maintenance:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์บันทึกงานบำรุงรักษารถ');
+      return;
+    }
     setMaintenanceRecords((prev) => [newRecord, ...prev]);
     syncFleetMileageFromMaintenance(newRecord.vehiclePlate, newRecord.currentMileage);
     showToast('success', 'บันทึกสำเร็จ', `บันทึกงานบำรุงรักษาของ ${newRecord.vehiclePlate} เรียบร้อยแล้ว`);
@@ -2796,6 +2924,10 @@ export default function App() {
   };
 
   const handleUpdateMaintenance = async (updatedRecord: VehicleMaintenanceRecord) => {
+    if (!hasPermission(currentUser, 'maintenance:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขงานบำรุงรักษารถ');
+      return;
+    }
     setMaintenanceRecords((prev) => prev.map((m) => (m.id === updatedRecord.id ? updatedRecord : m)));
     syncFleetMileageFromMaintenance(updatedRecord.vehiclePlate, updatedRecord.currentMileage);
     showToast('success', 'อัปเดตสำเร็จ', `บันทึกข้อมูลงานซ่อม ${updatedRecord.vehiclePlate} เรียบร้อยแล้ว`);
@@ -2808,6 +2940,10 @@ export default function App() {
   };
 
   const handleDeleteMaintenance = async (recordId: string) => {
+    if (!hasPermission(currentUser, 'maintenance:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบรายการบำรุงรักษารถ');
+      return;
+    }
     setMaintenanceRecords((prev) => prev.filter((m) => m.id !== recordId));
     showToast('success', 'ลบสำเร็จ', 'ลบรายการบำรุงรักษาเรียบร้อยแล้ว');
 
@@ -2820,22 +2956,24 @@ export default function App() {
 
   // Stable callbacks for memoized Navbar
   const handleOpenNewOrderTab = useCallback(() => {
-    if (currentUser.role === 'delivery' || currentUser.role === 'viewer') return;
+    if (!hasPermission(currentUser, 'orders:create', roleList)) return;
     setEditingOrder(null);
     setActiveTab('new_order');
-  }, [currentUser.role]);
+  }, [currentUser, roleList]);
 
   const handleOpenNewCustomerModal = useCallback(() => {
+    if (!hasPermission(currentUser, 'customers:create', roleList)) return;
     setIsNewCustomerOpen(true);
-  }, []);
+  }, [currentUser, roleList]);
 
   const handleOpenRoleSwitcherModal = useCallback(() => {
     setIsRoleSwitcherOpen(true);
   }, []);
 
   const handleOpenSettingsModal = useCallback(() => {
+    if (!hasPermission(currentUser, 'settings:manage', roleList)) return;
     setIsSettingsOpen(true);
-  }, []);
+  }, [currentUser, roleList]);
 
   const handleRefreshDatabaseFromNav = useCallback(async () => {
     showToast('info', 'กำลังซิงค์ฐานข้อมูล', 'กำลังดึงข้อมูลอัปเดตล่าสุดทั้งหมดจาก Google Sheets...');
@@ -2893,7 +3031,7 @@ export default function App() {
           isLoadingData={isLoadingData}
           onLoginComplete={() => {
             setIsLoggedIn(true);
-            setActiveTab('dashboard');
+            setActiveTab(getDefaultLandingTab(currentUser, roleList));
             showToast('success', 'เข้าสู่ระบบสำเร็จ', 'โหลดข้อมูลระบบทั้งหมดพร้อมใช้งานเรียบร้อยแล้ว');
           }}
         />
@@ -2942,6 +3080,7 @@ export default function App() {
       {/* Left Sidebar Navigation (Desktop) & Top/Bottom Bar (Mobile) */}
       <Navbar
         currentUser={currentUser}
+        roleList={roleList}
         activeTab={activeTab}
         setActiveTab={handleSelectTab}
         onOpenNewOrder={handleOpenNewOrderTab}
@@ -2971,18 +3110,16 @@ export default function App() {
         {/* Top Header Bar (Mobile: Dark Obsidian #0F172A matching bottom menubar | Desktop: Crisp White) */}
         <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-3 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-3 w-full max-w-full">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            {currentUser.role !== 'delivery' && (
-              <button
-                id="mobile-header-menu-btn"
-                type="button"
-                onClick={() => setIsMobileMenuOpen(true)}
-                aria-label="เปิดเมนูเพิ่มเติม"
-                title="เมนูทั้งหมด"
-                className="lg:hidden w-9 h-9 rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors cursor-pointer shrink-0"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
-            )}
+            <button
+              id="mobile-header-menu-btn"
+              type="button"
+              onClick={() => setIsMobileMenuOpen(true)}
+              aria-label="เปิดเมนูเพิ่มเติม"
+              title="เมนูทั้งหมด"
+              className="lg:hidden w-9 h-9 rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors cursor-pointer shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
 
             {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
             <div className="flex lg:hidden items-center shrink-0">
@@ -3084,7 +3221,9 @@ export default function App() {
           ) : activeTab === 'users' ? (
             <UserManagementView
               staffList={staffList}
-              onUpdateStaffList={setStaffList}
+              onUpdateStaffList={handleUpdateStaffList}
+              roleList={roleList}
+              onUpdateRoleList={handleUpdateRoleList}
               currentUser={currentUser}
               sheetsConfig={sheetsConfig}
               onShowToast={showToast}
@@ -3205,6 +3344,8 @@ export default function App() {
           ) : activeTab === 'online_delivery' ? (
             <OnlineDeliveryView
               sheetsConfig={sheetsConfig}
+              currentUser={currentUser}
+              roleList={roleList}
               onShowToast={showToast}
             />
           ) : activeTab === 'new_order' ? (
@@ -3349,6 +3490,7 @@ export default function App() {
         <RoleSwitcherModal
           isOpen={isRoleSwitcherOpen}
           currentUser={currentUser}
+          roleList={roleList}
           staffList={staffList}
           onSelectUser={handleSwitchUser}
           onClose={() => setIsRoleSwitcherOpen(false)}

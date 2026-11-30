@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { hasPermission, isOwnDataScope, isUserInTeam } from '../services/permissions';
 import {
   UserPlus,
   Users,
@@ -94,7 +95,9 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   sheetsConnected,
 }) => {
   const todayThai = useMemo(() => getTodayThaiDay(), []);
-  const canDeleteCustomer = currentUser.role === 'admin' || currentUser.role === 'manager';
+  const canCreateCustomer = hasPermission(currentUser, 'customers:create');
+  const canEditCustomer = hasPermission(currentUser, 'customers:edit');
+  const canDeleteCustomer = hasPermission(currentUser, 'customers:delete');
 
   // Form State
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -121,11 +124,14 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     index: number;
   } | null>(null);
 
+  // Sales data scope: 'all' sees all routes/customers; 'own' sees only assigned routes/customers
+  const canViewAllRoutes = !isOwnDataScope(currentUser, 'sales');
+
   // Call Plan & Daily Route Filters (default to 'all' so customer directory & search work immediately across all customers)
   const [filterMode, setFilterMode] = useState<'today' | 'all' | 'by_route'>('all');
   const [selectedRouteId, setSelectedRouteId] = useState<string>('all');
   const [selectedSales, setSelectedSales] = useState<string>(
-    currentUser?.role === 'sales' ? currentUser.name : 'all'
+    !canViewAllRoutes && currentUser?.name ? currentUser.name : 'all'
   );
 
   // Search & Pagination State
@@ -136,9 +142,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   useEffect(() => {
     setVisibleCustomerCount(25);
   }, [searchQuery, filterMode, selectedRouteId, selectedSales]);
-
-  // Role-based route scoping: admin & manager see all routes; other roles see only their own routes
-  const canViewAllRoutes = currentUser?.role === 'admin' || currentUser?.role === 'manager';
 
   const scopedRoutes = useMemo(() => {
     const filtered = canViewAllRoutes
@@ -201,7 +204,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
       if (r.salesrepName) names.add(r.salesrepName);
     });
     staffList.forEach((s) => {
-      if (s.name && s.role === 'sales') names.add(s.name);
+      if (s.name && isUserInTeam(s, 'sales')) names.add(s.name);
     });
     if (currentUser?.name) names.add(currentUser.name);
     return Array.from(names);
@@ -581,14 +584,16 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenAddModal}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0"
-        >
-          <UserPlus className="w-4 h-4" />
-          <span>เพิ่มลูกค้าใหม่</span>
-        </button>
+        {canCreateCustomer && (
+          <button
+            type="button"
+            onClick={handleOpenAddModal}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>เพิ่มลูกค้าใหม่</span>
+          </button>
+        )}
       </div>
 
       {/* Success Banner after saving from popup */}
@@ -996,15 +1001,17 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                             {cust?.name}
                           </h4>
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleEditClick(cust)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-blue-700 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 rounded-lg transition-colors cursor-pointer"
-                              title="แก้ไขข้อมูลลูกค้า"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                              <span>แก้ไข</span>
-                            </button>
+                            {canEditCustomer && (
+                              <button
+                                type="button"
+                                onClick={() => handleEditClick(cust)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-blue-700 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 rounded-lg transition-colors cursor-pointer"
+                                title="แก้ไขข้อมูลลูกค้า"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>แก้ไข</span>
+                              </button>
+                            )}
                             {canDeleteCustomer && onDeleteCustomer && (
                               <button
                                 type="button"

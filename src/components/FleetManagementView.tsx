@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
+import { hasPermission } from '../services/permissions';
 import {
   FleetVehicle,
   VehicleOwnershipType,
@@ -181,8 +182,8 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
   onNavigateToMaintenance,
   onShowToast,
 }) => {
-  const isViewer = currentUser.role === 'viewer';
-  const canDelete = currentUser.role === 'admin' || currentUser.role === 'manager';
+  const isViewer = !hasPermission(currentUser, 'fleet_vehicles:edit');
+  const canDelete = hasPermission(currentUser, 'fleet_vehicles:delete');
 
   // Filters & view state
   const [searchTerm, setSearchTerm] = useState('');

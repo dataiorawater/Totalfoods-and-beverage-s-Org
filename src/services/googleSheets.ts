@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
   OnlineOrderRawRow,
@@ -7,8 +7,30 @@ import {
   getOnlineStatusLabelThai,
   parseOnlineStatusFromThai,
 } from '../utils/onlineOrderCsv';
+import {
+  DEFAULT_ROLES,
+  mergeRolesWithDefaults,
+  parsePermissionOverridesJson,
+  sanitizePermissionsList,
+  sanitizeRoleColor,
+  sanitizeScopesMap,
+  sanitizeTeamGroup,
+  serializePermissionOverrides,
+} from './permissions';
 
 export const USERS_TAB_NAME = 'Users';
+export const ROLES_TAB_NAME = 'ระดับสิทธิ์ (Roles)';
+export const ROLES_HEADERS = [
+  'id',
+  'name',
+  'description',
+  'color',
+  'isSystem',
+  'baseTeam',
+  'permissions',
+  'scopes',
+  'updatedAt',
+];
 export const ORDERS_TAB_NAME = 'Orders';
 export const PRODUCTS_TAB_NAME = 'Products';
 export const CUSTOMERS_TAB_NAME = 'Customers';
@@ -378,7 +400,11 @@ export const ensureAllSheetsTabs = async (spreadsheetId: string, customOrderShee
   const tabs = [
     {
       name: USERS_TAB_NAME,
-      headers: ['id', 'name', 'email', 'role', 'phone', 'password', 'status', 'createdAt', 'lastLogin', 'avatar', 'position'],
+      headers: ['id', 'name', 'email', 'role', 'phone', 'password', 'status', 'createdAt', 'lastLogin', 'avatar', 'position', 'customPermissions', 'teamGroup'],
+    },
+    {
+      name: ROLES_TAB_NAME,
+      headers: ROLES_HEADERS,
     },
     {
       name: customOrderSheet || ORDERS_TAB_NAME,
@@ -815,6 +841,8 @@ export const fetchUsersFromSheets = async (id: string): Promise<StaffUser[]> => 
     lastLogin: String(row[8] || ''),
     avatar: String(row[9] || '').trim(),
     position: String(row[10] || '').trim(),
+    permissionOverrides: parsePermissionOverridesJson(row[11]),
+    teamGroup: row[12] ? sanitizeTeamGroup(row[12]) : undefined,
   }));
 };
 
@@ -826,6 +854,11 @@ export const saveUserToSheet = async (id: string, u: StaffUser) => {
       (u.id && x.id === u.id) ||
       (cleanEmail && x.email.trim().toLowerCase() === cleanEmail)
   );
+  const overridesToSave =
+    u.permissionOverrides !== undefined ? u.permissionOverrides : found?.permissionOverrides;
+  const teamGroupToSave =
+    u.teamGroup !== undefined ? u.teamGroup : found?.teamGroup;
+
   const rowData = [
     found?.id || u.id || Date.now().toString(),
     u.name || '',
@@ -838,12 +871,151 @@ export const saveUserToSheet = async (id: string, u: StaffUser) => {
     u.lastLogin || found?.lastLogin || '',
     u.avatar !== undefined ? u.avatar : found?.avatar || '',
     u.position !== undefined ? u.position : found?.position || '',
+    serializePermissionOverrides(overridesToSave),
+    teamGroupToSave || '',
   ];
   if (found && (found as any).sheetsRowIndex) {
     await gasRequest(id, 'updateRow', USERS_TAB_NAME, (found as any).sheetsRowIndex, rowData);
   } else {
     await gasRequest(id, 'appendRow', USERS_TAB_NAME, undefined, rowData);
   }
+};
+
+// ROLES (Dynamic RBAC Tab: ระดับสิทธิ์ (Roles))
+function serializeRoleRow(role: RoleDefinition): any[] {
+  return [
+    role.id,
+    role.name,
+    role.description || '',
+    role.color || 'slate',
+    role.isSystem ? 'true' : 'false',
+    role.baseTeam || 'general',
+    JSON.stringify(sanitizePermissionsList(role.permissions)),
+    JSON.stringify(sanitizeScopesMap(role.scopes)),
+    role.updatedAt || new Date().toISOString(),
+  ];
+}
+
+export const parseRoles = (values: any[]): RoleDefinition[] => {
+  if (!values || values.length <= 1) return [];
+  const parsed: RoleDefinition[] = [];
+  for (let idx = 0; idx < values.length - 1; idx++) {
+    const row = values[idx + 1];
+    if (!row || !row[0]) continue;
+    const id = String(row[0]).trim();
+    if (!id) continue;
+
+    let rawPerms: unknown = [];
+    if (typeof row[6] === 'string' && row[6].trim()) {
+      try {
+        rawPerms = JSON.parse(row[6]);
+      } catch {
+        rawPerms = row[6]
+          .split(',')
+          .map((s: string) => s.trim())
+          .filter(Boolean);
+      }
+    }
+
+    let rawScopes: unknown = {};
+    if (typeof row[7] === 'string' && row[7].trim()) {
+      try {
+        rawScopes = JSON.parse(row[7]);
+      } catch {
+        rawScopes = {};
+      }
+    }
+
+    parsed.push({
+      sheetsRowIndex: idx + 2,
+      id,
+      name: String(row[1] || id).trim(),
+      description: String(row[2] || '').trim(),
+      color: sanitizeRoleColor(row[3], 'slate'),
+      isSystem: String(row[4] || '').toLowerCase() === 'true',
+      baseTeam: sanitizeTeamGroup(row[5], 'general'),
+      permissions: sanitizePermissionsList(rawPerms),
+      scopes: sanitizeScopesMap(rawScopes),
+      updatedAt: String(row[8] || '').trim(),
+    });
+  }
+  return parsed;
+};
+
+export const fetchRolesFromSheets = async (id: string): Promise<RoleDefinition[]> => {
+  try {
+    const res = await gasRequest(id, 'getData', ROLES_TAB_NAME);
+    if (!res || !res.values || res.values.length <= 1) return [];
+    return parseRoles(res.values);
+  } catch {
+    return [];
+  }
+};
+
+export const ensureRolesTabExists = async (
+  id: string,
+  seedRoles: RoleDefinition[] = DEFAULT_ROLES
+): Promise<RoleDefinition[]> => {
+  try {
+    await gasRequest(id, 'addSheet', ROLES_TAB_NAME);
+  } catch {
+    // Tab may already exist
+  }
+
+  let existingValues: any[] = [];
+  try {
+    const res = await gasRequest(id, 'getData', ROLES_TAB_NAME);
+    if (res && Array.isArray(res.values)) {
+      existingValues = res.values;
+    }
+  } catch {
+    existingValues = [];
+  }
+
+  if (existingValues.length === 0) {
+    await gasRequest(id, 'appendRow', ROLES_TAB_NAME, undefined, ROLES_HEADERS);
+    for (const r of mergeRolesWithDefaults(seedRoles)) {
+      await gasRequest(id, 'appendRow', ROLES_TAB_NAME, undefined, serializeRoleRow(r));
+    }
+    return fetchRolesFromSheets(id);
+  }
+
+  if (existingValues.length === 1) {
+    for (const r of mergeRolesWithDefaults(seedRoles)) {
+      await gasRequest(id, 'appendRow', ROLES_TAB_NAME, undefined, serializeRoleRow(r));
+    }
+    return fetchRolesFromSheets(id);
+  }
+
+  return parseRoles(existingValues);
+};
+
+export const saveRoleToSheet = async (
+  id: string,
+  role: RoleDefinition,
+  allCurrentRoles?: RoleDefinition[]
+): Promise<void> => {
+  const existing = await ensureRolesTabExists(id, allCurrentRoles || DEFAULT_ROLES);
+  const found = existing.find((r) => r.id === role.id);
+  const rowData = serializeRoleRow({
+    ...role,
+    updatedAt: new Date().toISOString(),
+  });
+
+  if (found && found.sheetsRowIndex) {
+    await gasRequest(id, 'updateRow', ROLES_TAB_NAME, found.sheetsRowIndex, rowData);
+  } else {
+    await gasRequest(id, 'appendRow', ROLES_TAB_NAME, undefined, rowData);
+  }
+};
+
+export const deleteRoleFromSheet = async (id: string, roleId: string): Promise<boolean> => {
+  if (!roleId || roleId === 'admin') return false;
+  const existing = await fetchRolesFromSheets(id);
+  const found = existing.find((r) => r.id === roleId);
+  if (!found || !found.sheetsRowIndex) return true;
+  await gasRequest(id, 'deleteRow', ROLES_TAB_NAME, found.sheetsRowIndex);
+  return true;
 };
 
 export const recordUserLoginInSheet = async (id: string, email: string) => {
@@ -1604,6 +1776,8 @@ export const parseUsers = (values: any[]): StaffUser[] => {
     lastLogin: String(row[8] || ''),
     avatar: String(row[9] || '').trim(),
     position: String(row[10] || '').trim(),
+    permissionOverrides: parsePermissionOverridesJson(row[11]),
+    teamGroup: row[12] ? sanitizeTeamGroup(row[12]) : undefined,
   }));
 };
 
@@ -1729,6 +1903,13 @@ export const fetchAllDataBulk = async (spreadsheetId: string, customOrderSheet?:
   };
 
   const usersVal = findSheetValues(USERS_TAB_NAME, ['users', 'ผู้ใช้งาน', 'พนักงาน']);
+  const rolesVal = findSheetValues(ROLES_TAB_NAME, [
+    'roles',
+    'ระดับสิทธิ์',
+    'ระดับสิทธิ์ (roles)',
+    'permissions',
+    'สิทธิ์การใช้งาน',
+  ]);
   const ordersVal = findSheetValues(customOrderSheet || ORDERS_TAB_NAME, [
     ORDERS_TAB_NAME,
     'Orders',
@@ -1752,9 +1933,10 @@ export const fetchAllDataBulk = async (spreadsheetId: string, customOrderSheet?:
   const partnerDepositDeductionsVal = findSheetValues(PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME, ['partnerdepositdeductions', 'partner_deposit_deductions', 'deductions', 'ประวัติหักประกัน']);
   const partnerDepositWithdrawalsVal = findSheetValues(PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME, ['partnerdepositwithdrawals', 'partner_deposit_withdrawals', 'withdrawals', 'ประวัติเบิกประกัน']);
 
-  if (ordersVal || usersVal || productsVal || customersVal || routesVal || checkinsVal || expensesVal || depositsVal || hiredVehiclesVal || maintenanceVal || fleetVehiclesVal || dailySchedulesVal || routeHistoryVal || partnerDepositVehiclesVal || partnerDepositDeductionsVal || partnerDepositWithdrawalsVal) {
+  if (ordersVal || usersVal || rolesVal || productsVal || customersVal || routesVal || checkinsVal || expensesVal || depositsVal || hiredVehiclesVal || maintenanceVal || fleetVehiclesVal || dailySchedulesVal || routeHistoryVal || partnerDepositVehiclesVal || partnerDepositDeductionsVal || partnerDepositWithdrawalsVal) {
     return {
       users: usersVal ? parseUsers(usersVal) : [],
+      roles: rolesVal ? parseRoles(rolesVal) : null,
       orders: ordersVal ? parseOrdersFromValues(ordersVal) : [],
       products: productsVal ? parseProducts(productsVal) : [],
       customers: customersVal ? parseCustomers(customersVal) : [],

@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Order, OrderStatus, StaffUser } from '../types';
 import { getLineShareUrl } from '../services/lineNotify';
 import { parseDateRobust } from '../utils/dateUtils';
+import { hasPermission, isOwnDataScope } from '../services/permissions';
 import {
   Search,
   Phone,
@@ -55,8 +56,8 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
     setVisibleCount(25);
   }, [searchTerm, statusFilter, dateFilter, salespersonFilter]);
 
-  // 1. Filter orders strictly for current salesperson if role is 'sales'
-  const isSalesRole = currentUser.role === 'sales';
+  // 1. Filter orders strictly for current salesperson if sales data scope is 'own'
+  const isSalesRole = isOwnDataScope(currentUser, 'sales');
 
   const baseOrders = useMemo(() => {
     if (isSalesRole) {
@@ -196,7 +197,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   const completedCount = baseOrders.filter((o) => o.status === 'completed').length;
   const cancelledCount = baseOrders.filter((o) => o.status === 'cancelled').length;
 
-  const isViewer = currentUser.role === 'viewer';
+  const canCreateOrder = hasPermission(currentUser, 'orders:create');
 
   return (
     <div className="space-y-4 max-w-full overflow-hidden">
@@ -218,7 +219,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
           </div>
         </div>
 
-        {!isViewer && (
+        {canCreateOrder && (
           <button
             id="btn-orders-top-new-order"
             type="button"

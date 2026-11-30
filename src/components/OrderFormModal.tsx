@@ -3,6 +3,7 @@ import { TotalEmblem } from './TotalLogo';
 import { Order, OrderItem, Product, StaffUser, Customer, FreebieItem, TaxInvoiceDetails } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
 import { parseDateRobust } from '../utils/dateUtils';
+import { getRoleShortDisplayName } from '../services/permissions';
 import {
   X,
   Plus,
@@ -683,7 +684,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
               />
             </div>
             <span className="text-[11px] text-slate-500 block">
-              ล็อกอินในนาม: <strong className="text-slate-700">{currentUser.name}</strong> ({currentUser.role})
+              ล็อกอินในนาม: <strong className="text-slate-700">{currentUser.name}</strong> ({getRoleShortDisplayName(currentUser.role)})
             </span>
           </section>
 

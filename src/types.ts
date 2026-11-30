@@ -159,7 +159,96 @@ export interface StoreCheckIn {
   scheduledRouteName?: string; // สายตามแผนเดิมของวันนั้น
 }
 
-export type StaffRole = 'admin' | 'manager' | 'sales' | 'delivery' | 'viewer';
+export type BuiltInStaffRole =
+  | 'admin'
+  | 'manager'
+  | 'sales'
+  | 'delivery'
+  | 'online_admin'
+  | 'accounting'
+  | 'viewer';
+
+export type StaffRole = BuiltInStaffRole | (string & {});
+
+export type TeamGroup =
+  | 'sales'
+  | 'delivery'
+  | 'online'
+  | 'accounting'
+  | 'management'
+  | 'general';
+
+export type DataScope = 'own' | 'all';
+export type DataScopeKey = 'sales' | 'expenses';
+
+export type RoleColorTone =
+  | 'purple'
+  | 'indigo'
+  | 'blue'
+  | 'amber'
+  | 'emerald'
+  | 'rose'
+  | 'slate';
+
+export type PermissionKey =
+  // 1. งานขาย (Sales)
+  | 'dashboard:view'
+  | 'orders:view'
+  | 'orders:create'
+  | 'orders:edit'
+  | 'orders:delete'
+  | 'orders:update_status'
+  | 'customers:view'
+  | 'customers:create'
+  | 'customers:edit'
+  | 'customers:delete'
+  | 'checkin:view'
+  | 'checkin:create'
+  | 'checkin:edit'
+  | 'expenses:view'
+  | 'expenses:create'
+  | 'expenses:edit'
+  | 'expenses:delete'
+  // 2. โลจิสติกส์ (Logistics)
+  | 'logistics_dashboard:view'
+  | 'logistics:view'
+  | 'logistics:edit'
+  | 'fleet_vehicles:view'
+  | 'fleet_vehicles:edit'
+  | 'fleet_vehicles:delete'
+  | 'deposits:view'
+  | 'deposits:edit'
+  | 'hired_vehicles:view'
+  | 'hired_vehicles:edit'
+  | 'maintenance:view'
+  | 'maintenance:edit'
+  // 3. งานออนไลน์ (Online)
+  | 'online_delivery:view'
+  | 'online_delivery:check'
+  // 4. ระบบและรายงาน (System & Tools)
+  | 'export:run'
+  | 'routes:manage'
+  | 'users:manage'
+  | 'settings:manage';
+
+export interface UserPermissionOverrides {
+  grant?: PermissionKey[];
+  revoke?: PermissionKey[];
+  scopes?: Partial<Record<DataScopeKey, DataScope>>;
+}
+
+export interface RoleDefinition {
+  id: string;
+  name: string;
+  description: string;
+  color: RoleColorTone;
+  isSystem?: boolean;
+  baseTeam: TeamGroup;
+  permissions: PermissionKey[];
+  scopes: Record<DataScopeKey, DataScope>;
+  updatedAt?: string;
+  sheetsRowIndex?: number;
+}
 
 export interface StaffUser {
   id: string;
@@ -173,6 +262,8 @@ export interface StaffUser {
   createdAt?: string;
   lastLogin?: string;
   password?: string;
+  permissionOverrides?: UserPermissionOverrides;
+  teamGroup?: TeamGroup;
 }
 
 export interface Product {
@@ -503,7 +594,9 @@ export interface OnlineDeliveryPhotoSlotResult {
   fileName?: string;
   mimeType?: string;
   webViewLink?: string;
+  previewUrl?: string;
   thumbnailUrl?: string;
+  fullUrl?: string;
   dataUrl?: string;
   error?: string;
 }

@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Order, OrderStatus, StaffUser, Route, FleetVehicle } from '../types';
 import { normalizeThaiPhone, toTelHref } from '../utils/phoneUtils';
 import { parseDateRobust, formatThaiDateShort } from '../utils/dateUtils';
+import { getRoleShortDisplayName } from '../services/permissions';
 import {
   Truck,
   Calendar,
@@ -739,7 +740,7 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
               <option value="all">ทุกคนขับ / พนักงาน</option>
               {deliveryStaff.map((staff) => (
                 <option key={staff.id} value={staff.id}>
-                  {staff.name} ({staff.role})
+                  {staff.name} ({getRoleShortDisplayName(staff.role)})
                 </option>
               ))}
             </select>
@@ -1269,7 +1270,7 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
                   <option value="">-- ไม่ระบุคนขับ --</option>
                   {deliveryStaff.map((staff) => (
                     <option key={staff.id} value={staff.id}>
-                      {staff.name} ({staff.role})
+                      {staff.name} ({getRoleShortDisplayName(staff.role)})
                     </option>
                   ))}
                 </select>

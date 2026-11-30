@@ -27,6 +27,7 @@ import {
 import { BrandLogo } from './BrandLogo';
 import { getLineShareUrl } from '../services/lineNotify';
 import { normalizeThaiPhone, toTelHref } from '../utils/phoneUtils';
+import { hasPermission } from '../services/permissions';
 
 interface OrderDetailModalProps {
   order: Order | null;
@@ -167,6 +168,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   customers = [],
 }) => {
   if (!order) return null;
+
+  const canEditOrderPerm = !currentUser || hasPermission(currentUser, 'orders:edit');
+  const canUpdateStatusPerm = !currentUser || hasPermission(currentUser, 'orders:update_status');
 
   // 1. Resolve Customer Data
   const matchedCustomer = useMemo(() => {
@@ -445,7 +449,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-1.5">
-            {onEditOrder && isEditable && (
+            {onEditOrder && canEditOrderPerm && isEditable && (
               <button
                 id="btn-edit-order-detail-header"
                 type="button"
@@ -496,6 +500,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </span>
 
             {/* Quick Status Control Buttons */}
+            {canUpdateStatusPerm && (
             <div className="flex items-center gap-1.5 flex-wrap">
               {order.status === 'pending' && (
                 <>
@@ -560,6 +565,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 </button>
               )}
             </div>
+            )}
           </div>
 
           {/* Customer & Location Info Card */}
@@ -836,7 +842,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         {/* Footer Actions */}
         <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
-            {onEditOrder && (
+            {onEditOrder && canEditOrderPerm && (
               isEditable ? (
                 <button
                   id="btn-edit-order-detail-footer"
@@ -868,8 +874,8 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               <span>แชร์ LINE</span>
             </a>
 
-            {/* Role-based Delivery Controls */}
-            {order.status === 'pending' && (
+            {/* Permission-based Delivery Status Controls */}
+            {canUpdateStatusPerm && order.status === 'pending' && (
               <button
                 id="btn-update-delivering-footer"
                 onClick={() => onUpdateStatus(order.id, 'delivering')}
@@ -880,7 +886,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               </button>
             )}
 
-            {order.status === 'delivering' && (
+            {canUpdateStatusPerm && order.status === 'delivering' && (
               <button
                 id="btn-update-completed-footer"
                 onClick={() => onUpdateStatus(order.id, 'completed')}

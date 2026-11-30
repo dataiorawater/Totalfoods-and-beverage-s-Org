@@ -24,6 +24,7 @@ import {
 import { exportExpensesToExcel } from '../services/excelExport';
 import { compressImageFile } from '../utils/geoUtils';
 import { readOdometerFromImage } from '../services/geminiOcr';
+import { hasPermission, isOwnDataScope } from '../services/permissions';
 
 interface ExpenseManagementViewProps {
   currentUser: StaffUser;
@@ -96,7 +97,8 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
   const currentMonth = new Date().toISOString().slice(0, 7);
   if (!uniqueMonths.includes(currentMonth)) uniqueMonths.unshift(currentMonth);
 
-  const isRestrictedRole = currentUser.role === 'sales' || currentUser.role === 'delivery';
+  const isRestrictedRole = isOwnDataScope(currentUser, 'expenses');
+  const canCreateExpense = hasPermission(currentUser, 'expenses:create');
 
   const baseExpenses = useMemo(() => {
     if (isRestrictedRole) {
@@ -332,15 +334,17 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
           </div>
         </div>
 
-        <button
-          id="btn-open-add-expense"
-          type="button"
-          onClick={() => setIsAddModalOpen(true)}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>เพิ่มค่าใช้จ่าย</span>
-        </button>
+        {canCreateExpense && (
+          <button
+            id="btn-open-add-expense"
+            type="button"
+            onClick={() => setIsAddModalOpen(true)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>เพิ่มค่าใช้จ่าย</span>
+          </button>
+        )}
       </div>
 
       {/* Main Container */}
@@ -563,7 +567,7 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
                       )}
                     </div>
 
-                    {(currentUser.role === 'admin' || currentUser.role === 'manager') && (
+                    {!isRestrictedRole && (
                       <div className="text-[11px] text-slate-400 border-t border-slate-100 pt-2 mt-3 flex justify-between">
                         <span>พนักงาน:</span>
                         <span className="font-semibold text-slate-600">{exp.salespersonName}</span>

@@ -1382,7 +1382,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <>
                           <Copy className="w-3.5 h-3.5" />
-                          <span>คัดลอก Code.gs (v5)</span>
+                          <span>คัดลอก Code.gs (v6)</span>
                         </>
                       )}
                     </button>

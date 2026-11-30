@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { isOwnDataScope, isUserInTeam } from '../services/permissions';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -105,7 +106,7 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
   currentUser,
 }) => {
   const todayIso = useMemo(() => getTodayDateIso(), []);
-  const canViewAllRoutes = !currentUser || currentUser.role === 'admin' || currentUser.role === 'manager';
+  const canViewAllRoutes = !currentUser || !isOwnDataScope(currentUser, 'sales');
 
   const [viewMode, setViewMode] = useState<'calendar' | 'history'>(initialViewMode);
   const [historySearch, setHistorySearch] = useState('');
@@ -274,7 +275,9 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
   // Sales rep filter options (Admin & Manager)
   const salesOptions = useMemo(() => {
     if (staffList && staffList.length > 0) {
-      return staffList.filter((s) => s.role === 'sales' || s.role === 'manager').map((s) => s.name);
+      return staffList
+        .filter((s) => isUserInTeam(s, 'sales') || isUserInTeam(s, 'management'))
+        .map((s) => s.name);
     }
     const set = new Set<string>();
     routes.forEach((r) => {

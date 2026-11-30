@@ -1,0 +1,882 @@
+import {
+  DataScope,
+  DataScopeKey,
+  PermissionKey,
+  RoleColorTone,
+  RoleDefinition,
+  StaffUser,
+  TeamGroup,
+  UserPermissionOverrides,
+} from '../types';
+
+export interface PermissionActionDef {
+  key: PermissionKey;
+  label: string;
+  shortLabel: string;
+  tone?: 'neutral' | 'danger' | 'accent';
+}
+
+export interface PermissionRowDef {
+  id: string;
+  label: string;
+  description: string;
+  viewKey: PermissionKey;
+  actions: PermissionActionDef[];
+}
+
+export interface PermissionModuleDef {
+  id: 'sales' | 'logistics' | 'online' | 'system';
+  title: string;
+  description: string;
+  rows: PermissionRowDef[];
+}
+
+export const PERMISSION_MODULES: PermissionModuleDef[] = [
+  {
+    id: 'sales',
+    title: '1. งานขาย (Sales)',
+    description: 'ภาพรวมยอดขาย รายการออเดอร์ ฐานลูกค้า เช็คอินร้านค้า และค่าใช้จ่าย',
+    rows: [
+      {
+        id: 'dashboard',
+        label: 'ภาพรวมยอดขาย',
+        description: 'เข้าดูแดชบอร์ดสรุปยอดขายและสถิติ',
+        viewKey: 'dashboard:view',
+        actions: [{ key: 'dashboard:view', label: 'เข้าดู', shortLabel: 'ดู' }],
+      },
+      {
+        id: 'orders',
+        label: 'รายการออเดอร์',
+        description: 'ดู สร้าง แก้ไข อัปเดตสถานะ และลบออเดอร์',
+        viewKey: 'orders:view',
+        actions: [
+          { key: 'orders:view', label: 'ดูรายการ', shortLabel: 'ดู' },
+          { key: 'orders:create', label: 'ลงออเดอร์ใหม่', shortLabel: 'เพิ่ม' },
+          { key: 'orders:edit', label: 'แก้ไขออเดอร์', shortLabel: 'แก้ไข' },
+          { key: 'orders:update_status', label: 'เปลี่ยนสถานะ', shortLabel: 'อัปเดตสถานะ', tone: 'accent' },
+          { key: 'orders:delete', label: 'ลบออเดอร์', shortLabel: 'ลบ', tone: 'danger' },
+        ],
+      },
+      {
+        id: 'customers',
+        label: 'ข้อมูลลูกค้า',
+        description: 'จัดการรายชื่อร้านค้า พิกัด และรูปภาพหน้าร้าน',
+        viewKey: 'customers:view',
+        actions: [
+          { key: 'customers:view', label: 'ดูรายชื่อ', shortLabel: 'ดู' },
+          { key: 'customers:create', label: 'เพิ่มลูกค้าใหม่', shortLabel: 'เพิ่ม' },
+          { key: 'customers:edit', label: 'แก้ไขข้อมูล', shortLabel: 'แก้ไข' },
+          { key: 'customers:delete', label: 'ลบลูกค้า', shortLabel: 'ลบ', tone: 'danger' },
+        ],
+      },
+      {
+        id: 'checkin',
+        label: 'เช็คอินร้านค้า',
+        description: 'บันทึกการเข้าเยี่ยมร้านค้าและดูประวัติเช็คอิน',
+        viewKey: 'checkin:view',
+        actions: [
+          { key: 'checkin:view', label: 'ดูประวัติ', shortLabel: 'ดู' },
+          { key: 'checkin:create', label: 'บันทึกเช็คอิน', shortLabel: 'เช็คอิน' },
+          { key: 'checkin:edit', label: 'แก้ไขแผน/ประวัติ', shortLabel: 'แก้ไข' },
+        ],
+      },
+      {
+        id: 'expenses',
+        label: 'บันทึกค่าใช้จ่าย',
+        description: 'บันทึกและตรวจสอบบิลค่าน้ำมัน ค่าทางด่วน และเลขไมล์',
+        viewKey: 'expenses:view',
+        actions: [
+          { key: 'expenses:view', label: 'ดูรายการ', shortLabel: 'ดู' },
+          { key: 'expenses:create', label: 'บันทึกค่าใช้จ่าย', shortLabel: 'เพิ่ม' },
+          { key: 'expenses:edit', label: 'แก้ไขรายการ', shortLabel: 'แก้ไข' },
+          { key: 'expenses:delete', label: 'ลบรายการ', shortLabel: 'ลบ', tone: 'danger' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'logistics',
+    title: '2. โลจิสติกส์ (Logistics)',
+    description: 'แผนงานจัดส่ง กองรถ เงินประกัน รถจ้าง และบันทึกบำรุงรักษา',
+    rows: [
+      {
+        id: 'logistics_dashboard',
+        label: 'ภาพรวมการจัดส่ง',
+        description: 'ดูแดชบอร์ดสรุปงานจัดส่งและต้นทุนโลจิสติกส์',
+        viewKey: 'logistics_dashboard:view',
+        actions: [{ key: 'logistics_dashboard:view', label: 'เข้าดู', shortLabel: 'ดู' }],
+      },
+      {
+        id: 'logistics',
+        label: 'แผนงานจัดส่ง',
+        description: 'จัดสายรถ มอบหมายคนขับ และอัปเดตสถานะจัดส่ง',
+        viewKey: 'logistics:view',
+        actions: [
+          { key: 'logistics:view', label: 'ดูแผนจัดส่ง', shortLabel: 'ดู' },
+          { key: 'logistics:edit', label: 'จัดการ/อัปเดตแผน', shortLabel: 'แก้ไข' },
+        ],
+      },
+      {
+        id: 'fleet_vehicles',
+        label: 'จัดการรถ (กองรถ)',
+        description: 'ข้อมูลทะเบียนรถ ประกัน ภาษี และ พ.ร.บ.',
+        viewKey: 'fleet_vehicles:view',
+        actions: [
+          { key: 'fleet_vehicles:view', label: 'ดูรายการรถ', shortLabel: 'ดู' },
+          { key: 'fleet_vehicles:edit', label: 'เพิ่ม/แก้ไขรถ', shortLabel: 'แก้ไข' },
+          { key: 'fleet_vehicles:delete', label: 'ลบข้อมูลรถ', shortLabel: 'ลบ', tone: 'danger' },
+        ],
+      },
+      {
+        id: 'deposits',
+        label: 'จัดการเงินประกัน',
+        description: 'บันทึกมัดจำถัง เงินประกันรถร่วม และประวัติหัก/เบิก',
+        viewKey: 'deposits:view',
+        actions: [
+          { key: 'deposits:view', label: 'ดูรายการ', shortLabel: 'ดู' },
+          { key: 'deposits:edit', label: 'เพิ่ม/แก้ไข/คืนเงิน', shortLabel: 'แก้ไข' },
+        ],
+      },
+      {
+        id: 'hired_vehicles',
+        label: 'ค่าใช้จ่ายรถจ้าง',
+        description: 'บันทึกและตรวจเที่ยววิ่งรถรับจ้างภายนอก',
+        viewKey: 'hired_vehicles:view',
+        actions: [
+          { key: 'hired_vehicles:view', label: 'ดูรายการ', shortLabel: 'ดู' },
+          { key: 'hired_vehicles:edit', label: 'เพิ่ม/แก้ไขเที่ยววิ่ง', shortLabel: 'แก้ไข' },
+        ],
+      },
+      {
+        id: 'maintenance',
+        label: 'บำรุงรักษารถ',
+        description: 'ประวัติซ่อมบำรุง เปลี่ยนถ่ายน้ำมันเครื่อง และค่าใช้จ่ายซ่อม',
+        viewKey: 'maintenance:view',
+        actions: [
+          { key: 'maintenance:view', label: 'ดูประวัติซ่อม', shortLabel: 'ดู' },
+          { key: 'maintenance:edit', label: 'เพิ่ม/แก้ไขบันทึก', shortLabel: 'แก้ไข' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'online',
+    title: '3. งานออนไลน์ (Online Delivery)',
+    description: 'ตรวจสอบออเดอร์และรูปหลักฐานการจัดส่ง Shopee / Lazada / TikTok',
+    rows: [
+      {
+        id: 'online_delivery',
+        label: 'ข้อมูลการจัดส่งออนไลน์',
+        description: 'ดูรายการจัดส่ง รูปหลักฐาน และกดยืนยันการตรวจสอบ',
+        viewKey: 'online_delivery:view',
+        actions: [
+          { key: 'online_delivery:view', label: 'ดูรายการและรูปหลักฐาน', shortLabel: 'ดู' },
+          {
+            key: 'online_delivery:check',
+            label: 'กดเปลี่ยนเป็น "เช็คแล้ว"',
+            shortLabel: 'กด "เช็คแล้ว"',
+            tone: 'accent',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'system',
+    title: '4. ระบบและรายงาน (System & Reports)',
+    description: 'การส่งออกข้อมูล จัดการสายงาน ผู้ใช้งาน บทบาท และตั้งค่าระบบ',
+    rows: [
+      {
+        id: 'export',
+        label: 'ส่งออกรายงาน (Excel)',
+        description: 'ดาวน์โหลดรายงานยอดขาย ออเดอร์ และลูกค้าเป็นไฟล์ Excel',
+        viewKey: 'export:run',
+        actions: [{ key: 'export:run', label: 'ส่งออกรายงานได้', shortLabel: 'ส่งออก Excel', tone: 'accent' }],
+      },
+      {
+        id: 'routes',
+        label: 'จัดการสายการเข้าเยี่ยม',
+        description: 'เพิ่ม แก้ไข และผูกพนักงานขายเข้ากับสายวิ่ง',
+        viewKey: 'routes:manage',
+        actions: [{ key: 'routes:manage', label: 'จัดการสายงาน', shortLabel: 'จัดการสาย' }],
+      },
+      {
+        id: 'users',
+        label: 'จัดการผู้ใช้งานและบทบาท',
+        description: 'เพิ่ม/แก้ไขบัญชีผู้ใช้ สร้างบทบาทใหม่ และกำหนดสิทธิ์',
+        viewKey: 'users:manage',
+        actions: [{ key: 'users:manage', label: 'จัดการผู้ใช้และสิทธิ์', shortLabel: 'จัดการสิทธิ์', tone: 'accent' }],
+      },
+      {
+        id: 'settings',
+        label: 'ตั้งค่าระบบ & การเชื่อมต่อ',
+        description: 'เชื่อม Google Sheets, Drive โฟลเดอร์รูป และ LINE แจ้งเตือน',
+        viewKey: 'settings:manage',
+        actions: [{ key: 'settings:manage', label: 'ตั้งค่าระบบได้', shortLabel: 'ตั้งค่าระบบ', tone: 'danger' }],
+      },
+    ],
+  },
+];
+
+export const ALL_PERMISSION_KEYS: PermissionKey[] = PERMISSION_MODULES.flatMap((m) =>
+  m.rows.flatMap((r) => r.actions.map((a) => a.key))
+);
+
+const VALID_PERMISSION_SET = new Set<string>(ALL_PERMISSION_KEYS);
+
+export const DATA_SCOPE_DEFS: Array<{
+  key: DataScopeKey;
+  label: string;
+  description: string;
+  ownLabel: string;
+  allLabel: string;
+}> = [
+  {
+    key: 'sales',
+    label: 'ขอบเขตข้อมูลงานขาย',
+    description: 'ควบคุมการมองเห็นยอดขาย ออเดอร์ ลูกค้า เช็คอิน และรายงานขาย',
+    ownLabel: 'เฉพาะของตนเอง',
+    allLabel: 'ทั้งบริษัท',
+  },
+  {
+    key: 'expenses',
+    label: 'ขอบเขตข้อมูลค่าใช้จ่าย',
+    description: 'ควบคุมการมองเห็นรายการบันทึกค่าใช้จ่ายและค่าน้ำมัน',
+    ownLabel: 'เฉพาะของตนเอง',
+    allLabel: 'ทั้งบริษัท',
+  },
+];
+
+export const TEAM_GROUP_OPTIONS: Array<{ value: TeamGroup; label: string; shortLabel: string }> = [
+  { value: 'management', label: 'ผู้บริหาร / จัดการระบบ', shortLabel: 'ผู้บริหาร' },
+  { value: 'sales', label: 'ฝ่ายขาย / เซลล์ (แสดงในตัวเลือกเซลล์)', shortLabel: 'ฝ่ายขาย' },
+  { value: 'delivery', label: 'ทีมจัดส่ง / โลจิสติกส์ (แสดงในตัวเลือกคนขับ)', shortLabel: 'ทีมจัดส่ง' },
+  { value: 'online', label: 'ฝ่ายงานออนไลน์', shortLabel: 'งานออนไลน์' },
+  { value: 'accounting', label: 'ฝ่ายบัญชี / การเงิน', shortLabel: 'บัญชี/การเงิน' },
+  { value: 'general', label: 'ทั่วไป / ตรวจสอบ', shortLabel: 'ทั่วไป' },
+];
+
+export const ROLE_COLOR_OPTIONS: Array<{
+  value: RoleColorTone;
+  label: string;
+  dotClass: string;
+  textClass: string;
+  subtleBgClass: string;
+}> = [
+  { value: 'purple', label: 'ม่วง (ผู้ดูแล)', dotClass: 'bg-purple-600', textClass: 'text-purple-700', subtleBgClass: 'bg-purple-50' },
+  { value: 'indigo', label: 'คราม (ผู้จัดการ)', dotClass: 'bg-indigo-600', textClass: 'text-indigo-700', subtleBgClass: 'bg-indigo-50' },
+  { value: 'blue', label: 'น้ำเงิน (งานขาย)', dotClass: 'bg-blue-600', textClass: 'text-blue-700', subtleBgClass: 'bg-blue-50' },
+  { value: 'amber', label: 'ส้มอำพัน (จัดส่ง)', dotClass: 'bg-amber-600', textClass: 'text-amber-700', subtleBgClass: 'bg-amber-50' },
+  { value: 'emerald', label: 'เขียว (ออนไลน์)', dotClass: 'bg-emerald-600', textClass: 'text-emerald-700', subtleBgClass: 'bg-emerald-50' },
+  { value: 'rose', label: 'แดงอมชมพู (บัญชี)', dotClass: 'bg-rose-600', textClass: 'text-rose-700', subtleBgClass: 'bg-rose-50' },
+  { value: 'slate', label: 'เทาเข้ม (ตรวจสอบ)', dotClass: 'bg-slate-600', textClass: 'text-slate-700', subtleBgClass: 'bg-slate-100' },
+];
+
+export function getRoleColorStyle(tone?: RoleColorTone | string) {
+  return (
+    ROLE_COLOR_OPTIONS.find((c) => c.value === tone) ||
+    ROLE_COLOR_OPTIONS[ROLE_COLOR_OPTIONS.length - 1]
+  );
+}
+
+export function getTeamGroupLabel(team?: TeamGroup | string): string {
+  return TEAM_GROUP_OPTIONS.find((t) => t.value === team)?.shortLabel || 'ทั่วไป';
+}
+
+// ============================================================
+// 7 Built-in Default Role Templates
+// (5 Original + แอดมินงานออนไลน์ + ฝ่ายบัญชี/การเงิน)
+// ============================================================
+
+export const DEFAULT_ROLES: RoleDefinition[] = [
+  {
+    id: 'admin',
+    name: 'ผู้ดูแลระบบสูงสุด (Admin)',
+    description: 'สิทธิ์เต็มทุกเมนูและการกระทำ จัดการผู้ใช้งาน บทบาท และตั้งค่าระบบทั้งหมด',
+    color: 'purple',
+    isSystem: true,
+    baseTeam: 'management',
+    permissions: [...ALL_PERMISSION_KEYS],
+    scopes: { sales: 'all', expenses: 'all' },
+  },
+  {
+    id: 'manager',
+    name: 'ผู้จัดการฝ่ายขาย (Manager)',
+    description: 'ดูและจัดการข้อมูลทั้งบริษัท อัปเดตสถานะออเดอร์ โลจิสติกส์ งานออนไลน์ และส่งออกรายงานได้',
+    color: 'indigo',
+    isSystem: true,
+    baseTeam: 'management',
+    permissions: [...ALL_PERMISSION_KEYS],
+    scopes: { sales: 'all', expenses: 'all' },
+  },
+  {
+    id: 'sales',
+    name: 'พนักงานขาย (Sales)',
+    description: 'ลงออเดอร์ จัดการลูกค้า เช็คอินร้านค้า และบันทึกค่าใช้จ่ายเฉพาะส่วนของตนเอง',
+    color: 'blue',
+    isSystem: true,
+    baseTeam: 'sales',
+    permissions: [
+      'dashboard:view',
+      'orders:view',
+      'orders:create',
+      'orders:edit',
+      'orders:update_status',
+      'customers:view',
+      'customers:create',
+      'customers:edit',
+      'checkin:view',
+      'checkin:create',
+      'checkin:edit',
+      'expenses:view',
+      'expenses:create',
+      'expenses:edit',
+      'online_delivery:view',
+    ],
+    scopes: { sales: 'own', expenses: 'own' },
+  },
+  {
+    id: 'delivery',
+    name: 'ทีมจัดส่ง (Delivery)',
+    description: 'เข้าถึงระบบโลจิสติกส์ แผนงานจัดส่ง กองรถ เงินประกัน รถจ้าง บำรุงรักษา และดูงานออนไลน์',
+    color: 'amber',
+    isSystem: true,
+    baseTeam: 'delivery',
+    permissions: [
+      'logistics_dashboard:view',
+      'logistics:view',
+      'logistics:edit',
+      'fleet_vehicles:view',
+      'fleet_vehicles:edit',
+      'deposits:view',
+      'deposits:edit',
+      'hired_vehicles:view',
+      'hired_vehicles:edit',
+      'maintenance:view',
+      'maintenance:edit',
+      'online_delivery:view',
+    ],
+    scopes: { sales: 'own', expenses: 'own' },
+  },
+  {
+    id: 'online_admin',
+    name: 'แอดมินงานออนไลน์ (Online Admin)',
+    description: 'ตรวจสอบออเดอร์และรูปหลักฐานงานออนไลน์ กดเปลี่ยนสถานะ "เช็คแล้ว" ดูแผนจัดส่ง และส่งออกรายงานได้',
+    color: 'emerald',
+    isSystem: true,
+    baseTeam: 'online',
+    permissions: [
+      'online_delivery:view',
+      'online_delivery:check',
+      'logistics_dashboard:view',
+      'logistics:view',
+      'export:run',
+    ],
+    scopes: { sales: 'all', expenses: 'own' },
+  },
+  {
+    id: 'accounting',
+    name: 'ฝ่ายบัญชี / การเงิน (Accounting)',
+    description: 'ตรวจสอบยอดขาย ออเดอร์ ค่าใช้จ่าย เงินประกัน ค่ารถจ้าง งานออนไลน์ (กดเช็คได้) และส่งออกรายงาน Excel',
+    color: 'rose',
+    isSystem: true,
+    baseTeam: 'accounting',
+    permissions: [
+      'dashboard:view',
+      'orders:view',
+      'customers:view',
+      'expenses:view',
+      'logistics_dashboard:view',
+      'logistics:view',
+      'fleet_vehicles:view',
+      'deposits:view',
+      'hired_vehicles:view',
+      'maintenance:view',
+      'online_delivery:view',
+      'online_delivery:check',
+      'export:run',
+    ],
+    scopes: { sales: 'all', expenses: 'all' },
+  },
+  {
+    id: 'viewer',
+    name: 'ผู้ตรวจสอบ (Viewer)',
+    description: 'ดูข้อมูลภาพรวม ออเดอร์ โลจิสติกส์ งานออนไลน์ และส่งออกรายงานแบบอ่านอย่างเดียว',
+    color: 'slate',
+    isSystem: true,
+    baseTeam: 'general',
+    permissions: [
+      'dashboard:view',
+      'orders:view',
+      'customers:view',
+      'checkin:view',
+      'expenses:view',
+      'logistics_dashboard:view',
+      'logistics:view',
+      'fleet_vehicles:view',
+      'deposits:view',
+      'hired_vehicles:view',
+      'maintenance:view',
+      'online_delivery:view',
+      'export:run',
+    ],
+    scopes: { sales: 'all', expenses: 'all' },
+  },
+];
+
+// ============================================================
+// Module-level Active Registry (kept synced from App state)
+// Allows deep helpers to resolve dynamic roles even if roles prop is omitted
+// ============================================================
+
+let activeRolesRegistry: RoleDefinition[] = DEFAULT_ROLES;
+
+export function setActiveRolesRegistry(roles: RoleDefinition[]): void {
+  activeRolesRegistry = mergeRolesWithDefaults(roles);
+}
+
+export function getActiveRolesRegistry(): RoleDefinition[] {
+  return activeRolesRegistry;
+}
+
+export function sanitizePermissionsList(raw: unknown): PermissionKey[] {
+  if (!Array.isArray(raw)) return [];
+  const unique = new Set<PermissionKey>();
+  for (const item of raw) {
+    const key = String(item || '').trim();
+    if (VALID_PERMISSION_SET.has(key)) {
+      unique.add(key as PermissionKey);
+    }
+  }
+  return Array.from(unique);
+}
+
+export function sanitizeScopesMap(
+  raw: unknown,
+  fallback: Record<DataScopeKey, DataScope> = { sales: 'own', expenses: 'own' }
+): Record<DataScopeKey, DataScope> {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    sales: obj.sales === 'all' ? 'all' : obj.sales === 'own' ? 'own' : fallback.sales,
+    expenses: obj.expenses === 'all' ? 'all' : obj.expenses === 'own' ? 'own' : fallback.expenses,
+  };
+}
+
+export function sanitizeTeamGroup(raw: unknown, fallback: TeamGroup = 'general'): TeamGroup {
+  const val = String(raw || '').trim().toLowerCase();
+  if (
+    val === 'sales' ||
+    val === 'delivery' ||
+    val === 'online' ||
+    val === 'accounting' ||
+    val === 'management' ||
+    val === 'general'
+  ) {
+    return val;
+  }
+  return fallback;
+}
+
+export function sanitizeRoleColor(raw: unknown, fallback: RoleColorTone = 'slate'): RoleColorTone {
+  const val = String(raw || '').trim().toLowerCase();
+  if (
+    val === 'purple' ||
+    val === 'indigo' ||
+    val === 'blue' ||
+    val === 'amber' ||
+    val === 'emerald' ||
+    val === 'rose' ||
+    val === 'slate'
+  ) {
+    return val;
+  }
+  return fallback;
+}
+
+export function parsePermissionOverridesJson(raw: unknown): UserPermissionOverrides | undefined {
+  if (!raw) return undefined;
+  let parsed: any = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      // Safe default-deny fallback on malformed JSON
+      return undefined;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') return undefined;
+
+  const grant = sanitizePermissionsList(parsed.grant);
+  const revoke = sanitizePermissionsList(parsed.revoke);
+  const scopes: Partial<Record<DataScopeKey, DataScope>> = {};
+  if (parsed.scopes && typeof parsed.scopes === 'object') {
+    if (parsed.scopes.sales === 'own' || parsed.scopes.sales === 'all') {
+      scopes.sales = parsed.scopes.sales;
+    }
+    if (parsed.scopes.expenses === 'own' || parsed.scopes.expenses === 'all') {
+      scopes.expenses = parsed.scopes.expenses;
+    }
+  }
+
+  if (grant.length === 0 && revoke.length === 0 && Object.keys(scopes).length === 0) {
+    return undefined;
+  }
+
+  const out: UserPermissionOverrides = {};
+  if (grant.length > 0) out.grant = grant;
+  if (revoke.length > 0) out.revoke = revoke;
+  if (Object.keys(scopes).length > 0) out.scopes = scopes;
+  return out;
+}
+
+export function serializePermissionOverrides(overrides?: UserPermissionOverrides): string {
+  const cleaned = parsePermissionOverridesJson(overrides);
+  if (!cleaned) return '';
+  return JSON.stringify(cleaned);
+}
+
+/**
+ * Strips redundant overrides that already match the user's assigned role
+ * so sparse diff stays clean and live role inheritance stays predictable.
+ */
+export function normalizeUserOverridesAgainstRole(
+  overrides: UserPermissionOverrides | undefined,
+  roleDef: RoleDefinition
+): UserPermissionOverrides | undefined {
+  if (!overrides) return undefined;
+  const rolePermSet = new Set(roleDef.permissions);
+
+  // Admin role is locked to full access
+  if (roleDef.id === 'admin') {
+    return undefined;
+  }
+
+  const grant = sanitizePermissionsList(overrides.grant).filter((p) => !rolePermSet.has(p));
+  const revoke = sanitizePermissionsList(overrides.revoke).filter((p) => rolePermSet.has(p));
+
+  const scopes: Partial<Record<DataScopeKey, DataScope>> = {};
+  if (overrides.scopes?.sales && overrides.scopes.sales !== roleDef.scopes.sales) {
+    scopes.sales = overrides.scopes.sales;
+  }
+  if (overrides.scopes?.expenses && overrides.scopes.expenses !== roleDef.scopes.expenses) {
+    scopes.expenses = overrides.scopes.expenses;
+  }
+
+  if (grant.length === 0 && revoke.length === 0 && Object.keys(scopes).length === 0) {
+    return undefined;
+  }
+
+  const out: UserPermissionOverrides = {};
+  if (grant.length > 0) out.grant = grant;
+  if (revoke.length > 0) out.revoke = revoke;
+  if (Object.keys(scopes).length > 0) out.scopes = scopes;
+  return out;
+}
+
+/**
+ * Merges roles loaded from Google Sheets with built-in defaults.
+ * Enforces hard security guardrail: the 'admin' role always exists and retains full access.
+ */
+export function mergeRolesWithDefaults(sheetRoles?: RoleDefinition[] | null): RoleDefinition[] {
+  const defaultMap = new Map<string, RoleDefinition>();
+  DEFAULT_ROLES.forEach((r) => defaultMap.set(r.id, r));
+
+  const mergedMap = new Map<string, RoleDefinition>();
+  // Start with defaults in canonical order
+  for (const def of DEFAULT_ROLES) {
+    mergedMap.set(def.id, {
+      ...def,
+      permissions: [...def.permissions],
+      scopes: { ...def.scopes },
+    });
+  }
+
+  if (Array.isArray(sheetRoles)) {
+    for (const incoming of sheetRoles) {
+      if (!incoming || !incoming.id) continue;
+      const cleanId = String(incoming.id).trim();
+      if (!cleanId) continue;
+
+      const builtIn = defaultMap.get(cleanId);
+      if (cleanId === 'admin') {
+        // Admin role guardrail: always keeps all permissions, all scopes, and system lock
+        mergedMap.set('admin', {
+          ...defaultMap.get('admin')!,
+          name: incoming.name?.trim() || defaultMap.get('admin')!.name,
+          description: incoming.description?.trim() || defaultMap.get('admin')!.description,
+          isSystem: true,
+          permissions: [...ALL_PERMISSION_KEYS],
+          scopes: { sales: 'all', expenses: 'all' },
+          updatedAt: incoming.updatedAt,
+          sheetsRowIndex: incoming.sheetsRowIndex,
+        });
+        continue;
+      }
+
+      mergedMap.set(cleanId, {
+        id: cleanId,
+        name: incoming.name?.trim() || builtIn?.name || cleanId,
+        description: incoming.description?.trim() || builtIn?.description || '',
+        color: sanitizeRoleColor(incoming.color, builtIn?.color || 'slate'),
+        isSystem: builtIn ? true : Boolean(incoming.isSystem),
+        baseTeam: sanitizeTeamGroup(incoming.baseTeam, builtIn?.baseTeam || 'general'),
+        permissions: sanitizePermissionsList(incoming.permissions),
+        scopes: sanitizeScopesMap(incoming.scopes, builtIn?.scopes || { sales: 'own', expenses: 'own' }),
+        updatedAt: incoming.updatedAt,
+        sheetsRowIndex: incoming.sheetsRowIndex,
+      });
+    }
+  }
+
+  return Array.from(mergedMap.values());
+}
+
+export function resolveRoleDefinition(
+  roleId: string | undefined | null,
+  roles?: RoleDefinition[]
+): RoleDefinition {
+  const list = roles && roles.length > 0 ? roles : activeRolesRegistry;
+  const cleanId = String(roleId || '').trim();
+  const exact = list.find((r) => r.id === cleanId);
+  if (exact) return exact;
+  const lowerMatch = list.find((r) => r.id.toLowerCase() === cleanId.toLowerCase());
+  if (lowerMatch) return lowerMatch;
+  // Safe default-deny fallback to viewer
+  return list.find((r) => r.id === 'viewer') || DEFAULT_ROLES[DEFAULT_ROLES.length - 1];
+}
+
+export interface EffectiveAccess {
+  roleDef: RoleDefinition;
+  permissions: Set<PermissionKey>;
+  scopes: Record<DataScopeKey, DataScope>;
+  teamGroup: TeamGroup;
+  overrideSummary: {
+    grantCount: number;
+    revokeCount: number;
+    scopeOverrideCount: number;
+    totalOverrides: number;
+  };
+}
+
+export function computeEffectiveAccess(
+  user: StaffUser | null | undefined,
+  roles?: RoleDefinition[]
+): EffectiveAccess {
+  const roleDef = resolveRoleDefinition(user?.role, roles);
+
+  // Admin role always retains full privileges (anti-lockout guardrail)
+  if (roleDef.id === 'admin') {
+    return {
+      roleDef,
+      permissions: new Set<PermissionKey>(ALL_PERMISSION_KEYS),
+      scopes: { sales: 'all', expenses: 'all' },
+      teamGroup: sanitizeTeamGroup(user?.teamGroup, roleDef.baseTeam),
+      overrideSummary: {
+        grantCount: 0,
+        revokeCount: 0,
+        scopeOverrideCount: 0,
+        totalOverrides: 0,
+      },
+    };
+  }
+
+  const effective = new Set<PermissionKey>(roleDef.permissions);
+  const overrides = normalizeUserOverridesAgainstRole(user?.permissionOverrides, roleDef);
+
+  const grant = overrides?.grant || [];
+  const revoke = overrides?.revoke || [];
+
+  for (const p of grant) effective.add(p);
+  for (const p of revoke) effective.delete(p);
+
+  const scopes: Record<DataScopeKey, DataScope> = {
+    sales: overrides?.scopes?.sales ?? roleDef.scopes.sales,
+    expenses: overrides?.scopes?.expenses ?? roleDef.scopes.expenses,
+  };
+
+  const scopeOverrideCount =
+    (overrides?.scopes?.sales ? 1 : 0) + (overrides?.scopes?.expenses ? 1 : 0);
+
+  return {
+    roleDef,
+    permissions: effective,
+    scopes,
+    teamGroup: sanitizeTeamGroup(user?.teamGroup, roleDef.baseTeam),
+    overrideSummary: {
+      grantCount: grant.length,
+      revokeCount: revoke.length,
+      scopeOverrideCount,
+      totalOverrides: grant.length + revoke.length + scopeOverrideCount,
+    },
+  };
+}
+
+export function hasPermission(
+  user: StaffUser | null | undefined,
+  permission: PermissionKey,
+  roles?: RoleDefinition[]
+): boolean {
+  if (!user) return false;
+  const access = computeEffectiveAccess(user, roles);
+  return access.permissions.has(permission);
+}
+
+export function hasAnyPermission(
+  user: StaffUser | null | undefined,
+  permissions: PermissionKey[],
+  roles?: RoleDefinition[]
+): boolean {
+  if (!user) return false;
+  const access = computeEffectiveAccess(user, roles);
+  return permissions.some((p) => access.permissions.has(p));
+}
+
+export function getDataScope(
+  user: StaffUser | null | undefined,
+  scopeKey: DataScopeKey,
+  roles?: RoleDefinition[]
+): DataScope {
+  if (!user) return 'own';
+  return computeEffectiveAccess(user, roles).scopes[scopeKey];
+}
+
+export function isOwnDataScope(
+  user: StaffUser | null | undefined,
+  scopeKey: DataScopeKey,
+  roles?: RoleDefinition[]
+): boolean {
+  return getDataScope(user, scopeKey, roles) === 'own';
+}
+
+export function isUserInTeam(
+  user: StaffUser | null | undefined,
+  team: TeamGroup,
+  roles?: RoleDefinition[]
+): boolean {
+  if (!user) return false;
+  return computeEffectiveAccess(user, roles).teamGroup === team;
+}
+
+export function getRoleDisplayName(
+  roleId: string | undefined | null,
+  roles?: RoleDefinition[]
+): string {
+  const def = resolveRoleDefinition(roleId, roles);
+  return def.name;
+}
+
+export function getRoleShortDisplayName(
+  roleId: string | undefined | null,
+  roles?: RoleDefinition[]
+): string {
+  const name = getRoleDisplayName(roleId, roles);
+  return name.split('(')[0].trim() || name;
+}
+
+// Map every App navigation tab to its required permission key
+export type AppNavTabId =
+  | 'orders'
+  | 'dashboard'
+  | 'customers'
+  | 'checkin'
+  | 'expenses'
+  | 'users'
+  | 'routes'
+  | 'export'
+  | 'new_order'
+  | 'logistics_dashboard'
+  | 'logistics'
+  | 'deposits'
+  | 'hired_vehicles'
+  | 'fleet_vehicles'
+  | 'maintenance'
+  | 'online_delivery';
+
+export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
+  dashboard: 'dashboard:view',
+  orders: 'orders:view',
+  new_order: 'orders:create',
+  customers: 'customers:view',
+  checkin: 'checkin:view',
+  expenses: 'expenses:view',
+  logistics_dashboard: 'logistics_dashboard:view',
+  logistics: 'logistics:view',
+  fleet_vehicles: 'fleet_vehicles:view',
+  deposits: 'deposits:view',
+  hired_vehicles: 'hired_vehicles:view',
+  maintenance: 'maintenance:view',
+  online_delivery: 'online_delivery:view',
+  export: 'export:run',
+  routes: 'routes:manage',
+  users: 'users:manage',
+};
+
+const LANDING_TAB_PRIORITY: AppNavTabId[] = [
+  'dashboard',
+  'logistics_dashboard',
+  'online_delivery',
+  'orders',
+  'logistics',
+  'customers',
+  'checkin',
+  'expenses',
+  'deposits',
+  'hired_vehicles',
+  'fleet_vehicles',
+  'maintenance',
+  'export',
+  'routes',
+  'users',
+];
+
+export function canAccessTab(
+  user: StaffUser | null | undefined,
+  tab: AppNavTabId,
+  roles?: RoleDefinition[]
+): boolean {
+  const required = TAB_REQUIRED_PERMISSION[tab];
+  if (!required) return false;
+  return hasPermission(user, required, roles);
+}
+
+export function getDefaultLandingTab(
+  user: StaffUser | null | undefined,
+  roles?: RoleDefinition[]
+): AppNavTabId {
+  if (!user) return 'dashboard';
+  const access = computeEffectiveAccess(user, roles);
+
+  // Respect natural home tab by team when permitted
+  if (access.teamGroup === 'online' && access.permissions.has('online_delivery:view')) {
+    return 'online_delivery';
+  }
+  if (
+    access.teamGroup === 'delivery' &&
+    !access.permissions.has('dashboard:view') &&
+    access.permissions.has('logistics_dashboard:view')
+  ) {
+    return 'logistics_dashboard';
+  }
+
+  for (const tab of LANDING_TAB_PRIORITY) {
+    if (access.permissions.has(TAB_REQUIRED_PERMISSION[tab])) {
+      return tab;
+    }
+  }
+  return 'online_delivery';
+}
+
+/**
+ * Counts how many active staff accounts hold `users:manage` permission.
+ * Used as an anti-lockout guardrail when editing users or roles.
+ */
+export function countActiveUserManagers(
+  staffList: StaffUser[],
+  roles: RoleDefinition[]
+): number {
+  return staffList.filter(
+    (u) => (u.status || 'active') === 'active' && hasPermission(u, 'users:manage', roles)
+  ).length;
+}

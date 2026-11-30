@@ -22,7 +22,12 @@ import {
   ChevronRight,
   Package,
 } from 'lucide-react';
-import { StaffUser, SheetsConfig, LineSettings } from '../types';
+import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
+import {
+  canAccessTab,
+  getActiveRolesRegistry,
+  hasPermission,
+} from '../services/permissions';
 
 export type NavTabId =
   | 'orders'
@@ -68,6 +73,7 @@ interface NavbarProps {
   onRefreshDatabase?: () => void;
   isMobileMenuOpen?: boolean;
   onSetMobileMenuOpen?: (open: boolean) => void;
+  roleList?: RoleDefinition[];
 }
 
 interface NavItemConfig {
@@ -117,6 +123,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
   onRefreshDatabase,
   isMobileMenuOpen: controlledMobileMenuOpen,
   onSetMobileMenuOpen,
+  roleList,
 }) => {
   const [internalMobileMenuOpen, setInternalMobileMenuOpen] = useState(false);
   const isMobileMenuOpen =
@@ -148,13 +155,16 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     });
   };
 
-  const isViewer = currentUser.role === 'viewer';
-  const isAdminOrManager = currentUser.role === 'admin' || currentUser.role === 'manager';
-  const isSales = currentUser.role === 'sales';
-  const isDelivery = currentUser.role === 'delivery';
+  const effectiveRoles = useMemo(
+    () => (roleList && roleList.length > 0 ? roleList : getActiveRolesRegistry()),
+    [roleList]
+  );
+
+  const canCreateOrder = hasPermission(currentUser, 'orders:create', effectiveRoles);
+  const canManageSettings = hasPermission(currentUser, 'settings:manage', effectiveRoles);
 
   const navGroups = useMemo<NavGroupConfig[]>(() => {
-    const salesItems: NavItemConfig[] = [
+    const allSalesItems: NavItemConfig[] = [
       {
         key: 'dashboard',
         sidebarId: 'sidebar-tab-dashboard',
@@ -164,7 +174,6 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         label: 'ภาพรวมยอดขาย',
         countText: todaySalesAmount > 0 ? `฿${todaySalesAmount.toLocaleString()}` : undefined,
         alertTone: 'sky',
-        showInMobileDrawer: false,
       },
       {
         key: 'orders',
@@ -176,7 +185,6 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         countText: orderCount > 0 ? orderCount.toLocaleString() : undefined,
         badgeCount: orderCount,
         alertTone: 'neutral',
-        showInMobileDrawer: false,
       },
       {
         key: 'customers',
@@ -188,7 +196,6 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         countText: customerCount > 0 ? customerCount.toLocaleString() : undefined,
         badgeCount: customerCount,
         alertTone: 'neutral',
-        showInMobileDrawer: false,
       },
       {
         key: 'checkin',
@@ -197,7 +204,6 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         icon: MapPin,
         title: 'เช็คอินร้านค้า',
         label: 'เช็คอินร้านค้า',
-        showInMobileDrawer: false,
       },
       {
         key: 'expenses',
@@ -206,184 +212,163 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         icon: Wallet,
         title: 'บันทึกค่าใช้จ่าย',
         label: 'บันทึกค่าใช้จ่าย',
-        showInMobileDrawer: false,
       },
     ];
 
-    const groups: NavGroupConfig[] = [];
-
-    if (!isDelivery) {
-      groups.push({
-        key: 'sales',
-        label: 'เมนูงานขาย',
-        showDividerWhenCollapsed: false,
-        items: salesItems,
-      });
-    }
-
-    if (!isSales) {
-      groups.push({
+    const allLogisticsItems: NavItemConfig[] = [
+      {
+        key: 'logistics_dashboard',
+        sidebarId: 'sidebar-tab-logistics-dashboard',
+        tab: 'logistics_dashboard',
+        icon: BarChart3,
+        title: 'ภาพรวมการจัดส่ง',
+        label: 'ภาพรวมการจัดส่ง',
+      },
+      {
         key: 'logistics',
-        label: 'เมนูโลจิสติกส์',
-        showDividerWhenCollapsed: !isDelivery,
-        items: [
-          {
-            key: 'logistics_dashboard',
-            sidebarId: 'sidebar-tab-logistics-dashboard',
-            tab: 'logistics_dashboard',
-            icon: BarChart3,
-            title: 'ภาพรวมการจัดส่ง',
-            label: 'ภาพรวมการจัดส่ง',
-            showInMobileDrawer: true,
-          },
-          {
-            key: 'logistics',
-            sidebarId: 'sidebar-tab-logistics',
-            tab: 'logistics',
-            icon: Truck,
-            title: deliveryCount > 0 ? `จัดการแผนงานจัดส่ง (${deliveryCount})` : 'จัดการแผนงานจัดส่ง',
-            label: 'แผนงานจัดส่ง',
-            countText: deliveryCount > 0 ? deliveryCount.toLocaleString() : undefined,
-            badgeCount: deliveryCount,
-            alertTone: deliveryCount > 0 ? 'amber' : 'neutral',
-            showInMobileDrawer: true,
-          },
-          {
-            key: 'fleet_vehicles',
-            sidebarId: 'sidebar-tab-fleet-vehicles',
-            tab: 'fleet_vehicles',
-            icon: Car,
-            title:
-              fleetAlertCount > 0
-                ? `จัดการรถ (แจ้งเตือนภาษี/ประกัน ${fleetAlertCount} รายการ)`
-                : fleetVehicleCount > 0
-                ? `จัดการรถ (${fleetVehicleCount} คัน)`
-                : 'จัดการรถ',
-            label: 'จัดการรถ',
-            countText:
-              fleetAlertCount > 0
-                ? `เตือน ${fleetAlertCount}`
-                : fleetVehicleCount > 0
-                ? fleetVehicleCount.toLocaleString()
-                : undefined,
-            badgeCount: fleetAlertCount > 0 ? fleetAlertCount : fleetVehicleCount,
-            alertTone: fleetAlertCount > 0 ? 'rose' : 'neutral',
-            showInMobileDrawer: true,
-          },
-          {
-            key: 'deposits',
-            sidebarId: 'sidebar-tab-deposits',
-            tab: 'deposits',
-            icon: ShieldCheck,
-            title: depositCount > 0 ? `จัดการเงินประกัน (${depositCount})` : 'จัดการเงินประกัน',
-            label: 'จัดการเงินประกัน',
-            countText: depositCount > 0 ? depositCount.toLocaleString() : undefined,
-            badgeCount: depositCount,
-            alertTone: 'neutral',
-            showInMobileDrawer: true,
-          },
-          {
-            key: 'hired_vehicles',
-            sidebarId: 'sidebar-tab-hired-vehicles',
-            tab: 'hired_vehicles',
-            icon: CircleDollarSign,
-            title: hiredVehicleCount > 0 ? `ค่าใช้จ่ายรถจ้าง (${hiredVehicleCount})` : 'ค่าใช้จ่ายรถจ้าง',
-            label: 'ค่าใช้จ่ายรถจ้าง',
-            countText: hiredVehicleCount > 0 ? hiredVehicleCount.toLocaleString() : undefined,
-            badgeCount: hiredVehicleCount,
-            alertTone: hiredVehicleCount > 0 ? 'amber' : 'neutral',
-            showInMobileDrawer: true,
-          },
-          {
-            key: 'maintenance',
-            sidebarId: 'sidebar-tab-maintenance',
-            tab: 'maintenance',
-            icon: Wrench,
-            title: maintenanceCount > 0 ? `บันทึกบำรุงรักษารถ (${maintenanceCount})` : 'บันทึกบำรุงรักษารถ',
-            label: 'บำรุงรักษารถ',
-            countText: maintenanceCount > 0 ? maintenanceCount.toLocaleString() : undefined,
-            badgeCount: maintenanceCount,
-            alertTone: 'neutral',
-            showInMobileDrawer: true,
-          },
-        ],
+        sidebarId: 'sidebar-tab-logistics',
+        tab: 'logistics',
+        icon: Truck,
+        title: deliveryCount > 0 ? `จัดการแผนงานจัดส่ง (${deliveryCount})` : 'จัดการแผนงานจัดส่ง',
+        label: 'แผนงานจัดส่ง',
+        countText: deliveryCount > 0 ? deliveryCount.toLocaleString() : undefined,
+        badgeCount: deliveryCount,
+        alertTone: deliveryCount > 0 ? 'amber' : 'neutral',
+      },
+      {
+        key: 'fleet_vehicles',
+        sidebarId: 'sidebar-tab-fleet-vehicles',
+        tab: 'fleet_vehicles',
+        icon: Car,
+        title:
+          fleetAlertCount > 0
+            ? `จัดการรถ (แจ้งเตือนภาษี/ประกัน ${fleetAlertCount} รายการ)`
+            : fleetVehicleCount > 0
+            ? `จัดการรถ (${fleetVehicleCount} คัน)`
+            : 'จัดการรถ',
+        label: 'จัดการรถ',
+        countText:
+          fleetAlertCount > 0
+            ? `เตือน ${fleetAlertCount}`
+            : fleetVehicleCount > 0
+            ? fleetVehicleCount.toLocaleString()
+            : undefined,
+        badgeCount: fleetAlertCount > 0 ? fleetAlertCount : fleetVehicleCount,
+        alertTone: fleetAlertCount > 0 ? 'rose' : 'neutral',
+      },
+      {
+        key: 'deposits',
+        sidebarId: 'sidebar-tab-deposits',
+        tab: 'deposits',
+        icon: ShieldCheck,
+        title: depositCount > 0 ? `จัดการเงินประกัน (${depositCount})` : 'จัดการเงินประกัน',
+        label: 'จัดการเงินประกัน',
+        countText: depositCount > 0 ? depositCount.toLocaleString() : undefined,
+        badgeCount: depositCount,
+        alertTone: 'neutral',
+      },
+      {
+        key: 'hired_vehicles',
+        sidebarId: 'sidebar-tab-hired-vehicles',
+        tab: 'hired_vehicles',
+        icon: CircleDollarSign,
+        title: hiredVehicleCount > 0 ? `ค่าใช้จ่ายรถจ้าง (${hiredVehicleCount})` : 'ค่าใช้จ่ายรถจ้าง',
+        label: 'ค่าใช้จ่ายรถจ้าง',
+        countText: hiredVehicleCount > 0 ? hiredVehicleCount.toLocaleString() : undefined,
+        badgeCount: hiredVehicleCount,
+        alertTone: hiredVehicleCount > 0 ? 'amber' : 'neutral',
+      },
+      {
+        key: 'maintenance',
+        sidebarId: 'sidebar-tab-maintenance',
+        tab: 'maintenance',
+        icon: Wrench,
+        title: maintenanceCount > 0 ? `บันทึกบำรุงรักษารถ (${maintenanceCount})` : 'บันทึกบำรุงรักษารถ',
+        label: 'บำรุงรักษารถ',
+        countText: maintenanceCount > 0 ? maintenanceCount.toLocaleString() : undefined,
+        badgeCount: maintenanceCount,
+        alertTone: 'neutral',
+      },
+    ];
+
+    const allOnlineItems: NavItemConfig[] = [
+      {
+        key: 'online_delivery',
+        sidebarId: 'sidebar-tab-online-delivery',
+        tab: 'online_delivery',
+        icon: Package,
+        title: 'ข้อมูลการจัดส่ง',
+        label: 'ข้อมูลการจัดส่ง',
+      },
+    ];
+
+    const allToolItems: NavItemConfig[] = [
+      {
+        key: 'users',
+        sidebarId: 'sidebar-btn-users',
+        tab: 'users',
+        icon: Users,
+        title: 'จัดการสิทธิ์ผู้ใช้งาน',
+        label: 'สิทธิ์ผู้ใช้งาน',
+      },
+      {
+        key: 'routes',
+        sidebarId: 'sidebar-btn-routes',
+        tab: 'routes',
+        icon: Navigation,
+        title: 'จัดการสายการเข้าเยี่ยม',
+        label: 'สายการเข้าเยี่ยม',
+      },
+      {
+        key: 'export',
+        sidebarId: 'sidebar-btn-export',
+        tab: 'export',
+        icon: Download,
+        title: 'ส่งออกรายงาน (Excel)',
+        label: 'ส่งออกรายงาน',
+      },
+      {
+        key: 'settings',
+        sidebarId: 'sidebar-btn-settings',
+        onClick: onOpenSettings,
+        icon: Settings,
+        title: 'ตั้งค่าระบบ & เชื่อมต่อ',
+        label: 'ตั้งค่าระบบ',
+      },
+    ];
+
+    const isItemPermitted = (item: NavItemConfig): boolean => {
+      if (item.tab) return canAccessTab(currentUser, item.tab, effectiveRoles);
+      if (item.key === 'settings') return canManageSettings;
+      return true;
+    };
+
+    const salesItems = allSalesItems.filter(isItemPermitted);
+    const logisticsItems = allLogisticsItems.filter(isItemPermitted);
+    const onlineItems = allOnlineItems.filter(isItemPermitted);
+    const toolItems = allToolItems.filter(isItemPermitted);
+
+    const groups: NavGroupConfig[] = [];
+    const pushGroup = (key: string, label: string, items: NavItemConfig[]) => {
+      if (items.length === 0) return;
+      groups.push({
+        key,
+        label,
+        showDividerWhenCollapsed: groups.length > 0,
+        items,
       });
-    }
+    };
 
-    groups.push({
-      key: 'online',
-      label: 'งานออนไลน์',
-      showDividerWhenCollapsed: true,
-      items: [
-        {
-          key: 'online_delivery',
-          sidebarId: 'sidebar-tab-online-delivery',
-          tab: 'online_delivery',
-          icon: Package,
-          title: 'ข้อมูลการจัดส่ง',
-          label: 'ข้อมูลการจัดส่ง',
-          showInMobileDrawer: true,
-        },
-      ],
-    });
-
-    if (!isSales && !isDelivery) {
-        const toolItems: NavItemConfig[] = [];
-        if (isAdminOrManager) {
-          toolItems.push(
-            {
-              key: 'users',
-              sidebarId: 'sidebar-btn-users',
-              tab: 'users',
-              icon: Users,
-              title: 'จัดการสิทธิ์ผู้ใช้งาน',
-              label: 'สิทธิ์ผู้ใช้งาน',
-              showInMobileDrawer: true,
-            },
-            {
-              key: 'routes',
-              sidebarId: 'sidebar-btn-routes',
-              tab: 'routes',
-              icon: Navigation,
-              title: 'จัดการสายการเข้าเยี่ยม',
-              label: 'สายการเข้าเยี่ยม',
-              showInMobileDrawer: true,
-            }
-          );
-        }
-
-        toolItems.push({
-          key: 'export',
-          sidebarId: 'sidebar-btn-export',
-          tab: 'export',
-          icon: Download,
-          title: 'ส่งออกรายงาน (Excel)',
-          label: 'ส่งออกรายงาน',
-          showInMobileDrawer: true,
-        });
-
-        if (isAdminOrManager) {
-          toolItems.push({
-            key: 'settings',
-            sidebarId: 'sidebar-btn-settings',
-            onClick: onOpenSettings,
-            icon: Settings,
-            title: 'ตั้งค่าระบบ & เชื่อมต่อ',
-            label: 'ตั้งค่าระบบ',
-            showInMobileDrawer: true,
-          });
-        }
-
-        groups.push({
-          key: 'tools',
-          label: 'การจัดการ',
-          showDividerWhenCollapsed: true,
-          items: toolItems,
-        });
-    }
+    pushGroup('sales', 'เมนูงานขาย', salesItems);
+    pushGroup('logistics', 'เมนูโลจิสติกส์', logisticsItems);
+    pushGroup('online', 'งานออนไลน์', onlineItems);
+    pushGroup('tools', 'การจัดการ', toolItems);
 
     return groups;
   }, [
+    currentUser,
+    effectiveRoles,
+    canManageSettings,
     customerCount,
     orderCount,
     todaySalesAmount,
@@ -393,11 +378,50 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     fleetVehicleCount,
     fleetAlertCount,
     maintenanceCount,
-    isSales,
-    isDelivery,
-    isAdminOrManager,
     onOpenSettings,
   ]);
+
+  // Build adaptive mobile bottom navigation based on user's actual permitted tabs
+  const hasFullSalesMobileBar = useMemo(
+    () =>
+      canAccessTab(currentUser, 'dashboard', effectiveRoles) &&
+      canAccessTab(currentUser, 'orders', effectiveRoles) &&
+      canAccessTab(currentUser, 'checkin', effectiveRoles) &&
+      canAccessTab(currentUser, 'customers', effectiveRoles) &&
+      canAccessTab(currentUser, 'expenses', effectiveRoles),
+    [currentUser, effectiveRoles]
+  );
+
+  const dynamicMobileBottomItems = useMemo(() => {
+    if (hasFullSalesMobileBar) return [] as NavItemConfig[];
+    const flatTabItems = navGroups.flatMap((g) => g.items).filter((i) => Boolean(i.tab));
+    return flatTabItems.slice(0, 4);
+  }, [hasFullSalesMobileBar, navGroups]);
+
+  const bottomBarTabSet = useMemo(() => {
+    if (hasFullSalesMobileBar) {
+      return new Set<string>(['dashboard', 'orders', 'checkin', 'customers', 'expenses']);
+    }
+    return new Set<string>(dynamicMobileBottomItems.map((i) => i.key));
+  }, [hasFullSalesMobileBar, dynamicMobileBottomItems]);
+
+  const mobileShortLabelMap: Record<string, string> = {
+    dashboard: 'ยอดขาย',
+    orders: 'ออเดอร์',
+    customers: 'ลูกค้า',
+    checkin: 'เช็คอิน',
+    expenses: 'ค่าใช้จ่าย',
+    logistics_dashboard: 'สรุปจัดส่ง',
+    logistics: 'แผนจัดส่ง',
+    fleet_vehicles: 'จัดการรถ',
+    deposits: 'เงินประกัน',
+    hired_vehicles: 'รถจ้าง',
+    maintenance: 'ซ่อมบำรุง',
+    online_delivery: 'จัดส่งออนไลน์',
+    export: 'ส่งออก',
+    routes: 'สายเยี่ยม',
+    users: 'ผู้ใช้งาน',
+  };
 
   const getCountToneClass = (tone: NavItemConfig['alertTone'], isActive: boolean) => {
     if (isActive) return 'text-blue-100 font-semibold';
@@ -555,7 +579,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           </div>
 
           {/* Primary Action Button (Crisp White Contrast on Obsidian Rail) */}
-          {!isDelivery && !isViewer && (
+          {canCreateOrder && (
             <div className={isSidebarCollapsed ? 'mt-4 flex justify-center w-full' : 'mt-5'}>
               <button
                 id="sidebar-btn-new-order"
@@ -632,77 +656,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           2. MOBILE BOTTOM NAVIGATION BAR (Style 3 Dark Obsidian Bar)
          ========================================================================= */}
       <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0F172A] gpu-layer border-t border-slate-800 px-2 py-1.5 shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.35)]">
-        {isDelivery ? (
-          <div className="flex items-center justify-around">
-            <button
-              id="mobile-tab-logistics-dashboard"
-              onClick={() => setActiveTab('logistics_dashboard')}
-              className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                activeTab === 'logistics_dashboard' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
-              }`}
-            >
-              <BarChart3 className={`w-4.5 h-4.5 ${activeTab === 'logistics_dashboard' ? 'text-[#3B82F6]' : ''}`} />
-              <span>สรุปจัดส่ง</span>
-            </button>
-
-            <button
-              id="mobile-tab-logistics"
-              onClick={() => setActiveTab('logistics')}
-              className={`relative flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                activeTab === 'logistics' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
-              }`}
-            >
-              <Truck className={`w-4.5 h-4.5 ${activeTab === 'logistics' ? 'text-[#3B82F6]' : ''}`} />
-              <span>แผนจัดส่ง</span>
-              {deliveryCount > 0 && (
-                <span className="absolute top-0 right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-amber-500 text-white text-[9px] font-semibold flex items-center justify-center leading-none">
-                  {deliveryCount > 99 ? '99+' : deliveryCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              id="mobile-tab-fleet"
-              onClick={() => setActiveTab('fleet_vehicles')}
-              className={`relative flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                activeTab === 'fleet_vehicles' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
-              }`}
-            >
-              <Car className={`w-4.5 h-4.5 ${activeTab === 'fleet_vehicles' ? 'text-[#3B82F6]' : ''}`} />
-              <span>จัดการรถ</span>
-              {fleetAlertCount > 0 && (
-                <span className="absolute top-0 right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-semibold flex items-center justify-center leading-none">
-                  {fleetAlertCount > 99 ? '99+' : fleetAlertCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              id="mobile-tab-maintenance"
-              onClick={() => setActiveTab('maintenance')}
-              className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                activeTab === 'maintenance' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
-              }`}
-            >
-              <Wrench className={`w-4.5 h-4.5 ${activeTab === 'maintenance' ? 'text-[#3B82F6]' : ''}`} />
-              <span>ซ่อมบำรุง</span>
-            </button>
-
-            <button
-              id="mobile-tab-more"
-              onClick={() => setIsMobileMenuOpen(true)}
-              className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                isMobileMenuOpen ||
-                !['logistics_dashboard', 'logistics', 'fleet_vehicles', 'maintenance'].includes(activeTab)
-                  ? 'text-white font-semibold'
-                  : 'text-slate-400 font-medium'
-              }`}
-            >
-              <Menu className="w-4.5 h-4.5" />
-              <span>เพิ่มเติม</span>
-            </button>
-          </div>
-        ) : (
+        {hasFullSalesMobileBar ? (
           <div className="grid grid-cols-5 items-center">
             <button
               id="mobile-tab-dashboard"
@@ -777,6 +731,52 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
               <span>ค่าใช้จ่าย</span>
             </button>
           </div>
+        ) : (
+          <div className="flex items-center justify-around">
+            {dynamicMobileBottomItems.map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                item.tab === activeTab ||
+                (item.tab === 'orders' && activeTab === 'new_order');
+              return (
+                <button
+                  key={item.key}
+                  id={`mobile-tab-${item.key}`}
+                  onClick={() => item.tab && setActiveTab(item.tab)}
+                  className={`relative flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
+                    isActive ? 'text-white font-semibold' : 'text-slate-400 font-medium'
+                  }`}
+                >
+                  <Icon className={`w-4.5 h-4.5 ${isActive ? 'text-[#3B82F6]' : ''}`} />
+                  <span className="truncate max-w-[68px]">
+                    {mobileShortLabelMap[item.key] || item.label}
+                  </span>
+                  {item.badgeCount !== undefined && item.badgeCount > 0 && item.alertTone !== 'neutral' && (
+                    <span
+                      className={`absolute top-0 right-1 min-w-[15px] h-[15px] px-1 rounded-full text-white text-[9px] font-semibold flex items-center justify-center leading-none ${
+                        item.alertTone === 'rose' ? 'bg-rose-500' : 'bg-amber-500'
+                      }`}
+                    >
+                      {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            <button
+              id="mobile-tab-more"
+              onClick={() => setIsMobileMenuOpen(true)}
+              className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
+                isMobileMenuOpen || !bottomBarTabSet.has(activeTab)
+                  ? 'text-white font-semibold'
+                  : 'text-slate-400 font-medium'
+              }`}
+            >
+              <Menu className="w-4.5 h-4.5" />
+              <span>เพิ่มเติม</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -803,9 +803,22 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
             </div>
 
             <div className="p-4 overflow-y-auto sidebar-scrollbar space-y-5 pb-8">
+              {canCreateOrder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenNewOrder();
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className="w-full py-2.5 px-3.5 rounded-xl bg-white hover:bg-slate-100 text-[#0F172A] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-[#2563EB]" />
+                  <span>ลงออเดอร์ใหม่</span>
+                </button>
+              )}
+
               {navGroups.map((group) => {
-                const mobileItems = group.items.filter((i) => i.showInMobileDrawer !== false);
-                if (mobileItems.length === 0) return null;
+                if (group.items.length === 0) return null;
 
                 return (
                   <div key={group.key}>
@@ -815,7 +828,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
                       </span>
                     </div>
                     <div className="space-y-1">
-                      {mobileItems.map(renderMobileDrawerItem)}
+                      {group.items.map(renderMobileDrawerItem)}
                     </div>
                   </div>
                 );

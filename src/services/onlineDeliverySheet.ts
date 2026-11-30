@@ -19,10 +19,11 @@ export const DEFAULT_ONLINE_SPREADSHEET_ID = '14ZSqbTEIJZTIpDNzjx7l277VnDay1Mnzr
 export const ONLINE_DELIVERY_TARGET_TABS = ['Jobs', 'Completed_Jobs'] as const;
 export const ONLINE_DELIVERY_DRIVERS_TAB = 'Drivers';
 
-const ONLINE_DELIVERY_CACHE_KEY = 'iora_online_delivery_cache_v3';
+const ONLINE_DELIVERY_CACHE_KEY = 'iora_online_delivery_cache_v4';
 const LEGACY_ONLINE_DELIVERY_CACHE_KEYS = [
   'iora_online_delivery_cache_v1',
   'iora_online_delivery_cache_v2',
+  'iora_online_delivery_cache_v3',
 ];
 
 // In-memory cache & in-flight deduplication per spreadsheetId
@@ -114,92 +115,205 @@ function normalizeDisplayPhone(raw: unknown): string {
   return str;
 }
 
-function excelSerialToDate(serial: number): Date | null {
-  if (!Number.isFinite(serial) || serial < 20000 || serial > 90000) return null;
-  const utcMs = Math.round((serial - 25569) * 86400 * 1000);
-  const d = new Date(utcMs);
-  return Number.isNaN(d.getTime()) ? null : d;
+function normalizeTwoDigitHour(rawHour: string): string {
+  const padded = String(rawHour || '00').padStart(2, '0');
+  return padded === '24' ? '00' : padded;
 }
 
 function formatBangkokDate(date: Date, includeTime: boolean): string {
   try {
-    const parts = new Intl.DateTimeFormat('th-TH', {
+    const parts = new Intl.DateTimeFormat('en-GB', {
       timeZone: 'Asia/Bangkok',
       day: '2-digit',
       month: '2-digit',
-      year: '2-digit',
-      ...(includeTime ? { hour: '2-digit', minute: '2-digit', hour12: false } : {}),
+      year: 'numeric',
+      ...(includeTime ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } : {}),
     }).formatToParts(date);
     const pick = (t: string) => parts.find((p) => p.type === t)?.value || '';
-    const d = pick('day');
-    const m = pick('month');
-    const y = pick('year');
+    const d = pick('day').padStart(2, '0');
+    const m = pick('month').padStart(2, '0');
+    const ceYear = Number(pick('year'));
+    const beYear = Number.isFinite(ceYear) && ceYear > 0 ? String(ceYear + 543) : pick('year');
     if (!includeTime) {
-      return `${d}/${m}/${y}`;
+      return `${d}/${m}/${beYear}`;
     }
-    const h = pick('hour');
-    const min = pick('minute');
+    const h = normalizeTwoDigitHour(pick('hour'));
+    const min = pick('minute').padStart(2, '0');
     if (h === '00' && min === '00') {
-      return `${d}/${m}/${y}`;
+      return `${d}/${m}/${beYear}`;
     }
-    return `${d}/${m}/${y} ${h}:${min}`;
+    return `${d}/${m}/${beYear} ${h}:${min} น.`;
   } catch {
     return date.toISOString().slice(0, includeTime ? 16 : 10).replace('T', ' ');
   }
 }
 
+/**
+ * Formats a time-only ISO string anchored to Google Sheets epoch (1899-12-29 / 1899-12-30 / 1899-12-31).
+ * Google Apps Script serializes time-only cells using the spreadsheet's IANA timezone (Asia/Bangkok,
+ * whose historical 1899 LMT offset is +06:42:04), so formatting in Asia/Bangkok recovers the exact
+ * wall-clock delivery time.
+ */
+function formatBangkokTimeOnly(date: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Bangkok',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date);
+    const pick = (t: string) => parts.find((p) => p.type === t)?.value || '';
+    const h = normalizeTwoDigitHour(pick('hour'));
+    const min = pick('minute').padStart(2, '0');
+    return `${h}:${min} น.`;
+  } catch {
+    // Fallback using historical Asia/Bangkok 1899 LMT offset (+06:42:04)
+    const adjusted = new Date(date.getTime() + (6 * 3600 + 42 * 60 + 4) * 1000);
+    const hh = String(adjusted.getUTCHours()).padStart(2, '0');
+    const mm = String(adjusted.getUTCMinutes()).padStart(2, '0');
+    return `${hh}:${mm} น.`;
+  }
+}
+
+/**
+ * Formats an Excel / Google Sheets numeric serial (which stores local Bangkok wall-clock time,
+ * NOT UTC) without applying an extra +07:00 timezone offset.
+ */
+function formatExcelSerialLocal(serial: number, dateOnly: boolean): string {
+  if (!Number.isFinite(serial)) return '';
+
+  // Pure fractional time-of-day (0 < serial < 1)
+  if (serial > 0 && serial < 1) {
+    const totalMins = Math.round(serial * 24 * 60);
+    const hh = String(Math.floor(totalMins / 60) % 24).padStart(2, '0');
+    const mm = String(totalMins % 60).padStart(2, '0');
+    return `${hh}:${mm} น.`;
+  }
+
+  // Filter out invalid / corrupted negative or out-of-range serials (e.g. -611085)
+  if (serial < 20000 || serial > 90000) {
+    return '';
+  }
+
+  let wholeDays = Math.floor(serial);
+  const frac = serial - wholeDays;
+  let totalMins = Math.round(frac * 24 * 60);
+  if (totalMins >= 1440) {
+    wholeDays += 1;
+    totalMins = 0;
+  }
+
+  const dateUtc = new Date(Date.UTC(1899, 11, 30 + wholeDays));
+  if (Number.isNaN(dateUtc.getTime())) return '';
+
+  const d = String(dateUtc.getUTCDate()).padStart(2, '0');
+  const m = String(dateUtc.getUTCMonth() + 1).padStart(2, '0');
+  const beYear = dateUtc.getUTCFullYear() + 543;
+
+  if (dateOnly || totalMins === 0) {
+    return `${d}/${m}/${beYear}`;
+  }
+
+  const hh = String(Math.floor(totalMins / 60)).padStart(2, '0');
+  const mm = String(totalMins % 60).padStart(2, '0');
+  return `${d}/${m}/${beYear} ${hh}:${mm} น.`;
+}
+
 function formatDateTimeValue(raw: unknown, dateOnly = false): string {
   if (raw === null || raw === undefined || raw === '') return '';
 
-  // Excel serial number (e.g. 46353.52)
+  // Excel / Google Sheets numeric serial (e.g. 46353.53 or time fraction 0.52)
   if (typeof raw === 'number') {
-    if (raw > 0 && raw < 1) {
-      const totalMins = Math.round(raw * 24 * 60);
-      const hh = String(Math.floor(totalMins / 60) % 24).padStart(2, '0');
-      const mm = String(totalMins % 60).padStart(2, '0');
-      return `${hh}:${mm} น.`;
-    }
-    const d = excelSerialToDate(raw);
-    if (d) {
-      return formatBangkokDate(d, !dateOnly);
-    }
-    return String(raw);
+    return formatExcelSerialLocal(raw, dateOnly);
   }
 
   const str = String(raw).trim();
   if (!str) return '';
 
-  // Pure numeric string representing Excel serial
-  if (/^\d{5}(\.\d+)?$/.test(str)) {
-    const d = excelSerialToDate(Number(str));
-    if (d) return formatBangkokDate(d, !dateOnly);
+  // Pure numeric string representing Excel serial or invalid negative serial
+  if (/^-?\d+(\.\d+)?$/.test(str)) {
+    return formatExcelSerialLocal(Number(str), dateOnly);
   }
 
-  // Time-only ISO from Sheets epoch 1899-12-30T09:41:30.000Z
-  if (str.startsWith('1899-12-30T') || str.startsWith('1899-12-31T')) {
+  // Time-only ISO from Google Sheets epoch (1899-12-29T / 1899-12-30T / 1899-12-31T)
+  if (/^1899-12-(?:29|30|31)T/.test(str)) {
     const d = new Date(str);
     if (!Number.isNaN(d.getTime())) {
-      const hh = String(d.getUTCHours()).padStart(2, '0');
-      const mm = String(d.getUTCMinutes()).padStart(2, '0');
-      return `${hh}:${mm} น.`;
+      return formatBangkokTimeOnly(d);
     }
   }
 
-  // ISO string (including Thai Buddhist year e.g. 2569-11-29T17:00:00.000Z)
-  const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/);
+  // Plain time-only string e.g. "14:30" or "14:30:15"
+  const timeOnlyMatch = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (timeOnlyMatch) {
+    const hh = normalizeTwoDigitHour(timeOnlyMatch[1]);
+    const mm = timeOnlyMatch[2].padStart(2, '0');
+    return `${hh}:${mm} น.`;
+  }
+
+  // ISO string (including Thai Buddhist year e.g. 2569-11-29T17:00:00.000Z or CE 2026-11-24T17:14:00.000Z)
+  const isoMatch = str.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/i
+  );
   if (isoMatch) {
     let year = Number(isoMatch[1]);
     const month = Number(isoMatch[2]);
     const day = Number(isoMatch[3]);
+    const hasTimePart = isoMatch[4] !== undefined && isoMatch[5] !== undefined;
+    const tzPart = isoMatch[7];
+
     if (year > 2400) {
       year -= 543;
     }
-    const normalizedIso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}${str.slice(10)}`;
-    const parsed = new Date(normalizedIso);
-    if (!Number.isNaN(parsed.getTime())) {
-      return formatBangkokDate(parsed, !dateOnly);
+
+    const yyyy = String(year).padStart(4, '0');
+    const mm = String(month).padStart(2, '0');
+    const dd = String(day).padStart(2, '0');
+
+    if (tzPart) {
+      // Explicit timezone (e.g. UTC "Z" from GAS) -> convert accurately to Asia/Bangkok
+      const normalizedIso = `${yyyy}-${mm}-${dd}${str.slice(10)}`;
+      const parsed = new Date(normalizedIso);
+      if (!Number.isNaN(parsed.getTime())) {
+        return formatBangkokDate(parsed, !dateOnly && hasTimePart);
+      }
+    } else {
+      // Naive date/time without timezone -> treat wall-clock directly as Bangkok time
+      const beYear = year + 543;
+      if (dateOnly || !hasTimePart) {
+        return `${dd}/${mm}/${beYear}`;
+      }
+      const hh = normalizeTwoDigitHour(isoMatch[4]);
+      const min = isoMatch[5].padStart(2, '0');
+      if (hh === '00' && min === '00') {
+        return `${dd}/${mm}/${beYear}`;
+      }
+      return `${dd}/${mm}/${beYear} ${hh}:${min} น.`;
     }
-    return `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${String(year + 543).slice(-2)}`;
+
+    return `${dd}/${mm}/${year + 543}`;
+  }
+
+  // Slash date string e.g. "25/11/2026 14:30" or "25/11/2569"
+  const slashMatch = str.match(
+    /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::\d{2})?)?$/
+  );
+  if (slashMatch) {
+    const dd = slashMatch[1].padStart(2, '0');
+    const mm = slashMatch[2].padStart(2, '0');
+    let year = Number(slashMatch[3]);
+    if (year < 100) year += 2500;
+    else if (year < 2400) year += 543;
+
+    if (dateOnly || !slashMatch[4]) {
+      return `${dd}/${mm}/${year}`;
+    }
+    const hh = normalizeTwoDigitHour(slashMatch[4]);
+    const min = slashMatch[5].padStart(2, '0');
+    if (hh === '00' && min === '00') {
+      return `${dd}/${mm}/${year}`;
+    }
+    return `${dd}/${mm}/${year} ${hh}:${min} น.`;
   }
 
   return str;
@@ -671,11 +785,226 @@ export async function testOnlineSheetConnection(
 
 // ============================================================
 // On-Demand Delivery Photos Resolver (Delivered_Picture Drive Folder)
+// 3-Tier Cache: Memory LRU -> Persistent localStorage Index -> Server/GAS
 // ============================================================
+
+const ONLINE_PHOTO_INDEX_KEY = 'iora_online_photo_index_v1';
+const MAX_PHOTO_CACHE_ENTRIES = 120;
+const MAX_PHOTO_INDEX_ENTRIES = 600;
+const PHOTO_INDEX_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+const MAX_PRELOADED_IMAGE_URLS = 160;
+
+interface CachedPhotoIndexEntry {
+  fileId?: string;
+  fileName?: string;
+  mimeType?: string;
+  directUrl?: string;
+  updatedAt: number;
+}
 
 const photoResolutionCache = new Map<string, ResolvedOnlineDeliveryPhotos>();
 const photoResolutionInFlight = new Map<string, Promise<ResolvedOnlineDeliveryPhotos>>();
-const MAX_PHOTO_CACHE_ENTRIES = 80;
+const batchPrefetchInFlightIds = new Set<string>();
+const batchUnsupportedByGasUrl = new Map<string, boolean>();
+const preloadedImageUrls = new Set<string>();
+
+let photoIndexMap: Map<string, CachedPhotoIndexEntry> | null = null;
+let persistIndexTimer: number | null = null;
+
+function buildDrivePreviewUrl(fileId: string): string {
+  return `https://drive.google.com/thumbnail?id=${fileId}&sz=w480`;
+}
+
+function buildDriveThumbUrl(fileId: string): string {
+  return `https://drive.google.com/thumbnail?id=${fileId}&sz=w1200`;
+}
+
+function buildDriveFullUrl(fileId: string): string {
+  return `https://drive.google.com/thumbnail?id=${fileId}&sz=w1600`;
+}
+
+function buildDriveFileViewUrl(fileId: string): string {
+  return `https://drive.google.com/file/d/${fileId}/view`;
+}
+
+function normalizePhotoIndexKey(rootFolderId: string, rawPath: string): string {
+  const normPath = String(rawPath || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+    .toLowerCase();
+  return `${rootFolderId}::${normPath}`;
+}
+
+function ensurePhotoIndexLoaded(): Map<string, CachedPhotoIndexEntry> {
+  if (photoIndexMap) return photoIndexMap;
+  photoIndexMap = new Map<string, CachedPhotoIndexEntry>();
+  if (typeof window === 'undefined' || !window.localStorage) return photoIndexMap;
+  try {
+    const raw = window.localStorage.getItem(ONLINE_PHOTO_INDEX_KEY);
+    if (!raw) return photoIndexMap;
+    const parsed = JSON.parse(raw) as Record<string, CachedPhotoIndexEntry>;
+    if (!parsed || typeof parsed !== 'object') return photoIndexMap;
+    const now = Date.now();
+    for (const [key, entry] of Object.entries(parsed)) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        (entry.fileId || entry.directUrl) &&
+        typeof entry.updatedAt === 'number' &&
+        now - entry.updatedAt <= PHOTO_INDEX_TTL_MS
+      ) {
+        photoIndexMap.set(key, entry);
+      }
+    }
+  } catch {
+    // Ignore corrupt or blocked localStorage
+  }
+  return photoIndexMap;
+}
+
+function schedulePersistPhotoIndex(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (persistIndexTimer !== null) return;
+  persistIndexTimer = window.setTimeout(() => {
+    persistIndexTimer = null;
+    if (!photoIndexMap) return;
+    try {
+      const obj: Record<string, CachedPhotoIndexEntry> = {};
+      for (const [k, v] of photoIndexMap.entries()) {
+        obj[k] = v;
+      }
+      window.localStorage.setItem(ONLINE_PHOTO_INDEX_KEY, JSON.stringify(obj));
+    } catch {
+      // If quota exceeded, trim oldest half and retry once
+      try {
+        const entries = Array.from(photoIndexMap.entries());
+        const kept = entries.slice(Math.floor(entries.length / 2));
+        photoIndexMap = new Map(kept);
+        const obj: Record<string, CachedPhotoIndexEntry> = {};
+        for (const [k, v] of photoIndexMap.entries()) {
+          obj[k] = v;
+        }
+        window.localStorage.setItem(ONLINE_PHOTO_INDEX_KEY, JSON.stringify(obj));
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+  }, 150);
+}
+
+function readPhotoIndexEntry(rootFolderId: string, rawPath: string): CachedPhotoIndexEntry | null {
+  const map = ensurePhotoIndexLoaded();
+  const key = normalizePhotoIndexKey(rootFolderId, rawPath);
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.updatedAt > PHOTO_INDEX_TTL_MS) {
+    map.delete(key);
+    schedulePersistPhotoIndex();
+    return null;
+  }
+  // Refresh LRU recency
+  map.delete(key);
+  map.set(key, entry);
+  return entry;
+}
+
+function writePhotoIndexEntry(
+  rootFolderId: string,
+  rawPath: string,
+  entry: Omit<CachedPhotoIndexEntry, 'updatedAt'>
+): void {
+  if (!entry.fileId && !entry.directUrl) return;
+  const map = ensurePhotoIndexLoaded();
+  const key = normalizePhotoIndexKey(rootFolderId, rawPath);
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= MAX_PHOTO_INDEX_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest) map.delete(oldest);
+  }
+  map.set(key, {
+    fileId: entry.fileId,
+    fileName: entry.fileName,
+    mimeType: entry.mimeType,
+    directUrl: entry.directUrl,
+    updatedAt: Date.now(),
+  });
+  schedulePersistPhotoIndex();
+}
+
+function evictPhotoIndexEntry(rootFolderId: string, rawPath: string): void {
+  if (!rawPath) return;
+  const map = ensurePhotoIndexLoaded();
+  const key = normalizePhotoIndexKey(rootFolderId, rawPath);
+  if (map.delete(key)) {
+    schedulePersistPhotoIndex();
+  }
+}
+
+function hydrateSlotFromIndex(
+  key: OnlineDeliveryPhotoKey,
+  rawPath: string,
+  entry: CachedPhotoIndexEntry
+): OnlineDeliveryPhotoSlotResult {
+  if (entry.directUrl) {
+    return {
+      key,
+      rawPath,
+      status: 'direct_url',
+      previewUrl: getDriveImageDisplayUrl(entry.directUrl, 480) || entry.directUrl,
+      thumbnailUrl: getDriveImageDisplayUrl(entry.directUrl, 1200) || entry.directUrl,
+      fullUrl: getDriveImageDisplayUrl(entry.directUrl, 1600) || entry.directUrl,
+      webViewLink: getDriveViewUrl(entry.directUrl) || entry.directUrl,
+    };
+  }
+  const fid = entry.fileId || '';
+  return {
+    key,
+    rawPath,
+    status: 'found',
+    fileId: fid || undefined,
+    fileName: entry.fileName,
+    mimeType: entry.mimeType || 'image/jpeg',
+    webViewLink: fid ? buildDriveFileViewUrl(fid) : undefined,
+    previewUrl: fid ? buildDrivePreviewUrl(fid) : undefined,
+    thumbnailUrl: fid ? buildDriveThumbUrl(fid) : undefined,
+    fullUrl: fid ? buildDriveFullUrl(fid) : undefined,
+  };
+}
+
+export function preloadImageUrl(url?: string): void {
+  if (!url || typeof window === 'undefined' || typeof Image === 'undefined') return;
+  if (url.startsWith('data:') || preloadedImageUrls.has(url)) return;
+  if (preloadedImageUrls.size >= MAX_PRELOADED_IMAGE_URLS) {
+    const oldest = preloadedImageUrls.values().next().value;
+    if (oldest) preloadedImageUrls.delete(oldest);
+  }
+  preloadedImageUrls.add(url);
+  try {
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    img.decoding = 'async';
+    img.src = url;
+  } catch {
+    // Ignore browser preload errors
+  }
+}
+
+export function preloadResolvedPhotoPreviews(resolved?: ResolvedOnlineDeliveryPhotos | null): void {
+  if (!resolved) return;
+  const slots: OnlineDeliveryPhotoSlotResult[] = [
+    resolved.receipt,
+    resolved.product,
+    resolved.location,
+  ];
+  for (const slot of slots) {
+    if (slot.status === 'found' || slot.status === 'direct_url') {
+      const targetUrl = slot.previewUrl || slot.thumbnailUrl;
+      if (targetUrl) preloadImageUrl(targetUrl);
+    }
+  }
+}
 
 export type RawPhotoClassification = 'empty' | 'upload_error' | 'direct_url' | 'drive_path';
 
@@ -724,11 +1053,23 @@ function buildInitialSlot(
       key,
       rawPath,
       status: 'direct_url',
+      previewUrl: getDriveImageDisplayUrl(rawPath, 480) || rawPath,
       thumbnailUrl: getDriveImageDisplayUrl(rawPath, 1200) || rawPath,
+      fullUrl: getDriveImageDisplayUrl(rawPath, 1600) || rawPath,
       webViewLink: getDriveViewUrl(rawPath) || rawPath,
     };
   }
   return { key, rawPath, status: 'not_found' };
+}
+
+function savePhotoCache(key: string, value: ResolvedOnlineDeliveryPhotos): void {
+  if (photoResolutionCache.has(key)) {
+    photoResolutionCache.delete(key);
+  } else if (photoResolutionCache.size >= MAX_PHOTO_CACHE_ENTRIES) {
+    const oldest = photoResolutionCache.keys().next().value;
+    if (oldest) photoResolutionCache.delete(oldest);
+  }
+  photoResolutionCache.set(key, value);
 }
 
 export function getCachedOnlineDeliveryPhotos(
@@ -736,36 +1077,154 @@ export function getCachedOnlineDeliveryPhotos(
   rootFolderIdOrUrl?: string
 ): ResolvedOnlineDeliveryPhotos | null {
   const rootFolderId = extractDriveFolderId(rootFolderIdOrUrl) || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
-  const cacheKey = buildPhotoCacheKey(rootFolderId, {
+  const rawMap: Record<OnlineDeliveryPhotoKey, string> = {
     receipt: String(record.photoReceipt || '').trim(),
     product: String(record.photoProduct || '').trim(),
     location: String(record.photoLocation || '').trim(),
-  });
-  return photoResolutionCache.get(cacheKey) || null;
+  };
+  const cacheKey = buildPhotoCacheKey(rootFolderId, rawMap);
+
+  // Tier 1: In-memory resolved map
+  const memHit = photoResolutionCache.get(cacheKey);
+  if (memHit) return memHit;
+
+  // Tier 2: Persistent localStorage fileId index (0 ms instant render across reloads)
+  const slots: Record<OnlineDeliveryPhotoKey, OnlineDeliveryPhotoSlotResult> = {
+    receipt: buildInitialSlot('receipt', rawMap.receipt),
+    product: buildInitialSlot('product', rawMap.product),
+    location: buildInitialSlot('location', rawMap.location),
+  };
+
+  let drivePathCount = 0;
+  let indexHitCount = 0;
+
+  for (const key of ['receipt', 'product', 'location'] as OnlineDeliveryPhotoKey[]) {
+    if (classifyOnlinePhotoValue(rawMap[key]) === 'drive_path') {
+      drivePathCount++;
+      const idxEntry = readPhotoIndexEntry(rootFolderId, rawMap[key]);
+      if (idxEntry) {
+        slots[key] = hydrateSlotFromIndex(key, rawMap[key], idxEntry);
+        indexHitCount++;
+      }
+    }
+  }
+
+  if (drivePathCount > 0 && indexHitCount === drivePathCount) {
+    const assembled: ResolvedOnlineDeliveryPhotos = {
+      rootFolderId,
+      receipt: slots.receipt,
+      product: slots.product,
+      location: slots.location,
+      resolvedAt: new Date().toISOString(),
+    };
+    savePhotoCache(cacheKey, assembled);
+    return assembled;
+  }
+
+  return null;
 }
 
 export function clearOnlineDeliveryPhotosCache(): void {
   photoResolutionCache.clear();
+  preloadedImageUrls.clear();
+  batchUnsupportedByGasUrl.clear();
+  if (photoIndexMap) photoIndexMap.clear();
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(ONLINE_PHOTO_INDEX_KEY);
+    } catch {
+      // ignore
+    }
+  }
 }
 
-function savePhotoCache(key: string, value: ResolvedOnlineDeliveryPhotos): void {
-  if (photoResolutionCache.size >= MAX_PHOTO_CACHE_ENTRIES) {
-    const oldest = photoResolutionCache.keys().next().value;
-    if (oldest) photoResolutionCache.delete(oldest);
+function hydrateApiPhotoSlot(
+  slot: OnlineDeliveryPhotoSlotResult,
+  rawItem: any,
+  rootFolderId: string
+): OnlineDeliveryPhotoSlotResult {
+  if (!rawItem || !rawItem.found) {
+    const reason = String(rawItem?.reason || '');
+    const fileNameHint = rawItem?.fileName || slot.rawPath.split('/').pop() || '';
+    return {
+      ...slot,
+      status: 'not_found',
+      fileName: fileNameHint,
+      error:
+        reason === 'folder_not_found'
+          ? 'ไม่พบโฟลเดอร์ของรหัสงานนี้ใน Google Drive'
+          : 'ไม่พบไฟล์รูปภาพใน Google Drive',
+    };
   }
-  photoResolutionCache.set(key, value);
+  if (rawItem.directUrl) {
+    const directUrl = String(rawItem.directUrl);
+    writePhotoIndexEntry(rootFolderId, slot.rawPath, { directUrl });
+    return {
+      ...slot,
+      status: 'direct_url',
+      previewUrl: getDriveImageDisplayUrl(directUrl, 480) || directUrl,
+      thumbnailUrl: getDriveImageDisplayUrl(directUrl, 1200) || directUrl,
+      fullUrl: getDriveImageDisplayUrl(directUrl, 1600) || directUrl,
+      webViewLink: getDriveViewUrl(directUrl) || directUrl,
+    };
+  }
+  const fileId = rawItem.fileId ? String(rawItem.fileId) : undefined;
+  const fileName = rawItem.fileName ? String(rawItem.fileName) : undefined;
+  const mimeType = rawItem.mimeType ? String(rawItem.mimeType) : 'image/jpeg';
+
+  if (fileId) {
+    writePhotoIndexEntry(rootFolderId, slot.rawPath, {
+      fileId,
+      fileName,
+      mimeType,
+    });
+  }
+
+  return {
+    ...slot,
+    status: 'found',
+    fileId,
+    fileName,
+    mimeType,
+    webViewLink: rawItem.webViewLink
+      ? String(rawItem.webViewLink)
+      : fileId
+      ? buildDriveFileViewUrl(fileId)
+      : undefined,
+    previewUrl: rawItem.previewUrl
+      ? String(rawItem.previewUrl)
+      : fileId
+      ? buildDrivePreviewUrl(fileId)
+      : undefined,
+    thumbnailUrl: rawItem.thumbnailUrl
+      ? String(rawItem.thumbnailUrl)
+      : fileId
+      ? buildDriveThumbUrl(fileId)
+      : undefined,
+    fullUrl: rawItem.fullUrl
+      ? String(rawItem.fullUrl)
+      : fileId
+      ? buildDriveFullUrl(fileId)
+      : undefined,
+    dataUrl:
+      typeof rawItem.dataUrl === 'string' && rawItem.dataUrl.startsWith('data:')
+        ? rawItem.dataUrl
+        : undefined,
+  };
 }
 
-async function callResolvePhotosApi(
-  payload: {
-    rootFolderId: string;
-    paths: Record<string, string>;
-    gasUrl?: string;
-    spreadsheetId?: string;
-    includeDataUrl?: boolean;
-  }
-): Promise<Record<string, any>> {
+async function callResolvePhotosApi(payload: {
+  rootFolderId: string;
+  paths: Record<string, string>;
+  gasUrl?: string;
+  spreadsheetId?: string;
+  includeDataUrl?: boolean;
+  forceRefresh?: boolean;
+}): Promise<Record<string, any>> {
   const targetGasUrl = resolveGasUrl(payload.gasUrl);
+  const wantDataUrl = payload.includeDataUrl === true;
+  const wantForceRefresh = payload.forceRefresh === true;
+
   try {
     const res = await fetch('/api/drive/resolve-online-photos', {
       method: 'POST',
@@ -775,7 +1234,8 @@ async function callResolvePhotosApi(
         paths: payload.paths,
         gasUrl: targetGasUrl,
         spreadsheetId: payload.spreadsheetId,
-        includeDataUrl: payload.includeDataUrl ?? true,
+        includeDataUrl: wantDataUrl,
+        forceRefresh: wantForceRefresh,
       }),
     });
     const contentType = res.headers.get('content-type') || '';
@@ -797,7 +1257,8 @@ async function callResolvePhotosApi(
       spreadsheetId: payload.spreadsheetId || '',
       rootFolderId: payload.rootFolderId,
       paths: payload.paths,
-      includeDataUrl: payload.includeDataUrl ?? true,
+      includeDataUrl: wantDataUrl,
+      forceRefresh: wantForceRefresh,
     }),
   });
   const text = await gasRes.text();
@@ -817,7 +1278,7 @@ async function callResolvePhotosApi(
           success: false,
           needsGasUpdate: true,
           error:
-            'Google Apps Script เวอร์ชันเดิมยังไม่รองรับการดึงรูปจากโฟลเดอร์ Delivered_Picture — กรุณาคัดลอกโค้ด Apps Script (v5) ไปวางและกด Deploy เวอร์ชันใหม่',
+            'Google Apps Script เวอร์ชันเดิมยังไม่รองรับการดึงรูปจากโฟลเดอร์ Delivered_Picture — กรุณาคัดลอกโค้ด Apps Script (v6) ไปวางและกด Deploy เวอร์ชันใหม่',
         };
       }
       return { success: false, error: errStr };
@@ -828,6 +1289,70 @@ async function callResolvePhotosApi(
       success: false,
       error: `การตอบกลับจาก Google Apps Script ไม่ถูกต้อง (${gasRes.status})`,
     };
+  }
+}
+
+async function callBatchResolvePhotosApi(payload: {
+  rootFolderId: string;
+  items: Array<{ id: string; paths: Record<string, string> }>;
+  gasUrl?: string;
+  spreadsheetId?: string;
+  forceRefresh?: boolean;
+}): Promise<Record<string, any>> {
+  const targetGasUrl = resolveGasUrl(payload.gasUrl);
+  const wantForceRefresh = payload.forceRefresh === true;
+
+  try {
+    const res = await fetch('/api/drive/batch-resolve-online-photos', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rootFolderId: payload.rootFolderId,
+        items: payload.items,
+        gasUrl: targetGasUrl,
+        spreadsheetId: payload.spreadsheetId,
+        forceRefresh: wantForceRefresh,
+      }),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const json = (await res.json().catch(() => null)) as Record<string, any> | null;
+      if (json && typeof json === 'object' && ('success' in json || 'batchUnsupported' in json)) {
+        return json;
+      }
+    }
+  } catch {
+    // Fall back directly to Google Apps Script below
+  }
+
+  try {
+    const gasRes = await fetch(targetGasUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'batchResolveDrivePhotos',
+        spreadsheetId: payload.spreadsheetId || '',
+        rootFolderId: payload.rootFolderId,
+        items: payload.items,
+        includeDataUrl: false,
+        forceRefresh: wantForceRefresh,
+      }),
+    });
+    const text = await gasRes.text();
+    if (text.includes('<!DOCTYPE html>') || text.includes('<html')) {
+      return { success: false, error: 'GAS login page returned' };
+    }
+    const json = JSON.parse(text) as Record<string, any>;
+    if (json?.error) {
+      const errStr = String(json.error);
+      if (errStr === 'Invalid action' || errStr.includes('Invalid action')) {
+        return { success: false, batchUnsupported: true };
+      }
+      return { success: false, error: errStr };
+    }
+    return { success: true, ...json };
+  } catch {
+    return { success: false, error: 'Batch resolve failed' };
   }
 }
 
@@ -848,38 +1373,51 @@ export async function resolveOnlineDeliveryPhotos(
   };
 
   const cacheKey = buildPhotoCacheKey(rootFolderId, rawMap);
-  if (!options?.forceRefresh) {
-    const cached = photoResolutionCache.get(cacheKey);
+
+  if (options?.forceRefresh) {
+    photoResolutionCache.delete(cacheKey);
+    evictPhotoIndexEntry(rootFolderId, rawMap.receipt);
+    evictPhotoIndexEntry(rootFolderId, rawMap.product);
+    evictPhotoIndexEntry(rootFolderId, rawMap.location);
+  } else {
+    const cached = getCachedOnlineDeliveryPhotos(record, rootFolderId);
     if (cached && !cached.needsGasUpdate && !cached.error) {
+      preloadResolvedPhotoPreviews(cached);
       return cached;
     }
   }
 
-  const receiptSlot = buildInitialSlot('receipt', rawMap.receipt);
-  const productSlot = buildInitialSlot('product', rawMap.product);
-  const locationSlot = buildInitialSlot('location', rawMap.location);
+  const initialSlots: Record<OnlineDeliveryPhotoKey, OnlineDeliveryPhotoSlotResult> = {
+    receipt: buildInitialSlot('receipt', rawMap.receipt),
+    product: buildInitialSlot('product', rawMap.product),
+    location: buildInitialSlot('location', rawMap.location),
+  };
 
   const pathsToResolve: Record<string, string> = {};
-  if (classifyOnlinePhotoValue(rawMap.receipt) === 'drive_path') {
-    pathsToResolve.receipt = rawMap.receipt;
-  }
-  if (classifyOnlinePhotoValue(rawMap.product) === 'drive_path') {
-    pathsToResolve.product = rawMap.product;
-  }
-  if (classifyOnlinePhotoValue(rawMap.location) === 'drive_path') {
-    pathsToResolve.location = rawMap.location;
+  for (const key of ['receipt', 'product', 'location'] as OnlineDeliveryPhotoKey[]) {
+    if (classifyOnlinePhotoValue(rawMap[key]) === 'drive_path') {
+      if (!options?.forceRefresh) {
+        const idxEntry = readPhotoIndexEntry(rootFolderId, rawMap[key]);
+        if (idxEntry) {
+          initialSlots[key] = hydrateSlotFromIndex(key, rawMap[key], idxEntry);
+          continue;
+        }
+      }
+      pathsToResolve[key] = rawMap[key];
+    }
   }
 
-  // No Drive relative paths to resolve (all empty / direct URL / upload error)
+  // All slots resolved locally (empty / direct URL / upload error / index hits)
   if (Object.keys(pathsToResolve).length === 0) {
     const immediate: ResolvedOnlineDeliveryPhotos = {
       rootFolderId,
-      receipt: receiptSlot,
-      product: productSlot,
-      location: locationSlot,
+      receipt: initialSlots.receipt,
+      product: initialSlots.product,
+      location: initialSlots.location,
       resolvedAt: new Date().toISOString(),
     };
     savePhotoCache(cacheKey, immediate);
+    preloadResolvedPhotoPreviews(immediate);
     return immediate;
   }
 
@@ -895,7 +1433,8 @@ export async function resolveOnlineDeliveryPhotos(
         paths: pathsToResolve,
         gasUrl: options?.gasUrl,
         spreadsheetId: options?.spreadsheetId,
-        includeDataUrl: true,
+        includeDataUrl: false, // Light-first: return fileId + Drive CDN URLs (<1 KB JSON)
+        forceRefresh: Boolean(options?.forceRefresh),
       });
 
       if (!apiRes?.success) {
@@ -906,9 +1445,9 @@ export async function resolveOnlineDeliveryPhotos(
 
         return {
           rootFolderId,
-          receipt: mapErr(receiptSlot),
-          product: mapErr(productSlot),
-          location: mapErr(locationSlot),
+          receipt: mapErr(initialSlots.receipt),
+          product: mapErr(initialSlots.product),
+          location: mapErr(initialSlots.location),
           needsGasUpdate,
           error: errMsg,
           resolvedAt: new Date().toISOString(),
@@ -916,62 +1455,24 @@ export async function resolveOnlineDeliveryPhotos(
       }
 
       const resolvedPhotos = (apiRes.photos || {}) as Record<string, any>;
-      const hydrateSlot = (
+      const resolvedRootId = String(apiRes.rootFolderId || rootFolderId);
+
+      const finalizeSlot = (
         slot: OnlineDeliveryPhotoSlotResult
       ): OnlineDeliveryPhotoSlotResult => {
         if (!(slot.key in pathsToResolve)) return slot;
-        const item = resolvedPhotos[slot.key];
-        if (!item || !item.found) {
-          const reason = String(item?.reason || '');
-          const fileNameHint = item?.fileName || slot.rawPath.split('/').pop() || '';
-          return {
-            ...slot,
-            status: 'not_found',
-            fileName: fileNameHint,
-            error:
-              reason === 'folder_not_found'
-                ? 'ไม่พบโฟลเดอร์ของรหัสงานนี้ใน Google Drive'
-                : 'ไม่พบไฟล์รูปภาพใน Google Drive',
-          };
-        }
-        if (item.directUrl) {
-          return {
-            ...slot,
-            status: 'direct_url',
-            thumbnailUrl: getDriveImageDisplayUrl(item.directUrl, 1200) || item.directUrl,
-            webViewLink: getDriveViewUrl(item.directUrl) || item.directUrl,
-          };
-        }
-        return {
-          ...slot,
-          status: 'found',
-          fileId: item.fileId ? String(item.fileId) : undefined,
-          fileName: item.fileName ? String(item.fileName) : undefined,
-          mimeType: item.mimeType ? String(item.mimeType) : 'image/jpeg',
-          webViewLink: item.webViewLink
-            ? String(item.webViewLink)
-            : item.fileId
-            ? `https://drive.google.com/file/d/${item.fileId}/view`
-            : undefined,
-          thumbnailUrl: item.thumbnailUrl
-            ? String(item.thumbnailUrl)
-            : item.fileId
-            ? `https://drive.google.com/thumbnail?id=${item.fileId}&sz=w1200`
-            : undefined,
-          dataUrl: typeof item.dataUrl === 'string' && item.dataUrl.startsWith('data:')
-            ? item.dataUrl
-            : undefined,
-        };
+        return hydrateApiPhotoSlot(slot, resolvedPhotos[slot.key], resolvedRootId);
       };
 
       const result: ResolvedOnlineDeliveryPhotos = {
-        rootFolderId: String(apiRes.rootFolderId || rootFolderId),
-        receipt: hydrateSlot(receiptSlot),
-        product: hydrateSlot(productSlot),
-        location: hydrateSlot(locationSlot),
+        rootFolderId: resolvedRootId,
+        receipt: finalizeSlot(initialSlots.receipt),
+        product: finalizeSlot(initialSlots.product),
+        location: finalizeSlot(initialSlots.location),
         resolvedAt: new Date().toISOString(),
       };
       savePhotoCache(cacheKey, result);
+      preloadResolvedPhotoPreviews(result);
       return result;
     } finally {
       photoResolutionInFlight.delete(cacheKey);
@@ -981,4 +1482,382 @@ export async function resolveOnlineDeliveryPhotos(
   photoResolutionInFlight.set(cacheKey, task);
   return task;
 }
+
+/**
+ * Single-slot Base64 fallback: invoked ONLY when a Google Drive CDN thumbnail
+ * fails to load in the browser (e.g. private Drive file permissions).
+ * Keeps Base64 strictly in RAM (never writes large strings to localStorage).
+ */
+export async function resolveSinglePhotoSlotFallback(
+  record: Pick<OnlineDeliveryRecord, 'photoReceipt' | 'photoProduct' | 'photoLocation'>,
+  slotKey: OnlineDeliveryPhotoKey,
+  options?: {
+    rootFolderId?: string;
+    gasUrl?: string;
+    spreadsheetId?: string;
+  }
+): Promise<OnlineDeliveryPhotoSlotResult | null> {
+  const rootFolderId = extractDriveFolderId(options?.rootFolderId) || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+  const rawMap: Record<OnlineDeliveryPhotoKey, string> = {
+    receipt: String(record.photoReceipt || '').trim(),
+    product: String(record.photoProduct || '').trim(),
+    location: String(record.photoLocation || '').trim(),
+  };
+  const rawPath = rawMap[slotKey];
+  if (classifyOnlinePhotoValue(rawPath) !== 'drive_path') return null;
+
+  try {
+    const apiRes = await callResolvePhotosApi({
+      rootFolderId,
+      paths: { [slotKey]: rawPath },
+      gasUrl: options?.gasUrl,
+      spreadsheetId: options?.spreadsheetId,
+      includeDataUrl: true,
+      forceRefresh: false,
+    });
+    if (!apiRes?.success) return null;
+    const item = (apiRes.photos || {})[slotKey];
+    if (!item?.found) return null;
+
+    const updatedSlot = hydrateApiPhotoSlot(
+      buildInitialSlot(slotKey, rawPath),
+      item,
+      String(apiRes.rootFolderId || rootFolderId)
+    );
+
+    const cacheKey = buildPhotoCacheKey(rootFolderId, rawMap);
+    const existing = photoResolutionCache.get(cacheKey);
+    if (existing) {
+      savePhotoCache(cacheKey, {
+        ...existing,
+        [slotKey]: {
+          ...existing[slotKey],
+          ...updatedSlot,
+        },
+      });
+    }
+    return updatedSlot;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Quietly resolves a single record's photo fileIds and preloads its w480 thumbnails.
+ * Used on desktop row hover and next-2/prev-1 modal queue prefetching.
+ */
+export async function prefetchOnlineDeliveryPhotos(
+  record: Pick<OnlineDeliveryRecord, 'photoReceipt' | 'photoProduct' | 'photoLocation'>,
+  options?: {
+    rootFolderId?: string;
+    gasUrl?: string;
+    spreadsheetId?: string;
+  }
+): Promise<void> {
+  const hasDrivePath =
+    classifyOnlinePhotoValue(record.photoReceipt) === 'drive_path' ||
+    classifyOnlinePhotoValue(record.photoProduct) === 'drive_path' ||
+    classifyOnlinePhotoValue(record.photoLocation) === 'drive_path';
+  if (!hasDrivePath) return;
+
+  try {
+    const resolved = await resolveOnlineDeliveryPhotos(record, {
+      rootFolderId: options?.rootFolderId,
+      gasUrl: options?.gasUrl,
+      spreadsheetId: options?.spreadsheetId,
+      forceRefresh: false,
+    });
+    preloadResolvedPhotoPreviews(resolved);
+  } catch {
+    // Silent background prefetch
+  }
+}
+
+/**
+ * Quietly resolves fileIds for up to 12 visible records in a single batch call,
+ * saving results into localStorage + RAM cache and preloading w480 thumbnails
+ * for the top 3 items. Automatically degrades cleanly if deployed GAS is still on v5.
+ */
+export async function prefetchOnlineDeliveryPhotosBatch(
+  records: Array<
+    Pick<OnlineDeliveryRecord, 'uid' | 'photoReceipt' | 'photoProduct' | 'photoLocation'>
+  >,
+  options?: {
+    rootFolderId?: string;
+    gasUrl?: string;
+    spreadsheetId?: string;
+    preloadTopCount?: number;
+  }
+): Promise<void> {
+  if (!records || records.length === 0) return;
+
+  const rootFolderId = extractDriveFolderId(options?.rootFolderId) || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+  const targetGasUrl = resolveGasUrl(options?.gasUrl);
+  const preloadTopCount = options?.preloadTopCount ?? 3;
+
+  const candidates: Array<{
+    record: Pick<OnlineDeliveryRecord, 'uid' | 'photoReceipt' | 'photoProduct' | 'photoLocation'>;
+    rawMap: Record<OnlineDeliveryPhotoKey, string>;
+    missingPaths: Record<string, string>;
+    cacheKey: string;
+  }> = [];
+
+  for (const rec of records) {
+    if (candidates.length >= 12) break;
+    const rawMap: Record<OnlineDeliveryPhotoKey, string> = {
+      receipt: String(rec.photoReceipt || '').trim(),
+      product: String(rec.photoProduct || '').trim(),
+      location: String(rec.photoLocation || '').trim(),
+    };
+    const cacheKey = buildPhotoCacheKey(rootFolderId, rawMap);
+
+    // If already cached locally, just warm top preview images and skip network
+    const alreadyCached = getCachedOnlineDeliveryPhotos(rec, rootFolderId);
+    if (alreadyCached) {
+      if (candidates.length < preloadTopCount) {
+        preloadResolvedPhotoPreviews(alreadyCached);
+      }
+      continue;
+    }
+
+    if (batchPrefetchInFlightIds.has(cacheKey) || photoResolutionInFlight.has(cacheKey)) {
+      continue;
+    }
+
+    const missingPaths: Record<string, string> = {};
+    for (const key of ['receipt', 'product', 'location'] as OnlineDeliveryPhotoKey[]) {
+      if (classifyOnlinePhotoValue(rawMap[key]) === 'drive_path') {
+        if (!readPhotoIndexEntry(rootFolderId, rawMap[key])) {
+          missingPaths[key] = rawMap[key];
+        }
+      }
+    }
+
+    if (Object.keys(missingPaths).length > 0) {
+      candidates.push({ record: rec, rawMap, missingPaths, cacheKey });
+    }
+  }
+
+  if (candidates.length === 0) return;
+
+  // Graceful v5 compatibility: if batch action isn't deployed yet on GAS, warm top 2 sequentially
+  if (batchUnsupportedByGasUrl.get(targetGasUrl)) {
+    for (const c of candidates.slice(0, 2)) {
+      await prefetchOnlineDeliveryPhotos(c.record, {
+        rootFolderId,
+        gasUrl: targetGasUrl,
+        spreadsheetId: options?.spreadsheetId,
+      });
+    }
+    return;
+  }
+
+  candidates.forEach((c) => batchPrefetchInFlightIds.add(c.cacheKey));
+  try {
+    const apiRes = await callBatchResolvePhotosApi({
+      rootFolderId,
+      items: candidates.map((c) => ({
+        id: c.record.uid,
+        paths: c.missingPaths,
+      })),
+      gasUrl: targetGasUrl,
+      spreadsheetId: options?.spreadsheetId,
+      forceRefresh: false,
+    });
+
+    const resultsMap = (apiRes?.results || {}) as Record<string, Record<string, any>>;
+    const resolvedRootId = String(apiRes?.rootFolderId || rootFolderId);
+
+    // Hydrate any partial or full results returned (even if server cache answered some while GAS was v5)
+    let preloadedCount = 0;
+    for (const c of candidates) {
+      const slotResults = resultsMap[c.record.uid];
+      if (!slotResults || typeof slotResults !== 'object') continue;
+
+      const slots: Record<OnlineDeliveryPhotoKey, OnlineDeliveryPhotoSlotResult> = {
+        receipt: buildInitialSlot('receipt', c.rawMap.receipt),
+        product: buildInitialSlot('product', c.rawMap.product),
+        location: buildInitialSlot('location', c.rawMap.location),
+      };
+
+      let allDriveResolved = true;
+      for (const key of ['receipt', 'product', 'location'] as OnlineDeliveryPhotoKey[]) {
+        if (classifyOnlinePhotoValue(c.rawMap[key]) !== 'drive_path') continue;
+        if (key in slotResults) {
+          slots[key] = hydrateApiPhotoSlot(slots[key], slotResults[key], resolvedRootId);
+        } else {
+          const idxEntry = readPhotoIndexEntry(resolvedRootId, c.rawMap[key]);
+          if (idxEntry) {
+            slots[key] = hydrateSlotFromIndex(key, c.rawMap[key], idxEntry);
+          } else {
+            allDriveResolved = false;
+          }
+        }
+      }
+
+      if (allDriveResolved) {
+        const resolvedObj: ResolvedOnlineDeliveryPhotos = {
+          rootFolderId: resolvedRootId,
+          receipt: slots.receipt,
+          product: slots.product,
+          location: slots.location,
+          resolvedAt: new Date().toISOString(),
+        };
+        savePhotoCache(c.cacheKey, resolvedObj);
+        if (preloadedCount < preloadTopCount) {
+          preloadResolvedPhotoPreviews(resolvedObj);
+          preloadedCount++;
+        }
+      }
+    }
+
+    if (apiRes?.batchUnsupported) {
+      batchUnsupportedByGasUrl.set(targetGasUrl, true);
+      // Warm top 2 uncached items gently using standard light resolver (works on GAS v5)
+      for (const c of candidates.slice(0, 2)) {
+        if (!getCachedOnlineDeliveryPhotos(c.record, rootFolderId)) {
+          await prefetchOnlineDeliveryPhotos(c.record, {
+            rootFolderId,
+            gasUrl: targetGasUrl,
+            spreadsheetId: options?.spreadsheetId,
+          });
+        }
+      }
+    }
+  } catch {
+    // Silent background prefetch
+  } finally {
+    candidates.forEach((c) => batchPrefetchInFlightIds.delete(c.cacheKey));
+  }
+}
+
+
+// ============================================================
+// Update Checked Status in Completed_Jobs (Single-Cell Safe Write)
+// ============================================================
+
+export const ONLINE_CHECKED_DONE = 'เช็คแล้ว';
+export const ONLINE_CHECKED_PENDING = 'ยังไม่เช็ค';
+
+export interface UpdateCheckedStatusResult {
+  success: boolean;
+  checkedStatus?: string;
+  updatedRowIndex?: number;
+  needsGasUpdate?: boolean;
+  error?: string;
+}
+
+export async function updateOnlineDeliveryCheckedStatus(
+  record: Pick<OnlineDeliveryRecord, 'uid' | 'sheetTab' | 'rowNumber' | 'jobId'>,
+  newCheckedValue: string = ONLINE_CHECKED_DONE,
+  options?: {
+    spreadsheetId?: string;
+    gasUrl?: string;
+  }
+): Promise<UpdateCheckedStatusResult> {
+  if (record.sheetTab !== 'Completed_Jobs') {
+    return {
+      success: false,
+      error: 'สามารถอัปเดตคอลัมน์ Checked ได้เฉพาะรายการในแท็บ Completed_Jobs เท่านั้น',
+    };
+  }
+
+  const spreadsheetId =
+    extractGoogleSheetId(options?.spreadsheetId) || DEFAULT_ONLINE_SPREADSHEET_ID;
+  const targetGasUrl = resolveGasUrl(options?.gasUrl);
+
+  try {
+    const res = await fetch(targetGasUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'updateCell',
+        spreadsheetId,
+        sheet: 'Completed_Jobs',
+        rowIndex: record.rowNumber,
+        matchColumnName: 'Job ID',
+        matchValue: record.jobId,
+        columnName: 'Checked',
+        value: newCheckedValue,
+      }),
+    });
+
+    const text = await res.text();
+    if (text.includes('<!DOCTYPE html>') || text.includes('<html')) {
+      return {
+        success: false,
+        error:
+          'Google Apps Script ส่งคืนหน้าเว็บล็อกอิน กรุณาตรวจสอบสิทธิ์ Anyone และแชร์สิทธิ์แก้ไขไฟล์ Google Sheet ให้บัญชีเจ้าของ Apps Script',
+      };
+    }
+
+    let json: Record<string, any>;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      return {
+        success: false,
+        error: `การตอบกลับจาก Google Sheets ไม่ถูกต้อง (${res.status})`,
+      };
+    }
+
+    if (json?.error) {
+      const errMsg = String(json.error);
+      if (errMsg === 'Invalid action' || errMsg.includes('Invalid action')) {
+        return {
+          success: false,
+          needsGasUpdate: true,
+          error:
+            'Google Apps Script เวอร์ชันเดิมยังไม่รองรับการอัปเดตคอลัมน์ Checked แบบปลอดภัย — กรุณาคัดลอกโค้ด Apps Script (v6) ไปวางและกด Deploy เวอร์ชันใหม่',
+        };
+      }
+      if (
+        errMsg.toLowerCase().includes('permission') ||
+        errMsg.toLowerCase().includes('access') ||
+        errMsg.toLowerCase().includes('protected')
+      ) {
+        return {
+          success: false,
+          error: `ไม่มีสิทธิ์แก้ไขไฟล์ Google Sheet กรุณาแชร์ไฟล์ให้บัญชีเจ้าของ Apps Script เป็น "ผู้แก้ไข (Editor)" (${errMsg})`,
+        };
+      }
+      return { success: false, error: errMsg };
+    }
+
+    if (!json?.success) {
+      return {
+        success: false,
+        error: 'ไม่สามารถบันทึกสถานะการตรวจสอบลง Google Sheet ได้',
+      };
+    }
+
+    const updatedRowIndex = Number(json.rowIndex) || record.rowNumber;
+
+    // Keep local memory & localStorage cache immediately synchronized
+    const cached = getOnlineDeliveryCache(spreadsheetId);
+    if (cached) {
+      const updatedRecords = cached.records.map((item) =>
+        item.uid === record.uid
+          ? { ...item, checkedStatus: newCheckedValue, rowNumber: updatedRowIndex }
+          : item
+      );
+      saveOnlineDeliveryCache({
+        ...cached,
+        records: updatedRecords,
+      });
+    }
+
+    return {
+      success: true,
+      checkedStatus: newCheckedValue,
+      updatedRowIndex,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อ Google Sheets',
+    };
+  }
+}
+
 

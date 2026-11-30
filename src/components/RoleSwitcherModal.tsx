@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { StaffUser, StaffRole } from '../types';
+import { StaffUser, StaffRole, RoleDefinition } from '../types';
 import {
   Shield,
   Briefcase,
@@ -20,10 +20,12 @@ import {
   Phone,
   BadgeCheck,
   RotateCcw,
+  Package,
 } from 'lucide-react';
 import { UserAvatar } from './UserAvatar';
 import { compressAvatarImageFile } from '../utils/geoUtils';
 import { uploadUserAvatarToDrive } from '../services/googleDrive';
+import { getRoleColorStyle, resolveRoleDefinition } from '../services/permissions';
 
 interface RoleSwitcherModalProps {
   isOpen: boolean;
@@ -44,6 +46,7 @@ interface RoleSwitcherModalProps {
     newPassword: string
   ) => Promise<{ success: boolean; error?: string }>;
   hasExistingPassword?: boolean;
+  roleList?: RoleDefinition[];
 }
 
 type ModalTab = 'profile' | 'password';
@@ -56,6 +59,7 @@ export const RoleSwitcherModal: React.FC<RoleSwitcherModalProps> = ({
   onUpdateProfile,
   onChangePassword,
   hasExistingPassword = false,
+  roleList,
 }) => {
   const [activeTab, setActiveTab] = useState<ModalTab>('profile');
 
@@ -138,45 +142,26 @@ export const RoleSwitcherModal: React.FC<RoleSwitcherModalProps> = ({
     (avatarRemoved && Boolean((currentUser.avatar || '').trim()));
 
   const getRoleBadge = (role: StaffRole) => {
-    switch (role) {
-      case 'admin':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-800 border border-purple-200">
-            <Shield className="w-3 h-3 text-purple-600" />
-            ผู้ดูแลระบบสูงสุด (Admin)
-          </span>
-        );
-      case 'manager':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-[#1D4ED8] border border-blue-200">
-            <Briefcase className="w-3 h-3 text-[#1D4ED8]" />
-            ผู้จัดการฝ่ายขาย (Manager)
-          </span>
-        );
-      case 'sales':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-[#1D4ED8] border border-blue-200">
-            <Briefcase className="w-3 h-3 text-[#1D4ED8]" />
-            พนักงานขาย (Sales)
-          </span>
-        );
-      case 'delivery':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
-            <Truck className="w-3 h-3 text-amber-600" />
-            ทีมจัดส่ง (Logistics)
-          </span>
-        );
-      case 'viewer':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#F1F5F9] text-[#0F172A] border border-slate-200">
-            <Eye className="w-3 h-3 text-slate-600" />
-            ผู้ตรวจสอบ / บัญชี (Viewer)
-          </span>
-        );
-      default:
-        return null;
-    }
+    const def = resolveRoleDefinition(role, roleList);
+    const tone = getRoleColorStyle(def.color);
+    const RoleIcon =
+      def.id === 'admin'
+        ? Shield
+        : def.baseTeam === 'delivery'
+        ? Truck
+        : def.baseTeam === 'online'
+        ? Package
+        : def.id === 'viewer'
+        ? Eye
+        : Briefcase;
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-current/15 ${tone.subtleBgClass} ${tone.textClass}`}
+      >
+        <RoleIcon className="w-3 h-3 shrink-0" />
+        {def.name}
+      </span>
+    );
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {

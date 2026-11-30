@@ -1,15 +1,19 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   OnlineDeliveryDataset,
   OnlineDeliveryPhotoKey,
   OnlineDeliveryPhotoSlotResult,
   OnlineDeliveryRecord,
   ResolvedOnlineDeliveryPhotos,
+  RoleDefinition,
   SheetsConfig,
+  StaffUser,
 } from '../types';
+import { hasPermission } from '../services/permissions';
 import {
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   DEFAULT_ONLINE_SPREADSHEET_ID,
+  ONLINE_CHECKED_DONE,
   classifyOnlinePhotoValue,
   extractGoogleSheetId,
   fetchOnlineDeliveryFromSheet,
@@ -17,7 +21,12 @@ import {
   getCachedOnlineDeliveryPhotos,
   getOnlineDeliveryCache,
   parseGpsCoords,
+  prefetchOnlineDeliveryPhotos,
+  prefetchOnlineDeliveryPhotosBatch,
+  preloadImageUrl,
   resolveOnlineDeliveryPhotos,
+  resolveSinglePhotoSlotFallback,
+  updateOnlineDeliveryCheckedStatus,
 } from '../services/onlineDeliverySheet';
 import { extractDriveFolderId } from '../services/googleDrive';
 import { GOOGLE_APPS_SCRIPT_CODE } from '../data/gasScriptCode';
@@ -48,6 +57,8 @@ import {
 
 interface OnlineDeliveryViewProps {
   sheetsConfig: SheetsConfig;
+  currentUser?: StaffUser;
+  roleList?: RoleDefinition[];
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
@@ -115,14 +126,15 @@ function formatLastFetchedThai(iso?: string): string {
   try {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '';
-    return new Intl.DateTimeFormat('th-TH', {
+    const formatted = new Intl.DateTimeFormat('th-TH', {
       timeZone: 'Asia/Bangkok',
       day: '2-digit',
       month: 'short',
       hour: '2-digit',
       minute: '2-digit',
-      hour12: false,
+      hourCycle: 'h23',
     }).format(d);
+    return `${formatted} น.`;
   } catch {
     return '';
   }
@@ -137,7 +149,11 @@ function getChannelAccentClass(jobType: string): string {
 }
 
 export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
-  ({ sheetsConfig, onShowToast }) => {
+  ({ sheetsConfig, currentUser, roleList, onShowToast }) => {
+    const canCheckOnlineDelivery = useMemo(
+      () => !currentUser || hasPermission(currentUser, 'online_delivery:check', roleList),
+      [currentUser, roleList]
+    );
     const effectiveSpreadsheetId = useMemo(
       () => extractGoogleSheetId(sheetsConfig?.onlineSpreadsheetId) || DEFAULT_ONLINE_SPREADSHEET_ID,
       [sheetsConfig?.onlineSpreadsheetId]
@@ -168,8 +184,32 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
     const [resolvedPhotos, setResolvedPhotos] = useState<ResolvedOnlineDeliveryPhotos | null>(null);
     const [isLoadingPhotos, setIsLoadingPhotos] = useState<boolean>(false);
     const [lightboxKey, setLightboxKey] = useState<OnlineDeliveryPhotoKey | null>(null);
+    const [lightboxHdLoaded, setLightboxHdLoaded] = useState<boolean>(false);
     const [failedImgKeys, setFailedImgKeys] = useState<Record<string, boolean>>({});
-    const [copiedGasV5, setCopiedGasV5] = useState<boolean>(false);
+    const [loadedImgKeys, setLoadedImgKeys] = useState<Record<string, boolean>>({});
+    const [fallbackLoadingKeys, setFallbackLoadingKeys] = useState<Record<string, boolean>>({});
+    const [fallbackAttemptedKeys, setFallbackAttemptedKeys] = useState<Record<string, boolean>>({});
+    const [copiedGasCode, setCopiedGasCode] = useState<boolean>(false);
+    const [isUpdatingChecked, setIsUpdatingChecked] = useState<boolean>(false);
+    const [checkedUpdateError, setCheckedUpdateError] = useState<{
+      message: string;
+      needsGasUpdate?: boolean;
+    } | null>(null);
+
+    const selectedRecordUidRef = useRef<string | null>(null);
+    const hoverPrefetchTimerRef = useRef<number | null>(null);
+
+    useEffect(() => {
+      selectedRecordUidRef.current = selectedRecord?.uid || null;
+    }, [selectedRecord]);
+
+    useEffect(() => {
+      return () => {
+        if (hoverPrefetchTimerRef.current !== null) {
+          window.clearTimeout(hoverPrefetchTimerRef.current);
+        }
+      };
+    }, []);
 
     const loadOnlineData = useCallback(
       async (forceRefresh = false) => {
@@ -256,6 +296,9 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
 
         setIsLoadingPhotos(true);
         setFailedImgKeys({});
+        setLoadedImgKeys({});
+        setFallbackLoadingKeys({});
+        setFallbackAttemptedKeys({});
         try {
           const result = await resolveOnlineDeliveryPhotos(record, {
             rootFolderId: effectivePhotoFolderId,
@@ -295,10 +338,20 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
       [effectivePhotoFolderId, sheetsConfig?.gasUrl, sheetsConfig?.spreadsheetId]
     );
 
+    const selectedPhotoSig = selectedRecord
+      ? `${selectedRecord.uid}::${selectedRecord.photoReceipt || ''}|${selectedRecord.photoProduct || ''}|${selectedRecord.photoLocation || ''}`
+      : '';
+
     useEffect(() => {
       let cancelled = false;
       setLightboxKey(null);
+      setLightboxHdLoaded(false);
       setFailedImgKeys({});
+      setLoadedImgKeys({});
+      setFallbackLoadingKeys({});
+      setFallbackAttemptedKeys({});
+      setCheckedUpdateError(null);
+      setIsUpdatingChecked(false);
 
       if (!selectedRecord) {
         setResolvedPhotos(null);
@@ -372,7 +425,8 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
       return () => {
         cancelled = true;
       };
-    }, [selectedRecord, effectivePhotoFolderId, sheetsConfig?.gasUrl, sheetsConfig?.spreadsheetId]);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedPhotoSig, effectivePhotoFolderId, sheetsConfig?.gasUrl, sheetsConfig?.spreadsheetId]);
 
     const photoSlotDefs: Array<{
       key: OnlineDeliveryPhotoKey;
@@ -387,11 +441,24 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
       ];
     }, [selectedRecord]);
 
-    const getSlotImageSrc = useCallback(
+    const getSlotPreviewSrc = useCallback(
       (slot?: OnlineDeliveryPhotoSlotResult | null): string => {
         if (!slot) return '';
         if (slot.dataUrl) return slot.dataUrl;
+        if (slot.previewUrl) return slot.previewUrl;
         if (slot.thumbnailUrl) return slot.thumbnailUrl;
+        return '';
+      },
+      []
+    );
+
+    const getSlotFullSrc = useCallback(
+      (slot?: OnlineDeliveryPhotoSlotResult | null): string => {
+        if (!slot) return '';
+        if (slot.dataUrl) return slot.dataUrl;
+        if (slot.fullUrl) return slot.fullUrl;
+        if (slot.thumbnailUrl) return slot.thumbnailUrl;
+        if (slot.previewUrl) return slot.previewUrl;
         return '';
       },
       []
@@ -402,11 +469,83 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
       return photoSlotDefs
         .map((def) => {
           const slot = resolvedPhotos[def.key];
-          const src = getSlotImageSrc(slot);
-          return { ...def, slot, src };
+          const previewSrc = getSlotPreviewSrc(slot);
+          const fullSrc = getSlotFullSrc(slot);
+          return { ...def, slot, src: fullSrc || previewSrc, previewSrc, fullSrc };
         })
-        .filter((item) => Boolean(item.src) && !failedImgKeys[item.key]);
-    }, [resolvedPhotos, photoSlotDefs, getSlotImageSrc, failedImgKeys]);
+        .filter((item) => Boolean(item.previewSrc || item.fullSrc) && !failedImgKeys[item.key]);
+    }, [resolvedPhotos, photoSlotDefs, getSlotPreviewSrc, getSlotFullSrc, failedImgKeys]);
+
+    // Reset HD progressive state when switching Lightbox photo & preload sibling HD images
+    useEffect(() => {
+      setLightboxHdLoaded(false);
+      if (!lightboxKey || viewablePhotoSlots.length === 0) return;
+      const idx = viewablePhotoSlots.findIndex((p) => p.key === lightboxKey);
+      if (idx === -1) return;
+      const current = viewablePhotoSlots[idx];
+      if (current.fullSrc) preloadImageUrl(current.fullSrc);
+      if (viewablePhotoSlots.length > 1) {
+        const nextItem = viewablePhotoSlots[(idx + 1) % viewablePhotoSlots.length];
+        const prevItem = viewablePhotoSlots[(idx - 1 + viewablePhotoSlots.length) % viewablePhotoSlots.length];
+        if (nextItem?.fullSrc) preloadImageUrl(nextItem.fullSrc);
+        if (prevItem?.fullSrc) preloadImageUrl(prevItem.fullSrc);
+      }
+    }, [lightboxKey, selectedRecord?.uid, viewablePhotoSlots]);
+
+    const handleSlotImageError = useCallback(
+      async (slotKey: OnlineDeliveryPhotoKey, slot?: OnlineDeliveryPhotoSlotResult | null) => {
+        if (!selectedRecord || !slot) {
+          setFailedImgKeys((prev) => ({ ...prev, [slotKey]: true }));
+          return;
+        }
+        // Automatic single-slot Base64 fallback if Drive CDN thumbnail fails (e.g. private Drive file)
+        if (
+          slot.status === 'found' &&
+          !slot.dataUrl &&
+          !fallbackAttemptedKeys[slotKey] &&
+          !fallbackLoadingKeys[slotKey]
+        ) {
+          const targetUid = selectedRecord.uid;
+          setFallbackAttemptedKeys((prev) => ({ ...prev, [slotKey]: true }));
+          setFallbackLoadingKeys((prev) => ({ ...prev, [slotKey]: true }));
+          try {
+            const fallbackSlot = await resolveSinglePhotoSlotFallback(selectedRecord, slotKey, {
+              rootFolderId: effectivePhotoFolderId,
+              gasUrl: sheetsConfig?.gasUrl,
+              spreadsheetId: sheetsConfig?.spreadsheetId,
+            });
+            if (selectedRecordUidRef.current !== targetUid) return;
+            if (fallbackSlot?.dataUrl) {
+              setResolvedPhotos((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      [slotKey]: { ...prev[slotKey], ...fallbackSlot },
+                    }
+                  : prev
+              );
+              setFailedImgKeys((prev) => ({ ...prev, [slotKey]: false }));
+              return;
+            }
+          } catch {
+            // Fall through to mark failed
+          } finally {
+            if (selectedRecordUidRef.current === targetUid) {
+              setFallbackLoadingKeys((prev) => ({ ...prev, [slotKey]: false }));
+            }
+          }
+        }
+        setFailedImgKeys((prev) => ({ ...prev, [slotKey]: true }));
+      },
+      [
+        selectedRecord,
+        fallbackAttemptedKeys,
+        fallbackLoadingKeys,
+        effectivePhotoFolderId,
+        sheetsConfig?.gasUrl,
+        sheetsConfig?.spreadsheetId,
+      ]
+    );
 
     // Keyboard navigation for fullscreen lightbox
     useEffect(() => {
@@ -431,7 +570,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
       return () => window.removeEventListener('keydown', handleKeyDown);
     }, [lightboxKey, viewablePhotoSlots]);
 
-    const handleCopyGasV5Code = async () => {
+    const handleCopyGasCode = async () => {
       try {
         await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_CODE);
       } catch {
@@ -442,15 +581,77 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
         document.execCommand('copy');
         document.body.removeChild(ta);
       }
-      setCopiedGasV5(true);
+      setCopiedGasCode(true);
       if (onShowToast) {
         onShowToast(
           'success',
-          'คัดลอกโค้ด Apps Script (v5) แล้ว',
-          'นำไปวางใน Code.gs แล้วกด Deploy เป็นเวอร์ชันใหม่ จากนั้นกดโหลดรูปอีกครั้ง'
+          'คัดลอกโค้ด Apps Script (v6) แล้ว',
+          'นำไปวางใน Code.gs แล้วกด Deploy เป็นเวอร์ชันใหม่ จากนั้นลองทำรายการอีกครั้ง'
         );
       }
-      setTimeout(() => setCopiedGasV5(false), 2500);
+      setTimeout(() => setCopiedGasCode(false), 2500);
+    };
+
+    const handleMarkAsChecked = async (record: OnlineDeliveryRecord) => {
+      if (!canCheckOnlineDelivery) {
+        if (onShowToast) {
+          onShowToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์กดยืนยัน "เช็คแล้ว" ในงานออนไลน์');
+        }
+        return;
+      }
+      if (record.sheetTab !== 'Completed_Jobs' || isUpdatingChecked) return;
+      setIsUpdatingChecked(true);
+      setCheckedUpdateError(null);
+
+      try {
+        const result = await updateOnlineDeliveryCheckedStatus(record, ONLINE_CHECKED_DONE, {
+          spreadsheetId: effectiveSpreadsheetId,
+          gasUrl: sheetsConfig?.gasUrl,
+        });
+
+        if (!result.success) {
+          const errMsg = result.error || 'ไม่สามารถเปลี่ยนสถานะการตรวจสอบได้';
+          setCheckedUpdateError({
+            message: errMsg,
+            needsGasUpdate: result.needsGasUpdate,
+          });
+          if (onShowToast) {
+            onShowToast('error', 'บันทึกสถานะไม่สำเร็จ', errMsg);
+          }
+          return;
+        }
+
+        const nextRowNumber = result.updatedRowIndex || record.rowNumber;
+        const nextChecked = result.checkedStatus || ONLINE_CHECKED_DONE;
+
+        setDataset((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            records: prev.records.map((item) =>
+              item.uid === record.uid
+                ? { ...item, checkedStatus: nextChecked, rowNumber: nextRowNumber }
+                : item
+            ),
+          };
+        });
+
+        setSelectedRecord((prev) =>
+          prev && prev.uid === record.uid
+            ? { ...prev, checkedStatus: nextChecked, rowNumber: nextRowNumber }
+            : prev
+        );
+
+        if (onShowToast) {
+          onShowToast(
+            'success',
+            'อัปเดตสถานะเป็น "เช็คแล้ว" สำเร็จ',
+            `บันทึกคอลัมน์ Checked ของงาน ${record.jobId} ในชีท Completed_Jobs เรียบร้อยแล้ว`
+          );
+        }
+      } finally {
+        setIsUpdatingChecked(false);
+      }
     };
 
     const allRecords = dataset?.records || [];
@@ -605,6 +806,105 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
       () => filteredRecords.slice(0, visibleCount),
       [filteredRecords, visibleCount]
     );
+
+    const recordHasDrivePhoto = useCallback((rec: OnlineDeliveryRecord): boolean => {
+      return (
+        classifyOnlinePhotoValue(rec.photoReceipt) === 'drive_path' ||
+        classifyOnlinePhotoValue(rec.photoProduct) === 'drive_path' ||
+        classifyOnlinePhotoValue(rec.photoLocation) === 'drive_path'
+      );
+    }, []);
+
+    // Controlled Prefetch #1: Silent batch fileId warm-up for first 12 visible rows with Drive photos
+    useEffect(() => {
+      if (isLoading || !dataset || visibleRecords.length === 0) return;
+      const targets = visibleRecords.filter(recordHasDrivePhoto).slice(0, 12);
+      if (targets.length === 0) return;
+
+      const timer = window.setTimeout(() => {
+        prefetchOnlineDeliveryPhotosBatch(targets, {
+          rootFolderId: effectivePhotoFolderId,
+          gasUrl: sheetsConfig?.gasUrl,
+          spreadsheetId: sheetsConfig?.spreadsheetId,
+          preloadTopCount: 3,
+        });
+      }, 250);
+
+      return () => window.clearTimeout(timer);
+    }, [
+      isLoading,
+      dataset,
+      visibleRecords,
+      recordHasDrivePhoto,
+      effectivePhotoFolderId,
+      sheetsConfig?.gasUrl,
+      sheetsConfig?.spreadsheetId,
+    ]);
+
+    // Controlled Prefetch #2: Desktop row hover warm-up (120ms debounce)
+    const handleRowHoverPrefetch = useCallback(
+      (rec: OnlineDeliveryRecord) => {
+        if (!recordHasDrivePhoto(rec)) return;
+        if (hoverPrefetchTimerRef.current !== null) {
+          window.clearTimeout(hoverPrefetchTimerRef.current);
+        }
+        hoverPrefetchTimerRef.current = window.setTimeout(() => {
+          hoverPrefetchTimerRef.current = null;
+          prefetchOnlineDeliveryPhotos(rec, {
+            rootFolderId: effectivePhotoFolderId,
+            gasUrl: sheetsConfig?.gasUrl,
+            spreadsheetId: sheetsConfig?.spreadsheetId,
+          });
+        }, 120);
+      },
+      [recordHasDrivePhoto, effectivePhotoFolderId, sheetsConfig?.gasUrl, sheetsConfig?.spreadsheetId]
+    );
+
+    const handleRowHoverCancel = useCallback(() => {
+      if (hoverPrefetchTimerRef.current !== null) {
+        window.clearTimeout(hoverPrefetchTimerRef.current);
+        hoverPrefetchTimerRef.current = null;
+      }
+    }, []);
+
+    // Controlled Prefetch #3: Next-2 & Prev-1 order queue warm-up while detail modal is open
+    useEffect(() => {
+      if (!selectedRecord) return;
+      const idx = filteredRecords.findIndex((r) => r.uid === selectedRecord.uid);
+      if (idx === -1) return;
+
+      const neighborCandidates = [
+        filteredRecords[idx + 1],
+        filteredRecords[idx + 2],
+        filteredRecords[idx - 1],
+      ].filter((r): r is OnlineDeliveryRecord => Boolean(r && recordHasDrivePhoto(r)));
+
+      if (neighborCandidates.length === 0) return;
+
+      let cancelled = false;
+      const timer = window.setTimeout(async () => {
+        for (const neighbor of neighborCandidates) {
+          if (cancelled) break;
+          await prefetchOnlineDeliveryPhotos(neighbor, {
+            rootFolderId: effectivePhotoFolderId,
+            gasUrl: sheetsConfig?.gasUrl,
+            spreadsheetId: sheetsConfig?.spreadsheetId,
+          });
+        }
+      }, 250);
+
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
+    }, [
+      selectedRecord,
+      filteredRecords,
+      recordHasDrivePhoto,
+      effectivePhotoFolderId,
+      sheetsConfig?.gasUrl,
+      sheetsConfig?.spreadsheetId,
+    ]);
 
     const lastUpdatedLabel = formatLastFetchedThai(dataset?.fetchedAt);
 
@@ -963,6 +1263,8 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                             <tr
                               key={rec.uid}
                               onClick={() => setSelectedRecord(rec)}
+                              onMouseEnter={() => handleRowHoverPrefetch(rec)}
+                              onMouseLeave={handleRowHoverCancel}
                               className="hover:bg-slate-50/90 transition-colors cursor-pointer group"
                             >
                               <td className="py-3 px-4 align-top whitespace-nowrap tabular-nums">
@@ -1019,12 +1321,17 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                                 )}
                               </td>
 
-                              <td className="py-3 px-4 align-top max-w-[200px]">
+                              <td className="py-3 px-4 align-top max-w-[210px] tabular-nums">
                                 <div className={`font-semibold ${statusInfo.textClass}`}>
                                   {statusInfo.label}
                                 </div>
+                                {rec.deliveredTimeDisplay && (
+                                  <div className="text-[11px] text-slate-500 mt-0.5 whitespace-nowrap">
+                                    ส่ง {rec.deliveredTimeDisplay}
+                                  </div>
+                                )}
                                 {rec.driverNote && (
-                                  <div className="text-[11px] text-slate-500 mt-0.5 truncate" title={rec.driverNote}>
+                                  <div className="text-[11px] text-slate-400 mt-0.5 truncate" title={rec.driverNote}>
                                     {rec.driverNote}
                                   </div>
                                 )}
@@ -1094,9 +1401,19 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                           </span>
                         </div>
 
-                        {(packParts.length > 0 || rec.driverNote) && (
+                        {(rec.deliveredTimeDisplay || rec.purchaseDateDisplay || packParts.length > 0 || rec.driverNote) && (
                           <div className="text-[11px] text-slate-500 truncate tabular-nums">
-                            {[packParts.join(' · '), rec.driverNote].filter(Boolean).join(' · ')}
+                            {[
+                              rec.deliveredTimeDisplay
+                                ? `ส่ง ${rec.deliveredTimeDisplay}`
+                                : rec.purchaseDateDisplay
+                                ? `สั่ง ${rec.purchaseDateDisplay}`
+                                : '',
+                              packParts.join(' · '),
+                              rec.driverNote,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </div>
                         )}
                       </button>
@@ -1176,26 +1493,39 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                 {/* Status Summary Row */}
                 {(() => {
                   const st = classifyDeliveryStatus(selectedRecord.status);
+                  const isCompletedSheet = selectedRecord.sheetTab === 'Completed_Jobs';
+                  const isCheckedDone = selectedRecord.checkedStatus.trim() === ONLINE_CHECKED_DONE;
                   return (
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
-                      <div>
-                        <p className="text-[11px] font-medium text-slate-400">สถานะการจัดส่ง</p>
-                        <p className={`text-sm font-bold mt-0.5 flex items-center gap-1.5 ${st.textClass}`}>
-                          {st.category === 'completed' ? (
-                            <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          ) : st.category === 'postponed' || st.category === 'cancelled' ? (
-                            <AlertCircle className="w-4 h-4 shrink-0" />
-                          ) : (
-                            <Clock className="w-4 h-4 shrink-0" />
-                          )}
-                          <span>{st.label}</span>
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <p className="text-[11px] font-medium text-slate-400">การตรวจสอบ</p>
-                        <p className="text-sm font-semibold text-slate-700 mt-0.5">
-                          {selectedRecord.checkedStatus || 'ยังไม่ระบุ'}
-                        </p>
+                    <div className="space-y-3 pb-4 border-b border-slate-100">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <p className="text-[11px] font-medium text-slate-400">สถานะการจัดส่ง</p>
+                          <p className={`text-sm font-bold mt-0.5 flex items-center gap-1.5 ${st.textClass}`}>
+                            {st.category === 'completed' ? (
+                              <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            ) : st.category === 'postponed' || st.category === 'cancelled' ? (
+                              <AlertCircle className="w-4 h-4 shrink-0" />
+                            ) : (
+                              <Clock className="w-4 h-4 shrink-0" />
+                            )}
+                            <span>{st.label}</span>
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[11px] font-medium text-slate-400">การตรวจสอบ (Checked)</p>
+                          <p
+                            className={`text-sm font-bold mt-0.5 inline-flex items-center gap-1.5 ${
+                              isCheckedDone
+                                ? 'text-emerald-700'
+                                : selectedRecord.checkedStatus
+                                ? 'text-amber-700'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {isCheckedDone && <CheckCircle2 className="w-4 h-4 shrink-0" />}
+                            <span>{selectedRecord.checkedStatus || 'ยังไม่ระบุ'}</span>
+                          </p>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1386,40 +1716,40 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                         )}
                       </div>
 
-                      {/* One-time GAS v5 Upgrade Notice if deployed GAS is still on v4 */}
+                      {/* One-time GAS Upgrade Notice if deployed GAS is still on an older version */}
                       {resolvedPhotos?.needsGasUpdate && (
                         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200/90 space-y-2.5">
                           <div className="flex items-start gap-2 text-xs text-amber-900">
                             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                             <div className="space-y-1">
                               <p className="font-bold">
-                                ต้องอัปเดต Google Apps Script เป็นเวอร์ชัน v5 (ทำครั้งเดียว)
+                                ต้องอัปเดต Google Apps Script เป็นเวอร์ชัน v6 (ทำครั้งเดียว)
                               </p>
                               <p className="text-[11px] text-amber-800 leading-relaxed">
                                 โฟลเดอร์ <span className="font-mono font-semibold">Delivered_Picture</span> เชื่อมต่อพร้อมแล้ว
-                                เพียงคัดลอกโค้ด <strong>Code.gs (v5)</strong> ไปวางทับใน Apps Script แล้วกด <strong>Deploy เวอร์ชันใหม่</strong> จากนั้นกดปุ่มโหลดรูปอีกครั้งครับ
+                                เพียงคัดลอกโค้ด <strong>Code.gs (v6)</strong> ไปวางทับใน Apps Script แล้วกด <strong>Deploy เวอร์ชันใหม่</strong> จากนั้นกดปุ่มโหลดรูปอีกครั้งครับ
                               </p>
                             </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
-                              onClick={handleCopyGasV5Code}
+                              onClick={handleCopyGasCode}
                               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
-                                copiedGasV5
+                                copiedGasCode
                                   ? 'bg-emerald-600 text-white'
                                   : 'bg-slate-900 hover:bg-slate-800 text-white'
                               }`}
                             >
-                              {copiedGasV5 ? (
+                              {copiedGasCode ? (
                                 <>
                                   <Check className="w-3.5 h-3.5" />
-                                  <span>คัดลอก Code.gs (v5) แล้ว</span>
+                                  <span>คัดลอก Code.gs (v6) แล้ว</span>
                                 </>
                               ) : (
                                 <>
                                   <Copy className="w-3.5 h-3.5" />
-                                  <span>คัดลอก Code.gs (v5)</span>
+                                  <span>คัดลอก Code.gs (v6)</span>
                                 </>
                               )}
                             </button>
@@ -1443,9 +1773,12 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                           {photoSlotDefs.map((def) => {
                             const rawClass = classifyOnlinePhotoValue(def.rawValue);
                             const slot = resolvedPhotos ? resolvedPhotos[def.key] : null;
-                            const imgSrc = getSlotImageSrc(slot);
+                            const imgSrc = getSlotPreviewSrc(slot);
                             const isImgFailed = Boolean(failedImgKeys[def.key]);
-                            const showLoading = isLoadingPhotos && rawClass === 'drive_path';
+                            const isImgLoaded = Boolean(loadedImgKeys[def.key]);
+                            const isFallbackLoading = Boolean(fallbackLoadingKeys[def.key]);
+                            const showLoading =
+                              (isLoadingPhotos && rawClass === 'drive_path') || isFallbackLoading;
 
                             return (
                               <div
@@ -1454,9 +1787,11 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                               >
                                 <div className="aspect-[4/3] relative bg-slate-100 flex items-center justify-center overflow-hidden">
                                   {showLoading ? (
-                                    <div className="flex flex-col items-center justify-center gap-1.5 text-slate-400 animate-pulse p-3 text-center">
-                                      <Loader2 className="w-5 h-5 animate-spin text-blue-500" />
-                                      <span className="text-[11px] font-medium">กำลังดึงรูปจาก Drive...</span>
+                                    <div className="absolute inset-0 bg-gradient-to-r from-slate-100 via-slate-200/75 to-slate-100 animate-pulse flex flex-col items-center justify-center gap-1.5 text-slate-400 p-3 text-center">
+                                      <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
+                                      <span className="text-[11px] font-medium">
+                                        {isFallbackLoading ? 'กำลังโหลดสำรอง...' : 'กำลังดึงรูป...'}
+                                      </span>
                                     </div>
                                   ) : imgSrc && !isImgFailed ? (
                                     <button
@@ -1465,14 +1800,35 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                                       className="w-full h-full relative group cursor-pointer focus:outline-none"
                                       aria-label={`ขยายดู${def.label}`}
                                     >
+                                      {!isImgLoaded && (
+                                        <div
+                                          aria-hidden="true"
+                                          className="absolute inset-0 bg-gradient-to-r from-slate-100 via-slate-200/75 to-slate-100 animate-pulse"
+                                        />
+                                      )}
                                       <img
+                                        key={`${selectedRecord.uid}-${def.key}-${imgSrc}`}
+                                        ref={(el) => {
+                                          if (el && el.complete && el.naturalWidth > 0 && !isImgLoaded) {
+                                            setLoadedImgKeys((prev) =>
+                                              prev[def.key] ? prev : { ...prev, [def.key]: true }
+                                            );
+                                          }
+                                        }}
                                         src={imgSrc}
                                         alt={`${def.label} - ${selectedRecord.jobId}`}
-                                        loading="lazy"
-                                        onError={() =>
-                                          setFailedImgKeys((prev) => ({ ...prev, [def.key]: true }))
+                                        referrerPolicy="no-referrer"
+                                        decoding="async"
+                                        fetchPriority="high"
+                                        onLoad={() =>
+                                          setLoadedImgKeys((prev) =>
+                                            prev[def.key] ? prev : { ...prev, [def.key]: true }
+                                          )
                                         }
-                                        className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+                                        onError={() => handleSlotImageError(def.key, slot)}
+                                        className={`w-full h-full object-cover transition-all duration-200 group-hover:scale-105 ${
+                                          isImgLoaded ? 'opacity-100' : 'opacity-0'
+                                        }`}
                                       />
                                       <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/25 transition-colors flex items-center justify-center">
                                         <span className="opacity-0 group-hover:opacity-100 transition-opacity w-8 h-8 rounded-full bg-white/95 text-slate-800 flex items-center justify-center shadow-sm">
@@ -1497,7 +1853,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                                       <ImageOff className="w-5 h-5" />
                                       <span className="text-[11px] leading-snug">
                                         {resolvedPhotos?.needsGasUpdate
-                                          ? 'รออัปเดต Apps Script (v5)'
+                                          ? 'รออัปเดต Apps Script (v6)'
                                           : isImgFailed
                                           ? 'ไม่สามารถแสดงรูปภาพได้'
                                           : slot?.error || 'ไม่พบไฟล์รูปภาพ'}
@@ -1521,12 +1877,100 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                 })()}
               </div>
 
+              {/* Inline Error / GAS v6 Upgrade Notice right above Footer */}
+              {selectedRecord.sheetTab === 'Completed_Jobs' && checkedUpdateError && (
+                <div className="px-5 py-3 bg-amber-50 border-t border-amber-200/90 space-y-2 shrink-0">
+                  <div className="flex items-start gap-2 text-xs text-amber-900">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold">
+                        {checkedUpdateError.needsGasUpdate
+                          ? 'ต้องอัปเดต Google Apps Script เป็นเวอร์ชัน v6 (ทำครั้งเดียว)'
+                          : 'ไม่สามารถอัปเดตคอลัมน์ Checked ได้'}
+                      </p>
+                      <p className="text-[11px] text-amber-800 leading-relaxed">
+                        {checkedUpdateError.message}
+                      </p>
+                    </div>
+                  </div>
+                  {checkedUpdateError.needsGasUpdate && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopyGasCode}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold rounded-lg transition-colors cursor-pointer ${
+                          copiedGasCode
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-900 hover:bg-slate-800 text-white'
+                        }`}
+                      >
+                        {copiedGasCode ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>คัดลอก Code.gs (v6) แล้ว</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>คัดลอก Code.gs (v6)</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMarkAsChecked(selectedRecord)}
+                        disabled={isUpdatingChecked}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isUpdatingChecked ? 'animate-spin' : ''}`} />
+                        <span>ลองบันทึกอีกครั้ง</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Modal Footer */}
-              <div className="px-5 py-3.5 border-t border-slate-200/80 bg-slate-50/70 flex justify-end shrink-0">
+              <div className="px-5 py-3.5 border-t border-slate-200/80 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                <div className="flex items-center gap-2">
+                  {selectedRecord.sheetTab === 'Completed_Jobs' &&
+                    (selectedRecord.checkedStatus.trim() === ONLINE_CHECKED_DONE ? (
+                      <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>ตรวจสอบแล้ว (เช็คแล้ว)</span>
+                      </div>
+                    ) : canCheckOnlineDelivery ? (
+                      <button
+                        id="btn-mark-online-checked"
+                        type="button"
+                        onClick={() => handleMarkAsChecked(selectedRecord)}
+                        disabled={isUpdatingChecked}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold rounded-xl shadow-sm shadow-emerald-600/20 transition-colors cursor-pointer"
+                      >
+                        {isUpdatingChecked ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                            <span>กำลังบันทึก...</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <span>เปลี่ยนเป็น "เช็คแล้ว"</span>
+                          </>
+                        )}
+                      </button>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                        <Clock className="w-4 h-4 shrink-0 text-slate-400" />
+                        <span>ยังไม่เช็ค · สิทธิ์ดูอย่างเดียว</span>
+                      </div>
+                    ))}
+                </div>
+
                 <button
                   type="button"
                   onClick={() => setSelectedRecord(null)}
-                  className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+                  className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer ml-auto"
                 >
                   ปิดหน้าต่าง
                 </button>
@@ -1604,11 +2048,42 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                   </button>
                 )}
 
-                <img
-                  src={currentItem.src}
-                  alt={`${currentItem.label} - ${selectedRecord.jobId}`}
-                  className="max-h-[80vh] max-w-full object-contain rounded-xl shadow-2xl select-none"
-                />
+                <div className="relative flex items-center justify-center max-h-[80vh] max-w-full">
+                  {/* Instant cached w480 preview prevents blank flash while w1600 HD streams in */}
+                  {currentItem.previewSrc &&
+                    currentItem.fullSrc &&
+                    currentItem.fullSrc !== currentItem.previewSrc && (
+                      <img
+                        src={currentItem.previewSrc}
+                        alt=""
+                        aria-hidden="true"
+                        referrerPolicy="no-referrer"
+                        className={`max-h-[80vh] max-w-full object-contain rounded-xl shadow-2xl select-none transition-opacity duration-200 ${
+                          lightboxHdLoaded ? 'opacity-0' : 'opacity-100'
+                        }`}
+                      />
+                    )}
+                  <img
+                    key={`${selectedRecord.uid}-${currentItem.key}-${currentItem.fullSrc || currentItem.previewSrc}`}
+                    ref={(el) => {
+                      if (el && el.complete && el.naturalWidth > 0 && !lightboxHdLoaded) {
+                        setLightboxHdLoaded(true);
+                      }
+                    }}
+                    src={currentItem.fullSrc || currentItem.previewSrc}
+                    alt={`${currentItem.label} - ${selectedRecord.jobId}`}
+                    referrerPolicy="no-referrer"
+                    decoding="async"
+                    onLoad={() => setLightboxHdLoaded(true)}
+                    className={`max-h-[80vh] max-w-full object-contain rounded-xl shadow-2xl select-none transition-opacity duration-200 ${
+                      currentItem.previewSrc &&
+                      currentItem.fullSrc &&
+                      currentItem.fullSrc !== currentItem.previewSrc
+                        ? `absolute inset-0 m-auto ${lightboxHdLoaded ? 'opacity-100' : 'opacity-0'}`
+                        : 'opacity-100'
+                    }`}
+                  />
+                </div>
 
                 {hasMultiple && (
                   <button
