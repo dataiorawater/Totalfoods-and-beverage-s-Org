@@ -659,36 +659,31 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6 pb-8">
       {/* 1. Header Bar */}
-      <div className="bg-[#FFFFFF] p-4 sm:p-5 rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
+      <div className="nordic-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
           <div className="w-11 h-11 rounded-2xl bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
             <Car className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A] tracking-tight">
-                จัดการรถ (Fleet Management)
-              </h2>
-              <span className="text-[11px] font-semibold text-slate-500">
-                {sheetsConnected ? 'ซิงค์ Google Sheets: FleetVehicles' : 'โหมดออฟไลน์'}
-              </span>
-            </div>
+            <h2 className="text-lg sm:text-xl font-bold text-[#111827] tracking-tight">
+              จัดการรถ (Fleet Management)
+            </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              ทะเบียนกองรถบริษัทและรถร่วม รุ่นรถ คนขับประจำ เลขไมล์ วันหมดอายุภาษี พ.ร.บ. และประกันภัย
+              ทะเบียนกองรถบริษัทและรถร่วม คนขับประจำ เลขไมล์ และวันหมดอายุภาษี พ.ร.บ. ประกันภัย
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-stretch sm:self-auto">
+        <div className="flex items-center gap-2.5 self-stretch sm:self-auto">
           <button
             type="button"
             onClick={handleExportExcel}
             disabled={filteredVehicles.length === 0}
-            className="flex-1 sm:flex-none px-3.5 py-2.5 rounded-xl bg-[#F1F5F9] hover:bg-slate-200/80 border border-slate-200 text-[#0F172A] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            className="nordic-btn-soft flex-1 sm:flex-none px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
-            <Download className="w-4 h-4 text-slate-600" />
+            <Download className="w-4 h-4 text-slate-500" />
             <span>ส่งออก Excel</span>
           </button>
 
@@ -697,7 +692,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
               id="btn-add-fleet-vehicle"
               type="button"
               onClick={handleOpenCreate}
-              className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+              className="nordic-btn-dark flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>เพิ่มรถใหม่</span>
@@ -706,24 +701,24 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
         </div>
       </div>
 
-      {/* 2. 4-Card KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 tabular-nums">
+      {/* 2. 4-Card KPI Strip (Bento Row) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
         <div
           onClick={() => {
             setOwnershipFilter('all');
             setStatusFilter('all');
             setComplianceFilter('all');
           }}
-          className="bg-[#FFFFFF] p-4 rounded-2xl border border-slate-200 hover:border-blue-300 transition-colors cursor-pointer"
+          className="nordic-card-interactive p-5 cursor-pointer"
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">รถทั้งหมดในระบบ</span>
-            <Truck className="w-4 h-4 text-[#1D4ED8]" />
+            <span className="text-xs font-medium text-slate-500">รถทั้งหมดในระบบ</span>
+            <Truck className="w-4 h-4 text-[#2563EB]" />
           </div>
-          <div className="mt-2.5 text-2xl font-black text-[#0F172A]">
-            {kpiStats.total} <span className="text-xs font-semibold text-slate-500">คัน</span>
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold text-[#111827] tracking-tight">
+            {kpiStats.total} <span className="text-xs font-medium text-slate-400">คัน</span>
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">
+          <div className="mt-1.5 text-[11px] text-slate-400">
             รถบริษัท {kpiStats.companyCount} · รถร่วม {kpiStats.hiredCount}
           </div>
         </div>
@@ -733,112 +728,113 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
             setStatusFilter(statusFilter === 'active' ? 'all' : 'active');
             setComplianceFilter('all');
           }}
-          className="bg-[#FFFFFF] p-4 rounded-2xl border border-slate-200 hover:border-blue-300 transition-colors cursor-pointer"
+          className={`nordic-card-interactive p-5 cursor-pointer ${
+            statusFilter === 'active' ? 'ring-2 ring-emerald-600 bg-emerald-50/20' : ''
+          }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">รถพร้อมใช้งาน</span>
-            <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
+            <span className="text-xs font-medium text-slate-500">รถพร้อมใช้งาน</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           </div>
-          <div className="mt-2.5 text-2xl font-black text-[#0F172A]">
-            {kpiStats.activeCount} <span className="text-xs font-semibold text-[#16A34A]">คัน</span>
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold text-[#111827] tracking-tight">
+            {kpiStats.activeCount} <span className="text-xs font-medium text-emerald-600">คัน</span>
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">
+          <div className="mt-1.5 text-[11px] text-slate-400">
             กำลังซ่อม {kpiStats.maintenanceCount} · พักใช้งาน {kpiStats.inactiveCount}
           </div>
         </div>
 
         <div
           onClick={() => setComplianceFilter(complianceFilter === 'warning' ? 'all' : 'warning')}
-          className={`bg-[#FFFFFF] p-4 rounded-2xl border transition-colors cursor-pointer ${
-            complianceFilter === 'warning'
-              ? 'border-[#D97706] bg-amber-50/30'
-              : 'border-slate-200 hover:border-amber-300'
+          className={`nordic-card-interactive p-5 cursor-pointer ${
+            complianceFilter === 'warning' ? 'ring-2 ring-amber-500 bg-amber-50/20' : ''
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">ใกล้หมดอายุ (≤30 วัน)</span>
-            <Clock className="w-4 h-4 text-[#D97706]" />
+            <span className="text-xs font-medium text-slate-500">ใกล้หมดอายุ (≤30 วัน)</span>
+            <Clock className="w-4 h-4 text-amber-500" />
           </div>
-          <div className="mt-2.5 text-2xl font-black text-[#D97706]">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold text-amber-600 tracking-tight">
             {complianceSummary.warningCount}{' '}
-            <span className="text-xs font-semibold text-slate-500">รายการ</span>
+            <span className="text-xs font-medium text-slate-400">รายการ</span>
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">
+          <div className="mt-1.5 text-[11px] text-slate-400">
             ครอบคลุมภาษี · พ.ร.บ. · ประกันภัย
           </div>
         </div>
 
         <div
           onClick={() => setComplianceFilter(complianceFilter === 'expired' ? 'all' : 'expired')}
-          className={`bg-[#FFFFFF] p-4 rounded-2xl border transition-colors cursor-pointer ${
-            complianceFilter === 'expired'
-              ? 'border-[#DC2626] bg-rose-50/30'
-              : 'border-slate-200 hover:border-rose-300'
+          className={`nordic-card-interactive p-5 cursor-pointer ${
+            complianceFilter === 'expired' ? 'ring-2 ring-red-600 bg-red-50/20' : ''
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500">หมดอายุ / เกินกำหนด</span>
-            <XCircle className="w-4 h-4 text-[#DC2626]" />
+            <span className="text-xs font-medium text-slate-500">หมดอายุ / เกินกำหนด</span>
+            <XCircle className="w-4 h-4 text-red-500" />
           </div>
-          <div className="mt-2.5 text-2xl font-black text-[#DC2626]">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold text-red-600 tracking-tight">
             {complianceSummary.expiredCount}{' '}
-            <span className="text-xs font-semibold text-slate-500">รายการ</span>
+            <span className="text-xs font-medium text-slate-400">รายการ</span>
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">
+          <div className="mt-1.5 text-[11px] text-slate-400">
             {complianceSummary.expiredCount > 0 ? 'ต้องดำเนินการต่ออายุทันที' : 'ไม่มีเอกสารค้างต่ออายุ'}
           </div>
         </div>
       </div>
 
-      {/* 3. Urgent Compliance Alert Strip */}
+      {/* 3. Urgent Compliance Alert Strip (Single-Elevation Hairline Grid) */}
       {complianceSummary.alerts.length > 0 && (
-        <div className="bg-[#FFFFFF] rounded-2xl border border-amber-200 p-4 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="nordic-card p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
             <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0" />
-              <h3 className="text-xs sm:text-sm font-bold text-[#0F172A]">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+              <h3 className="text-sm font-bold text-[#111827] tracking-tight">
                 รายการแจ้งเตือนต่ออายุล่วงหน้า 30 วัน ({complianceSummary.alerts.length} รายการ)
               </h3>
             </div>
-            <div className="text-[11px] text-slate-500">
-              เลยกำหนด <span className="font-bold text-[#DC2626]">{complianceSummary.expiredCount}</span> · ใกล้ครบกำหนด{' '}
-              <span className="font-bold text-[#D97706]">{complianceSummary.warningCount}</span>
+            <div className="text-xs text-slate-500 tabular-nums">
+              เลยกำหนด <span className="font-semibold text-red-600">{complianceSummary.expiredCount}</span> · ใกล้ครบกำหนด{' '}
+              <span className="font-semibold text-amber-600">{complianceSummary.warningCount}</span>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-6 divide-y md:divide-y-0">
             {complianceSummary.alerts.slice(0, 6).map((alert) => {
               const targetVehicle = vehicles.find((v) => v.id === alert.vehicleId);
               const isExpired = alert.severity === 'expired';
               return (
                 <div
                   key={alert.id}
-                  className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
-                    isExpired
-                      ? 'bg-rose-50/50 border-rose-200'
-                      : 'bg-amber-50/40 border-amber-200'
-                  }`}
+                  className="py-2.5 flex items-center justify-between gap-3 border-b border-slate-100 last:border-b-0"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
-                      <span className="truncate">{alert.plateNumber}</span>
-                      <span className="text-slate-400 font-normal">·</span>
-                      <span className={isExpired ? 'text-[#DC2626]' : 'text-[#D97706]'}>
-                        {alert.docLabel}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-0.5 tabular-nums truncate">
-                      ครบกำหนด {formatThaiDateShort(alert.expiryDate)} ·{' '}
-                      <span className={isExpired ? 'text-[#DC2626] font-bold' : 'text-[#D97706] font-bold'}>
-                        {alert.statusLabel}
-                      </span>
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <span
+                      className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
+                        isExpired ? 'bg-red-500' : 'bg-amber-500'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111827]">
+                        <span className="truncate">{alert.plateNumber}</span>
+                        <span className="text-slate-300 font-normal">·</span>
+                        <span className={isExpired ? 'text-red-600' : 'text-amber-600'}>
+                          {alert.docLabel}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums truncate">
+                        ครบกำหนด {formatThaiDateShort(alert.expiryDate)} ·{' '}
+                        <span className={isExpired ? 'text-red-600 font-semibold' : 'text-amber-600 font-semibold'}>
+                          {alert.statusLabel}
+                        </span>
+                      </div>
                     </div>
                   </div>
                   {!isViewer && targetVehicle && (
                     <button
                       type="button"
                       onClick={() => handleOpenQuickRenew(targetVehicle, alert.docType)}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#FFFFFF] hover:bg-blue-50 border border-slate-200 hover:border-blue-300 text-[#1D4ED8] text-[11px] font-bold shrink-0 cursor-pointer transition-colors"
+                      className="nordic-btn-soft px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-[#2563EB] shrink-0 cursor-pointer"
                     >
                       ต่ออายุ
                     </button>
@@ -851,23 +847,23 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
       )}
 
       {/* 4. Filter & Search Toolbar */}
-      <div className="bg-[#FFFFFF] p-4 rounded-2xl border border-slate-200 space-y-3">
+      <div className="nordic-card p-3.5 sm:p-4">
         <div className="flex flex-col lg:flex-row lg:items-center gap-3 justify-between">
           {/* Search Input */}
           <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="ค้นหาทะเบียนรถ, รุ่น, คนขับ, บริษัทประกัน..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-[#F1F5F9]/60 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none text-xs text-[#0F172A]"
+              className="w-full pl-10 pr-3 py-2 rounded-xl border border-slate-200/80 bg-[#F8FAFC] focus:bg-white focus:border-[#2563EB] focus:outline-none text-xs sm:text-sm text-[#111827] placeholder:text-slate-400 transition-colors"
             />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Ownership Segmented Control */}
-            <div className="inline-flex bg-[#F1F5F9] p-1 rounded-xl border border-slate-200 text-xs">
+            <div className="nordic-segmented inline-flex text-xs">
               {(
                 [
                   { id: 'all', label: 'ทั้งหมด' },
@@ -879,10 +875,10 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                   key={item.id}
                   type="button"
                   onClick={() => setOwnershipFilter(item.id)}
-                  className={`px-3 py-1 rounded-lg font-semibold transition-colors cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
                     ownershipFilter === item.id
-                      ? 'bg-[#1D4ED8] text-white'
-                      : 'text-slate-600 hover:text-[#0F172A]'
+                      ? 'bg-white text-[#111827] shadow-xs'
+                      : 'text-slate-500 hover:text-[#111827]'
                   }`}
                 >
                   {item.label}
@@ -894,7 +890,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | FleetVehicleStatus)}
-              className="px-3 py-2 rounded-xl border border-slate-200 bg-[#FFFFFF] text-xs font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none cursor-pointer"
+              className="px-3 py-2 rounded-xl border border-slate-200/80 bg-[#F8FAFC] text-xs font-medium text-[#111827] focus:border-[#2563EB] focus:bg-white focus:outline-none cursor-pointer"
             >
               <option value="all">สถานะ: ทั้งหมด</option>
               <option value="active">พร้อมใช้งาน</option>
@@ -906,7 +902,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
             <select
               value={complianceFilter}
               onChange={(e) => setComplianceFilter(e.target.value as 'all' | 'warning' | 'expired')}
-              className="px-3 py-2 rounded-xl border border-slate-200 bg-[#FFFFFF] text-xs font-semibold text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none cursor-pointer"
+              className="px-3 py-2 rounded-xl border border-slate-200/80 bg-[#F8FAFC] text-xs font-medium text-[#111827] focus:border-[#2563EB] focus:bg-white focus:outline-none cursor-pointer"
             >
               <option value="all">เอกสาร: ทั้งหมด</option>
               <option value="warning">ใกล้หมดอายุ / หมดอายุ (≤30 วัน)</option>
@@ -914,13 +910,13 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
             </select>
 
             {/* View Toggle */}
-            <div className="inline-flex bg-[#F1F5F9] p-1 rounded-xl border border-slate-200">
+            <div className="nordic-segmented inline-flex">
               <button
                 type="button"
                 onClick={() => setViewMode('table')}
                 title="มุมมองตาราง"
-                className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
-                  viewMode === 'table' ? 'bg-[#FFFFFF] text-[#1D4ED8] shadow-2xs' : 'text-slate-500'
+                className={`p-1.5 rounded-lg cursor-pointer transition-all ${
+                  viewMode === 'table' ? 'bg-white text-[#111827] shadow-xs' : 'text-slate-400 hover:text-slate-600'
                 }`}
               >
                 <List className="w-4 h-4" />
@@ -929,8 +925,8 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                 type="button"
                 onClick={() => setViewMode('cards')}
                 title="มุมมองการ์ด"
-                className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
-                  viewMode === 'cards' ? 'bg-[#FFFFFF] text-[#1D4ED8] shadow-2xs' : 'text-slate-500'
+                className={`p-1.5 rounded-lg cursor-pointer transition-all ${
+                  viewMode === 'cards' ? 'bg-white text-[#111827] shadow-xs' : 'text-slate-400 hover:text-slate-600'
                 }`}
               >
                 <LayoutGrid className="w-4 h-4" />
@@ -942,12 +938,12 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
 
       {/* 5. Fleet List (Table or Cards or Empty State) */}
       {filteredVehicles.length === 0 ? (
-        <div className="bg-[#FFFFFF] rounded-2xl border border-slate-200 p-10 text-center space-y-3">
+        <div className="nordic-card p-10 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-[#F1F5F9] text-slate-400 flex items-center justify-center mx-auto">
             <Car className="w-6 h-6" />
           </div>
           <div>
-            <h3 className="text-sm font-bold text-[#0F172A]">
+            <h3 className="text-sm font-bold text-[#111827]">
               {vehicles.length === 0 ? 'ยังไม่มีข้อมูลรถในกองรถ' : 'ไม่พบรถที่ตรงกับเงื่อนไขที่เลือก'}
             </h3>
             <p className="text-xs text-slate-500 mt-1">
@@ -956,7 +952,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                 : 'ลองล้างตัวกรองหรือเปลี่ยนคำค้นหา'}
             </p>
           </div>
-          <div className="flex items-center justify-center gap-2 pt-1">
+          <div className="flex items-center justify-center gap-2.5 pt-2">
             {vehicles.length > 0 && (
               <button
                 type="button"
@@ -966,7 +962,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                   setStatusFilter('all');
                   setComplianceFilter('all');
                 }}
-                className="px-4 py-2 rounded-xl bg-[#F1F5F9] hover:bg-slate-200 text-xs font-bold text-[#0F172A] cursor-pointer"
+                className="nordic-btn-soft px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
               >
                 ล้างตัวกรองทั้งหมด
               </button>
@@ -975,7 +971,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
               <button
                 type="button"
                 onClick={handleOpenCreate}
-                className="px-4 py-2 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="nordic-btn-dark px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>เพิ่มรถคันแรก</span>
@@ -984,19 +980,19 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
           </div>
         </div>
       ) : viewMode === 'table' ? (
-        <div className="bg-[#FFFFFF] rounded-2xl border border-slate-200 overflow-hidden">
+        <div className="nordic-card overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-[#F1F5F9] border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wide">
-                  <th className="py-3 px-4">ทะเบียน / ประเภท</th>
-                  <th className="py-3 px-4">ยี่ห้อ &amp; รุ่น</th>
-                  <th className="py-3 px-4">คนขับ / ไมล์ล่าสุด</th>
-                  <th className="py-3 px-4">ภาษีรถยนต์</th>
-                  <th className="py-3 px-4">พ.ร.บ.</th>
-                  <th className="py-3 px-4">ประกันภัย</th>
-                  <th className="py-3 px-4">สถานะ</th>
-                  <th className="py-3 px-4 text-right">จัดการ</th>
+                <tr className="bg-[#F8FAFC] border-b border-slate-100 text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+                  <th className="py-3.5 px-5">ทะเบียน / ประเภท</th>
+                  <th className="py-3.5 px-4">ยี่ห้อ &amp; รุ่น</th>
+                  <th className="py-3.5 px-4">คนขับ / ไมล์ล่าสุด</th>
+                  <th className="py-3.5 px-4">ภาษีรถยนต์</th>
+                  <th className="py-3.5 px-4">พ.ร.บ.</th>
+                  <th className="py-3.5 px-4">ประกันภัย</th>
+                  <th className="py-3.5 px-4">สถานะ</th>
+                  <th className="py-3.5 px-5 text-right">จัดการ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
@@ -1006,17 +1002,17 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                   const photoCount = v.photoUrls?.length || 0;
 
                   return (
-                    <tr key={v.id} className="hover:bg-[#F1F5F9]/50 transition-colors">
-                      <td className="py-3 px-4 align-top">
-                        <div className="font-extrabold text-[#0F172A] text-sm tracking-tight">
+                    <tr key={v.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="py-3.5 px-5 align-top">
+                        <div className="font-bold text-[#111827] text-sm tracking-tight">
                           {v.plateNumber}
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5">
                           <span
                             className={
                               v.ownershipType === 'company'
-                                ? 'text-[#1D4ED8] font-bold'
-                                : 'text-slate-700 font-bold'
+                                ? 'text-[#2563EB] font-semibold'
+                                : 'text-slate-600 font-semibold'
                             }
                           >
                             {v.ownershipType === 'company' ? 'รถบริษัท' : 'รถร่วม'}
@@ -1030,52 +1026,52 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                         </div>
                       </td>
 
-                      <td className="py-3 px-4 align-top">
-                        <div className="font-bold text-[#0F172A]">
+                      <td className="py-3.5 px-4 align-top">
+                        <div className="font-semibold text-[#111827]">
                           {[v.brand, v.model].filter(Boolean).join(' ') || '-'}
                         </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
+                        <div className="text-[11px] text-slate-400 mt-0.5">
                           {[v.vehicleType, v.modelYear ? `ปี ${v.modelYear}` : '', v.fuelType]
                             .filter(Boolean)
                             .join(' · ')}
                         </div>
                       </td>
 
-                      <td className="py-3 px-4 align-top tabular-nums">
-                        <div className="font-semibold text-[#0F172A]">
+                      <td className="py-3.5 px-4 align-top tabular-nums">
+                        <div className="font-medium text-[#111827]">
                           {v.driverName || <span className="text-slate-400">ไม่ระบุคนขับ</span>}
                         </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
+                        <div className="text-[11px] text-slate-400 mt-0.5">
                           {effMileage > 0 ? `${effMileage.toLocaleString()} กม.` : 'ยังไม่บันทึกไมล์'}
                           {photoCount > 0 && ` · รูป ${photoCount}`}
                         </div>
                       </td>
 
-                      <td className="py-3 px-4 align-top">{renderExpiryCell(v.taxExpiryDate)}</td>
-                      <td className="py-3 px-4 align-top">
+                      <td className="py-3.5 px-4 align-top">{renderExpiryCell(v.taxExpiryDate)}</td>
+                      <td className="py-3.5 px-4 align-top">
                         {renderExpiryCell(v.prbExpiryDate, v.prbCompany)}
                       </td>
-                      <td className="py-3 px-4 align-top">
+                      <td className="py-3.5 px-4 align-top">
                         {renderExpiryCell(
                           v.insuranceExpiryDate,
                           [v.insuranceType, v.insuranceCompany].filter(Boolean).join(' ')
                         )}
                       </td>
 
-                      <td className="py-3 px-4 align-top">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-bold">
-                          <span className={`w-2 h-2 rounded-full ${statusMeta.dotClass}`} />
+                      <td className="py-3.5 px-4 align-top">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                          <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} />
                           <span className={statusMeta.textClass}>{statusMeta.label}</span>
                         </span>
                       </td>
 
-                      <td className="py-3 px-4 align-top text-right">
+                      <td className="py-3.5 px-5 align-top text-right">
                         <div className="inline-flex items-center justify-end gap-1">
                           <button
                             type="button"
                             onClick={() => setDetailVehicle(v)}
                             title="ดูรายละเอียดและประวัติซ่อม"
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 transition-colors cursor-pointer"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-[#2563EB] hover:bg-blue-50 transition-colors cursor-pointer"
                           >
                             <Eye className="w-4 h-4" />
                           </button>
@@ -1085,7 +1081,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                                 type="button"
                                 onClick={() => handleOpenQuickRenew(v)}
                                 title="ต่ออายุ ภาษี / พ.ร.บ. / ประกันภัย"
-                                className="px-2 py-1 rounded-lg text-[11px] font-bold text-[#1D4ED8] bg-blue-50 hover:bg-blue-100 transition-colors cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-[#2563EB] bg-blue-50 hover:bg-blue-100 transition-colors cursor-pointer"
                               >
                                 ต่ออายุ
                               </button>
@@ -1093,7 +1089,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                                 type="button"
                                 onClick={() => handleOpenEdit(v)}
                                 title="แก้ไขข้อมูลรถ"
-                                className="p-1.5 rounded-lg text-slate-500 hover:text-[#0F172A] hover:bg-slate-100 transition-colors cursor-pointer"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-[#111827] hover:bg-slate-100 transition-colors cursor-pointer"
                               >
                                 <Edit2 className="w-4 h-4" />
                               </button>
@@ -1104,7 +1100,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                               type="button"
                               onClick={() => setDeleteTarget(v)}
                               title="ลบข้อมูลรถ"
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-[#DC2626] hover:bg-rose-50 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -1126,19 +1122,19 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
             return (
               <div
                 key={v.id}
-                className="bg-[#FFFFFF] rounded-2xl border border-slate-200 p-4 flex flex-col justify-between gap-4 hover:border-blue-300 transition-colors"
+                className="nordic-card-interactive p-5 flex flex-col justify-between gap-4"
               >
-                <div className="space-y-3">
+                <div className="space-y-3.5">
                   {/* Card Top */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-base font-extrabold text-[#0F172A]">
+                        <span className="text-base font-bold text-[#111827] tracking-tight">
                           {v.plateNumber}
                         </span>
                         <span
-                          className={`text-[11px] font-bold ${
-                            v.ownershipType === 'company' ? 'text-[#1D4ED8]' : 'text-slate-600'
+                          className={`text-[11px] font-semibold ${
+                            v.ownershipType === 'company' ? 'text-[#2563EB]' : 'text-slate-500'
                           }`}
                         >
                           {v.ownershipType === 'company' ? 'รถบริษัท' : 'รถร่วม'}
@@ -1146,52 +1142,52 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                         {v.depositEnabled && v.depositCode && (
                           <span
                             title={`เปิดบัญชีเงินประกันแล้ว (${v.depositStatus || 'กำลังหักเงิน'})`}
-                            className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-[#15803D] border border-emerald-200"
+                            className="text-[11px] font-mono font-semibold text-emerald-700"
                           >
-                            ประกัน {v.depositCode}
+                            · ประกัน {v.depositCode}
                           </span>
                         )}
                       </div>
-                      <div className="text-xs font-semibold text-slate-700 mt-0.5 truncate">
+                      <div className="text-xs font-medium text-slate-600 mt-0.5 truncate">
                         {[v.brand, v.model].filter(Boolean).join(' ') || '-'}
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
+                      <div className="text-[11px] text-slate-400 mt-0.5">
                         {[v.vehicleType, v.province, v.modelYear ? `ปี ${v.modelYear}` : '']
                           .filter(Boolean)
                           .join(' · ')}
                       </div>
                     </div>
 
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold shrink-0">
-                      <span className={`w-2 h-2 rounded-full ${statusMeta.dotClass}`} />
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold shrink-0">
+                      <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} />
                       <span className={statusMeta.textClass}>{statusMeta.label}</span>
                     </span>
                   </div>
 
                   {/* Driver & Mileage */}
-                  <div className="flex items-center justify-between text-xs py-2 border-y border-slate-100 tabular-nums">
-                    <div className="flex items-center gap-1.5 text-slate-700 min-w-0">
+                  <div className="flex items-center justify-between text-xs py-2.5 border-y border-slate-100 tabular-nums">
+                    <div className="flex items-center gap-1.5 text-slate-600 min-w-0">
                       <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       <span className="truncate font-medium">{v.driverName || 'ไม่ระบุคนขับ'}</span>
                     </div>
-                    <div className="flex items-center gap-1 text-slate-600 shrink-0">
+                    <div className="flex items-center gap-1 text-slate-500 shrink-0">
                       <Gauge className="w-3.5 h-3.5 text-slate-400" />
-                      <span className="font-semibold">{effMileage.toLocaleString()} กม.</span>
+                      <span className="font-semibold text-[#111827]">{effMileage.toLocaleString()} กม.</span>
                     </div>
                   </div>
 
-                  {/* 3 Compliance Dates */}
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="p-2 rounded-xl bg-[#F1F5F9]/70 border border-slate-200/70">
-                      <div className="text-[10px] font-bold text-slate-500 mb-0.5">ภาษีรถยนต์</div>
+                  {/* 3 Compliance Dates (Single-elevation divided columns) */}
+                  <div className="grid grid-cols-3 divide-x divide-slate-100">
+                    <div className="pr-2">
+                      <div className="text-[10px] font-medium text-slate-400 mb-0.5">ภาษีรถยนต์</div>
                       {renderExpiryCell(v.taxExpiryDate)}
                     </div>
-                    <div className="p-2 rounded-xl bg-[#F1F5F9]/70 border border-slate-200/70">
-                      <div className="text-[10px] font-bold text-slate-500 mb-0.5">พ.ร.บ.</div>
+                    <div className="px-2">
+                      <div className="text-[10px] font-medium text-slate-400 mb-0.5">พ.ร.บ.</div>
                       {renderExpiryCell(v.prbExpiryDate)}
                     </div>
-                    <div className="p-2 rounded-xl bg-[#F1F5F9]/70 border border-slate-200/70">
-                      <div className="text-[10px] font-bold text-slate-500 mb-0.5">
+                    <div className="pl-2">
+                      <div className="text-[10px] font-medium text-slate-400 mb-0.5">
                         ประกัน {v.insuranceType ? `(${v.insuranceType})` : ''}
                       </div>
                       {renderExpiryCell(v.insuranceExpiryDate)}
@@ -1200,11 +1196,11 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                 </div>
 
                 {/* Card Footer Actions */}
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                <div className="flex items-center justify-between pt-3 border-t border-slate-100">
                   <button
                     type="button"
                     onClick={() => setDetailVehicle(v)}
-                    className="text-xs font-bold text-slate-600 hover:text-[#1D4ED8] flex items-center gap-1 cursor-pointer"
+                    className="text-xs font-semibold text-slate-500 hover:text-[#111827] flex items-center gap-1 cursor-pointer transition-colors"
                   >
                     <Eye className="w-3.5 h-3.5" />
                     <span>รายละเอียด</span>
@@ -1216,14 +1212,14 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                         <button
                           type="button"
                           onClick={() => handleOpenQuickRenew(v)}
-                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-xs font-bold cursor-pointer"
+                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#2563EB] text-xs font-semibold cursor-pointer transition-colors"
                         >
                           ต่ออายุ
                         </button>
                         <button
                           type="button"
                           onClick={() => handleOpenEdit(v)}
-                          className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-[#111827] hover:bg-slate-100 cursor-pointer transition-colors"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
@@ -1233,7 +1229,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                       <button
                         type="button"
                         onClick={() => setDeleteTarget(v)}
-                        className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-[#DC2626] hover:border-rose-200 cursor-pointer"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

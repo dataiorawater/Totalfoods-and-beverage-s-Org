@@ -168,6 +168,7 @@ export interface StaffUser {
   role: StaffRole;
   phone?: string;
   avatar?: string;
+  position?: string;
   status?: 'active' | 'inactive';
   createdAt?: string;
   lastLogin?: string;

@@ -4,26 +4,30 @@
   --color-bg-primary: #FFFFFF;
   --color-bg-secondary: #F1F5F9;
   --color-text-primary: #0F172A;
-  --color-accent-primary: #1D4ED8;
-  --color-accent-primary-hover: #1E40AF;
+  --color-accent-primary: #2563EB;
+  --color-accent-primary-hover: #1D4ED8;
+  --color-nordic-ink: #0F172A;
 
-  /* Map Tailwind core surface, text, and primary action scales to the unified palette */
-  --color-slate-50: #F1F5F9;
+  /* Map Tailwind core surface, text, and primary action scales to Style 3 Obsidian & Royal Blue */
+  --color-slate-50: #F8FAFC;
   --color-slate-100: #F1F5F9;
   --color-slate-800: #0F172A;
   --color-slate-900: #0F172A;
-  --color-blue-600: #1D4ED8;
-  --color-blue-700: #1E40AF;
-  --color-indigo-600: #1D4ED8;
-  --color-indigo-700: #1E40AF;
+  --color-blue-600: #2563EB;
+  --color-blue-700: #1D4ED8;
+  --color-indigo-600: #2563EB;
+  --color-indigo-700: #1D4ED8;
 }
 
 :root {
   --app-bg-primary: #FFFFFF;
   --app-bg-secondary: #F1F5F9;
   --app-text-primary: #0F172A;
-  --app-accent-primary: #1D4ED8;
-  --app-accent-hover: #1E40AF;
+  --app-accent-primary: #2563EB;
+  --app-accent-hover: #1D4ED8;
+  --app-nordic-ink: #0F172A;
+  --nordic-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px -10px rgba(15, 23, 42, 0.07);
+  --nordic-shadow-hover: 0 2px 6px rgba(15, 23, 42, 0.05), 0 12px 28px -12px rgba(15, 23, 42, 0.11);
 }
 
 @layer base {
@@ -47,7 +51,7 @@
   }
 
   ::selection {
-    background-color: #1D4ED8;
+    background-color: #2563EB;
     color: #FFFFFF;
   }
 
@@ -58,12 +62,90 @@
 }
 
 @layer utilities {
+  .nordic-card {
+    background-color: #FFFFFF;
+    border-radius: 1rem;
+    border: 1px solid rgba(226, 232, 240, 0.85);
+    box-shadow: var(--nordic-shadow);
+  }
+
+  .nordic-card-interactive {
+    background-color: #FFFFFF;
+    border-radius: 1rem;
+    border: 1px solid rgba(226, 232, 240, 0.85);
+    box-shadow: var(--nordic-shadow);
+    transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .nordic-card-interactive:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--nordic-shadow-hover);
+    border-color: rgba(147, 197, 253, 0.9);
+  }
+
+  .nordic-btn-dark {
+    background-color: #2563EB;
+    color: #FFFFFF;
+    border-radius: 0.75rem;
+    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.22);
+    transition: background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+  }
+
+  .nordic-btn-dark:hover {
+    background-color: #1D4ED8;
+    box-shadow: 0 4px 12px -4px rgba(37, 99, 235, 0.4);
+  }
+
+  .nordic-btn-soft {
+    background-color: #FFFFFF;
+    color: #334155;
+    border: 1px solid rgba(226, 232, 240, 0.95);
+    border-radius: 0.75rem;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+
+  .nordic-btn-soft:hover {
+    background-color: #F8FAFC;
+    border-color: rgba(203, 213, 225, 1);
+    color: #0F172A;
+  }
+
+  .nordic-segmented {
+    background-color: rgba(226, 232, 240, 0.65);
+    padding: 0.25rem;
+    border-radius: 0.75rem;
+  }
+
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
   .no-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
+  }
+
+  /* Dark Obsidian themed slim scrollbar for Sidebar & Mobile Drawer */
+  .sidebar-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+  }
+  .sidebar-scrollbar::-webkit-scrollbar {
+    width: 5px;
+  }
+  .sidebar-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .sidebar-scrollbar::-webkit-scrollbar-thumb {
+    background-color: rgba(148, 163, 184, 0.22);
+    border-radius: 9999px;
+  }
+  .sidebar-scrollbar:hover::-webkit-scrollbar-thumb {
+    background-color: rgba(148, 163, 184, 0.4);
+  }
+  .sidebar-scrollbar::-webkit-scrollbar-thumb:hover {
+    background-color: #2563EB;
   }
 
   /* GPU accelerated composite layer for sticky headers and modals */
@@ -102,4 +184,3 @@
     -webkit-backdrop-filter: none !important;
   }
 }
-

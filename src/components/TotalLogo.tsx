@@ -12,9 +12,11 @@ export const TotalEmblem: React.FC<TotalEmblemProps> = ({
   className = 'w-8 h-8',
   size,
 }) => {
+  const clipId = React.useId();
+
   return (
     <svg
-      viewBox="0 0 256 256"
+      viewBox="14 14 228 228"
       className={className}
       style={size ? { width: size, height: size } : undefined}
       fill="none"
@@ -22,7 +24,7 @@ export const TotalEmblem: React.FC<TotalEmblemProps> = ({
       aria-label="TOTAL Foods & Beverage Logo"
     >
       <defs>
-        <clipPath id="totalInnerClip">
+        <clipPath id={clipId}>
           <circle cx="128" cy="128" r="95" />
         </clipPath>
       </defs>
@@ -38,7 +40,7 @@ export const TotalEmblem: React.FC<TotalEmblemProps> = ({
       />
 
       {/* Inner clipped fluid waves */}
-      <g clipPath="url(#totalInnerClip)">
+      <g clipPath={`url(#${clipId})`}>
         <rect x="0" y="0" width="256" height="256" fill="#ffffff" />
 
         {/* Top-left light blue dot */}

@@ -189,3 +189,111 @@ export function compressImageFile(
     }
   });
 }
+
+const ALLOWED_AVATAR_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const MAX_AVATAR_INPUT_BYTES = 10 * 1024 * 1024; // 10 MB
+
+/**
+ * Validate, center-crop to 1:1 square, and compress a user profile avatar image.
+ * Produces a crisp, lightweight JPEG Data URL suitable for circular avatar display and Google Drive upload.
+ */
+export function compressAvatarImageFile(
+  fileOrBlobOrUrl: File | Blob | string,
+  size = 320,
+  quality = 0.82
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (typeof fileOrBlobOrUrl !== 'string') {
+      const mime = (fileOrBlobOrUrl.type || '').toLowerCase();
+      if (mime && !ALLOWED_AVATAR_MIMES.has(mime)) {
+        reject(new Error('รองรับเฉพาะไฟล์รูปภาพ JPG, PNG หรือ WebP เท่านั้น'));
+        return;
+      }
+      if (fileOrBlobOrUrl.size > MAX_AVATAR_INPUT_BYTES) {
+        reject(new Error('ขนาดไฟล์รูปภาพต้องไม่เกิน 10 MB'));
+        return;
+      }
+    } else if (
+      fileOrBlobOrUrl.startsWith('data:') &&
+      !/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(fileOrBlobOrUrl)
+    ) {
+      reject(new Error('รูปแบบไฟล์รูปภาพไม่รองรับ'));
+      return;
+    }
+
+    const img = new Image();
+    let objectUrl: string | null = null;
+
+    const cleanup = () => {
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
+      }
+    };
+
+    img.onload = () => {
+      try {
+        const srcWidth = img.naturalWidth || img.width;
+        const srcHeight = img.naturalHeight || img.height;
+        if (!srcWidth || !srcHeight) {
+          cleanup();
+          reject(new Error('ไม่สามารถอ่านขนาดรูปภาพได้'));
+          return;
+        }
+
+        const cropSize = Math.min(srcWidth, srcHeight);
+        const sx = Math.floor((srcWidth - cropSize) / 2);
+        const sy = Math.floor((srcHeight - cropSize) / 2);
+
+        const targetSize = Math.max(64, Math.min(size, cropSize));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetSize;
+        canvas.height = targetSize;
+        const ctx = canvas.getContext('2d', { alpha: false });
+
+        if (!ctx) {
+          cleanup();
+          reject(new Error('เบราว์เซอร์ไม่รองรับการประมวลผลรูปภาพ'));
+          return;
+        }
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, targetSize, targetSize);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, targetSize, targetSize);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+
+        canvas.width = 0;
+        canvas.height = 0;
+        cleanup();
+        resolve(dataUrl);
+      } catch (err) {
+        cleanup();
+        reject(err instanceof Error ? err : new Error('ไม่สามารถประมวลผลรูปโปรไฟล์ได้'));
+      }
+    };
+
+    img.onerror = () => {
+      cleanup();
+      reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้ กรุณาเลือกไฟล์อื่น'));
+    };
+
+    if (typeof fileOrBlobOrUrl === 'string') {
+      img.src = fileOrBlobOrUrl;
+    } else {
+      try {
+        objectUrl = URL.createObjectURL(fileOrBlobOrUrl);
+        img.src = objectUrl;
+      } catch {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          img.src = e.target?.result as string;
+        };
+        reader.onerror = () => reject(new Error('เกิดข้อผิดพลาดในการโหลดรูปภาพ'));
+        reader.readAsDataURL(fileOrBlobOrUrl);
+      }
+    }
+  });
+}

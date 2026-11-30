@@ -126,103 +126,87 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center p-3 sm:p-4">
-      <div className="w-full max-w-lg bg-[#FFFFFF] rounded-3xl shadow-xl border border-slate-200 overflow-hidden flex flex-col my-auto relative">
-        {/* Success & Full Database Sync Popup */}
+    <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-[420px] bg-white rounded-3xl shadow-[0_2px_4px_rgba(15,23,42,0.03),0_16px_40px_-16px_rgba(15,23,42,0.1)] border border-slate-200/60 overflow-hidden flex flex-col my-auto relative">
+        {/* Success & Full Database Sync Overlay */}
         {showSuccessPopup && (
-          <div className="absolute inset-0 z-50 bg-[#FFFFFF]/98 backdrop-blur-md rounded-3xl flex flex-col items-center justify-center p-6 sm:p-8 animate-in fade-in zoom-in-95 duration-300">
-            <div className="w-18 h-18 sm:w-20 sm:h-20 bg-emerald-100 rounded-full flex items-center justify-center mb-4 shadow-inner relative">
-              <CheckCircle2 className={`w-10 h-10 text-emerald-600 ${isSyncComplete ? '' : 'animate-pulse'}`} />
+          <div className="absolute inset-0 z-50 bg-white/98 rounded-3xl flex flex-col items-center justify-center p-6 sm:p-8 animate-in fade-in duration-200">
+            <div className="w-16 h-16 bg-emerald-50 rounded-2xl flex items-center justify-center mb-4">
+              <CheckCircle2 className="w-8 h-8 text-emerald-600" />
             </div>
 
-            <h2 className="text-xl sm:text-2xl font-black text-[#0F172A] text-center">เข้าสู่ระบบสำเร็จ</h2>
+            <h2 className="text-xl font-semibold text-[#0F172A] tracking-tight text-center">
+              เข้าสู่ระบบสำเร็จ
+            </h2>
             <p className="text-xs text-slate-500 text-center mt-1">
-              กำลังโหลดข้อมูลทั้งหมดจากฐานข้อมูลให้พร้อมใช้งานทันที
+              กำลังซิงก์ข้อมูลล่าสุดให้พร้อมใช้งาน
             </p>
 
             {/* Live Progress Bar */}
-            <div className="w-full max-w-sm mt-5 space-y-1.5">
-              <div className="flex justify-between items-center text-xs font-semibold">
-                <span className="text-[#0F172A] flex items-center gap-1.5 truncate">
+            <div className="w-full max-w-xs mt-6 space-y-2">
+              <div className="flex justify-between items-center text-xs">
+                <span className="text-slate-600 flex items-center gap-2 truncate">
                   {!isSyncComplete ? (
-                    <div className="w-3 h-3 border-2 border-[#1D4ED8] border-t-transparent rounded-full animate-spin shrink-0" />
+                    <div className="w-3.5 h-3.5 border-2 border-[#2563EB] border-t-transparent rounded-full animate-spin shrink-0" />
                   ) : (
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                   )}
                   <span className="truncate">{syncStatusText}</span>
                 </span>
-                <span className="text-[#1D4ED8] font-bold shrink-0">{syncProgress}%</span>
+                <span className="text-[#0F172A] font-semibold tabular-nums shrink-0">{syncProgress}%</span>
               </div>
-              <div className="w-full h-2.5 bg-[#F1F5F9] rounded-full overflow-hidden p-0.5 border border-slate-200">
+              <div className="w-full h-1.5 bg-[#F1F5F9] rounded-full overflow-hidden">
                 <div
                   className={`h-full rounded-full transition-all duration-300 ${
-                    isSyncComplete ? 'bg-emerald-500' : 'bg-[#1D4ED8]'
+                    isSyncComplete ? 'bg-emerald-500' : 'bg-[#2563EB]'
                   }`}
                   style={{ width: `${syncProgress}%` }}
                 />
               </div>
             </div>
 
-            {/* Preparation Checklist */}
-            <div className="w-full max-w-sm grid grid-cols-2 gap-2 mt-5 text-[11px]">
-              <div className="p-2.5 rounded-xl bg-[#F1F5F9] border border-slate-200 flex items-center gap-2">
-                <Package className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-                <div className="truncate">
-                  <div className="font-bold text-[#0F172A] truncate">ออเดอร์ & สินค้า</div>
-                  <div className="text-[10px] text-emerald-600 font-medium">พร้อมใช้งาน</div>
-                </div>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-[#F1F5F9] border border-slate-200 flex items-center gap-2">
-                <Users className="w-4 h-4 text-emerald-600 shrink-0" />
-                <div className="truncate">
-                  <div className="font-bold text-[#0F172A] truncate">ลูกค้า & สายส่ง</div>
-                  <div className="text-[10px] text-emerald-600 font-medium">พร้อมใช้งาน</div>
-                </div>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-[#F1F5F9] border border-slate-200 flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-amber-600 shrink-0" />
-                <div className="truncate">
-                  <div className="font-bold text-[#0F172A] truncate">รอบเช็คอินประจำวัน</div>
-                  <div className="text-[10px] text-emerald-600 font-medium">พร้อมใช้งาน</div>
-                </div>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-[#F1F5F9] border border-slate-200 flex items-center gap-2">
-                <Database className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-                <div className="truncate">
-                  <div className="font-bold text-[#0F172A] truncate">ฐานข้อมูลระบบ</div>
-                  <div className="text-[10px] text-emerald-600 font-medium">ซิงค์สมบูรณ์</div>
-                </div>
-              </div>
+            <div className="w-full max-w-xs grid grid-cols-2 gap-2.5 mt-6 text-[11px]">
+              {[
+                { icon: Package, label: 'ออเดอร์ & สินค้า', sub: 'พร้อมใช้งาน' },
+                { icon: Users, label: 'ลูกค้า & สายส่ง', sub: 'พร้อมใช้งาน' },
+                { icon: MapPin, label: 'รอบเช็คอิน', sub: 'พร้อมใช้งาน' },
+                { icon: Database, label: 'ฐานข้อมูลระบบ', sub: 'ซิงค์สมบูรณ์' },
+              ].map((item) => {
+                const ItemIcon = item.icon;
+                return (
+                  <div key={item.label} className="p-2.5 rounded-xl bg-[#F8FAFC] flex items-center gap-2">
+                    <ItemIcon className="w-4 h-4 text-slate-500 shrink-0" />
+                    <div className="truncate">
+                      <div className="font-medium text-[#0F172A] truncate">{item.label}</div>
+                      <div className="text-[10px] text-emerald-600">{item.sub}</div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
-        
-        {/* Header */}
-        <div className="bg-[#1D4ED8] p-5 sm:p-6 text-white text-center relative">
-          <div className="w-16 h-16 sm:w-18 sm:h-18 mx-auto rounded-3xl bg-[#FFFFFF] flex items-center justify-center p-1.5 mb-3 shadow-lg shadow-blue-950/20 border border-white/40">
-            <TotalEmblem className="w-full h-full drop-shadow-xs" />
+
+        {/* Style 3 Obsidian Executive Header Band */}
+        <div className="px-7 pt-8 pb-6 text-center bg-[#0F172A] text-white">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-white flex items-center justify-center overflow-hidden p-0.5 mb-4 shadow-sm">
+            <TotalEmblem className="w-full h-full" />
           </div>
-          <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white">TOTAL</h1>
-          <p className="text-blue-100 text-xs font-semibold tracking-wider mt-0.5 uppercase">
-            Foods & Beverage
+          <h1 className="text-xl font-semibold tracking-tight text-white">TOTAL Solution</h1>
+          <p className="text-xs text-slate-400 mt-1">
+            ระบบจัดการงานภายในองค์กร · Foods &amp; Beverage
           </p>
-          <div className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 border border-white/25 text-[10px] sm:text-[11px] text-white font-medium">
-            <Lock className="w-3 h-3" />
-            <span>เข้าสู่ระบบตามระดับสิทธิ์</span>
-          </div>
         </div>
-        <div className="p-5 sm:p-6 bg-[#FFFFFF]">
+
+        <div className="px-7 pb-8 pt-6 bg-white">
           {errorMessage && (
-            <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-start gap-2.5">
+            <div className="mb-4 p-3 bg-rose-50 text-rose-700 rounded-xl text-xs flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <div className="flex-1 leading-relaxed">{errorMessage}</div>
             </div>
           )}
           {successMessage && (
-            <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-xl text-xs flex items-start gap-2.5">
+            <div className="mb-4 p-3 bg-emerald-50 text-emerald-700 rounded-xl text-xs flex items-start gap-2.5">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <div className="flex-1 leading-relaxed">{successMessage}</div>
             </div>
@@ -230,30 +214,30 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
           {activeMode === 'forgot_password' ? (
             <form onSubmit={handleForgotPassword} className="space-y-4">
-               <div>
-                <label className="block text-xs font-semibold text-[#0F172A] mb-1">อีเมลผู้ใช้งาน</label>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">อีเมลผู้ใช้งาน</label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
                     required
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F1F5F9]/60 focus:bg-[#FFFFFF] border border-slate-200 text-sm focus:ring-2 focus:ring-[#1D4ED8]/20 focus:border-[#1D4ED8] text-[#0F172A] outline-none transition-colors"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F8FAFC] focus:bg-white border border-slate-200/80 text-sm focus:ring-2 focus:ring-[#2563EB]/15 focus:border-[#2563EB] text-[#0F172A] outline-none transition-all"
                     placeholder="อีเมลที่ลงทะเบียนไว้"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#0F172A] mb-1">ตั้งรหัสผ่านใหม่</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">ตั้งรหัสผ่านใหม่</label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="password"
                     required
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F1F5F9]/60 focus:bg-[#FFFFFF] border border-slate-200 text-sm focus:ring-2 focus:ring-[#1D4ED8]/20 focus:border-[#1D4ED8] text-[#0F172A] outline-none transition-colors"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F8FAFC] focus:bg-white border border-slate-200/80 text-sm focus:ring-2 focus:ring-[#2563EB]/15 focus:border-[#2563EB] text-[#0F172A] outline-none transition-all"
                     placeholder="รหัสผ่านใหม่อย่างน้อย 4 ตัว"
                   />
                 </div>
@@ -261,15 +245,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <button
                 type="submit"
                 disabled={isSaving}
-                className="w-full py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white font-semibold text-sm transition-colors shadow-sm cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white font-semibold text-sm transition-colors cursor-pointer shadow-xs"
               >
                 {isSaving ? 'กำลังดำเนินการ...' : 'ยืนยันเปลี่ยนรหัสผ่าน'}
               </button>
-              <div className="text-center mt-3">
+              <div className="text-center pt-1">
                 <button
                   type="button"
                   onClick={() => { setActiveMode('signin'); setErrorMessage(null); setSuccessMessage(null); setPasswordInput(''); }}
-                  className="text-xs text-slate-500 hover:text-[#0F172A] font-medium transition-colors cursor-pointer"
+                  className="text-xs text-slate-500 hover:text-[#2563EB] font-medium transition-colors cursor-pointer"
                 >
                   กลับไปหน้าเข้าสู่ระบบ
                 </button>
@@ -278,53 +262,54 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           ) : activeMode === 'signin' ? (
             <form onSubmit={handleEmailSignIn} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-[#0F172A] mb-1">อีเมลผู้ใช้งาน</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">อีเมลผู้ใช้งาน</label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
                     required
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F1F5F9]/60 focus:bg-[#FFFFFF] border border-slate-200 text-sm focus:ring-2 focus:ring-[#1D4ED8]/20 focus:border-[#1D4ED8] text-[#0F172A] outline-none transition-colors"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F8FAFC] focus:bg-white border border-slate-200/80 text-sm focus:ring-2 focus:ring-[#2563EB]/15 focus:border-[#2563EB] text-[#0F172A] outline-none transition-all"
                     placeholder="อีเมลพนักงาน"
                   />
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-[#0F172A] mb-1">รหัสผ่าน</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1.5">รหัสผ่าน</label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="password"
                     required
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F1F5F9]/60 focus:bg-[#FFFFFF] border border-slate-200 text-sm focus:ring-2 focus:ring-[#1D4ED8]/20 focus:border-[#1D4ED8] text-[#0F172A] outline-none transition-colors"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F8FAFC] focus:bg-white border border-slate-200/80 text-sm focus:ring-2 focus:ring-[#2563EB]/15 focus:border-[#2563EB] text-[#0F172A] outline-none transition-all"
                     placeholder="รหัสผ่าน"
                   />
                 </div>
               </div>
               <button
                 type="submit"
-                className="w-full py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold text-sm transition-colors shadow-sm cursor-pointer"
+                disabled={isSaving}
+                className="w-full py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white font-semibold text-sm transition-colors cursor-pointer shadow-xs"
               >
-                เข้าสู่ระบบ
+                {isSaving ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ'}
               </button>
-              <div className="flex justify-center mt-3">
+              <div className="flex justify-center pt-1">
                 <button
                   type="button"
                   onClick={() => { setActiveMode('forgot_password'); setErrorMessage(null); setSuccessMessage(null); setPasswordInput(''); }}
-                  className="text-xs text-[#1D4ED8] hover:text-[#1E40AF] font-medium transition-colors cursor-pointer"
+                  className="text-xs text-slate-500 hover:text-[#2563EB] font-medium transition-colors cursor-pointer"
                 >
-                  ลืมรหัสผ่าน? (ขอเปลี่ยนรหัสผ่านใหม่)
+                  ลืมรหัสผ่าน? ขอเปลี่ยนรหัสผ่านใหม่
                 </button>
               </div>
             </form>
           ) : null}
 
           {!sheetsConnected && (
-            <div className="mt-4 text-center">
+            <div className="mt-5 text-center">
               <span className="inline-flex items-center gap-1.5 text-xs text-rose-500 font-medium">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>ไม่สามารถเชื่อมต่อฐานข้อมูลได้</span>

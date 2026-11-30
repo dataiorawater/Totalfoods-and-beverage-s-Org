@@ -19,6 +19,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { UserAvatar } from './UserAvatar';
 import { saveUserToSheet, fetchUsersFromSheets, USERS_TAB_NAME } from '../services/googleSheets';
 
 interface UserManagementViewProps {
@@ -45,6 +46,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const [formName, setFormName] = useState('');
   const [formRole, setFormRole] = useState<StaffRole>('sales');
   const [formPhone, setFormPhone] = useState('');
+  const [formPosition, setFormPosition] = useState('');
   const [formPassword, setFormPassword] = useState('');
   const [formStatus, setFormStatus] = useState<'active' | 'inactive'>('active');
 
@@ -88,6 +90,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setFormName('');
     setFormRole('sales');
     setFormPhone('');
+    setFormPosition('');
     setFormPassword('');
     setFormStatus('active');
     setIsAddingNew(true);
@@ -99,6 +102,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setFormName(user.name);
     setFormRole(user.role);
     setFormPhone(user.phone || '');
+    setFormPosition(user.position || '');
     setFormPassword(user.password || '');
     setFormStatus(user.status || 'active');
     setIsAddingNew(true);
@@ -123,6 +127,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       name: formName.trim(),
       role: formRole,
       phone: formPhone.trim(),
+      position: formPosition.trim(),
       password: formPassword.trim() || (isEdit ? editingUser.password : undefined),
       status: formStatus,
       avatar: isEdit ? editingUser.avatar : undefined,
@@ -330,6 +335,20 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                     placeholder="เช่น 081-234-5678"
                     value={formPhone}
                     onChange={(e) => setFormPhone(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 bg-white tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    ตำแหน่งงาน
+                  </label>
+                  <input
+                    id="input-user-position"
+                    type="text"
+                    placeholder="เช่น พนักงานขายอาวุโส, หัวหน้าทีมจัดส่ง"
+                    value={formPosition}
+                    onChange={(e) => setFormPosition(e.target.value)}
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-800 bg-white"
                   />
                 </div>
@@ -408,25 +427,24 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                     }`}
                   >
                     <div className="flex items-start gap-3">
-                      {user.avatar?.trim() ? (
-                        <img
-                          src={user.avatar.trim()}
-                          alt={user.name}
-                          loading="lazy"
-                          decoding="async"
-                          className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 rounded-full bg-slate-100 text-slate-700 font-bold text-sm flex items-center justify-center shrink-0">
-                          {user.name.charAt(0)}
-                        </div>
-                      )}
+                      <UserAvatar
+                        name={user.name}
+                        avatar={user.avatar}
+                        size="md"
+                        className="border border-slate-200"
+                        fallbackClassName="bg-[#2563EB] text-white"
+                      />
 
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-sm font-bold text-slate-900 truncate">
                             {user.name}
                           </span>
+                          {user.position?.trim() && (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#F1F5F9] text-slate-700 border border-slate-200">
+                              {user.position.trim()}
+                            </span>
+                          )}
                           {isCurrent && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800">
                               (คุณกำลังใช้งาน)

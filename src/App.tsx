@@ -108,6 +108,7 @@ import { Navbar } from './components/Navbar';
 import { TotalEmblem } from './components/TotalLogo';
 import { LoginScreen } from './components/LoginScreen';
 import { ConfirmModal } from './components/ConfirmModal';
+import { UserAvatar } from './components/UserAvatar';
 
 // Resilient lazy loader: retries once on transient network/Vite dep re-opt error,
 // and reloads the page once (guarded by sessionStorage) if a stale chunk hash fails to load.
@@ -880,7 +881,12 @@ export default function App() {
   // Immediate persistence for tiny critical auth/config keys
   useEffect(() => {
     if (!hasMountedRef.current) return;
-    safeSave('iora_current_user', currentUser);
+    if (currentUser) {
+      const { password: _omitPassword, ...publicUser } = currentUser;
+      safeSave('iora_current_user', publicUser);
+    } else {
+      safeSave('iora_current_user', currentUser);
+    }
   }, [currentUser]);
 
   useEffect(() => {
@@ -1165,11 +1171,23 @@ export default function App() {
         const matched = usersRes.value.find(
           (u: StaffUser) => u?.email?.toLowerCase() === currentUser?.email?.toLowerCase()
         );
-        if (matched && currentUser && (matched.role !== currentUser.role || matched.name !== currentUser.name)) {
-          setCurrentUser(prev => ({
+        if (
+          matched &&
+          currentUser &&
+          (matched.role !== currentUser.role ||
+            matched.name !== currentUser.name ||
+            (matched.avatar || '') !== (currentUser.avatar || '') ||
+            (matched.position || '') !== (currentUser.position || '') ||
+            (matched.phone || '') !== (currentUser.phone || ''))
+        ) {
+          setCurrentUser((prev) => ({
             ...prev,
+            id: matched.id || prev.id,
             role: matched.role,
             name: matched.name,
+            avatar: matched.avatar || '',
+            position: matched.position || '',
+            phone: matched.phone || '',
           }));
         }
       }
@@ -1265,6 +1283,120 @@ export default function App() {
       }
     }
     return true;
+  };
+
+  // Self-service profile update: strictly allows editing own personal fields only (never role/status/email)
+  const handleUpdateOwnProfile = async (updates: {
+    name: string;
+    phone: string;
+    position: string;
+    avatar: string;
+  }): Promise<void> => {
+    if (!currentUser) return;
+
+    const cleanName = updates.name.trim();
+    const cleanPhone = normalizeThaiPhone(updates.phone.trim());
+    const cleanPosition = updates.position.trim();
+    const cleanAvatar = updates.avatar.trim();
+
+    if (!cleanName) {
+      throw new Error('กรุณาระบุชื่อ-นามสกุล');
+    }
+
+    const cleanEmail = (currentUser.email || '').trim().toLowerCase();
+    const matchedStaff = staffList.find(
+      (u) =>
+        (currentUser.id && u.id === currentUser.id) ||
+        (cleanEmail && u.email.trim().toLowerCase() === cleanEmail)
+    );
+
+    const updatedUser: StaffUser = {
+      ...(matchedStaff || currentUser),
+      id: matchedStaff?.id || currentUser.id,
+      email: matchedStaff?.email || currentUser.email,
+      role: matchedStaff?.role || currentUser.role,
+      status: matchedStaff?.status || currentUser.status || 'active',
+      name: cleanName,
+      phone: cleanPhone,
+      position: cleanPosition,
+      avatar: cleanAvatar,
+    };
+
+    if (sheetsConfig?.spreadsheetId) {
+      await saveUserToSheet(sheetsConfig.spreadsheetId, updatedUser);
+    }
+
+    setCurrentUser(updatedUser);
+    setStaffList((prev) => {
+      const exists = prev.some(
+        (u) =>
+          u.id === updatedUser.id ||
+          (cleanEmail && u.email.trim().toLowerCase() === cleanEmail)
+      );
+      if (exists) {
+        return prev.map((u) =>
+          u.id === updatedUser.id || (cleanEmail && u.email.trim().toLowerCase() === cleanEmail)
+            ? updatedUser
+            : u
+        );
+      }
+      return [...prev, updatedUser];
+    });
+
+    showToast(
+      'success',
+      'อัปเดตโปรไฟล์สำเร็จ',
+      sheetsConfig?.spreadsheetId
+        ? 'บันทึกข้อมูลส่วนตัวและซิงค์ลง Google Sheets เรียบร้อยแล้ว'
+        : 'บันทึกข้อมูลส่วนตัวเรียบร้อยแล้ว'
+    );
+  };
+
+  // Self-service password change with current password verification
+  const handleChangeOwnPassword = async (
+    currentPasswordInput: string,
+    newPasswordInput: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!currentUser?.email) {
+      return { success: false, error: 'ไม่พบข้อมูลบัญชีผู้ใช้งานปัจจุบัน' };
+    }
+    const cleanNew = newPasswordInput.trim();
+    if (cleanNew.length < 6) {
+      return { success: false, error: 'รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร' };
+    }
+
+    const cleanEmail = currentUser.email.trim().toLowerCase();
+    let authoritativeUser = staffList.find(
+      (u) =>
+        u.email.trim().toLowerCase() === cleanEmail ||
+        (currentUser.id && u.id === currentUser.id)
+    );
+
+    // Fetch latest user row from Sheets when connected so password verification uses authoritative state
+    if (sheetsConfig?.spreadsheetId) {
+      try {
+        const freshUsers = await fetchUsersFromSheets(sheetsConfig.spreadsheetId);
+        const freshMatch = freshUsers.find(
+          (u) => u.email.trim().toLowerCase() === cleanEmail
+        );
+        if (freshMatch) {
+          authoritativeUser = freshMatch;
+        }
+      } catch (err) {
+        console.warn('Could not refresh user before password verification:', err);
+      }
+    }
+
+    const storedPassword = (authoritativeUser?.password || currentUser.password || '').trim();
+    if (storedPassword && currentPasswordInput.trim() !== storedPassword) {
+      return { success: false, error: 'รหัสผ่านปัจจุบันไม่ถูกต้อง' };
+    }
+
+    const updated = await handleUpdateUserPassword(cleanEmail, cleanNew);
+    if (!updated) {
+      return { success: false, error: 'ไม่สามารถบันทึกรหัสผ่านใหม่ลง Google Sheets ได้' };
+    }
+    return { success: true };
   };
 
   // Login Handler
@@ -2799,57 +2931,78 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
-        {/* Top Header Bar (Application Name & Logged-in Employee Name) */}
-        <header className="flex sticky top-0 z-20 bg-[#FFFFFF] gpu-layer border-b border-slate-200 px-2.5 sm:px-6 lg:px-8 py-2 sm:py-3 items-center justify-between gap-2 w-full max-w-full overflow-hidden">
-          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-            {/* Mobile Logo & App Name (visible only on mobile where Navbar is hidden) */}
-            <div className="flex lg:hidden items-center gap-1.5 sm:gap-2">
-              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#FFFFFF] flex items-center justify-center shadow-2xs border border-slate-200 p-0.5 shrink-0">
-                <TotalEmblem className="w-5 h-5 sm:w-6 sm:h-6 drop-shadow-xs" />
-              </div>
-              <div className="flex flex-col">
-                <div className="flex items-center gap-1">
-                  <h1 className="font-extrabold text-[12px] sm:text-[13px] tracking-tight text-[#0F172A] leading-none truncate">
-                    TOTAL
-                  </h1>
-                </div>
-                <span className="text-[9px] text-slate-500 font-medium leading-none mt-0.5">
-                  Solution
-                </span>
+        {/* Top Header Bar (Mobile: Dark Obsidian #0F172A matching bottom menubar | Desktop: Crisp White) */}
+        <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-4 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-3 w-full max-w-full">
+          <div className="flex items-center gap-3 min-w-0">
+            {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
+            <div className="flex lg:hidden items-center shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
+                <TotalEmblem className="w-full h-full" />
               </div>
             </div>
 
-            <span className="font-extrabold text-sm sm:text-base text-[#0F172A] tracking-tight hidden sm:block">ระบบจัดการงานภายในองค์กร</span>
+            <h1 className="font-semibold text-[15px] sm:text-base text-white lg:text-[#0F172A] tracking-tight truncate">
+              {activeTab === 'dashboard'
+                ? 'ภาพรวมยอดขาย'
+                : activeTab === 'orders'
+                ? 'รายการออเดอร์'
+                : activeTab === 'new_order'
+                ? 'ลงออเดอร์ใหม่'
+                : activeTab === 'customers'
+                ? 'ข้อมูลลูกค้า'
+                : activeTab === 'checkin'
+                ? 'เช็คอินร้านค้า'
+                : activeTab === 'expenses'
+                ? 'บันทึกค่าใช้จ่าย'
+                : activeTab === 'logistics_dashboard'
+                ? 'ภาพรวมการจัดส่ง'
+                : activeTab === 'logistics'
+                ? 'จัดการแผนงานจัดส่ง'
+                : activeTab === 'fleet_vehicles'
+                ? 'จัดการรถ'
+                : activeTab === 'deposits'
+                ? 'จัดการเงินประกันรถร่วมขนส่ง'
+                : activeTab === 'hired_vehicles'
+                ? 'ค่าใช้จ่ายรถจ้าง'
+                : activeTab === 'maintenance'
+                ? 'บันทึกบำรุงรักษารถ'
+                : activeTab === 'users'
+                ? 'จัดการสิทธิ์ผู้ใช้งาน'
+                : activeTab === 'routes'
+                ? 'จัดการสายการเข้าเยี่ยม'
+                : activeTab === 'export'
+                ? 'ส่งออกรายงาน'
+                : 'ระบบจัดการงานภายในองค์กร'}
+            </h1>
           </div>
 
-          <div className="flex items-center justify-end gap-1.5 sm:gap-3 min-w-0 flex-1 sm:flex-none">
-            {/* Logged in employee name display button (constrained on mobile so it never overflows) */}
+          <div className="flex items-center justify-end gap-2 shrink-0 min-w-0">
             <button
               id="desktop-header-user-badge"
               onClick={handleOpenRoleSwitcherModal}
-              className="flex items-center gap-1.5 sm:gap-2.5 px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl border border-slate-200 bg-[#F1F5F9] hover:bg-blue-50 hover:border-blue-200 active:bg-blue-100/70 transition-all text-left group cursor-pointer min-w-0 max-w-full"
-              title={`เข้าสู่ระบบโดย: ${currentUser.name} - คลิกเพื่อสลับสิทธิ์ผู้ใช้งาน`}
+              className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl hover:bg-white/[0.08] lg:hover:bg-[#F1F5F9] active:bg-white/[0.12] lg:active:bg-slate-200/60 transition-colors text-left cursor-pointer min-w-0"
+              title={`โปรไฟล์ของ ${currentUser.name} — คลิกเพื่อดูหรือแก้ไขข้อมูลส่วนตัว`}
             >
-              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-[#1D4ED8] text-white font-bold text-[11px] sm:text-xs flex items-center justify-center shrink-0 shadow-2xs">
-                {currentUser.name.charAt(0)}
+              <UserAvatar
+                name={currentUser.name}
+                avatar={currentUser.avatar}
+                size="sm"
+                className="ring-1 ring-white/20 lg:ring-slate-200"
+              />
+              <div className="hidden sm:flex flex-col min-w-0">
+                <span className="text-[13px] font-semibold text-white lg:text-[#0F172A] leading-tight truncate max-w-[160px]">
+                  {currentUser.name}
+                </span>
+                <span className="text-[11px] text-slate-400 leading-tight truncate max-w-[160px]">
+                  {currentUser.position?.trim() || getRoleShortLabel(currentUser.role)}
+                </span>
               </div>
-              <div className="flex flex-col min-w-0 flex-1">
-                <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
-                  <span className="text-[10px] sm:text-xs text-slate-500 font-medium hidden sm:inline shrink-0">เข้าสู่ระบบโดย:</span>
-                  <span className="text-[11px] sm:text-sm font-bold text-[#0F172A] truncate">
-                    {currentUser.name}
-                  </span>
-                  <ChevronDown className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#1D4ED8] shrink-0" />
-                </div>
-                <div className="flex items-center gap-1 text-[9.5px] sm:text-[10px] text-[#1D4ED8] font-semibold min-w-0 leading-tight">
-                  <span className="truncate">{getRoleShortLabel(currentUser.role)}</span>
-                </div>
-              </div>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             </button>
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6">
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
           <Suspense fallback={<ViewLoadingFallback />}>
           {activeTab === 'orders' ? (
             <OrderList
@@ -3179,6 +3332,18 @@ export default function App() {
             setIsRoleSwitcherOpen(false);
             setActiveTab('users');
           }}
+          onUpdateProfile={handleUpdateOwnProfile}
+          onChangePassword={handleChangeOwnPassword}
+          hasExistingPassword={Boolean(
+            (
+              staffList.find(
+                (u) =>
+                  u.email.trim().toLowerCase() === (currentUser.email || '').trim().toLowerCase()
+              )?.password ||
+              currentUser.password ||
+              ''
+            ).trim()
+          )}
         />
       )}
       </Suspense>

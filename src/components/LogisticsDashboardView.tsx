@@ -303,25 +303,19 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
       : 'ทั้งหมด';
 
   return (
-    <div className="space-y-6">
-      {/* Header & Period Switcher */}
-      <div className="bg-[#FFFFFF] p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-[#1D4ED8] text-white flex items-center justify-center shadow-sm shadow-blue-700/20 shrink-0">
-            <BarChart3 className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A] tracking-tight">
-              แดชบอร์ดสรุปงานจัดส่ง
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              ภาพรวมสถานะการจัดส่ง รถร่วมบริการ เงินประกัน และงบประมาณบำรุงรักษารถยนต์
-            </p>
-          </div>
+    <div className="space-y-6 pb-8">
+      {/* Top Bar: Clean Greeting & Floating Nordic Segmented Period Filter */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-semibold text-[#0F172A] tracking-tight">
+            ภาพรวมงานจัดส่งและกองรถ
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-500 mt-1">
+            ติดตามสถานะการจัดส่ง เงินประกันรถร่วม และงบประมาณบำรุงรักษา
+          </p>
         </div>
 
-        {/* Period Selector */}
-        <div className="inline-flex bg-[#F1F5F9] p-1 rounded-xl border border-slate-200/80 text-xs w-full md:w-auto">
+        <div className="inline-flex nordic-segmented text-xs w-full sm:w-auto">
           {(
             [
               { id: 'today', label: 'วันนี้' },
@@ -334,10 +328,10 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
               key={item.id}
               type="button"
               onClick={() => setPeriod(item.id)}
-              className={`flex-1 md:flex-none text-center px-3.5 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap ${
+              className={`flex-1 sm:flex-none text-center px-3.5 py-1.5 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
                 period === item.id
-                  ? 'bg-[#1D4ED8] text-white shadow-xs'
-                  : 'text-[#0F172A]/75 hover:text-[#0F172A]'
+                  ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
+                  : 'text-slate-500 hover:text-[#0F172A]'
               }`}
             >
               {item.label}
@@ -346,174 +340,322 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
         </div>
       </div>
 
-      {/* Logistics KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        {/* Card 1: Pending / Active Deliveries */}
-        <div
-          onClick={onNavigateToLogistics}
-          className="bg-[#1D4ED8] text-white p-4 sm:p-5 rounded-2xl shadow-md shadow-blue-700/15 flex flex-col justify-between cursor-pointer hover:bg-[#1E40AF] transition-colors group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-blue-100 font-medium">รอจัดส่ง / กำลังจัดส่ง</span>
-            <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center">
-              <Truck className="w-4 h-4 text-white" />
-            </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-xl sm:text-2xl font-black tracking-tight">
-              {deliveryStats.totalActiveQueue.toLocaleString()}{' '}
-              <span className="text-xs font-medium text-blue-100">รายการ</span>
-            </div>
-            <span className="text-[11px] text-blue-100 mt-1 flex items-center gap-1">
-              <Clock className="w-3 h-3" />
-              กำลังวิ่งส่ง {deliveryStats.deliveringCount} • รอยืนยัน/จัดคิว {deliveryStats.pendingCount + deliveryStats.confirmedCount}
-            </span>
-          </div>
-        </div>
-
-        {/* Card 2: Completed Deliveries */}
-        <div
-          onClick={onNavigateToLogistics}
-          className="bg-[#FFFFFF] p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between cursor-pointer hover:border-blue-300 transition-all"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-500 font-medium">จัดส่งสำเร็จ ({periodLabel})</span>
-            <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
-              <CheckCircle2 className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-xl sm:text-2xl font-black text-[#0F172A] tracking-tight">
-              {deliveryStats.completedCount.toLocaleString()}{' '}
-              <span className="text-xs font-semibold text-emerald-600">
-                ({deliveryStats.completionRate}%)
-              </span>
-            </div>
-            <span className="text-[11px] text-slate-500 mt-1 block">
-              มูลค่าส่งมอบ ฿{deliveryStats.completedValue.toLocaleString()}
-            </span>
-          </div>
-        </div>
-
-        {/* Card 3: Hired Vehicles */}
-        <div
-          onClick={onNavigateToHiredVehicles}
-          className="bg-[#FFFFFF] p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between cursor-pointer hover:border-blue-300 transition-all"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-500 font-medium">ค่าใช้จ่ายรถจ้าง ({periodLabel})</span>
-            <div className="w-8 h-8 rounded-lg bg-[#F1F5F9] text-[#1D4ED8] flex items-center justify-center">
-              <CircleDollarSign className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-xl sm:text-2xl font-black text-[#0F172A] tracking-tight">
-              ฿{logisticsFinanceStats.hiredTotalNet.toLocaleString()}
-            </div>
-            <span className="text-[11px] text-slate-500 mt-1 block">
-              {logisticsFinanceStats.hiredTripCount} เที่ยว • รอทำจ่ายทั้งหมด {logisticsFinanceStats.hiredPendingCount} รายการ
-            </span>
-          </div>
-        </div>
-
-        {/* Card 4: Partner Vehicle Security Deposits */}
-        <div
-          onClick={onNavigateToDeposits}
-          className="bg-[#FFFFFF] p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between cursor-pointer hover:border-blue-300 transition-all"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-500 font-medium">กองทุนเงินประกันรถร่วม</span>
-            <div className="w-8 h-8 rounded-lg bg-[#F1F5F9] text-[#1D4ED8] flex items-center justify-center">
-              <ShieldCheck className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="mt-3">
-            <div className="text-xl sm:text-2xl font-black text-[#0F172A] tracking-tight tabular-nums">
-              ฿{logisticsFinanceStats.heldDepositAmount.toLocaleString()}
-            </div>
-            <span className="text-[11px] text-slate-500 mt-1 block tabular-nums">
-              กำลังหักเงิน {logisticsFinanceStats.activeDepositCount} คัน • ทั้งหมด {logisticsFinanceStats.totalPartnerDepositVehicles} คัน
-            </span>
-          </div>
-        </div>
-      </div>
-
       {/* =========================================================================
-          FLEET TAX / PRB / INSURANCE EXPIRY ALERTS (<= 30 DAYS)
+          BENTO ROW 1: 2-Column Focal Split (Delivery Trend + Partner Deposit & Status)
          ========================================================================= */}
-      <section className="bg-[#FFFFFF] rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-200 bg-[#F1F5F9]/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                fleetStats.expiredCount > 0
-                  ? 'bg-[#DC2626] text-white'
-                  : fleetStats.warningCount > 0
-                  ? 'bg-[#D97706] text-white'
-                  : 'bg-[#1D4ED8] text-white'
-              }`}
-            >
-              <Car className="w-5 h-5" />
-            </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        {/* Left Focal Bento Tile (7 cols): 7-Day Delivery Trend */}
+        <div className="lg:col-span-7 nordic-card p-5 sm:p-6 flex flex-col justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
             <div>
-              <h3 className="text-sm sm:text-base font-bold text-[#0F172A] tracking-tight">
-                แจ้งเตือนภาษี / พ.ร.บ. / ประกันภัยกองรถ (ล่วงหน้า {EXPIRY_WARNING_DAYS} วัน)
+              <h3 className="text-[15px] font-semibold text-[#0F172A] tracking-tight">
+                แนวโน้มปริมาณงานจัดส่ง (7 วันล่าสุด)
               </h3>
-              <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
-                กองรถทั้งหมด {fleetStats.total} คัน (รถบริษัท {fleetStats.companyCount} · รถร่วม {fleetStats.hiredCount}) ·
-                เลยกำหนด <span className="font-bold text-[#DC2626]">{fleetStats.expiredCount}</span> · ใกล้ครบกำหนด{' '}
-                <span className="font-bold text-[#D97706]">{fleetStats.warningCount}</span>
+              <p className="text-xs text-slate-400 mt-0.5">
+                จำนวนออเดอร์รายวัน · รวม {deliveryStats.dailyTrend.reduce((s, d) => s + d.total, 0).toLocaleString()} รายการ
               </p>
+            </div>
+            <button
+              type="button"
+              onClick={onNavigateToLogistics}
+              className="self-start sm:self-auto inline-flex items-center gap-1 text-xs font-medium text-[#2563EB] hover:text-[#1D4ED8] transition-colors cursor-pointer"
+            >
+              <span>ดูแผนจัดส่ง</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="h-48 flex items-end gap-2 sm:gap-3.5 justify-between border-b border-slate-100 pb-2.5 pt-6">
+            {deliveryStats.dailyTrend.map((d, idx) => {
+              const heightPercent =
+                d.total > 0 ? Math.max(12, Math.round((d.total / deliveryStats.maxDailyCount) * 100)) : 4;
+              const isToday = idx === deliveryStats.dailyTrend.length - 1;
+              return (
+                <div
+                  key={idx}
+                  className="flex-1 min-w-0 flex flex-col items-center gap-2 group h-full justify-end relative"
+                >
+                  <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2.5 py-1.5 rounded-lg shadow-md pointer-events-none whitespace-nowrap absolute -top-9 left-1/2 -translate-x-1/2 z-20 tabular-nums">
+                    {d.total} ออเดอร์ (ส่งแล้ว {d.completed}) · ฿{d.amount.toLocaleString()}
+                  </div>
+                  <div className="w-full flex justify-center items-end h-full">
+                    <div
+                      style={{ height: `${heightPercent}%` }}
+                      className={`w-full max-w-[36px] sm:max-w-[44px] rounded-t-xl transition-all duration-200 relative ${
+                        d.total === 0
+                          ? 'bg-slate-100'
+                          : isToday
+                          ? 'bg-[#2563EB]'
+                          : 'bg-blue-200 group-hover:bg-[#2563EB]/75'
+                      }`}
+                    >
+                      {d.total > 0 && (
+                        <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-[10px] font-semibold text-slate-600 tabular-nums">
+                          {d.total}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <span className={`text-[11px] text-center truncate w-full ${isToday ? 'font-semibold text-[#0F172A]' : 'text-slate-400'}`}>
+                    {d.label.split(' ')[0]}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Right Focal Bento Tile (5 cols): Partner Deposits & Delivery Progress */}
+        <div className="lg:col-span-5 nordic-card p-5 sm:p-6 flex flex-col justify-between space-y-5">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h3 className="text-[15px] font-semibold text-[#0F172A] tracking-tight">
+                สถานะงานจัดส่ง &amp; กองทุนเงินประกัน
+              </h3>
+              <span className="text-xs text-slate-400">{periodLabel}</span>
+            </div>
+
+            <div className="space-y-4">
+              {/* Partner Deposit Progress */}
+              <div
+                onClick={onNavigateToDeposits}
+                className="space-y-1.5 cursor-pointer group"
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-700 group-hover:text-[#2563EB] transition-colors">
+                    กองทุนเงินประกันรถร่วม ({logisticsFinanceStats.totalPartnerDepositVehicles} คัน)
+                  </span>
+                  <span className="font-semibold text-[#0F172A] tabular-nums">
+                    ฿{logisticsFinanceStats.heldDepositAmount.toLocaleString()}
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    style={{
+                      width: `${
+                        logisticsFinanceStats.totalPartnerDepositVehicles > 0
+                          ? Math.min(
+                              100,
+                              Math.max(
+                                8,
+                                Math.round(
+                                  ((logisticsFinanceStats.totalPartnerDepositVehicles -
+                                    logisticsFinanceStats.activeDepositCount) /
+                                    logisticsFinanceStats.totalPartnerDepositVehicles) *
+                                    100
+                                )
+                              )
+                            )
+                          : 0
+                      }%`,
+                    }}
+                    className="h-full bg-[#0F172A] rounded-full transition-all duration-300"
+                  />
+                </div>
+                <div className="text-[11px] text-slate-400 tabular-nums">
+                  กำลังหักสะสม {logisticsFinanceStats.activeDepositCount} คัน
+                </div>
+              </div>
+
+              <div className="border-t border-slate-100 pt-3.5 space-y-3">
+                {[
+                  { label: 'จัดส่งสำเร็จ', count: deliveryStats.completedCount, barClass: 'bg-[#2563EB]' },
+                  { label: 'กำลังจัดส่ง', count: deliveryStats.deliveringCount, barClass: 'bg-blue-400' },
+                  {
+                    label: 'รอดำเนินการ / เตรียมส่ง',
+                    count: deliveryStats.pendingCount + deliveryStats.confirmedCount,
+                    barClass: 'bg-slate-400',
+                  },
+                ].map((row) => {
+                  const pct =
+                    deliveryStats.totalScoped > 0
+                      ? Math.round((row.count / deliveryStats.totalScoped) * 100)
+                      : 0;
+                  return (
+                    <div key={row.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-600">{row.label}</span>
+                        <span className="font-medium text-[#0F172A] tabular-nums">
+                          {row.count.toLocaleString()} <span className="text-slate-400">({pct}%)</span>
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                        <div style={{ width: `${pct}%` }} className={`h-full rounded-full ${row.barClass}`} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
           <button
             type="button"
+            onClick={onNavigateToLogistics}
+            className="w-full py-2.5 px-4 nordic-btn-dark text-xs font-medium flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <span>จัดการแผนงานจัดส่ง</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* =========================================================================
+          BENTO ROW 2: 4-Column Compact Operational KPI Strip
+         ========================================================================= */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div
+          onClick={onNavigateToLogistics}
+          className="nordic-card-interactive p-5 flex flex-col justify-between cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>รอจัดส่ง / กำลังส่ง</span>
+            <Truck className="w-4 h-4 text-slate-400" />
+          </div>
+          <div className="mt-3">
+            <div className="text-2xl sm:text-[26px] font-semibold text-[#0F172A] tracking-tight tabular-nums leading-none">
+              {deliveryStats.totalActiveQueue.toLocaleString()}
+            </div>
+            <p className="text-[11px] text-slate-400 mt-2 tabular-nums">
+              กำลังวิ่ง {deliveryStats.deliveringCount} · รอคิว {deliveryStats.pendingCount + deliveryStats.confirmedCount}
+            </p>
+          </div>
+        </div>
+
+        <div
+          onClick={onNavigateToLogistics}
+          className="nordic-card-interactive p-5 flex flex-col justify-between cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>จัดส่งสำเร็จ ({periodLabel})</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+          </div>
+          <div className="mt-3">
+            <div className="flex items-baseline gap-2">
+              <span className="text-2xl sm:text-[26px] font-semibold text-[#0F172A] tracking-tight tabular-nums leading-none">
+                {deliveryStats.completedCount.toLocaleString()}
+              </span>
+              <span className="text-xs font-medium text-emerald-600 tabular-nums">
+                {deliveryStats.completionRate}%
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 mt-2 tabular-nums">
+              มูลค่า ฿{deliveryStats.completedValue.toLocaleString()}
+            </p>
+          </div>
+        </div>
+
+        <div
+          onClick={onNavigateToHiredVehicles}
+          className="nordic-card-interactive p-5 flex flex-col justify-between cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>ค่าใช้จ่ายรถจ้าง ({periodLabel})</span>
+            <CircleDollarSign className="w-4 h-4 text-slate-400" />
+          </div>
+          <div className="mt-3">
+            <div className="text-2xl sm:text-[26px] font-semibold text-[#0F172A] tracking-tight tabular-nums leading-none">
+              ฿{logisticsFinanceStats.hiredTotalNet.toLocaleString()}
+            </div>
+            <p className="text-[11px] text-slate-400 mt-2 tabular-nums">
+              {logisticsFinanceStats.hiredTripCount} เที่ยว · รอจ่าย {logisticsFinanceStats.hiredPendingCount}
+            </p>
+          </div>
+        </div>
+
+        <div
+          onClick={onNavigateToDeposits}
+          className="nordic-card-interactive p-5 flex flex-col justify-between cursor-pointer"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>กองทุนเงินประกันรถร่วม</span>
+            <ShieldCheck className="w-4 h-4 text-[#2563EB]" />
+          </div>
+          <div className="mt-3">
+            <div className="text-2xl sm:text-[26px] font-semibold text-[#0F172A] tracking-tight tabular-nums leading-none">
+              ฿{logisticsFinanceStats.heldDepositAmount.toLocaleString()}
+            </div>
+            <p className="text-[11px] text-slate-400 mt-2 tabular-nums">
+              กำลังหัก {logisticsFinanceStats.activeDepositCount} คัน · ทั้งหมด {logisticsFinanceStats.totalPartnerDepositVehicles} คัน
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* =========================================================================
+          BENTO ROW 3: Fleet Expiry Alerts (Single-Elevation Clean Table/List)
+         ========================================================================= */}
+      <section className="nordic-card overflow-hidden">
+        <div className="px-5 sm:px-6 py-4 sm:py-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-[15px] font-semibold text-[#0F172A] tracking-tight">
+              แจ้งเตือนภาษี พ.ร.บ. และประกันภัยกองรถ
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              รถทั้งหมด {fleetStats.total} คัน (รถบริษัท {fleetStats.companyCount} · รถร่วม {fleetStats.hiredCount}) · ล่วงหน้า {EXPIRY_WARNING_DAYS} วัน
+              {fleetStats.expiredCount > 0 && (
+                <>
+                  {' · '}
+                  <span className="font-semibold text-rose-600">เลยกำหนด {fleetStats.expiredCount}</span>
+                </>
+              )}
+              {fleetStats.warningCount > 0 && (
+                <>
+                  {' · '}
+                  <span className="font-semibold text-amber-600">ใกล้ครบกำหนด {fleetStats.warningCount}</span>
+                </>
+              )}
+            </p>
+          </div>
+
+          <button
+            type="button"
             onClick={onNavigateToFleet}
-            className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+            className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 nordic-btn-soft text-xs font-medium cursor-pointer shrink-0"
           >
             <span>จัดการรถทั้งหมด</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        <div className="p-4 sm:p-5">
+        <div className="px-5 sm:px-6 py-4">
           {fleetStats.alerts.length === 0 ? (
-            <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 text-xs">
-              <div className="flex items-center gap-2 text-[#16A34A] font-bold">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>ภาษี พ.ร.บ. และประกันภัยของรถทุกคันอยู่ในเกณฑ์ปกติ (ไม่มีรายการครบกำหนดภายใน 30 วัน)</span>
-              </div>
+            <div className="flex items-center gap-2.5 py-2 text-xs text-emerald-700 font-medium">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
+              <span>ภาษี พ.ร.บ. และประกันภัยของรถทุกคันอยู่ในเกณฑ์ปกติ (ไม่มีรายการครบกำหนดภายใน 30 วัน)</span>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 tabular-nums">
+            <div className="divide-y divide-slate-100 tabular-nums">
               {fleetStats.alerts.slice(0, 6).map((alert) => {
                 const isExpired = alert.severity === 'expired';
                 return (
                   <div
                     key={alert.id}
                     onClick={onNavigateToFleet}
-                    className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 cursor-pointer transition-colors ${
-                      isExpired
-                        ? 'bg-rose-50/60 border-rose-200 hover:border-rose-300'
-                        : 'bg-amber-50/50 border-amber-200 hover:border-amber-300'
-                    }`}
+                    className="py-3 flex items-center justify-between gap-4 cursor-pointer hover:bg-slate-50/70 -mx-2 px-2 rounded-xl transition-colors"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#0F172A]">
-                        <span className="truncate">{alert.plateNumber}</span>
-                        <span className="text-slate-400 font-normal">·</span>
-                        <span className="text-[11px] font-semibold text-slate-600">
-                          {alert.ownershipType === 'company' ? 'รถบริษัท' : 'รถร่วม'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-600 mt-0.5 truncate">
-                        {alert.docLabel} · ครบกำหนด {formatThaiDateShort(alert.expiryDate)}
+                    <div className="min-w-0 flex items-center gap-3">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          isExpired ? 'bg-rose-500' : 'bg-amber-500'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F172A]">
+                          <span className="truncate">{alert.plateNumber}</span>
+                          <span className="text-slate-300 font-normal">·</span>
+                          <span className="text-xs font-normal text-slate-500">
+                            {alert.ownershipType === 'company' ? 'รถบริษัท' : 'รถร่วม'}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-400 truncate">
+                          {alert.docLabel} · ครบกำหนด {formatThaiDateShort(alert.expiryDate)}
+                        </div>
                       </div>
                     </div>
                     <span
-                      className={`text-[11px] font-extrabold shrink-0 ${
-                        isExpired ? 'text-[#DC2626]' : 'text-[#D97706]'
+                      className={`text-xs font-semibold shrink-0 ${
+                        isExpired ? 'text-rose-600' : 'text-amber-600'
                       }`}
                     >
                       {alert.statusLabel}
@@ -527,355 +669,191 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
       </section>
 
       {/* =========================================================================
-          VEHICLE MAINTENANCE BUDGET DASHBOARD (Moved from Sales Dashboard)
+          BENTO ROW 4: Vehicle Maintenance Budget Analytics (Single Elevation)
          ========================================================================= */}
-      <section className="bg-[#FFFFFF] rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        {/* Banner Header */}
-        <div
-          onClick={onNavigateToMaintenance}
-          className="bg-[#F1F5F9] text-[#0F172A] p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer hover:bg-blue-50/70 transition-colors group"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#1D4ED8] group-hover:bg-[#1E40AF] flex items-center justify-center text-white shrink-0 shadow-xs transition-colors">
-              <Wrench className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm sm:text-base font-bold text-[#0F172A] tracking-tight">
-                  แดชบอร์ดงบประมาณบำรุงรักษารถยนต์ (Vehicle Maintenance Budget)
-                </h3>
-                <span className="text-[10px] font-bold bg-[#FFFFFF] text-[#1D4ED8] border border-blue-200 px-2 py-0.5 rounded-full">
-                  Fleet Analytics
-                </span>
-              </div>
-              <p className="text-xs text-slate-600 mt-0.5">
-                ดูกราฟเปรียบเทียบค่าใช้จ่ายรายเดือนและรายคันรถ สัดส่วนค่าอะไหล่ vs ค่าแรง และการวิเคราะห์ต้นทุนซ่อมบำรุง
-              </p>
-            </div>
+      <section className="nordic-card overflow-hidden">
+        <div className="px-5 sm:px-6 py-4 sm:py-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-[15px] font-semibold text-[#0F172A] tracking-tight">
+              งบประมาณบำรุงรักษารถยนต์
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              สรุปค่าอะไหล่ ค่าแรง และแนวโน้มการซ่อมบำรุงรายเดือน
+            </p>
           </div>
-          <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1D4ED8] group-hover:bg-[#1E40AF] text-white text-xs font-bold shadow-2xs transition-colors">
-              <span>เปิดแดชบอร์ดงบประมาณเต็ม</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </span>
-          </div>
+          <button
+            type="button"
+            onClick={onNavigateToMaintenance}
+            className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 nordic-btn-soft text-xs font-medium cursor-pointer shrink-0"
+          >
+            <Wrench className="w-3.5 h-3.5 text-slate-500" />
+            <span>เปิดหน้าบำรุงรักษา</span>
+          </button>
         </div>
 
-        {/* Maintenance Budget Summary Body */}
-        <div className="p-4 sm:p-5 space-y-5">
-          {/* 4 Budget Summary Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="p-3.5 rounded-xl bg-[#F1F5F9] border border-blue-200/80">
-              <div className="text-[11px] font-medium text-[#1D4ED8]">
-                งบประมาณบำรุงรักษารวม ({periodLabel})
-              </div>
-              <div className="mt-1 text-lg sm:text-xl font-black text-[#0F172A]">
-                ฿{maintenanceStats.totalBudget.toLocaleString()}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                {maintenanceStats.scopedCount} รายการ • เฉลี่ย ฿{maintenanceStats.avgCost.toLocaleString()}/ครั้ง
-              </div>
+        {/* Divided Inline Metric Strip (Zero Nested Boxes) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 border-b border-slate-100 tabular-nums">
+          <div className="p-5">
+            <div className="text-xs text-slate-400">งบประมาณรวม ({periodLabel})</div>
+            <div className="mt-1.5 text-xl font-semibold text-[#0F172A]">
+              ฿{maintenanceStats.totalBudget.toLocaleString()}
             </div>
-
-            <div className="p-3.5 rounded-xl bg-[#F1F5F9] border border-slate-200/80">
-              <div className="text-[11px] font-medium text-slate-500">ค่าอะไหล่ (Parts)</div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-lg sm:text-xl font-black text-[#0F172A]">
-                  ฿{maintenanceStats.totalParts.toLocaleString()}
-                </span>
-                <span className="text-[11px] font-bold text-[#1D4ED8]">
-                  {maintenanceStats.partsPercent}%
-                </span>
-              </div>
-              <div className="w-full h-1.5 bg-slate-200 rounded-full mt-2 overflow-hidden">
-                <div
-                  style={{ width: `${maintenanceStats.partsPercent}%` }}
-                  className="h-full bg-[#1D4ED8] rounded-full"
-                />
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-[#F1F5F9] border border-slate-200/80">
-              <div className="text-[11px] font-medium text-slate-500">ค่าแรง & อื่นๆ (Labor)</div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-lg sm:text-xl font-black text-[#0F172A]">
-                  ฿{maintenanceStats.totalLaborAndOther.toLocaleString()}
-                </span>
-                <span className="text-[11px] font-bold text-slate-600">
-                  {maintenanceStats.laborPercent}%
-                </span>
-              </div>
-              <div className="w-full h-1.5 bg-slate-200 rounded-full mt-2 overflow-hidden">
-                <div
-                  style={{ width: `${maintenanceStats.laborPercent}%` }}
-                  className="h-full bg-blue-400 rounded-full"
-                />
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-[#F1F5F9] border border-slate-200/80">
-              <div className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3 text-amber-600" />
-                <span>งานซ่อมที่กำลังติดตาม</span>
-              </div>
-              <div className="mt-1 text-lg sm:text-xl font-black text-[#0F172A]">
-                {maintenanceStats.inProgressCount + maintenanceStats.scheduledCount}{' '}
-                <span className="text-xs font-medium text-slate-500">รายการ</span>
-              </div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                กำลังซ่อม {maintenanceStats.inProgressCount} • นัดล่วงหน้า {maintenanceStats.scheduledCount}
-              </div>
+            <div className="text-[11px] text-slate-400 mt-1">
+              {maintenanceStats.scopedCount} รายการ · เฉลี่ย ฿{maintenanceStats.avgCost.toLocaleString()}
             </div>
           </div>
 
-          {/* 2-Column Maintenance Charts */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            {/* Left 2 Cols: 6-Month Maintenance Budget Bar Chart */}
-            <div className="lg:col-span-2 p-4 rounded-xl bg-[#F1F5F9]/60 border border-slate-200/80 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-xs sm:text-sm font-bold text-[#0F172A]">
-                    แนวโน้มงบประมาณบำรุงรักษารายเดือน (6 เดือนล่าสุด)
-                  </h4>
-                  <p className="text-[11px] text-slate-500">
-                    เปรียบเทียบค่าอะไหล่และค่าแรงในแต่ละเดือน
-                  </p>
-                </div>
-                <span className="self-start sm:self-auto text-[11px] font-bold text-[#1D4ED8] bg-[#FFFFFF] px-2.5 py-1 rounded-full border border-blue-200">
-                  รวม 6 เดือน: ฿{maintenanceStats.totalSixMonthBudget.toLocaleString()}
-                </span>
-              </div>
-
-              <div className="pt-4">
-                <div className="h-44 flex items-end gap-2 sm:gap-3 justify-between border-b border-slate-200 pb-2">
-                  {maintenanceStats.monthsList.map((m) => {
-                    const totalH =
-                      m.total > 0
-                        ? Math.max(12, Math.round((m.total / maintenanceStats.maxMonthBudget) * 100))
-                        : 4;
-                    const partsRatio = m.total > 0 ? Math.round((m.parts / m.total) * 100) : 0;
-
-                    return (
-                      <div
-                        key={m.key}
-                        className="flex-1 min-w-0 flex flex-col items-center gap-1.5 group h-full justify-end relative"
-                      >
-                        {/* Tooltip */}
-                        <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2.5 py-1.5 rounded-lg shadow pointer-events-none whitespace-nowrap absolute -top-10 left-1/2 -translate-x-1/2 z-20">
-                          {m.fullLabel}: ฿{m.total.toLocaleString()} ({m.count} ครั้ง)
-                        </div>
-
-                        <div className="w-full flex justify-center items-end h-full">
-                          <div
-                            style={{ height: `${totalH}%` }}
-                            className={`w-full max-w-[44px] rounded-t-lg overflow-hidden flex flex-col justify-end relative transition-all ${
-                              m.total === 0 ? 'bg-slate-200/80' : 'bg-blue-300 shadow-2xs'
-                            }`}
-                          >
-                            {m.total > 0 && (
-                              <div
-                                style={{ height: `${partsRatio}%` }}
-                                className="w-full bg-[#1D4ED8]"
-                              />
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="text-center w-full">
-                          {m.total > 0 && (
-                            <span className="text-[9px] font-bold text-[#0F172A] block leading-tight">
-                              ฿{m.total >= 1000 ? `${(m.total / 1000).toFixed(1)}k` : m.total}
-                            </span>
-                          )}
-                          <span
-                            className={`text-[10px] font-semibold truncate block ${
-                              m.isCurrentMonth ? 'text-[#1D4ED8] font-bold' : 'text-slate-600'
-                            }`}
-                          >
-                            {m.shortLabel}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                <div className="mt-2.5 flex items-center gap-4 text-[11px] text-slate-600">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-[#1D4ED8] inline-block" />
-                    <span>ค่าอะไหล่</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-xs bg-blue-300 inline-block" />
-                    <span>ค่าแรง & อื่นๆ</span>
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Right 1 Col: Maintenance Cost by Vehicle */}
-            <div className="p-4 rounded-xl bg-[#F1F5F9]/60 border border-slate-200/80 flex flex-col justify-between space-y-3">
-              <div>
-                <h4 className="text-xs sm:text-sm font-bold text-[#0F172A] mb-3">
-                  งบประมาณแยกตามทะเบียนรถ ({periodLabel})
-                </h4>
-
-                {maintenanceStats.byVehicle.length === 0 ? (
-                  <p className="text-xs text-slate-400 text-center py-8">
-                    ยังไม่มีรายการซ่อมบำรุงในช่วงเวลาที่เลือก
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {maintenanceStats.byVehicle.map((v, idx) => {
-                      const pct = Math.round((v.totalCost / maintenanceStats.maxVehicleCost) * 100);
-                      return (
-                        <div key={v.plate} className="space-y-1">
-                          <div className="flex items-center justify-between text-xs gap-2">
-                            <span className="font-bold text-[#0F172A] truncate">
-                              {idx + 1}. {v.plate}
-                            </span>
-                            <span className="font-bold text-[#1D4ED8] shrink-0">
-                              ฿{v.totalCost.toLocaleString()}
-                            </span>
-                          </div>
-                          <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                            <div
-                              style={{ width: `${pct}%` }}
-                              className="h-full bg-[#1D4ED8] rounded-full"
-                            />
-                          </div>
-                          <div className="flex items-center justify-between text-[10px] text-slate-500">
-                            <span className="truncate">{v.vehicleType}</span>
-                            <span>{v.count} รายการ</span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={onNavigateToMaintenance}
-                className="w-full py-2 px-3 rounded-xl bg-[#FFFFFF] hover:bg-blue-50 text-[#1D4ED8] border border-slate-200 hover:border-blue-300 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                <span>จัดการบันทึกบำรุงรักษารถ</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* =========================================================================
-          DELIVERY TREND & STATUS BREAKDOWN
-         ========================================================================= */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* 7-Day Delivery Volume Trend */}
-        <div className="lg:col-span-2 bg-[#FFFFFF] p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-[#0F172A]">
-                ปริมาณงานจัดส่งรายวัน (7 วันล่าสุด)
-              </h3>
-              <p className="text-xs text-slate-500">จำนวนออเดอร์ทั้งหมดเทียบกับที่จัดส่งสำเร็จ</p>
-            </div>
-            <span className="self-start sm:self-auto text-xs font-bold text-[#1D4ED8] bg-[#F1F5F9] px-2.5 py-1 rounded-full border border-slate-200 flex items-center gap-1">
-              <Calendar className="w-3.5 h-3.5" />
-              <span>
-                รวม {deliveryStats.dailyTrend.reduce((s, d) => s + d.total, 0)} ออเดอร์
+          <div className="p-5">
+            <div className="text-xs text-slate-400">ค่าอะไหล่</div>
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="text-xl font-semibold text-[#0F172A]">
+                ฿{maintenanceStats.totalParts.toLocaleString()}
               </span>
-            </span>
+              <span className="text-xs font-medium text-[#2563EB]">{maintenanceStats.partsPercent}%</span>
+            </div>
+            <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2.5 overflow-hidden">
+              <div style={{ width: `${maintenanceStats.partsPercent}%` }} className="h-full bg-[#2563EB] rounded-full" />
+            </div>
           </div>
 
-          <div className="h-48 flex items-end gap-1.5 sm:gap-3 justify-between border-b border-slate-100 pb-2 pt-6">
-            {deliveryStats.dailyTrend.map((d, idx) => {
-              const heightPercent =
-                d.total > 0 ? Math.max(12, Math.round((d.total / deliveryStats.maxDailyCount) * 100)) : 4;
-              const isToday = idx === deliveryStats.dailyTrend.length - 1;
-              return (
-                <div
-                  key={idx}
-                  className="flex-1 min-w-0 flex flex-col items-center gap-1.5 group h-full justify-end relative"
-                >
-                  <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2 py-1 rounded shadow pointer-events-none whitespace-nowrap absolute -top-8 left-1/2 -translate-x-1/2 z-20">
-                    {d.total} ออเดอร์ (ส่งแล้ว {d.completed}) • ฿{d.amount.toLocaleString()}
-                  </div>
-                  <div className="w-full flex justify-center items-end h-full">
-                    <div
-                      style={{ height: `${heightPercent}%` }}
-                      className={`w-full max-w-[38px] sm:max-w-[46px] rounded-t-lg transition-all relative ${
-                        d.total === 0
-                          ? 'bg-[#F1F5F9] border border-slate-200'
-                          : isToday
-                          ? 'bg-[#1D4ED8] shadow-sm shadow-blue-700/20'
-                          : 'bg-blue-200 group-hover:bg-blue-400'
-                      }`}
-                    >
-                      {d.total > 0 && (
-                        <span className="absolute -top-4 left-1/2 -translate-x-1/2 text-[10px] font-bold text-[#0F172A]">
-                          {d.total}
+          <div className="p-5">
+            <div className="text-xs text-slate-400">ค่าแรง &amp; อื่นๆ</div>
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="text-xl font-semibold text-[#0F172A]">
+                ฿{maintenanceStats.totalLaborAndOther.toLocaleString()}
+              </span>
+              <span className="text-xs font-medium text-slate-500">{maintenanceStats.laborPercent}%</span>
+            </div>
+            <div className="w-full h-1.5 bg-slate-100 rounded-full mt-2.5 overflow-hidden">
+              <div style={{ width: `${maintenanceStats.laborPercent}%` }} className="h-full bg-blue-300 rounded-full" />
+            </div>
+          </div>
+
+          <div className="p-5">
+            <div className="text-xs text-slate-400">งานซ่อมที่กำลังติดตาม</div>
+            <div className="mt-1.5 text-xl font-semibold text-[#0F172A]">
+              {maintenanceStats.inProgressCount + maintenanceStats.scheduledCount}{' '}
+              <span className="text-xs font-normal text-slate-400">รายการ</span>
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1">
+              กำลังซ่อม {maintenanceStats.inProgressCount} · นัดล่วงหน้า {maintenanceStats.scheduledCount}
+            </div>
+          </div>
+        </div>
+
+        {/* 2-Column Clean Maintenance Chart & Vehicle List */}
+        <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-8 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-[13px] font-semibold text-[#0F172A]">
+                แนวโน้มรายเดือน (6 เดือนล่าสุด)
+              </h4>
+              <span className="text-xs font-medium text-slate-500 tabular-nums">
+                รวม ฿{maintenanceStats.totalSixMonthBudget.toLocaleString()}
+              </span>
+            </div>
+
+            <div className="h-44 flex items-end gap-2.5 sm:gap-4 justify-between border-b border-slate-100 pb-2 pt-5">
+              {maintenanceStats.monthsList.map((m) => {
+                const totalH =
+                  m.total > 0
+                    ? Math.max(12, Math.round((m.total / maintenanceStats.maxMonthBudget) * 100))
+                    : 4;
+                const partsRatio = m.total > 0 ? Math.round((m.parts / m.total) * 100) : 0;
+
+                return (
+                  <div
+                    key={m.key}
+                    className="flex-1 min-w-0 flex flex-col items-center gap-1.5 group h-full justify-end relative"
+                  >
+                    <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2.5 py-1.5 rounded-lg shadow-md pointer-events-none whitespace-nowrap absolute -top-9 left-1/2 -translate-x-1/2 z-20 tabular-nums">
+                      {m.fullLabel}: ฿{m.total.toLocaleString()} ({m.count} ครั้ง)
+                    </div>
+
+                    <div className="w-full flex justify-center items-end h-full">
+                      <div
+                        style={{ height: `${totalH}%` }}
+                        className={`w-full max-w-[40px] rounded-t-xl overflow-hidden flex flex-col justify-end relative transition-all ${
+                          m.total === 0 ? 'bg-slate-100' : 'bg-blue-200'
+                        }`}
+                      >
+                        {m.total > 0 && (
+                          <div style={{ height: `${partsRatio}%` }} className="w-full bg-[#2563EB]" />
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="text-center w-full tabular-nums">
+                      {m.total > 0 && (
+                        <span className="text-[10px] font-medium text-slate-600 block leading-tight">
+                          ฿{m.total >= 1000 ? `${(m.total / 1000).toFixed(1)}k` : m.total}
                         </span>
                       )}
-                    </div>
-                  </div>
-                  <span className="text-[10px] sm:text-xs font-semibold text-slate-600 text-center truncate w-full">
-                    {d.label.split(' ')[0]}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Delivery Status Breakdown */}
-        <div className="bg-[#FFFFFF] p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between space-y-4">
-          <div>
-            <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2 mb-4">
-              <Package className="w-4 h-4 text-[#1D4ED8]" />
-              <span>สัดส่วนสถานะงานจัดส่ง ({periodLabel})</span>
-            </h3>
-
-            <div className="space-y-3.5">
-              {[
-                { label: 'รอดำเนินการ (Pending)', count: deliveryStats.pendingCount, barClass: 'bg-amber-500' },
-                { label: 'ยืนยันเตรียมส่ง (Confirmed)', count: deliveryStats.confirmedCount, barClass: 'bg-blue-500' },
-                { label: 'กำลังจัดส่ง (Delivering)', count: deliveryStats.deliveringCount, barClass: 'bg-[#1D4ED8]' },
-                { label: 'จัดส่งสำเร็จ (Completed)', count: deliveryStats.completedCount, barClass: 'bg-emerald-500' },
-              ].map((row) => {
-                const pct =
-                  deliveryStats.totalScoped > 0
-                    ? Math.round((row.count / deliveryStats.totalScoped) * 100)
-                    : 0;
-                return (
-                  <div key={row.label} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-slate-700">{row.label}</span>
-                      <span className="font-bold text-[#0F172A]">
-                        {row.count} <span className="text-slate-400 font-normal">({pct}%)</span>
+                      <span
+                        className={`text-[11px] truncate block ${
+                          m.isCurrentMonth ? 'text-[#0F172A] font-semibold' : 'text-slate-400'
+                        }`}
+                      >
+                        {m.shortLabel}
                       </span>
-                    </div>
-                    <div className="w-full h-2 bg-[#F1F5F9] rounded-full overflow-hidden">
-                      <div style={{ width: `${pct}%` }} className={`h-full rounded-full ${row.barClass}`} />
                     </div>
                   </div>
                 );
               })}
             </div>
+
+            <div className="flex items-center gap-4 text-[11px] text-slate-500">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#2563EB] inline-block" />
+                <span>ค่าอะไหล่</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-xs bg-blue-200 inline-block" />
+                <span>ค่าแรง &amp; อื่นๆ</span>
+              </span>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onNavigateToLogistics}
-            className="w-full py-2.5 px-3 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-xs shadow-sm shadow-blue-700/20 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Truck className="w-4 h-4" />
-            <span>เปิดจัดการแผนงานจัดส่ง</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="lg:col-span-4 lg:border-l lg:border-slate-100 lg:pl-6 flex flex-col justify-between space-y-4">
+            <div>
+              <h4 className="text-[13px] font-semibold text-[#0F172A] mb-3.5">
+                แยกตามทะเบียนรถ ({periodLabel})
+              </h4>
+
+              {maintenanceStats.byVehicle.length === 0 ? (
+                <p className="text-xs text-slate-400 py-8 text-center">
+                  ยังไม่มีรายการซ่อมบำรุงในช่วงเวลาที่เลือก
+                </p>
+              ) : (
+                <div className="space-y-3.5 tabular-nums">
+                  {maintenanceStats.byVehicle.map((v, idx) => {
+                    const pct = Math.round((v.totalCost / maintenanceStats.maxVehicleCost) * 100);
+                    return (
+                      <div key={v.plate} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          <span className="font-medium text-[#0F172A] truncate">
+                            {idx + 1}. {v.plate}
+                          </span>
+                          <span className="font-semibold text-[#0F172A] shrink-0">
+                            ฿{v.totalCost.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div style={{ width: `${pct}%` }} className="h-full bg-[#2563EB] rounded-full" />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span className="truncate">{v.vehicleType}</span>
+                          <span>{v.count} รายการ</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 });

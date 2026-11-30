@@ -567,16 +567,16 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
     withdrawalRemainingBalance < withdrawalTarget.targetAmount;
 
   return (
-    <div className="space-y-5 pb-12">
+    <div className="space-y-6 pb-12">
       {/* =================================================================
           HEADER BAR
          ================================================================= */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
+      <div className="nordic-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3.5">
           <div className="w-11 h-11 rounded-2xl bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
-          <h1 className="text-lg sm:text-xl font-extrabold text-[#0F172A] tracking-tight">
+          <h1 className="text-lg sm:text-xl font-bold text-[#111827] tracking-tight">
             จัดการเงินประกันรถร่วมขนส่ง
           </h1>
         </div>
@@ -586,7 +586,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
             <button
               type="button"
               onClick={openEnrollModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-bold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="nordic-btn-dark inline-flex items-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               <span>เปิดบัญชีเงินประกันรถร่วม</span>
@@ -596,54 +596,54 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
       </div>
 
       {/* =================================================================
-          KPI SUMMARY ROW 1: 4 FINANCIAL METRICS
+          KPI SUMMARY ROW 1: 4 FINANCIAL METRICS (BENTO STRIP)
          ================================================================= */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="nordic-card p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span>รถร่วมในกองทุน</span>
             <Truck className="w-4 h-4 text-slate-400" />
           </div>
-          <div className="mt-2 text-2xl font-extrabold text-[#0F172A] tabular-nums">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold text-[#111827] tracking-tight tabular-nums">
             {kpis.totalVehicles.toLocaleString()}
-            <span className="text-xs font-semibold text-slate-500 ml-1.5">คัน</span>
+            <span className="text-xs font-medium text-slate-400 ml-1.5">คัน</span>
           </div>
-          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            หัก {deductions.length} ครั้ง • เบิก {withdrawals.length} ครั้ง
+          <div className="mt-1.5 text-[11px] text-slate-400 tabular-nums">
+            หัก {deductions.length} ครั้ง · เบิก {withdrawals.length} ครั้ง
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+        <div className="nordic-card p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span>ยอดหักสมทบสะสมรวม</span>
-            <ArrowDownLeft className="w-4 h-4 text-[#16A34A]" />
+            <ArrowDownLeft className="w-4 h-4 text-emerald-600" />
           </div>
-          <div className="mt-2 text-2xl font-extrabold text-[#16A34A] tabular-nums">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold text-emerald-700 tracking-tight tabular-nums">
             {formatCurrencyTHB(kpis.totalDeductions)}
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">รวมรายการหักสะสมทั้งหมด</div>
+          <div className="mt-1.5 text-[11px] text-slate-400">รวมรายการหักสะสมทั้งหมด</div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+        <div className="nordic-card p-5">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
             <span>ยอดเบิกจ่ายระหว่างสะสม</span>
-            <ArrowUpRight className="w-4 h-4 text-[#DC2626]" />
+            <ArrowUpRight className="w-4 h-4 text-red-500" />
           </div>
-          <div className="mt-2 text-2xl font-extrabold text-[#DC2626] tabular-nums">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold text-red-600 tracking-tight tabular-nums">
             {formatCurrencyTHB(kpis.totalWithdrawals)}
           </div>
-          <div className="mt-1 text-[11px] text-slate-500">ซ่อมบำรุง / เบิกฉุกเฉิน / คืนเงิน</div>
+          <div className="mt-1.5 text-[11px] text-slate-400">ซ่อมบำรุง / เบิกฉุกเฉิน / คืนเงิน</div>
         </div>
 
-        <div className="bg-[#1D4ED8] text-white border border-[#1D4ED8] rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-blue-100">
+        <div className="rounded-2xl bg-[#0F172A] text-white p-5 shadow-sm">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-300">
             <span>กองทุนคงเหลือสุทธิ</span>
-            <Wallet className="w-4 h-4 text-blue-200" />
+            <Wallet className="w-4 h-4 text-[#60A5FA]" />
           </div>
-          <div className="mt-2 text-2xl font-extrabold text-white tabular-nums">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold text-white tracking-tight tabular-nums">
             {formatCurrencyTHB(kpis.netBalance)}
           </div>
-          <div className="mt-1 text-[11px] text-blue-100">ยอดหักสะสมรวม − ยอดเบิกจ่ายรวม</div>
+          <div className="mt-1.5 text-[11px] text-slate-400">ยอดหักสะสมรวม − ยอดเบิกจ่ายรวม</div>
         </div>
       </div>
 
@@ -656,19 +656,17 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
           onClick={() =>
             setStatusFilter((prev) => (prev === 'กำลังหักเงิน' ? 'ALL' : 'กำลังหักเงิน'))
           }
-          className={`text-left rounded-xl p-3.5 sm:p-4 border transition-colors cursor-pointer ${
-            statusFilter === 'กำลังหักเงิน'
-              ? 'bg-blue-50/70 border-[#1D4ED8]'
-              : 'bg-white border-slate-200 hover:border-blue-300'
+          className={`text-left nordic-card-interactive p-4 cursor-pointer ${
+            statusFilter === 'กำลังหักเงิน' ? 'ring-2 ring-[#2563EB] bg-blue-50/30' : ''
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">กำลังหักเงิน</span>
-            <Clock className="w-4 h-4 text-[#1D4ED8]" />
+            <span className="text-xs font-medium text-slate-500">กำลังหักเงิน</span>
+            <Clock className="w-4 h-4 text-[#2563EB]" />
           </div>
-          <div className="mt-1.5 text-xl font-extrabold text-[#1D4ED8] tabular-nums">
+          <div className="mt-2 text-xl font-bold text-[#111827] tabular-nums">
             {kpis.activeCount}
-            <span className="text-xs font-semibold text-slate-500 ml-1">คัน</span>
+            <span className="text-xs font-medium text-slate-400 ml-1">คัน</span>
           </div>
         </button>
 
@@ -679,19 +677,17 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
               prev === 'ครบกำหนดหักแล้ว' ? 'ALL' : 'ครบกำหนดหักแล้ว'
             )
           }
-          className={`text-left rounded-xl p-3.5 sm:p-4 border transition-colors cursor-pointer ${
-            statusFilter === 'ครบกำหนดหักแล้ว'
-              ? 'bg-emerald-50/70 border-[#16A34A]'
-              : 'bg-white border-slate-200 hover:border-emerald-300'
+          className={`text-left nordic-card-interactive p-4 cursor-pointer ${
+            statusFilter === 'ครบกำหนดหักแล้ว' ? 'ring-2 ring-emerald-600 bg-emerald-50/30' : ''
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">ครบกำหนดหักแล้ว</span>
-            <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
+            <span className="text-xs font-medium text-slate-500">ครบกำหนดหักแล้ว</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           </div>
-          <div className="mt-1.5 text-xl font-extrabold text-[#16A34A] tabular-nums">
+          <div className="mt-2 text-xl font-bold text-emerald-700 tabular-nums">
             {kpis.completedCount}
-            <span className="text-xs font-semibold text-slate-500 ml-1">คัน</span>
+            <span className="text-xs font-medium text-slate-400 ml-1">คัน</span>
           </div>
         </button>
 
@@ -700,19 +696,17 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
           onClick={() =>
             setStatusFilter((prev) => (prev === 'หยุดวิ่งงาน' ? 'ALL' : 'หยุดวิ่งงาน'))
           }
-          className={`text-left rounded-xl p-3.5 sm:p-4 border transition-colors cursor-pointer ${
-            statusFilter === 'หยุดวิ่งงาน'
-              ? 'bg-red-50/70 border-[#DC2626]'
-              : 'bg-white border-slate-200 hover:border-red-300'
+          className={`text-left nordic-card-interactive p-4 cursor-pointer ${
+            statusFilter === 'หยุดวิ่งงาน' ? 'ring-2 ring-red-600 bg-red-50/30' : ''
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">หยุดวิ่งงาน</span>
-            <Ban className="w-4 h-4 text-[#DC2626]" />
+            <span className="text-xs font-medium text-slate-500">หยุดวิ่งงาน</span>
+            <Ban className="w-4 h-4 text-red-500" />
           </div>
-          <div className="mt-1.5 text-xl font-extrabold text-[#DC2626] tabular-nums">
+          <div className="mt-2 text-xl font-bold text-red-600 tabular-nums">
             {kpis.stoppedCount}
-            <span className="text-xs font-semibold text-slate-500 ml-1">คัน</span>
+            <span className="text-xs font-medium text-slate-400 ml-1">คัน</span>
           </div>
         </button>
       </div>
@@ -720,15 +714,15 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
       {/* =================================================================
           SEARCH & STATUS FILTER BAR
          ================================================================= */}
-      <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="nordic-card p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="ค้นหาทะเบียนรถ, ชื่อคนขับ, รหัสกองทุน หรือเบอร์โทร..."
-            className="w-full pl-9 pr-8 py-2 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:border-[#1D4ED8] focus:bg-white transition-colors"
+            className="w-full pl-10 pr-8 py-2 text-sm bg-[#F8FAFC] border border-slate-200/80 rounded-xl text-[#111827] placeholder:text-slate-400 focus:outline-none focus:border-[#2563EB] focus:bg-white transition-colors"
           />
           {searchQuery && (
             <button
@@ -742,7 +736,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
           )}
         </div>
 
-        <div className="inline-flex bg-[#F1F5F9] p-1 rounded-lg border border-slate-200/80 text-xs overflow-x-auto">
+        <div className="nordic-segmented inline-flex text-xs overflow-x-auto">
           {(
             [
               { id: 'ALL', label: `ทั้งหมด (${kpis.totalVehicles})` },
@@ -755,10 +749,10 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
               key={item.id}
               type="button"
               onClick={() => setStatusFilter(item.id)}
-              className={`px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
+              className={`px-3 py-1.5 rounded-lg font-semibold transition-all whitespace-nowrap cursor-pointer tabular-nums ${
                 statusFilter === item.id
-                  ? 'bg-[#1D4ED8] text-white'
-                  : 'text-slate-600 hover:text-[#0F172A]'
+                  ? 'bg-white text-[#111827] shadow-xs'
+                  : 'text-slate-500 hover:text-[#111827]'
               }`}
             >
               {item.label}
@@ -775,34 +769,34 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
           {[1, 2].map((i) => (
             <div
               key={i}
-              className="bg-white border border-slate-200 rounded-xl p-5 animate-pulse space-y-4"
+              className="nordic-card p-6 animate-pulse space-y-4"
             >
               <div className="flex justify-between">
-                <div className="h-5 bg-slate-200 rounded w-40" />
-                <div className="h-5 bg-slate-200 rounded w-24" />
+                <div className="h-5 bg-slate-200/70 rounded-lg w-40" />
+                <div className="h-5 bg-slate-200/70 rounded-lg w-24" />
               </div>
-              <div className="h-3 bg-slate-100 rounded w-full" />
-              <div className="h-10 bg-slate-100 rounded w-full" />
+              <div className="h-2 bg-slate-100 rounded-full w-full" />
+              <div className="h-10 bg-slate-100 rounded-xl w-full" />
             </div>
           ))}
         </div>
       ) : vehicles.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
-          <div className="w-12 h-12 rounded-xl bg-[#F1F5F9] text-slate-400 flex items-center justify-center mx-auto mb-3">
+        <div className="nordic-card p-10 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-[#F1F5F9] text-slate-400 flex items-center justify-center mx-auto mb-3">
             <ShieldCheck className="w-6 h-6" />
           </div>
-          <h3 className="text-base font-bold text-[#0F172A]">
+          <h3 className="text-base font-bold text-[#111827]">
             ยังไม่มีรถร่วมที่เปิดบัญชีเงินประกัน
           </h3>
           <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
             เลือกรถร่วมจากฐานข้อมูลกลางในเมนู "จัดการรถ" เพื่อเปิดบัญชีเงินประกันและกำหนดอัตราหักสะสมรายเดือน
           </p>
           {!isReadOnly && (
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={openEnrollModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-bold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors cursor-pointer"
+                className="nordic-btn-dark inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-semibold rounded-xl cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>เปิดบัญชีเงินประกันรถร่วม</span>
@@ -811,7 +805,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                 <button
                   type="button"
                   onClick={onNavigateToFleet}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+                  className="nordic-btn-soft inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-semibold rounded-xl cursor-pointer"
                 >
                   <Truck className="w-4 h-4" />
                   <span>ไปเมนูจัดการรถ</span>
@@ -821,8 +815,8 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
           )}
         </div>
       ) : filteredVehicles.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
-          <p className="text-sm font-semibold text-slate-600">
+        <div className="nordic-card p-10 text-center">
+          <p className="text-sm font-medium text-slate-600">
             ไม่พบข้อมูลรถร่วมที่ตรงกับเงื่อนไขการค้นหา
           </p>
           <button
@@ -831,7 +825,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
               setSearchQuery('');
               setStatusFilter('ALL');
             }}
-            className="mt-3 text-xs font-bold text-[#1D4ED8] hover:underline cursor-pointer"
+            className="mt-3 text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer"
           >
             ล้างตัวกรองทั้งหมด
           </button>
@@ -851,41 +845,41 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
             return (
               <div
                 key={v.fleetVehicleId || v.vehicleId}
-                className="bg-white border border-slate-200 rounded-xl flex flex-col justify-between overflow-hidden hover:border-slate-300 transition-colors"
+                className="nordic-card-interactive flex flex-col justify-between overflow-hidden"
               >
-                <div className="p-4 sm:p-5 space-y-4">
+                <div className="p-5 sm:p-6 space-y-4">
                   {/* Top row: Plate, ID, Driver, Status */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-[#F1F5F9] text-slate-700 border border-slate-200 tabular-nums">
+                        <span className="font-mono text-xs font-semibold text-slate-400 tabular-nums">
                           {v.vehicleId}
                         </span>
-                        <h3 className="text-base sm:text-lg font-extrabold text-[#0F172A] truncate">
+                        <h3 className="text-base sm:text-lg font-bold text-[#111827] tracking-tight truncate">
                           {v.licensePlate}
                         </h3>
                         <span
                           title="เชื่อมตรงกับฐานข้อมูล FleetVehicles"
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500"
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400"
                         >
-                          <Link2 className="w-3 h-3 text-[#1D4ED8]" />
+                          <Link2 className="w-3 h-3 text-[#2563EB]" />
                           กองรถหลัก
                         </span>
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                        <span className="font-semibold text-[#0F172A]">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                        <span className="font-semibold text-[#111827]">
                           {v.driverName || 'ยังไม่ระบุคนขับ'}
                         </span>
                         {v.phone && (
                           <a
                             href={`tel:${v.phone}`}
-                            className="inline-flex items-center gap-1 text-slate-500 hover:text-[#1D4ED8] tabular-nums"
+                            className="inline-flex items-center gap-1 text-slate-500 hover:text-[#2563EB] tabular-nums transition-colors"
                           >
                             <Phone className="w-3 h-3" />
                             {v.phone}
                           </a>
                         )}
-                        <span className="inline-flex items-center gap-1 text-slate-500 tabular-nums">
+                        <span className="inline-flex items-center gap-1 text-slate-400 tabular-nums">
                           <Calendar className="w-3 h-3" />
                           เริ่ม {formatThaiDateBE(v.startDate)}
                         </span>
@@ -893,30 +887,45 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                     </div>
 
                     <span
-                      className={`shrink-0 text-xs font-bold px-2.5 py-1 rounded-md border ${STATUS_BADGE_STYLES[v.status]}`}
+                      className={`shrink-0 inline-flex items-center gap-1.5 text-xs font-semibold ${
+                        v.status === 'ครบกำหนดหักแล้ว'
+                          ? 'text-emerald-700'
+                          : v.status === 'หยุดวิ่งงาน'
+                          ? 'text-red-600'
+                          : 'text-[#2563EB]'
+                      }`}
                     >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          v.status === 'ครบกำหนดหักแล้ว'
+                            ? 'bg-emerald-500'
+                            : v.status === 'หยุดวิ่งงาน'
+                            ? 'bg-red-500'
+                            : 'bg-[#2563EB]'
+                        }`}
+                      />
                       {v.status}
                     </span>
                   </div>
 
                   {/* Balance & Progress Bar */}
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <div className="flex items-baseline justify-between gap-2">
                       <div>
-                        <span className="text-[11px] font-semibold text-slate-500 block">
+                        <span className="text-[11px] font-medium text-slate-400 block">
                           ยอดเงินประกันคงเหลือสุทธิ
                         </span>
-                        <span className="text-xl sm:text-2xl font-extrabold text-[#0F172A] tabular-nums">
+                        <span className="text-2xl font-bold text-[#111827] tracking-tight tabular-nums">
                           {formatCurrencyTHB(v.currentBalance)}
                         </span>
                       </div>
                       <div className="text-right tabular-nums">
-                        <span className="text-[11px] text-slate-500 block">
+                        <span className="text-[11px] text-slate-400 block">
                           เป้าหมาย {formatCurrencyTHB(v.targetAmount)}
                         </span>
                         <span
-                          className={`text-sm font-extrabold ${
-                            isTargetReached ? 'text-[#16A34A]' : 'text-[#1D4ED8]'
+                          className={`text-sm font-bold ${
+                            isTargetReached ? 'text-emerald-600' : 'text-[#2563EB]'
                           }`}
                         >
                           {v.deductionPercentage}%
@@ -924,80 +933,80 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all duration-300 ${
-                          isTargetReached ? 'bg-[#16A34A]' : 'bg-[#1D4ED8]'
+                          isTargetReached ? 'bg-emerald-500' : 'bg-[#2563EB]'
                         }`}
                         style={{ width: `${Math.min(100, Math.max(0, v.deductionPercentage))}%` }}
                       />
                     </div>
 
                     {/* Deductions vs Withdrawals compact strip */}
-                    <div className="grid grid-cols-3 gap-2 pt-1 text-xs border-t border-slate-100 tabular-nums">
+                    <div className="grid grid-cols-3 gap-2 pt-3 text-xs border-t border-slate-100 tabular-nums">
                       <div>
-                        <span className="text-slate-500 block text-[11px]">หักสะสมรวม</span>
-                        <span className="font-bold text-[#16A34A]">
+                        <span className="text-slate-400 block text-[11px]">หักสะสมรวม</span>
+                        <span className="font-semibold text-emerald-700">
                           +{formatCurrencyTHB(v.totalDeductions)}
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-500 block text-[11px]">เบิกจ่ายรวม</span>
-                        <span className="font-bold text-[#DC2626]">
+                        <span className="text-slate-400 block text-[11px]">เบิกจ่ายรวม</span>
+                        <span className="font-semibold text-red-600">
                           -{formatCurrencyTHB(v.totalWithdrawals)}
                         </span>
                       </div>
                       <div className="text-right">
-                        <span className="text-slate-500 block text-[11px]">อัตราหัก/เดือน</span>
-                        <span className="font-bold text-[#0F172A]">
+                        <span className="text-slate-400 block text-[11px]">อัตราหัก/เดือน</span>
+                        <span className="font-semibold text-[#111827]">
                           {formatCurrencyTHB(v.monthlyDeduction)}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Smart Status Callout */}
+                  {/* Smart Status Line (Single-elevation, no nested bordered box) */}
                   {v.status === 'หยุดวิ่งงาน' ? (
-                    <div className="flex items-start gap-2 text-xs px-3 py-2 rounded-lg bg-red-50/70 border border-red-200/80 text-red-800">
-                      <Ban className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
+                    <div className="flex items-start gap-2 text-xs text-red-700 pt-1">
+                      <Ban className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-500" />
                       <span className="tabular-nums">
-                        หยุดวิ่งงานแล้ว • ยอดคงเหลือสุทธิรอตรวจสอบ/เคลียร์คืน{' '}
-                        <strong>{formatCurrencyTHB(v.currentBalance)}</strong>
+                        หยุดวิ่งงานแล้ว · ยอดคงเหลือสุทธิรอเคลียร์คืน{' '}
+                        <strong className="font-semibold">{formatCurrencyTHB(v.currentBalance)}</strong>
                       </span>
                     </div>
                   ) : isTargetReached ? (
-                    <div className="flex items-start gap-2 text-xs px-3 py-2 rounded-lg bg-emerald-50/80 border border-emerald-200/80 text-emerald-800">
-                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#16A34A]" />
+                    <div className="flex items-start gap-2 text-xs text-emerald-700 pt-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-600" />
                       <span>
                         สะสมครบตามเป้าหมาย {formatCurrencyTHB(v.targetAmount)} แล้ว ควรระงับการหักรายเดือนชั่วคราว
                       </span>
                     </div>
                   ) : (
-                    <div className="flex items-start gap-2 text-xs px-3 py-2 rounded-lg bg-amber-50/80 border border-amber-200/80 text-amber-900">
-                      <TrendingUp className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
+                    <div className="flex items-start gap-2 text-xs text-slate-600 pt-1">
+                      <TrendingUp className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#2563EB]" />
                       <span className="tabular-nums">
-                        ขาดอีก <strong>{formatCurrencyTHB(v.remainingAmount)}</strong> จะครบเป้าหมาย
+                        ขาดอีก <strong className="font-semibold text-[#111827]">{formatCurrencyTHB(v.remainingAmount)}</strong> จะครบเป้าหมาย
                         {estMonthsLeft > 0 ? ` (ประมาณ ${estMonthsLeft} งวด)` : ''}
                       </span>
                     </div>
                   )}
 
                   {v.notes && (
-                    <p className="text-xs text-slate-500 border-l-2 border-slate-200 pl-2.5">
+                    <p className="text-xs text-slate-400">
                       หมายเหตุ: {v.notes}
                     </p>
                   )}
                 </div>
 
                 {/* Action Footer */}
-                <div className="px-4 sm:px-5 py-3 bg-[#F8FAFC] border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="px-5 sm:px-6 py-3.5 bg-[#F8FAFC]/80 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => handleInspectVehicleHistory(v.vehicleId)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                      className="nordic-btn-soft inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg cursor-pointer"
                     >
-                      <History className="w-3.5 h-3.5" />
+                      <History className="w-3.5 h-3.5 text-slate-500" />
                       <span>ดูประวัติ</span>
                     </button>
                     {!isReadOnly && (
@@ -1005,10 +1014,10 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                         <button
                           type="button"
                           onClick={() => openEditConfigModal(v)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                          className="nordic-btn-soft inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg cursor-pointer"
                           title="ตั้งค่าเงื่อนไขเงินประกัน"
                         >
-                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
                           <span>ตั้งค่าหัก</span>
                         </button>
                         {v.fleetVehicleId && (
@@ -1024,7 +1033,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                                   'ระบบจะปิดบัญชีเงินประกันและลบประวัติการหัก/เบิกของรถคันนี้ออก แต่ข้อมูลรถยังคงอยู่ในเมนู "จัดการรถ" ตามเดิม ยืนยันหรือไม่?',
                               })
                             }
-                            className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-[#DC2626] bg-white border border-slate-200 rounded-lg hover:bg-red-50 hover:border-red-200 transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 p-1.5 text-xs font-medium text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                             title="ถอดออกจากกองทุนเงินประกัน"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -1040,7 +1049,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                         type="button"
                         onClick={() => openWithdrawalModal(v)}
                         disabled={isWithdrawalDisabled}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-[#DC2626] bg-white border border-red-200 rounded-lg hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-red-600 bg-white border border-red-200/80 rounded-lg hover:bg-red-50 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                       >
                         <ArrowUpRight className="w-3.5 h-3.5" />
                         <span>เบิกเงินประกัน</span>
@@ -1049,7 +1058,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                         type="button"
                         onClick={() => openDeductionModal(v)}
                         disabled={isDeductionDisabled}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap tabular-nums"
+                        className="nordic-btn-dark inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap tabular-nums"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>หักสะสม (+{formatCurrencyTHB(v.monthlyDeduction)})</span>
@@ -1069,11 +1078,11 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
       <section
         id="partner-deposit-history"
         ref={historySectionRef}
-        className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        className="nordic-card overflow-hidden"
       >
-        <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="p-5 sm:p-6 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-extrabold text-[#0F172A]">
+            <h2 className="text-base font-bold text-[#111827] tracking-tight">
               ประวัติรายการหักสะสมและเบิกจ่ายเงินประกัน
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -1086,7 +1095,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
               value={historyVehicleId}
               onChange={(e) => setHistoryVehicleId(e.target.value)}
               aria-label="กรองประวัติตามรถร่วม"
-              className="px-3 py-2 text-xs sm:text-sm font-semibold text-[#0F172A] bg-[#F8FAFC] border border-slate-200 rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+              className="px-3 py-2 text-xs sm:text-sm font-medium text-[#111827] bg-[#F8FAFC] border border-slate-200/80 rounded-xl focus:outline-none focus:border-[#2563EB]"
             >
               <option value="ALL">รถร่วมทุกคัน ({vehicles.length} คัน)</option>
               {summaries.map((v) => (
@@ -1100,7 +1109,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
               type="button"
               onClick={handleExportPdf}
               disabled={isExportingPdf || vehicles.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-bold text-white bg-[#0F172A] hover:bg-slate-800 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              className="nordic-btn-dark inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <FileText className="w-4 h-4" />
               <span>{isExportingPdf ? 'กำลังสร้าง PDF...' : 'ดาวน์โหลดรายงาน PDF'}</span>
@@ -1110,7 +1119,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
               type="button"
               onClick={handleExportExcel}
               disabled={vehicles.length === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs sm:text-sm font-bold text-[#15803D] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              className="nordic-btn-soft inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold text-emerald-700 rounded-xl cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <FileSpreadsheet className="w-4 h-4" />
               <span>ส่งออก Excel</span>
@@ -1119,14 +1128,14 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
         </div>
 
         {/* Ledger Sub-tabs */}
-        <div className="px-4 sm:px-5 pt-3 border-b border-slate-200 bg-[#F8FAFC] flex items-center gap-4">
+        <div className="px-5 sm:px-6 pt-3 border-b border-slate-100 bg-[#F8FAFC]/60 flex items-center gap-6">
           <button
             type="button"
             onClick={() => setHistoryTab('deductions')}
-            className={`pb-3 text-xs sm:text-sm font-bold border-b-2 transition-colors cursor-pointer tabular-nums ${
+            className={`pb-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer tabular-nums ${
               historyTab === 'deductions'
-                ? 'border-[#1D4ED8] text-[#1D4ED8]'
-                : 'border-transparent text-slate-500 hover:text-[#0F172A]'
+                ? 'border-[#2563EB] text-[#111827]'
+                : 'border-transparent text-slate-400 hover:text-[#111827]'
             }`}
           >
             ประวัติการหักสมทบสะสม ({filteredDeductions.length})
@@ -1134,10 +1143,10 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
           <button
             type="button"
             onClick={() => setHistoryTab('withdrawals')}
-            className={`pb-3 text-xs sm:text-sm font-bold border-b-2 transition-colors cursor-pointer tabular-nums ${
+            className={`pb-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer tabular-nums ${
               historyTab === 'withdrawals'
-                ? 'border-[#DC2626] text-[#DC2626]'
-                : 'border-transparent text-slate-500 hover:text-[#0F172A]'
+                ? 'border-red-600 text-[#111827]'
+                : 'border-transparent text-slate-400 hover:text-[#111827]'
             }`}
           >
             ประวัติการเบิกถอนออก ({filteredWithdrawals.length})
@@ -1148,22 +1157,22 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
         <div className="overflow-x-auto">
           {historyTab === 'deductions' ? (
             filteredDeductions.length === 0 ? (
-              <div className="p-8 text-center text-sm text-slate-500">
+              <div className="p-10 text-center text-sm text-slate-400">
                 ยังไม่มีประวัติการหักสมทบสะสม
                 {historyVehicleId !== 'ALL' ? 'สำหรับรถร่วมคันนี้' : ''}
               </div>
             ) : (
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
                 <thead>
-                  <tr className="bg-[#F8FAFC] border-b border-slate-200 text-slate-600 font-bold">
-                    <th className="py-2.5 px-4 whitespace-nowrap">รหัส</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">วันที่บันทึก</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">งวดเดือน/ปี</th>
-                    <th className="py-2.5 px-4 whitespace-nowrap">ทะเบียนรถ / คนขับ</th>
-                    <th className="py-2.5 px-4 text-right whitespace-nowrap">จำนวนเงินหัก</th>
-                    <th className="py-2.5 px-4">หมายเหตุ</th>
+                  <tr className="bg-[#F8FAFC] border-b border-slate-100 text-slate-500 font-semibold text-xs">
+                    <th className="py-3 px-5 whitespace-nowrap">รหัส</th>
+                    <th className="py-3 px-4 whitespace-nowrap">วันที่บันทึก</th>
+                    <th className="py-3 px-4 whitespace-nowrap">งวดเดือน/ปี</th>
+                    <th className="py-3 px-4 whitespace-nowrap">ทะเบียนรถ / คนขับ</th>
+                    <th className="py-3 px-4 text-right whitespace-nowrap">จำนวนเงินหัก</th>
+                    <th className="py-3 px-4">หมายเหตุ</th>
                     {!isReadOnly && (
-                      <th className="py-2.5 px-4 text-right whitespace-nowrap">จัดการ</th>
+                      <th className="py-3 px-5 text-right whitespace-nowrap">จัดการ</th>
                     )}
                   </tr>
                 </thead>
@@ -1171,30 +1180,30 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                   {filteredDeductions.map((d) => {
                     const v = summaryMap.get(d.vehicleId);
                     return (
-                      <tr key={d.deductionId} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-2.5 px-4 font-mono text-xs font-bold text-slate-700 whitespace-nowrap">
+                      <tr key={d.deductionId} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-3 px-5 font-mono text-xs font-medium text-slate-500 whitespace-nowrap">
                           {d.deductionId}
                         </td>
-                        <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
+                        <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
                           {formatThaiDateBE(d.date)}
                         </td>
-                        <td className="py-2.5 px-4 font-semibold text-[#0F172A] whitespace-nowrap">
+                        <td className="py-3 px-4 font-medium text-[#111827] whitespace-nowrap">
                           {d.monthYear || '-'}
                         </td>
-                        <td className="py-2.5 px-4">
-                          <div className="font-bold text-[#0F172A]">
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-[#111827]">
                             {v ? v.licensePlate : d.vehicleId}
                           </div>
-                          {v && <div className="text-xs text-slate-500">{v.driverName}</div>}
+                          {v && <div className="text-xs text-slate-400">{v.driverName}</div>}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-extrabold text-[#16A34A] whitespace-nowrap">
+                        <td className="py-3 px-4 text-right font-semibold text-emerald-700 whitespace-nowrap">
                           +{formatCurrencyTHB(d.amount)}
                         </td>
-                        <td className="py-2.5 px-4 text-slate-600 max-w-xs truncate">
+                        <td className="py-3 px-4 text-slate-500 max-w-xs truncate">
                           {d.notes || '-'}
                         </td>
                         {!isReadOnly && (
-                          <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <td className="py-3 px-5 text-right whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() =>
@@ -1205,7 +1214,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                                   description: `ยืนยันการลบรายการหักเงินประกัน ${formatCurrencyTHB(d.amount)} (งวด ${d.monthYear}) ออกจากระบบ? ยอดคงเหลือของรถร่วมจะถูกคำนวณใหม่อัตโนมัติ`,
                                 })
                               }
-                              className="inline-flex items-center justify-center p-1.5 text-slate-400 hover:text-[#DC2626] hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                              className="inline-flex items-center justify-center p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                               title="ลบรายการ"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -1219,22 +1228,22 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
               </table>
             )
           ) : filteredWithdrawals.length === 0 ? (
-            <div className="p-8 text-center text-sm text-slate-500">
+            <div className="p-10 text-center text-sm text-slate-400">
               ยังไม่มีประวัติการเบิกถอนเงินประกัน
               {historyVehicleId !== 'ALL' ? 'สำหรับรถร่วมคันนี้' : ''}
             </div>
           ) : (
             <table className="w-full text-left border-collapse text-xs sm:text-sm">
               <thead>
-                <tr className="bg-[#F8FAFC] border-b border-slate-200 text-slate-600 font-bold">
-                  <th className="py-2.5 px-4 whitespace-nowrap">รหัส</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">วันที่เบิก</th>
-                  <th className="py-2.5 px-4 whitespace-nowrap">ทะเบียนรถ / คนขับ</th>
-                  <th className="py-2.5 px-4">สาเหตุที่เบิก</th>
-                  <th className="py-2.5 px-4 text-right whitespace-nowrap">จำนวนเงินเบิก</th>
-                  <th className="py-2.5 px-4">หมายเหตุ</th>
+                <tr className="bg-[#F8FAFC] border-b border-slate-100 text-slate-500 font-semibold text-xs">
+                  <th className="py-3 px-5 whitespace-nowrap">รหัส</th>
+                  <th className="py-3 px-4 whitespace-nowrap">วันที่เบิก</th>
+                  <th className="py-3 px-4 whitespace-nowrap">ทะเบียนรถ / คนขับ</th>
+                  <th className="py-3 px-4">สาเหตุที่เบิก</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap">จำนวนเงินเบิก</th>
+                  <th className="py-3 px-4">หมายเหตุ</th>
                   {!isReadOnly && (
-                    <th className="py-2.5 px-4 text-right whitespace-nowrap">จัดการ</th>
+                    <th className="py-3 px-5 text-right whitespace-nowrap">จัดการ</th>
                   )}
                 </tr>
               </thead>
@@ -1242,30 +1251,30 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                 {filteredWithdrawals.map((w) => {
                   const v = summaryMap.get(w.vehicleId);
                   return (
-                    <tr key={w.withdrawalId} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-2.5 px-4 font-mono text-xs font-bold text-slate-700 whitespace-nowrap">
+                    <tr key={w.withdrawalId} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="py-3 px-5 font-mono text-xs font-medium text-slate-500 whitespace-nowrap">
                         {w.withdrawalId}
                       </td>
-                      <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
+                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
                         {formatThaiDateBE(w.date)}
                       </td>
-                      <td className="py-2.5 px-4">
-                        <div className="font-bold text-[#0F172A]">
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-[#111827]">
                           {v ? v.licensePlate : w.vehicleId}
                         </div>
-                        {v && <div className="text-xs text-slate-500">{v.driverName}</div>}
+                        {v && <div className="text-xs text-slate-400">{v.driverName}</div>}
                       </td>
-                      <td className="py-2.5 px-4 font-semibold text-[#0F172A]">
+                      <td className="py-3 px-4 font-medium text-[#111827]">
                         {w.reason || '-'}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-extrabold text-[#DC2626] whitespace-nowrap">
+                      <td className="py-3 px-4 text-right font-semibold text-red-600 whitespace-nowrap">
                         -{formatCurrencyTHB(w.amount)}
                       </td>
-                      <td className="py-2.5 px-4 text-slate-600 max-w-xs truncate">
+                      <td className="py-3 px-4 text-slate-500 max-w-xs truncate">
                         {w.notes || '-'}
                       </td>
                       {!isReadOnly && (
-                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <td className="py-3 px-5 text-right whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() =>
@@ -1276,7 +1285,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                                 description: `ยืนยันการลบรายการเบิกเงินประกัน ${formatCurrencyTHB(w.amount)} (${w.reason}) ออกจากระบบ? ยอดคงเหลือของรถร่วมจะถูกคำนวณใหม่อัตโนมัติ`,
                               })
                             }
-                            className="inline-flex items-center justify-center p-1.5 text-slate-400 hover:text-[#DC2626] hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                            className="inline-flex items-center justify-center p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                             title="ลบรายการ"
                           >
                             <Trash2 className="w-4 h-4" />

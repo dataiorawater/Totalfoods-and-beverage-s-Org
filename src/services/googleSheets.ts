@@ -378,7 +378,7 @@ export const ensureAllSheetsTabs = async (spreadsheetId: string, customOrderShee
   const tabs = [
     {
       name: USERS_TAB_NAME,
-      headers: ['id', 'name', 'email', 'role', 'phone', 'password', 'status', 'createdAt', 'lastLogin'],
+      headers: ['id', 'name', 'email', 'role', 'phone', 'password', 'status', 'createdAt', 'lastLogin', 'avatar', 'position'],
     },
     {
       name: customOrderSheet || ORDERS_TAB_NAME,
@@ -786,14 +786,41 @@ export const fetchUsersFromSheets = async (id: string): Promise<StaffUser[]> => 
   const rows = res.values.slice(1);
   return rows.map((row: any, idx: number) => ({
     sheetsRowIndex: idx + 2,
-    id: row[0] ? String(row[0]) : 'user-' + idx, name: String(row[1] || ''), email: String(row[2] || ''), role: String(row[3] || 'viewer'), phone: normalizeThaiPhone(row[4]), password: String(row[5] || ''), status: String(row[6] || 'active'), createdAt: String(row[7] || ''), lastLogin: String(row[8] || '')
+    id: row[0] ? String(row[0]) : 'user-' + idx,
+    name: String(row[1] || ''),
+    email: String(row[2] || ''),
+    role: String(row[3] || 'viewer') as StaffUser['role'],
+    phone: normalizeThaiPhone(row[4]),
+    password: String(row[5] || ''),
+    status: String(row[6] || 'active') as 'active' | 'inactive',
+    createdAt: String(row[7] || ''),
+    lastLogin: String(row[8] || ''),
+    avatar: String(row[9] || '').trim(),
+    position: String(row[10] || '').trim(),
   }));
 };
 
 export const saveUserToSheet = async (id: string, u: StaffUser) => {
-  const rowData = [u.id || Date.now().toString(), u.name || '', u.email || '', u.role || 'viewer', formatPhoneForGoogleSheets(u.phone), u.password || '', u.status || 'active', u.createdAt || new Date().toISOString(), u.lastLogin || ''];
   const existing = await fetchUsersFromSheets(id);
-  const found = existing.find(x => x.id === u.id);
+  const cleanEmail = (u.email || '').trim().toLowerCase();
+  const found = existing.find(
+    (x) =>
+      (u.id && x.id === u.id) ||
+      (cleanEmail && x.email.trim().toLowerCase() === cleanEmail)
+  );
+  const rowData = [
+    found?.id || u.id || Date.now().toString(),
+    u.name || '',
+    u.email || '',
+    u.role || 'viewer',
+    formatPhoneForGoogleSheets(u.phone),
+    u.password !== undefined ? u.password : found?.password || '',
+    u.status || 'active',
+    u.createdAt || found?.createdAt || new Date().toISOString(),
+    u.lastLogin || found?.lastLogin || '',
+    u.avatar !== undefined ? u.avatar : found?.avatar || '',
+    u.position !== undefined ? u.position : found?.position || '',
+  ];
   if (found && (found as any).sheetsRowIndex) {
     await gasRequest(id, 'updateRow', USERS_TAB_NAME, (found as any).sheetsRowIndex, rowData);
   } else {
@@ -1557,6 +1584,8 @@ export const parseUsers = (values: any[]): StaffUser[] => {
     status: (row[6] || 'active') as 'active' | 'inactive',
     createdAt: String(row[7] || ''),
     lastLogin: String(row[8] || ''),
+    avatar: String(row[9] || '').trim(),
+    position: String(row[10] || '').trim(),
   }));
 };
 

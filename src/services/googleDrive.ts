@@ -1,4 +1,4 @@
-import { compressImageFile } from '../utils/geoUtils';
+import { compressImageFile, compressAvatarImageFile } from '../utils/geoUtils';
 import {
   DEFAULT_GAS_URL as SHEETS_DEFAULT_GAS_URL,
   LEGACY_DEFAULT_GAS_URL,
@@ -443,6 +443,82 @@ export async function uploadCheckInPhotoToDrive(
     folderName: data.folderName ? String(data.folderName) : subFolderName,
     webViewLink,
     thumbnailUrl: getDriveImageDisplayUrl(fileId || webViewLink),
+  };
+}
+
+export async function uploadUserAvatarToDrive(
+  fileOrDataUrl: File | Blob | string,
+  user: { id: string; name?: string }
+): Promise<DriveUploadResult> {
+  const compressedDataUrl = await compressAvatarImageFile(fileOrDataUrl, 320, 0.82);
+  const { gasUrl, spreadsheetId, storePhotoFolderId } = getConfiguredSheetsSettings();
+
+  const subFolderName = 'รูปโปรไฟล์ผู้ใช้งาน';
+  const safeName = sanitizeFilenamePart(user.name || '', 'user');
+  const safeId = sanitizeFilenamePart(user.id || '', 'id').slice(0, 24);
+  const customFileName = `avatar_${safeName}_${safeId}_${Date.now()}.jpg`;
+
+  const mimeMatch = compressedDataUrl.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const base64Data = compressedDataUrl.replace(/^data:[a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+;base64,/, '');
+
+  const performAvatarUpload = (cfg: {
+    gasUrl?: string;
+    spreadsheetId: string;
+    storePhotoFolderId: string;
+  }) =>
+    callDriveApiWithFallback(
+      '/api/drive/upload-store-photo',
+      {
+        category: 'checkin',
+        parentFolderId: cfg.storePhotoFolderId,
+        useCheckInRootSubfolder: false,
+        subFolderName,
+        customFileName,
+        storeName: safeName,
+        imageDataUrl: compressedDataUrl,
+        gasUrl: cfg.gasUrl,
+        spreadsheetId: cfg.spreadsheetId,
+      },
+      {
+        action: 'uploadDrivePhoto',
+        spreadsheetId: cfg.spreadsheetId,
+        parentFolderId: cfg.storePhotoFolderId,
+        category: 'checkin',
+        useCheckInRootSubfolder: false,
+        subFolderName,
+        customFileName,
+        storeName: safeName,
+        base64Data,
+        mimeType,
+      },
+      cfg.gasUrl
+    );
+
+  let data = await performAvatarUpload({ gasUrl, spreadsheetId, storePhotoFolderId });
+
+  if (!data?.success && isStaleGasActionError(data?.error)) {
+    const healed = await trySelfHealDriveSettingsFromCloud(spreadsheetId, gasUrl);
+    if (healed) {
+      data = await performAvatarUpload(healed);
+    }
+  }
+
+  if (!data?.success) {
+    throw new Error(data?.error || 'อัปโหลดรูปโปรไฟล์ขึ้น Google Drive ไม่สำเร็จ');
+  }
+
+  const fileId = String(data.fileId || '');
+  const webViewLink =
+    data.webViewLink || (fileId ? `https://drive.google.com/file/d/${fileId}/view` : '');
+
+  return {
+    fileId,
+    fileName: String(data.fileName || customFileName),
+    folderId: data.folderId ? String(data.folderId) : undefined,
+    folderName: data.folderName ? String(data.folderName) : subFolderName,
+    webViewLink,
+    thumbnailUrl: getDriveImageDisplayUrl(fileId || webViewLink, 320),
   };
 }
 
