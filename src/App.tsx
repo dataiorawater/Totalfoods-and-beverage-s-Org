@@ -2936,8 +2936,21 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
         {/* Top Header Bar (Mobile: Dark Obsidian #0F172A matching bottom menubar | Desktop: Crisp White) */}
-        <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-4 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-3 w-full max-w-full">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-3 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-3 w-full max-w-full">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            {currentUser.role !== 'delivery' && (
+              <button
+                id="mobile-header-menu-btn"
+                type="button"
+                onClick={() => setIsMobileMenuOpen(true)}
+                aria-label="เปิดเมนูเพิ่มเติม"
+                title="เมนูทั้งหมด"
+                className="lg:hidden w-9 h-9 rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors cursor-pointer shrink-0"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            )}
+
             {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
             <div className="flex lg:hidden items-center shrink-0">
               <div className="w-9 h-9 rounded-xl bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
@@ -2973,19 +2986,6 @@ export default function App() {
               </div>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             </button>
-
-            {currentUser.role !== 'delivery' && (
-              <button
-                id="mobile-header-menu-btn"
-                type="button"
-                onClick={() => setIsMobileMenuOpen(true)}
-                aria-label="เปิดเมนูเพิ่มเติม"
-                title="เมนูทั้งหมด"
-                className="lg:hidden w-9 h-9 rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors cursor-pointer shrink-0"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
-            )}
           </div>
         </header>
 

@@ -761,14 +761,22 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         )}
       </div>
 
-      {/* MOBILE MORE MENU OVERLAY (Style 3 Dark Obsidian Sheet) */}
+      {/* MOBILE MORE MENU OVERLAY (Style 3 Dark Obsidian Left Drawer) */}
       {isMobileMenuOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 flex flex-col justify-end bg-slate-950/60 animate-in fade-in duration-150">
-          <div className="bg-[#0F172A] text-slate-200 w-full rounded-t-3xl shadow-2xl border-t border-slate-800 flex flex-col max-h-[85vh] animate-in slide-in-from-bottom-full duration-200">
-            <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between sticky top-0 bg-[#0F172A] rounded-t-3xl z-10">
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex justify-start bg-slate-950/60 animate-in fade-in duration-150"
+          onClick={() => setIsMobileMenuOpen(false)}
+        >
+          <div
+            className="bg-[#0F172A] text-slate-200 w-[82vw] max-w-[320px] h-full shadow-2xl border-r border-slate-800 flex flex-col animate-in slide-in-from-left duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between sticky top-0 bg-[#0F172A] z-10">
               <h2 className="text-base font-semibold text-white">เมนูทั้งหมด</h2>
               <button
+                type="button"
                 onClick={() => setIsMobileMenuOpen(false)}
+                aria-label="ปิดเมนูทั้งหมด"
                 className="p-2 text-slate-400 hover:text-white hover:bg-white/[0.08] rounded-full transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
