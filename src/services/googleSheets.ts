@@ -1048,13 +1048,11 @@ export const fetchRoutesFromSheet = async (id: string): Promise<Route[]> => {
     name: row[1] || '',
     salesrepName: row[2] || '',
     notes: row[3] || '',
-    visitDays: row[4] ? String(row[4]).split(',').map((s: string) => s.trim()).filter(Boolean) : []
   }));
 };
 
 export const saveRouteToSheet = async (id: string, r: Route) => {
-  const visitDaysStr = Array.isArray(r.visitDays) ? r.visitDays.join(', ') : '';
-  const rowData = [r.id || Date.now().toString(), r.name || '', r.salesrepName || '', r.notes || '', visitDaysStr];
+  const rowData = [r.id || Date.now().toString(), r.name || '', r.salesrepName || '', r.notes || '', ''];
   const existing = await fetchRoutesFromSheet(id);
   const found = existing.find(x => x.id === r.id);
   if (found && (found as any).sheetsRowIndex) {
@@ -1789,7 +1787,6 @@ export const parseRoutes = (values: any[]): Route[] => {
     name: String(row[1] || ''),
     salesrepName: String(row[2] || ''),
     notes: String(row[3] || ''),
-    visitDays: row[4] ? String(row[4]).split(',').map((s: string) => s.trim()).filter(Boolean) : []
   }));
 };
 
@@ -2969,9 +2966,9 @@ export const getRouteScheduleActionLabelThai = (actionType: RouteScheduleActionT
     case 'batch_monthly':
       return 'สร้างแผนอัตโนมัติทั้งเดือน';
     case 'clear_monthly':
-      return 'ล้างแผนปรับแต่งรายเดือน';
+      return 'ล้างแผนรายเดือน';
     case 'reset_default':
-      return 'รีเซ็ตเป็นรอบปกติ';
+      return 'ล้างแผนรายวัน';
     case 'sales_self_switch':
       return 'พนักงานเปลี่ยนสายเอง';
     default:
@@ -2983,8 +2980,8 @@ const parseRouteScheduleActionType = (raw: string): RouteScheduleActionType => {
   const s = String(raw || '').trim();
   if (s === 'sales_self_switch' || s.includes('เปลี่ยนสายเอง')) return 'sales_self_switch';
   if (s === 'batch_monthly' || s.includes('ทั้งเดือน')) return 'batch_monthly';
+  if (s === 'reset_default' || s.includes('รีเซ็ต') || s.includes('ล้างแผนรายวัน')) return 'reset_default';
   if (s === 'clear_monthly' || s.includes('ล้างแผน')) return 'clear_monthly';
-  if (s === 'reset_default' || s.includes('รีเซ็ต')) return 'reset_default';
   if (s === 'set_daily' || s.includes('ตั้งค่า')) return 'set_daily';
   return 'update_daily';
 };

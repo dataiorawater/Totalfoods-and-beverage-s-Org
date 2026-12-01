@@ -34,7 +34,7 @@ import {
   Star,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
-import { Customer, StaffUser, Route } from '../types';
+import { Customer, StaffUser, Route, DailyRouteSchedule } from '../types';
 import { normalizeThaiPhone, toTelHref } from '../utils/phoneUtils';
 import { StorePhotoUploader } from './StorePhotoUploader';
 import {
@@ -43,25 +43,22 @@ import {
   getDriveImageDisplayUrl,
 } from '../services/googleDrive';
 import {
-  THAI_DAYS,
-  ThaiDay,
-  THAI_DAY_COLORS,
+  getTodayDateIso,
   getTodayThaiDay,
   formatDatabaseDateTime,
-  isCustomerInDailyPlan,
-  isCustomerInRoute,
+  getEffectiveRoutesForDate,
+  isCustomerInDatePlan,
   doesCustomerMatchRouteById,
-  doesRouteRunOnDay,
   doesRouteBelongToSales,
   doesRouteBelongToUser,
   isCustomerBelongingToUser,
-  getSalesDailyRoutes,
 } from '../utils/callPlanUtils';
 
 interface CustomerManagementViewProps {
   customers: Customer[];
   currentUser: StaffUser;
   routes: Route[];
+  dailySchedules?: Record<string, DailyRouteSchedule>;
   staffList?: StaffUser[];
   onManageRoutes: () => void;
   onSaveCustomer: (customer: {
@@ -71,7 +68,6 @@ interface CustomerManagementViewProps {
     address: string;
     mapsUrl: string;
     routeName?: string;
-    visitDays?: string[];
     photoUrls?: string[];
   }) => Promise<boolean>;
   onDeleteCustomer?: (customer: Customer) => Promise<boolean>;
@@ -85,6 +81,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   customers,
   currentUser,
   routes,
+  dailySchedules = {},
   staffList = [],
   onManageRoutes,
   onSaveCustomer,
@@ -94,6 +91,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   onNavigateToCheckIn,
   sheetsConnected,
 }) => {
+  const todayIso = useMemo(() => getTodayDateIso(), []);
   const todayThai = useMemo(() => getTodayThaiDay(), []);
   const canCreateCustomer = hasPermission(currentUser, 'customers:create');
   const canEditCustomer = hasPermission(currentUser, 'customers:edit');
@@ -106,7 +104,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   const [address, setAddress] = useState('');
   const [routeName, setRouteName] = useState('');
   const [mapsUrl, setMapsUrl] = useState('');
-  const [visitDays, setVisitDays] = useState<ThaiDay[]>([]);
   const [photoUrls, setPhotoUrls] = useState<string[]>([]);
 
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -212,26 +209,28 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
 
   const effectiveSelectedSales = canViewAllRoutes ? selectedSales : 'all';
 
-  // Active routes running today
+  // Active routes scheduled today via ปฏิทินแผนวิ่งสาย
   const dailyRoutesForView = useMemo(() => {
-    return scopedRoutes.filter((r) => {
-      const runsToday = doesRouteRunOnDay(r, todayThai);
-      const matchesSales = doesRouteBelongToSales(r, effectiveSelectedSales);
-      return runsToday && matchesSales;
+    return getEffectiveRoutesForDate({
+      dateStr: todayIso,
+      dailySchedules,
+      routes: scopedRoutes,
+      selectedSales: effectiveSelectedSales,
     });
-  }, [scopedRoutes, todayThai, effectiveSelectedSales]);
+  }, [todayIso, dailySchedules, scopedRoutes, effectiveSelectedSales]);
 
-  // Customer count for today's plan
+  // Customer count for today's calendar schedule
   const todayPlanCount = useMemo(() => {
     return scopedCustomers.filter((c) =>
-      isCustomerInDailyPlan({
+      isCustomerInDatePlan({
         customer: c,
-        targetDay: todayThai,
+        dateStr: todayIso,
+        dailySchedules,
         selectedSales: effectiveSelectedSales,
         routes: scopedRoutes,
       })
     ).length;
-  }, [scopedCustomers, todayThai, effectiveSelectedSales, scopedRoutes]);
+  }, [scopedCustomers, todayIso, dailySchedules, effectiveSelectedSales, scopedRoutes]);
 
   // Robust search matcher across customer fields (prevents empty digit string from matching all customers)
   const matchesCustomerSearch = (c: Customer, query: string): boolean => {
@@ -276,12 +275,13 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
 
     let list = scopedCustomers;
 
-    // Apply Call Plan / Route Filter
+    // Apply Calendar Schedule / Route Filter
     if (filterMode === 'today') {
       list = list.filter((c) =>
-        isCustomerInDailyPlan({
+        isCustomerInDatePlan({
           customer: c,
-          targetDay: todayThai,
+          dateStr: todayIso,
+          dailySchedules,
           selectedSales: effectiveSelectedSales,
           routes: scopedRoutes,
         })
@@ -312,7 +312,8 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   }, [
     scopedCustomers,
     filterMode,
-    todayThai,
+    todayIso,
+    dailySchedules,
     effectiveSelectedSales,
     selectedRouteId,
     scopedRoutes,
@@ -426,7 +427,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         address: cleanAddress,
         mapsUrl: cleanMapsUrl,
         routeName: cleanRouteName,
-        visitDays,
         photoUrls: finalPhotoUrls,
       });
 
@@ -443,7 +443,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         setAddress('');
         setRouteName('');
         setMapsUrl('');
-        setVisitDays([]);
         setPhotoUrls([]);
         setErrorMsg(null);
         setIsFormModalOpen(false);
@@ -475,17 +474,15 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  // Open Add New Customer popup (auto-select today's route & silently capture GPS for faster entry)
+  // Open Add New Customer popup (auto-select today's scheduled route or sole route & silently capture GPS)
   const handleOpenAddModal = () => {
     setEditingId(null);
     setName('');
     setPhone('');
     setAddress('');
-    const todayRoute = scopedRoutes.find((r) => doesRouteRunOnDay(r, todayThai));
-    const defaultRoute = todayRoute || (scopedRoutes.length === 1 ? scopedRoutes[0] : undefined);
+    const defaultRoute = dailyRoutesForView[0] || (scopedRoutes.length === 1 ? scopedRoutes[0] : undefined);
     setRouteName(defaultRoute ? String(defaultRoute.id || defaultRoute.name) : '');
     setMapsUrl('');
-    setVisitDays([]);
     setPhotoUrls([]);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -502,7 +499,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     const matchedRoute = routes.find((r) => doesCustomerMatchRouteById(c, r, routes));
     setRouteName(String(matchedRoute?.id || c.routeId || c.routeName || ''));
     setMapsUrl(String(c.mapsUrl || ''));
-    setVisitDays((c.visitDays || []) as ThaiDay[]);
     setPhotoUrls(Array.isArray(c.photoUrls) ? c.photoUrls.filter(Boolean).slice(0, 3) : []);
     setErrorMsg(null);
     setIsFormModalOpen(true);
@@ -517,7 +513,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     setAddress('');
     setRouteName('');
     setMapsUrl('');
-    setVisitDays([]);
     setPhotoUrls([]);
     setErrorMsg(null);
   };
@@ -887,9 +882,10 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
               </div>
 
               {filteredCustomers.slice(0, visibleCustomerCount).map((cust, idx) => {
-                const isTodayPlan = isCustomerInDailyPlan({
+                const isTodayPlan = isCustomerInDatePlan({
                   customer: cust,
-                  targetDay: todayThai,
+                  dateStr: todayIso,
+                  dailySchedules,
                   routes: scopedRoutes,
                 });
                 const custPhotos = Array.isArray(cust.photoUrls)
@@ -1041,20 +1037,6 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                               <span>นัดเยี่ยมวันนี้</span>
                             </span>
                           )}
-
-                          {cust.visitDays && cust.visitDays.length > 0 &&
-                            cust.visitDays.map((d) => (
-                              <span
-                                key={d}
-                                className={`text-[10px] px-1.5 py-0.5 rounded-md font-semibold ${
-                                  d === todayThai
-                                    ? 'bg-blue-600 text-white font-bold'
-                                    : 'bg-slate-100 text-slate-600'
-                                }`}
-                              >
-                                {d}
-                              </span>
-                            ))}
                         </div>
 
                         {/* Address with Copy button */}

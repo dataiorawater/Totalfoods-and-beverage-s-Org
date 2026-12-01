@@ -4,7 +4,6 @@ export interface Route {
   name: string;
   salesrepName?: string;
   salespersonId?: string;
-  visitDays?: string[]; // วันที่เข้าเยี่ยม เช่น ['จันทร์', 'พฤหัสบดี']
   notes?: string;
   color?: string; // รหัสสีแสดงในปฏิทิน
 }
@@ -79,7 +78,6 @@ export interface Customer {
   routeName?: string; // สายการเข้าเยี่ยม
   routeId?: string;
   salespersonName?: string;
-  visitDays?: string[]; // วันที่เข้าเยี่ยม เช่น ['จันทร์', 'พฤหัสบดี']
   mapsUrl: string;
   latitude?: number;
   longitude?: number;

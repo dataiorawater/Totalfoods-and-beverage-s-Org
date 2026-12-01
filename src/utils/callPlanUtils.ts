@@ -293,59 +293,6 @@ export function formatDatabaseDateTime(raw?: string | number | null): string {
 }
 
 /**
- * Normalizes day string or attempts to extract day from route name / text
- */
-export function extractDaysFromText(text: string): ThaiDay[] {
-  if (!text) return [];
-  const clean = text.toLowerCase();
-  const found: ThaiDay[] = [];
-
-  for (const day of THAI_DAYS) {
-    if (clean.includes(day.toLowerCase())) {
-      found.push(day);
-    }
-  }
-
-  // Also support short English days or abbreviations if any
-  if (clean.includes('mon') && !found.includes('จันทร์')) found.push('จันทร์');
-  if (clean.includes('tue') && !found.includes('อังคาร')) found.push('อังคาร');
-  if (clean.includes('wed') && !found.includes('พุธ')) found.push('พุธ');
-  if (clean.includes('thu') && !found.includes('พฤหัสบดี')) found.push('พฤหัสบดี');
-  if (clean.includes('fri') && !found.includes('ศุกร์')) found.push('ศุกร์');
-  if (clean.includes('sat') && !found.includes('เสาร์')) found.push('เสาร์');
-  if (clean.includes('sun') && !found.includes('อาทิตย์')) found.push('อาทิตย์');
-
-  return found;
-}
-
-/**
- * Resolves effective visit days for a route (from explicit visitDays or inferred from name/notes)
- */
-export function getRouteVisitDays(route: Route): ThaiDay[] {
-  if (Array.isArray(route.visitDays) && route.visitDays.length > 0) {
-    return route.visitDays.filter((d): d is ThaiDay => THAI_DAYS.includes(d as ThaiDay));
-  }
-  const fromName = extractDaysFromText(route.name || '');
-  if (fromName.length > 0) return fromName;
-
-  const fromNotes = extractDaysFromText(route.notes || '');
-  if (fromNotes.length > 0) return fromNotes;
-
-  return [];
-}
-
-/**
- * Checks if a route runs on a specific day of week
- */
-export function doesRouteRunOnDay(route: Route, targetDay: ThaiDay): boolean {
-  const days = getRouteVisitDays(route);
-  if (days.includes(targetDay)) return true;
-
-  const combined = `${route.id || ''} ${route.name || ''} ${route.notes || ''}`.toLowerCase();
-  return combined.includes(targetDay.toLowerCase());
-}
-
-/**
  * Checks if a route belongs to a salesperson
  */
 export function doesRouteBelongToSales(route: Route, salesIdentifier?: string): boolean {
@@ -455,21 +402,6 @@ export function doesCheckInBelongToUser(checkIn: StoreCheckIn, user?: StaffUser 
 }
 
 /**
- * Get all routes that belong to a salesperson and run on a given day of the week
- */
-export function getSalesDailyRoutes(
-  salesNameOrId: string | undefined,
-  day: ThaiDay,
-  routes: Route[]
-): Route[] {
-  return routes.filter((r) => {
-    const matchesSales = doesRouteBelongToSales(r, salesNameOrId);
-    const matchesDay = doesRouteRunOnDay(r, day);
-    return matchesSales && matchesDay;
-  });
-}
-
-/**
  * Matches a customer to a route
  */
 export function isCustomerInRoute(customer: Customer, route: Route): boolean {
@@ -563,9 +495,7 @@ export function doesCustomerMatchRouteById(
 }
 
 /**
- * Resolves the effective list of routes running on a specific DATE.
- * - If user customized this specific date in dailySchedules (Simulated Calendar), uses that schedule.
- * - Otherwise, automatically falls back to default recurring weekly routes for that day of week!
+ * Resolves the effective list of routes running on a specific DATE from ปฏิทินแผนวิ่งสาย (dailySchedules).
  */
 export function getEffectiveRoutesForDate({
   dateStr,
@@ -582,12 +512,7 @@ export function getEffectiveRoutesForDate({
   let effectiveRoutes: Route[] = [];
 
   if (schedule && Array.isArray(schedule.routeIds)) {
-    // Explicit user assignment for this date
     effectiveRoutes = routes.filter((r) => schedule.routeIds.includes(r.id) || schedule.routeIds.includes(r.name));
-  } else {
-    // Default fallback from recurring day of week
-    const thaiDay = getThaiDayFromDate(dateStr);
-    effectiveRoutes = routes.filter((r) => doesRouteRunOnDay(r, thaiDay));
   }
 
   // Filter by salesrep if specified
@@ -599,7 +524,7 @@ export function getEffectiveRoutesForDate({
 }
 
 /**
- * Checks if a customer is scheduled in the Call Plan for a specific calendar DATE
+ * Checks if a customer is scheduled in ปฏิทินแผนวิ่งสาย for a specific calendar DATE
  */
 export function isCustomerInDatePlan({
   customer,
@@ -646,68 +571,6 @@ export function isCustomerInDatePlan({
     if (effectiveRoutes.some((r) => isCustomerInRoute(customer, r))) {
       return true;
     }
-  }
-
-  // 4. Fallback: check if customer itself has visitDays matching this day of week (if no explicit schedule override)
-  if (!schedule) {
-    const targetDay = getThaiDayFromDate(dateStr);
-    if (Array.isArray(customer.visitDays) && customer.visitDays.includes(targetDay)) {
-      if (!selectedSales || selectedSales === 'all') return true;
-      return doesRouteBelongToSales({ id: '', name: customer.routeName || '', salesrepName: customer.salespersonName } as Route, selectedSales);
-    }
-  }
-
-  return false;
-}
-
-/**
- * Legacy support for day of week filter
- */
-export function isCustomerInDailyPlan({
-  customer,
-  targetDay,
-  selectedSales,
-  selectedRouteId,
-  routes,
-}: {
-  customer: Customer;
-  targetDay: ThaiDay;
-  selectedSales?: string;
-  selectedRouteId?: string;
-  routes: Route[];
-}): boolean {
-  if (selectedRouteId && selectedRouteId !== 'all') {
-    const targetRoute = routes.find((r) => r.id === selectedRouteId);
-    if (targetRoute) {
-      return isCustomerInRoute(customer, targetRoute);
-    }
-    const custRoute = String(customer.routeName || '').toLowerCase();
-    return custRoute.includes(selectedRouteId.toLowerCase());
-  }
-
-  if (Array.isArray(customer.visitDays) && customer.visitDays.length > 0) {
-    if (customer.visitDays.includes(targetDay)) {
-      if (!selectedSales || selectedSales === 'all') return true;
-      return doesRouteBelongToSales({ id: '', name: customer.routeName || '', salesrepName: customer.salespersonName } as Route, selectedSales);
-    }
-  }
-
-  const matchingDailyRoutes = routes.filter((r) => {
-    if (!doesRouteRunOnDay(r, targetDay)) return false;
-    if (selectedSales && selectedSales !== 'all' && !doesRouteBelongToSales(r, selectedSales)) {
-      return false;
-    }
-    return true;
-  });
-
-  if (matchingDailyRoutes.length > 0) {
-    return matchingDailyRoutes.some((r) => isCustomerInRoute(customer, r));
-  }
-
-  const custRoute = String(customer.routeName || '').toLowerCase();
-  if (custRoute.includes(targetDay.toLowerCase())) {
-    if (!selectedSales || selectedSales === 'all') return true;
-    return custRoute.includes(selectedSales.toLowerCase());
   }
 
   return false;
@@ -795,34 +658,4 @@ export function generateCalendarGrid(year: number, monthIndex: number): Calendar
   }
 
   return weeks;
-}
-
-/**
- * Automatically generates a month's daily route schedule based on recurring weekly route definitions
- */
-export function generateMonthlyScheduleFromWeeklyTemplate(
-  year: number,
-  monthIndex: number,
-  routes: Route[]
-): Record<string, DailyRouteSchedule> {
-  const lastDayOfMonth = new Date(year, monthIndex + 1, 0).getDate();
-  const generated: Record<string, DailyRouteSchedule> = {};
-
-  for (let day = 1; day <= lastDayOfMonth; day++) {
-    const d = new Date(year, monthIndex, day);
-    const dateStr = formatDateIso(d);
-    const thaiDay = THAI_DAYS[d.getDay()];
-
-    const matchingRoutes = routes.filter((r) => doesRouteRunOnDay(r, thaiDay));
-    if (matchingRoutes.length > 0) {
-      generated[dateStr] = {
-        date: dateStr,
-        routeIds: matchingRoutes.map((r) => r.id),
-        notes: `รอบวิ่งประจำวัน${thaiDay}`,
-        updatedAt: new Date().toISOString(),
-      };
-    }
-  }
-
-  return generated;
 }

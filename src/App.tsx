@@ -44,7 +44,7 @@ import {
   INITIAL_FLEET_VEHICLES,
   INITIAL_ROUTES,
 } from './data/mockData';
-import { formatNowUtcPlus7Iso, getThaiDayFromDate, doesRouteRunOnDay } from './utils/callPlanUtils';
+import { formatNowUtcPlus7Iso } from './utils/callPlanUtils';
 import { normalizeThaiPhone } from './utils/phoneUtils';
 import { parseDateRobust, formatThaiDateTime } from './utils/dateUtils';
 import { getRoleShortLabel } from './utils/roleUtils';
@@ -2124,7 +2124,6 @@ export default function App() {
     address: string;
     mapsUrl: string;
     routeName?: string;
-    visitDays?: string[];
     photoUrls?: string[];
   }): Promise<boolean> => {
     const nowUtcPlus7 = formatNowUtcPlus7Iso();
@@ -2298,14 +2297,6 @@ export default function App() {
     [routes]
   );
 
-  const getDefaultRouteIdsForDate = useCallback(
-    (dateStr: string): string[] => {
-      const thaiDay = getThaiDayFromDate(dateStr);
-      return routes.filter((r) => doesRouteRunOnDay(r, thaiDay)).map((r) => r.id);
-    },
-    [routes]
-  );
-
   const recordRouteScheduleHistory = useCallback(
     (entryData: Omit<RouteScheduleHistoryEntry, 'id' | 'timestamp' | 'changedBy' | 'changedByRole'>) => {
       const entry: RouteScheduleHistoryEntry = {
@@ -2394,7 +2385,7 @@ export default function App() {
     meta?: { actionType?: RouteScheduleActionType; notes?: string }
   ) => {
     const existing = dailySchedules[dateStr];
-    const prevRouteIds = existing ? existing.routeIds : getDefaultRouteIdsForDate(dateStr);
+    const prevRouteIds = existing ? existing.routeIds : [];
     const enrichedSchedule: DailyRouteSchedule = {
       ...schedule,
       updatedBy: schedule.updatedBy || currentUser?.name || 'ผู้ใช้งาน',
@@ -2409,9 +2400,7 @@ export default function App() {
       targetDate: dateStr,
       actionType,
       previousRouteIds: prevRouteIds,
-      previousRouteNames: existing
-        ? formatRouteNamesFromIds(prevRouteIds)
-        : `รอบปกติ (${formatRouteNamesFromIds(prevRouteIds)})`,
+      previousRouteNames: existing ? formatRouteNamesFromIds(prevRouteIds) : 'ยังไม่มีแผน',
       newRouteIds: enrichedSchedule.routeIds,
       newRouteNames: formatRouteNamesFromIds(enrichedSchedule.routeIds),
       notes: meta?.notes || enrichedSchedule.notes,
@@ -2478,7 +2467,7 @@ export default function App() {
       newRouteIds: [],
       newRouteNames:
         actionType === 'clear_monthly'
-          ? `ล้างแผนปรับแต่ง ${deletedCount} วัน (ใช้รอบสัปดาห์ปกติ)`
+          ? `ล้างแผนวิ่งสาย ${deletedCount} วัน`
           : `สร้าง/อัปเดตแผนวิ่งสาย ${changedCount} วัน`,
       notes: meta?.notes,
     });
@@ -2500,7 +2489,6 @@ export default function App() {
     meta?: { actionType?: RouteScheduleActionType; notes?: string }
   ) => {
     const existing = dailySchedules[dateStr];
-    const defaultIds = getDefaultRouteIdsForDate(dateStr);
 
     setDailySchedules((prev) => {
       const updated = { ...prev };
@@ -2513,9 +2501,9 @@ export default function App() {
       actionType: meta?.actionType || 'reset_default',
       previousRouteIds: existing?.routeIds || [],
       previousRouteNames: existing ? formatRouteNamesFromIds(existing.routeIds) : '-',
-      newRouteIds: defaultIds,
-      newRouteNames: `รอบปกติ (${formatRouteNamesFromIds(defaultIds)})`,
-      notes: meta?.notes || 'ลบการตั้งค่าพิเศษและกลับไปใช้รอบประจำสัปดาห์',
+      newRouteIds: [],
+      newRouteNames: 'ยังไม่มีแผน',
+      notes: meta?.notes || 'ล้างแผนวิ่งสายประจำวัน',
     });
 
     if (sheetsConfig?.spreadsheetId) {
@@ -3174,6 +3162,7 @@ export default function App() {
               customers={customers}
               currentUser={currentUser}
               routes={routes}
+              dailySchedules={dailySchedules}
               staffList={staffList}
               onManageRoutes={() => setActiveTab('routes')}
               onSaveCustomer={handleSaveCustomer}

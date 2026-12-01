@@ -18,7 +18,7 @@ import { BrandLogo } from './BrandLogo';
 import { StaffUser, Route } from '../types';
 import { StorePhotoUploader } from './StorePhotoUploader';
 import { getCachedPreUploadedUrl } from '../services/googleDrive';
-import { doesRouteBelongToUser, getTodayThaiDay, doesRouteRunOnDay } from '../utils/callPlanUtils';
+import { doesRouteBelongToUser } from '../utils/callPlanUtils';
 
 interface NewCustomerModalProps {
   isOpen: boolean;
@@ -72,8 +72,6 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
     });
   }, [canViewAllRoutes, routes, currentUser]);
 
-  const todayThai = useMemo(() => getTodayThaiDay(), []);
-
   useEffect(() => {
     if (!canViewAllRoutes && routeName && !scopedRoutes.some((r) => (r.id || r.name) === routeName)) {
       setRouteName('');
@@ -125,13 +123,12 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
     );
   };
 
-  // Auto-select default route (today's route or sole route) & silently pre-capture GPS on open
+  // Auto-select sole route & silently pre-capture GPS on open
   useEffect(() => {
     if (!isOpen) return;
     setRouteName((prev) => {
       if (prev) return prev;
-      const todayRoute = scopedRoutes.find((r) => doesRouteRunOnDay(r, todayThai));
-      const defaultRoute = todayRoute || (scopedRoutes.length === 1 ? scopedRoutes[0] : undefined);
+      const defaultRoute = scopedRoutes.length === 1 ? scopedRoutes[0] : undefined;
       return defaultRoute ? String(defaultRoute.id || defaultRoute.name) : '';
     });
     if (!mapsUrl.trim()) {

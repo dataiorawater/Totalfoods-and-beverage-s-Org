@@ -4,7 +4,6 @@ import {
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
-  Sparkles,
   RotateCcw,
   Plus,
   Check,
@@ -44,17 +43,14 @@ import {
   getEffectiveRoutesForDate,
   formatThaiDate,
   getTodayDateIso,
-  getThaiDayFromDate,
-  generateMonthlyScheduleFromWeeklyTemplate,
   getRouteColor,
   isCustomerInRoute,
-  doesRouteRunOnDay,
   doesRouteBelongToSales,
   doesRouteBelongToUser,
   isCustomerBelongingToUser,
   doesCheckInBelongToUser,
-  formatDateIso,
 } from '../utils/callPlanUtils';
+import { ConfirmModal } from './ConfirmModal';
 
 interface CallPlanCalendarModalProps {
   isOpen: boolean;
@@ -148,6 +144,7 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
   const [editingRouteIds, setEditingRouteIds] = useState<string[]>([]);
   const [editingNotes, setEditingNotes] = useState<string>('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isClearMonthConfirmOpen, setIsClearMonthConfirmOpen] = useState(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -409,12 +406,7 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
       setEditingRouteIds(visibleIds);
       setEditingNotes(existing.notes || '');
     } else {
-      // Pre-fill with effective weekly routes for that day (scoped to selected salesperson)
-      const thaiDay = getThaiDayFromDate(dateStr);
-      const defaultRoutes = editorRoutes
-        .filter((r) => doesRouteRunOnDay(r, thaiDay))
-        .map((r) => r.id);
-      setEditingRouteIds(defaultRoutes);
+      setEditingRouteIds([]);
       setEditingNotes('');
     }
   };
@@ -439,12 +431,9 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
     let baselineBeforeSwitch: string[] | undefined = undefined;
 
     if (isSingleSalesView) {
-      const thaiDay = getThaiDayFromDate(editingDateStr);
       const otherRouteIds = existing
         ? existing.routeIds.filter((id) => !editorRouteIdSet.has(id))
-        : routes
-            .filter((r) => !editorRouteIdSet.has(r.id) && doesRouteRunOnDay(r, thaiDay))
-            .map((r) => r.id);
+        : [];
       finalRouteIds = Array.from(new Set([...otherRouteIds, ...editingRouteIds]));
 
       const otherSwitched = (existing?.selfSwitchedRouteIds || []).filter(
@@ -457,7 +446,7 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
             ? existing.plannedRouteIdsBeforeSwitch
             : existing
             ? existing.routeIds
-            : routes.filter((r) => doesRouteRunOnDay(r, thaiDay)).map((r) => r.id);
+            : [];
         const ownSwitched = editingRouteIds.filter((id) => !baselineAll.includes(id));
         const mergedSwitched = Array.from(new Set([...otherSwitched, ...ownSwitched]));
         if (mergedSwitched.length > 0) {
@@ -495,13 +484,13 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
     setEditingDateStr(null);
   };
 
-  // Revert day to default weekly recurring
-  const handleRevertDayToDefault = () => {
+  // Clear day schedule
+  const handleClearDaySchedule = () => {
     if (!editingDateStr) return;
     if (!isSingleSalesView) {
       onDeleteDailySchedule(editingDateStr, {
         actionType: 'reset_default',
-        notes: 'รีเซ็ตกลับรอบสัปดาห์ปกติจากปฏิทินจำลอง',
+        notes: 'ล้างแผนวิ่งสายประจำวันจากปฏิทินแผนวิ่งสาย',
       });
     } else {
       const existing = dailySchedules[editingDateStr];
@@ -512,14 +501,10 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
             actionType: 'reset_default',
             notes:
               canViewAllRoutes && effectiveSelectedSales !== 'all'
-                ? `รีเซ็ตกลับรอบสัปดาห์ปกติ (เซลล์: ${effectiveSelectedSales})`
-                : 'รีเซ็ตกลับรอบสัปดาห์ปกติจากปฏิทินจำลอง',
+                ? `ล้างแผนวิ่งสายประจำวัน (เซลล์: ${effectiveSelectedSales})`
+                : 'ล้างแผนวิ่งสายประจำวันจากปฏิทินแผนวิ่งสาย',
           });
         } else {
-          const thaiDay = getThaiDayFromDate(editingDateStr);
-          const ownDefaultIds = editorRoutes
-            .filter((r) => doesRouteRunOnDay(r, thaiDay))
-            .map((r) => r.id);
           const remainingSwitched = (existing.selfSwitchedRouteIds || []).filter(
             (id) => !editorRouteIdSet.has(id)
           );
@@ -527,7 +512,7 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
             editingDateStr,
             {
               ...existing,
-              routeIds: Array.from(new Set([...otherRouteIds, ...ownDefaultIds])),
+              routeIds: otherRouteIds,
               selfSwitchedRouteIds:
                 remainingSwitched.length > 0 ? remainingSwitched : undefined,
               plannedRouteIdsBeforeSwitch:
@@ -539,71 +524,21 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
               actionType: 'reset_default',
               notes:
                 canViewAllRoutes && effectiveSelectedSales !== 'all'
-                  ? `รีเซ็ตกลับรอบสัปดาห์ปกติ (เซลล์: ${effectiveSelectedSales})`
-                  : 'รีเซ็ตกลับรอบสัปดาห์ปกติจากปฏิทินจำลอง',
+                  ? `ล้างแผนวิ่งสายประจำวัน (เซลล์: ${effectiveSelectedSales})`
+                  : 'ล้างแผนวิ่งสายประจำวันจากปฏิทินแผนวิ่งสาย',
             }
           );
         }
       }
     }
-    showToast(`รีเซ็ตวันที่ ${formatThaiDate(editingDateStr, { shortMonth: true })} กลับเป็นรอบสัปดาห์ปกติแล้ว`);
+    showToast(`ล้างแผนวิ่งสายวันที่ ${formatThaiDate(editingDateStr, { shortMonth: true })} เรียบร้อยแล้ว`);
     setEditingDateStr(null);
   };
 
-  // Batch action: Auto-fill entire month from weekly template
-  const handleAutoFillMonth = () => {
-    const monthLabel = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
+  // Batch action: Clear month schedules
+  const executeClearMonthSchedules = () => {
+    setIsClearMonthConfirmOpen(false);
     const monthThaiLabel = `${THAI_MONTHS[currentMonth]} ${currentYear + 543}`;
-    if (canViewAllRoutes) {
-      const generated = generateMonthlyScheduleFromWeeklyTemplate(currentYear, currentMonth, routes);
-      const merged = { ...dailySchedules, ...generated };
-      onBatchSaveDailySchedules(merged, {
-        actionType: 'batch_monthly',
-        targetDateLabel: monthLabel,
-        notes: `สร้างแผนอัตโนมัติตามรอบสัปดาห์ เดือน ${monthThaiLabel}`,
-      });
-    } else {
-      const generatedOwn = generateMonthlyScheduleFromWeeklyTemplate(currentYear, currentMonth, scopedRoutes);
-      const merged: Record<string, DailyRouteSchedule> = { ...dailySchedules };
-      const lastDay = new Date(currentYear, currentMonth + 1, 0).getDate();
-      for (let day = 1; day <= lastDay; day++) {
-        const d = new Date(currentYear, currentMonth, day);
-        const dateStr = formatDateIso(d);
-        const thaiDay = getThaiDayFromDate(dateStr);
-        const ownIds = generatedOwn[dateStr]?.routeIds || [];
-        const existing = merged[dateStr];
-        const otherIds = existing
-          ? existing.routeIds.filter((id) => !scopedRouteIdSet.has(id))
-          : routes
-              .filter((r) => !scopedRouteIdSet.has(r.id) && doesRouteRunOnDay(r, thaiDay))
-              .map((r) => r.id);
-        const combinedIds = Array.from(new Set([...otherIds, ...ownIds]));
-        if (combinedIds.length > 0 || existing) {
-          merged[dateStr] = {
-            ...(existing || {}),
-            date: dateStr,
-            routeIds: combinedIds,
-            notes: existing?.notes || generatedOwn[dateStr]?.notes,
-            updatedBy: currentUser?.name,
-            updatedAt: new Date().toISOString(),
-          };
-        }
-      }
-      onBatchSaveDailySchedules(merged, {
-        actionType: 'batch_monthly',
-        targetDateLabel: monthLabel,
-        notes: `สร้างแผนอัตโนมัติตามรอบสัปดาห์ เดือน ${monthThaiLabel}`,
-      });
-    }
-    showToast(`สร้างแผนวิ่งสายสำหรับเดือน ${monthThaiLabel} ตามรอบปกติสำเร็จ!`);
-  };
-
-  // Batch action: Clear month overrides
-  const handleClearMonthOverrides = () => {
-    const monthThaiLabel = `${THAI_MONTHS[currentMonth]} ${currentYear + 543}`;
-    if (!window.confirm(`ต้องการล้างแผนปรับแต่งของเดือน ${monthThaiLabel} และใช้รอบประจำสัปดาห์ปกติหรือไม่?`)) {
-      return;
-    }
     const prefix = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
     const cleaned: Record<string, DailyRouteSchedule> = {};
     for (const [date, sched] of Object.entries(dailySchedules)) {
@@ -612,21 +547,17 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
         cleaned[date] = sched as DailyRouteSchedule;
       } else if (!canViewAllRoutes) {
         const typedSched = sched as DailyRouteSchedule;
-        const thaiDay = getThaiDayFromDate(date);
         const otherCustomIds = typedSched.routeIds.filter((id) => !scopedRouteIdSet.has(id));
-        const otherDefaultIds = routes
-          .filter((r) => !scopedRouteIdSet.has(r.id) && doesRouteRunOnDay(r, thaiDay))
-          .map((r) => r.id);
-        const sameOtherSet =
-          otherCustomIds.length === otherDefaultIds.length &&
-          otherCustomIds.every((id) => otherDefaultIds.includes(id));
-        if (!sameOtherSet) {
-          const ownDefaultIds = scopedRoutes
-            .filter((r) => doesRouteRunOnDay(r, thaiDay))
-            .map((r) => r.id);
+        if (otherCustomIds.length > 0) {
+          const remainingSwitched = (typedSched.selfSwitchedRouteIds || []).filter(
+            (id) => !scopedRouteIdSet.has(id)
+          );
           cleaned[date] = {
             ...typedSched,
-            routeIds: Array.from(new Set([...otherCustomIds, ...ownDefaultIds])),
+            routeIds: otherCustomIds,
+            selfSwitchedRouteIds: remainingSwitched.length > 0 ? remainingSwitched : undefined,
+            plannedRouteIdsBeforeSwitch:
+              remainingSwitched.length > 0 ? typedSched.plannedRouteIdsBeforeSwitch : undefined,
             updatedBy: currentUser?.name,
             updatedAt: new Date().toISOString(),
           };
@@ -636,9 +567,9 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
     onBatchSaveDailySchedules(cleaned, {
       actionType: 'clear_monthly',
       targetDateLabel: prefix,
-      notes: `ล้างแผนปรับแต่งเดือน ${monthThaiLabel}`,
+      notes: `ล้างแผนวิ่งสายเดือน ${monthThaiLabel}`,
     });
-    showToast(`ล้างแผนปรับแต่งของเดือน ${THAI_MONTHS[currentMonth]} เรียบร้อยแล้ว`);
+    showToast(`ล้างแผนวิ่งสายของเดือน ${THAI_MONTHS[currentMonth]} เรียบร้อยแล้ว`);
   };
 
   // Calculate monthly stats
@@ -685,14 +616,14 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base sm:text-lg font-bold leading-tight flex items-center gap-2">
-                  <span>ปฏิทินจำลองแผนวิ่งสายและเข้าเยี่ยม (Call Plan Calendar)</span>
+                  <span>ปฏิทินแผนวิ่งสายและเข้าเยี่ยม</span>
                 </h2>
                 <span className="hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-slate-900 shadow-xs">
                   กำหนดรายวันได้อิสระ
                 </span>
               </div>
               <p className="text-xs text-blue-100/90 mt-0.5">
-                คลิกที่วันที่เพื่อเลือกสายส่งที่ต้องการวิ่ง หรือสร้างตารางจำลองล่วงหน้ารายเดือน
+                คลิกที่วันที่เพื่อกำหนดหรือปรับเปลี่ยนสายวิ่งประจำวัน
               </p>
             </div>
           </div>
@@ -783,8 +714,8 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
                   { id: 'all' as const, label: 'ทั้งหมด' },
                   { id: 'sales_self_switch' as const, label: 'พนักงานเปลี่ยนสายเอง' },
                   { id: 'daily' as const, label: 'ตั้งค่า/แก้ไขรายวัน' },
-                  { id: 'monthly' as const, label: 'สร้าง/ล้างรายเดือน' },
-                  { id: 'reset' as const, label: 'รีเซ็ตรอบปกติ' },
+                  { id: 'monthly' as const, label: 'ล้างรายเดือน' },
+                  { id: 'reset' as const, label: 'ล้างแผนรายวัน' },
                 ].map((f) => (
                   <button
                     key={f.id}
@@ -985,18 +916,9 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
-              onClick={handleAutoFillMonth}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold transition-all cursor-pointer shadow-2xs"
-              title="คัดลอกสายส่งตามรอบสัปดาห์ปกติมาใส่ในทุกวันของเดือนนี้โดยอัตโนมัติ"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-              <span>สร้างแผนตามรอบสัปดาห์</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleClearMonthOverrides}
+              onClick={() => setIsClearMonthConfirmOpen(true)}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 text-rose-600 hover:border-rose-200 font-semibold transition-all cursor-pointer"
-              title="ล้างแผนปรับแต่งของเดือนนี้"
+              title="ล้างแผนวิ่งสายทั้งหมดของเดือนนี้"
             >
               <RotateCcw className="w-3.5 h-3.5 text-rose-500" />
               <span>ล้างแผนเดือนนี้</span>
@@ -1024,10 +946,8 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
           </div>
 
           <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-blue-500" />
-            <span>รอบปกติ</span>
-            <span className="w-2 h-2 rounded-full bg-amber-500 ml-2" />
-            <span>ปรับแต่งเอง (Override)</span>
+            <span className="w-2 h-2 rounded-full bg-amber-500" />
+            <span>กำหนดแผนวิ่งสายแล้ว</span>
           </div>
         </div>
 
@@ -1272,20 +1192,6 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
                   >
                     ล้างการเลือก
                   </button>
-                  <span className="text-slate-300">|</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const thaiDay = getThaiDayFromDate(editingDateStr);
-                      const defIds = editorRoutes
-                        .filter((r) => doesRouteRunOnDay(r, thaiDay))
-                        .map((r) => r.id);
-                      setEditingRouteIds(defIds);
-                    }}
-                    className="text-[11px] font-bold text-emerald-600 hover:underline"
-                  >
-                    ตามรอบสัปดาห์
-                  </button>
                 </div>
               </div>
 
@@ -1333,14 +1239,11 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
                                 {route.id}
                               </span>
                             </div>
-                            <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-2">
-                              {route.salesrepName && (
+                            {route.salesrepName && (
+                              <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-2">
                                 <span>ผู้รับผิดชอบ: {route.salesrepName}</span>
-                              )}
-                              {route.visitDays && route.visitDays.length > 0 && (
-                                <span>(รอบปกติ: {route.visitDays.join(', ')})</span>
-                              )}
-                            </div>
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -1384,12 +1287,12 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
                 {dailySchedules[editingDateStr] && (
                   <button
                     type="button"
-                    onClick={handleRevertDayToDefault}
-                    className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 font-bold text-xs"
-                    title="ลบการกำหนดพิเศษแล้วกลับไปใช้รอบประจำสัปดาห์"
+                    onClick={handleClearDaySchedule}
+                    className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 font-bold text-xs cursor-pointer"
+                    title="ล้างแผนวิ่งสายประจำวันนี้"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>กลับไปใช้รอบปกติ</span>
+                    <span>ล้างแผนวันนี้</span>
                   </button>
                 )}
               </div>
@@ -1433,6 +1336,17 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={isClearMonthConfirmOpen}
+        title="ยืนยันการล้างแผนเดือนนี้"
+        message={`ต้องการล้างแผนวิ่งสายทั้งหมดของเดือน ${THAI_MONTHS[currentMonth]} ${currentYear + 543} ใช่หรือไม่?`}
+        confirmText="ล้างแผนเดือนนี้"
+        cancelText="ยกเลิก"
+        type="danger"
+        onConfirm={executeClearMonthSchedules}
+        onCancel={() => setIsClearMonthConfirmOpen(false)}
+      />
     </div>
   );
 };

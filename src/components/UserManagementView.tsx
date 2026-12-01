@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   DataScope,
   DataScopeKey,
@@ -142,6 +142,23 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     () => resolveRoleDefinition(formRole, normalizedRoles),
     [formRole, normalizedRoles]
   );
+
+  // Close open edit modal on Escape key
+  useEffect(() => {
+    if (!isUserFormOpen && !isRoleFormOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || isSyncing) return;
+      if (isUserFormOpen) {
+        setIsUserFormOpen(false);
+        setEditingUser(null);
+      } else if (isRoleFormOpen) {
+        setIsRoleFormOpen(false);
+        setEditingRole(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isUserFormOpen, isRoleFormOpen, isSyncing]);
 
   // ============================================================
   // User Form Handlers
@@ -602,226 +619,10 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         </div>
 
         {/* ============================================================
-            SUB-TAB 1: USERS MANAGEMENT + PER-USER OVERRIDE MATRIX
+            SUB-TAB 1: USERS MANAGEMENT LIST
             ============================================================ */}
         {subTab === 'users' && (
-          <div className="p-4 sm:p-6 space-y-5">
-            {isUserFormOpen && (
-              <form
-                onSubmit={handleSaveUser}
-                className="p-4 sm:p-5 rounded-2xl bg-slate-50/90 border border-slate-200 space-y-4 animate-in fade-in duration-150"
-              >
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
-                  <h4 className="text-sm font-bold text-slate-900">
-                    {editingUser ? `แก้ไขผู้ใช้งาน: ${editingUser.name}` : 'เพิ่มผู้ใช้งานใหม่เข้าสู่ระบบ'}
-                  </h4>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsUserFormOpen(false);
-                      setEditingUser(null);
-                    }}
-                    className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      อีเมล (สำหรับ Login) *
-                    </label>
-                    <input
-                      id="input-user-email"
-                      type="email"
-                      required
-                      placeholder="เช่น somchai@iorawater.com"
-                      value={formEmail}
-                      onChange={(e) => setFormEmail(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      ชื่อ-นามสกุล *
-                    </label>
-                    <input
-                      id="input-user-name"
-                      type="text"
-                      required
-                      placeholder="เช่น สมชาย ใจดี"
-                      value={formName}
-                      onChange={(e) => setFormName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      บทบาทหลัก (Role Template) *
-                    </label>
-                    <select
-                      id="select-user-role"
-                      value={formRole}
-                      onChange={(e) => handleFormRoleChange(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-semibold"
-                    >
-                      {normalizedRoles.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      กลุ่มทีมงาน (สำหรับตัวกรองเซลล์/คนขับ)
-                    </label>
-                    <select
-                      id="select-user-team"
-                      value={formTeamGroup}
-                      onChange={(e) => setFormTeamGroup(e.target.value as TeamGroup)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
-                    >
-                      {TEAM_GROUP_OPTIONS.map((t) => (
-                        <option key={t.value} value={t.value}>
-                          {t.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      ตำแหน่งงาน
-                    </label>
-                    <input
-                      id="input-user-position"
-                      type="text"
-                      placeholder="เช่น พนักงานขายอาวุโส, แอดมินออนไลน์"
-                      value={formPosition}
-                      onChange={(e) => setFormPosition(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      เบอร์โทรศัพท์ติดต่อ
-                    </label>
-                    <input
-                      id="input-user-phone"
-                      type="tel"
-                      placeholder="เช่น 081-234-5678"
-                      value={formPhone}
-                      onChange={(e) => setFormPhone(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white tabular-nums"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      รหัสผ่านเข้าใช้งาน (เว้นว่างได้)
-                    </label>
-                    <input
-                      id="input-user-password"
-                      type="text"
-                      placeholder="เช่น 1234 หรือรหัสเฉพาะบุคคล"
-                      value={formPassword}
-                      onChange={(e) => setFormPassword(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      สถานะบัญชี
-                    </label>
-                    <select
-                      id="select-user-status"
-                      value={formStatus}
-                      onChange={(e) => setFormStatus(e.target.value as 'active' | 'inactive')}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
-                    >
-                      <option value="active">ใช้งานปกติ (Active)</option>
-                      <option value="inactive">ระงับการใช้งาน (Inactive)</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Role Template Summary */}
-                <div className="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200/80 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-bold text-slate-900">{selectedFormRoleDef.name}</span>
-                    {selectedFormRoleDef.description && (
-                      <span className="text-slate-500"> · {selectedFormRoleDef.description}</span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Collapsible Per-User Sparse Override Matrix */}
-                <div className="rounded-xl border border-slate-200/90 bg-white overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setShowUserOverrides((prev) => !prev)}
-                    className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50/80 transition-colors cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
-                        <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                        <span>ปรับสิทธิ์เฉพาะบุคคล (Override จากบทบาทหลัก)</span>
-                      </div>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        ไม่ต้องตั้งค่าก็ได้ — หากไม่ปรับ ระบบจะสืบทอดสิทธิ์ตามบทบาทหลักอัตโนมัติเมื่อมีการแก้แม่แบบ
-                      </p>
-                    </div>
-                    {showUserOverrides ? (
-                      <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-                    )}
-                  </button>
-
-                  {showUserOverrides && (
-                    <div className="p-4 border-t border-slate-200/80 bg-slate-50/40">
-                      <PermissionMatrixEditor
-                        mode="user_override"
-                        baseRole={selectedFormRoleDef}
-                        overrides={formOverrides}
-                        disabled={selectedFormRoleDef.id === 'admin'}
-                        disabledNotice="บทบาทผู้ดูแลระบบสูงสุด (Admin) ถูกล็อกให้มีสิทธิ์ครบทุกฟังก์ชันเสมอ เพื่อป้องกันการล็อกระบบ"
-                        onChangeOverrides={setFormOverrides}
-                      />
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsUserFormOpen(false);
-                      setEditingUser(null);
-                    }}
-                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer"
-                  >
-                    ยกเลิก
-                  </button>
-                  <button
-                    id="btn-save-user-submit"
-                    type="submit"
-                    disabled={isSyncing}
-                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{editingUser ? 'บันทึกการแก้ไข' : 'บันทึกและซิงค์ลง Sheets'}</span>
-                  </button>
-                </div>
-              </form>
-            )}
+          <div className="p-4 sm:p-6 space-y-4">
 
             {/* User List Table/Rows (Zero-Pill Clean Metadata) */}
             <div className="space-y-2.5">
@@ -960,141 +761,10 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         )}
 
         {/* ============================================================
-            SUB-TAB 2: DYNAMIC ROLE TEMPLATES & PERMISSION MATRIX
+            SUB-TAB 2: DYNAMIC ROLE TEMPLATES LIST
             ============================================================ */}
         {subTab === 'roles' && (
-          <div className="p-4 sm:p-6 space-y-5">
-            {isRoleFormOpen && (
-              <form
-                onSubmit={handleSaveRole}
-                className="p-4 sm:p-5 rounded-2xl bg-slate-50/90 border border-slate-200 space-y-4 animate-in fade-in duration-150"
-              >
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
-                  <div>
-                    <h4 className="text-sm font-bold text-slate-900">
-                      {editingRole ? `แก้ไขแม่แบบบทบาท: ${editingRole.name}` : 'สร้างบทบาทใหม่'}
-                    </h4>
-                    {editingRole && (roleUsageCountMap.get(editingRole.id) || 0) > 0 && (
-                      <p className="text-[11px] text-blue-700 mt-0.5 tabular-nums">
-                        การบันทึกจะมีผลกับผู้ใช้ {roleUsageCountMap.get(editingRole.id)} คนในบทบาทนี้ทันที (ยกเว้นจุดที่ปรับเฉพาะบุคคลไว้)
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsRoleFormOpen(false);
-                      setEditingRole(null);
-                    }}
-                    className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      ชื่อบทบาท (Role Name) *
-                    </label>
-                    <input
-                      id="input-role-name"
-                      type="text"
-                      required
-                      placeholder="เช่น หัวหน้าทีมโลจิสติกส์, แอดมินออนไลน์กะบ่าย"
-                      value={roleName}
-                      onChange={(e) => setRoleName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-semibold"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      กลุ่มทีมงานเริ่มต้น
-                    </label>
-                    <select
-                      id="select-role-team"
-                      value={roleBaseTeam}
-                      onChange={(e) => setRoleBaseTeam(e.target.value as TeamGroup)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
-                    >
-                      {TEAM_GROUP_OPTIONS.map((t) => (
-                        <option key={t.value} value={t.value}>
-                          {t.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      โทนสีประจำบทบาท
-                    </label>
-                    <select
-                      id="select-role-color"
-                      value={roleColor}
-                      onChange={(e) => setRoleColor(e.target.value as RoleColorTone)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
-                    >
-                      {ROLE_COLOR_OPTIONS.map((c) => (
-                        <option key={c.value} value={c.value}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="sm:col-span-2 lg:col-span-4">
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      คำอธิบายขอบเขตหน้าที่
-                    </label>
-                    <input
-                      id="input-role-description"
-                      type="text"
-                      placeholder="อธิบายสั้นๆ ว่าตำแหน่งนี้เข้าถึงและทำอะไรได้บ้าง"
-                      value={roleDescription}
-                      onChange={(e) => setRoleDescription(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
-                    />
-                  </div>
-                </div>
-
-                {/* Permission Matrix Editor for Role */}
-                <div className="p-4 rounded-xl bg-white border border-slate-200/90">
-                  <PermissionMatrixEditor
-                    mode="role"
-                    permissions={rolePermissions}
-                    scopes={roleScopes}
-                    disabled={editingRole?.id === 'admin'}
-                    disabledNotice="บทบาท Admin หลักของระบบถูกล็อกสิทธิ์เต็มทุกฟังก์ชันเพื่อความปลอดภัย สามารถแก้ไขได้เฉพาะชื่อและคำอธิบาย"
-                    onChangePermissions={setRolePermissions}
-                    onChangeScopes={setRoleScopes}
-                  />
-                </div>
-
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsRoleFormOpen(false);
-                      setEditingRole(null);
-                    }}
-                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer"
-                  >
-                    ยกเลิก
-                  </button>
-                  <button
-                    id="btn-save-role-submit"
-                    type="submit"
-                    disabled={isSyncing}
-                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{editingRole ? 'บันทึกการแก้ไขบทบาท' : 'สร้างบทบาทและซิงค์ลง Sheets'}</span>
-                  </button>
-                </div>
-              </form>
-            )}
+          <div className="p-4 sm:p-6 space-y-4">
 
             {/* Role Catalog List */}
             <div className="space-y-2.5">
@@ -1227,6 +897,416 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Add / Edit User & Per-User Permissions Popup Modal */}
+      {isUserFormOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="user-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSyncing) {
+              setIsUserFormOpen(false);
+              setEditingUser(null);
+            }
+          }}
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150"
+        >
+          <form
+            onSubmit={handleSaveUser}
+            className="w-full max-w-4xl max-h-[90vh] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150"
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-slate-200/80 flex items-center justify-between gap-3 bg-white shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                  {editingUser ? <Edit2 className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
+                </div>
+                <div className="min-w-0">
+                  <h4 id="user-modal-title" className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                    {editingUser ? `แก้ไขข้อมูลและปรับสิทธิ์: ${editingUser.name}` : 'เพิ่มผู้ใช้งานใหม่เข้าสู่ระบบ'}
+                  </h4>
+                  <p className="text-xs text-slate-500 truncate">
+                    {editingUser
+                      ? `${editingUser.email} · ปรับข้อมูลส่วนตัว บทบาทหลัก หรือกำหนดสิทธิ์เฉพาะบุคคล`
+                      : 'ระบุข้อมูลบัญชีและกำหนดบทบาทเริ่มต้นสำหรับเข้าสู่ระบบ'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="ปิดหน้าต่าง"
+                onClick={() => {
+                  setIsUserFormOpen(false);
+                  setEditingUser(null);
+                }}
+                className="text-slate-400 hover:text-slate-700 hover:bg-slate-100 p-2 rounded-xl transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Scrollable Body */}
+            <div className="p-5 overflow-y-auto flex-1 space-y-4 bg-slate-50/50">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    อีเมล (สำหรับ Login) *
+                  </label>
+                  <input
+                    id="input-user-email"
+                    type="email"
+                    required
+                    placeholder="เช่น somchai@iorawater.com"
+                    value={formEmail}
+                    onChange={(e) => setFormEmail(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    ชื่อ-นามสกุล *
+                  </label>
+                  <input
+                    id="input-user-name"
+                    type="text"
+                    required
+                    placeholder="เช่น สมชาย ใจดี"
+                    value={formName}
+                    onChange={(e) => setFormName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    บทบาทหลัก (Role Template) *
+                  </label>
+                  <select
+                    id="select-user-role"
+                    value={formRole}
+                    onChange={(e) => handleFormRoleChange(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-semibold"
+                  >
+                    {normalizedRoles.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    กลุ่มทีมงาน (สำหรับตัวกรองเซลล์/คนขับ)
+                  </label>
+                  <select
+                    id="select-user-team"
+                    value={formTeamGroup}
+                    onChange={(e) => setFormTeamGroup(e.target.value as TeamGroup)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                  >
+                    {TEAM_GROUP_OPTIONS.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    ตำแหน่งงาน
+                  </label>
+                  <input
+                    id="input-user-position"
+                    type="text"
+                    placeholder="เช่น พนักงานขายอาวุโส, แอดมินออนไลน์"
+                    value={formPosition}
+                    onChange={(e) => setFormPosition(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    เบอร์โทรศัพท์ติดต่อ
+                  </label>
+                  <input
+                    id="input-user-phone"
+                    type="tel"
+                    placeholder="เช่น 081-234-5678"
+                    value={formPhone}
+                    onChange={(e) => setFormPhone(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    รหัสผ่านเข้าใช้งาน (เว้นว่างได้)
+                  </label>
+                  <input
+                    id="input-user-password"
+                    type="text"
+                    placeholder="เช่น 1234 หรือรหัสเฉพาะบุคคล"
+                    value={formPassword}
+                    onChange={(e) => setFormPassword(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    สถานะบัญชี
+                  </label>
+                  <select
+                    id="select-user-status"
+                    value={formStatus}
+                    onChange={(e) => setFormStatus(e.target.value as 'active' | 'inactive')}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                  >
+                    <option value="active">ใช้งานปกติ (Active)</option>
+                    <option value="inactive">ระงับการใช้งาน (Inactive)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Role Template Summary */}
+              <div className="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200/80 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold text-slate-900">{selectedFormRoleDef.name}</span>
+                  {selectedFormRoleDef.description && (
+                    <span className="text-slate-500"> · {selectedFormRoleDef.description}</span>
+                  )}
+                </div>
+              </div>
+
+              {/* Collapsible Per-User Sparse Override Matrix */}
+              <div className="rounded-xl border border-slate-200/90 bg-white overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowUserOverrides((prev) => !prev)}
+                  className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50/80 transition-colors cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span>ปรับสิทธิ์เฉพาะบุคคล (Override จากบทบาทหลัก)</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      ไม่ต้องตั้งค่าก็ได้ — หากไม่ปรับ ระบบจะสืบทอดสิทธิ์ตามบทบาทหลักอัตโนมัติเมื่อมีการแก้แม่แบบ
+                    </p>
+                  </div>
+                  {showUserOverrides ? (
+                    <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                  )}
+                </button>
+
+                {showUserOverrides && (
+                  <div className="p-4 border-t border-slate-200/80 bg-slate-50/40">
+                    <PermissionMatrixEditor
+                      mode="user_override"
+                      baseRole={selectedFormRoleDef}
+                      overrides={formOverrides}
+                      disabled={selectedFormRoleDef.id === 'admin'}
+                      disabledNotice="บทบาทผู้ดูแลระบบสูงสุด (Admin) ถูกล็อกให้มีสิทธิ์ครบทุกฟังก์ชันเสมอ เพื่อป้องกันการล็อกระบบ"
+                      onChangeOverrides={setFormOverrides}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Modal Sticky Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-200/80 bg-white flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsUserFormOpen(false);
+                  setEditingUser(null);
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                ยกเลิก
+              </button>
+              <button
+                id="btn-save-user-submit"
+                type="submit"
+                disabled={isSyncing}
+                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{editingUser ? 'บันทึกการแก้ไข' : 'บันทึกและซิงค์ลง Sheets'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create / Edit Role Template Popup Modal */}
+      {isRoleFormOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="role-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSyncing) {
+              setIsRoleFormOpen(false);
+              setEditingRole(null);
+            }
+          }}
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-150"
+        >
+          <form
+            onSubmit={handleSaveRole}
+            className="w-full max-w-4xl max-h-[90vh] bg-white rounded-2xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150"
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-slate-200/80 flex items-center justify-between gap-3 bg-white shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+                  <SlidersHorizontal className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 id="role-modal-title" className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                    {editingRole ? `แก้ไขแม่แบบบทบาท: ${editingRole.name}` : 'สร้างบทบาทใหม่'}
+                  </h4>
+                  {editingRole && (roleUsageCountMap.get(editingRole.id) || 0) > 0 ? (
+                    <p className="text-xs text-blue-700 mt-0.5 tabular-nums truncate">
+                      การบันทึกจะมีผลกับผู้ใช้ {roleUsageCountMap.get(editingRole.id)} คนในบทบาทนี้ทันที (ยกเว้นจุดที่ปรับเฉพาะบุคคลไว้)
+                    </p>
+                  ) : (
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">
+                      กำหนดชื่อบทบาท ขอบเขตข้อมูล และสิทธิ์การเข้าถึงในแต่ละโมดูล
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="ปิดหน้าต่าง"
+                onClick={() => {
+                  setIsRoleFormOpen(false);
+                  setEditingRole(null);
+                }}
+                className="text-slate-400 hover:text-slate-700 hover:bg-slate-100 p-2 rounded-xl transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Scrollable Body */}
+            <div className="p-5 overflow-y-auto flex-1 space-y-4 bg-slate-50/50">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    ชื่อบทบาท (Role Name) *
+                  </label>
+                  <input
+                    id="input-role-name"
+                    type="text"
+                    required
+                    placeholder="เช่น หัวหน้าทีมโลจิสติกส์, แอดมินออนไลน์กะบ่าย"
+                    value={roleName}
+                    onChange={(e) => setRoleName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    กลุ่มทีมงานเริ่มต้น
+                  </label>
+                  <select
+                    id="select-role-team"
+                    value={roleBaseTeam}
+                    onChange={(e) => setRoleBaseTeam(e.target.value as TeamGroup)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                  >
+                    {TEAM_GROUP_OPTIONS.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    โทนสีประจำบทบาท
+                  </label>
+                  <select
+                    id="select-role-color"
+                    value={roleColor}
+                    onChange={(e) => setRoleColor(e.target.value as RoleColorTone)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                  >
+                    {ROLE_COLOR_OPTIONS.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    คำอธิบายขอบเขตหน้าที่
+                  </label>
+                  <input
+                    id="input-role-description"
+                    type="text"
+                    placeholder="อธิบายสั้นๆ ว่าตำแหน่งนี้เข้าถึงและทำอะไรได้บ้าง"
+                    value={roleDescription}
+                    onChange={(e) => setRoleDescription(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white"
+                  />
+                </div>
+              </div>
+
+              {/* Permission Matrix Editor for Role */}
+              <div className="p-4 rounded-xl bg-white border border-slate-200/90">
+                <PermissionMatrixEditor
+                  mode="role"
+                  permissions={rolePermissions}
+                  scopes={roleScopes}
+                  disabled={editingRole?.id === 'admin'}
+                  disabledNotice="บทบาท Admin หลักของระบบถูกล็อกสิทธิ์เต็มทุกฟังก์ชันเพื่อความปลอดภัย สามารถแก้ไขได้เฉพาะชื่อและคำอธิบาย"
+                  onChangePermissions={setRolePermissions}
+                  onChangeScopes={setRoleScopes}
+                />
+              </div>
+            </div>
+
+            {/* Modal Sticky Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-200/80 bg-white flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsRoleFormOpen(false);
+                  setEditingRole(null);
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                ยกเลิก
+              </button>
+              <button
+                id="btn-save-role-submit"
+                type="submit"
+                disabled={isSyncing}
+                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{editingRole ? 'บันทึกการแก้ไขบทบาท' : 'สร้างบทบาทและซิงค์ลง Sheets'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Delete Role Confirmation Modal */}
       <ConfirmModal

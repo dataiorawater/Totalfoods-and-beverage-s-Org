@@ -52,7 +52,6 @@ import {
   getThaiDayFromDate,
   isCustomerInDatePlan,
   isCustomerInRoute,
-  doesRouteRunOnDay,
   doesRouteBelongToSales,
   doesRouteBelongToUser,
   isCustomerBelongingToUser,
@@ -412,11 +411,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
     if (existingSchedule) {
       setEditingRouteIds(existingSchedule.routeIds.filter((id) => editableRouteIdSet.has(id)));
     } else {
-      const thaiDay = getThaiDayFromDate(selectedDate);
-      const defaultIds = editableRoutesForModal
-        .filter((r) => doesRouteRunOnDay(r, thaiDay))
-        .map((r) => r.id);
-      setEditingRouteIds(defaultIds);
+      setEditingRouteIds([]);
     }
     setIsRouteChangeModalOpen(true);
   };
@@ -429,13 +424,10 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
 
   const handleSaveRouteChange = () => {
     const existingSchedule = activeDailySchedules[selectedDate];
-    const thaiDay = getThaiDayFromDate(selectedDate);
     // Preserve route assignments belonging to other salespeople so saving never overwrites theirs
     const otherRouteIds = existingSchedule
       ? existingSchedule.routeIds.filter((id) => !editableRouteIdSet.has(id))
-      : routes
-          .filter((r) => !editableRouteIdSet.has(r.id) && doesRouteRunOnDay(r, thaiDay))
-          .map((r) => r.id);
+      : [];
 
     // Baseline planned route IDs BEFORE salesperson self-switch (to detect off-route check-ins)
     const baselineAllRouteIds =
@@ -443,7 +435,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
         ? existingSchedule.plannedRouteIdsBeforeSwitch
         : existingSchedule
         ? existingSchedule.routeIds
-        : routes.filter((r) => doesRouteRunOnDay(r, thaiDay)).map((r) => r.id);
+        : [];
 
     const otherSelfSwitchedIds = (existingSchedule?.selfSwitchedRouteIds || []).filter(
       (id) => !editableRouteIdSet.has(id)
@@ -485,18 +477,14 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
       if (otherRouteIds.length === 0) {
         handleDeleteDailySchedule(selectedDate, {
           actionType: 'reset_default',
-          notes: 'รีเซ็ตกลับสายปกติจากหน้าเช็คอินร้านค้า',
+          notes: 'ล้างแผนวิ่งสายประจำวันจากหน้าเช็คอินร้านค้า',
         });
       } else {
-        const thaiDay = getThaiDayFromDate(selectedDate);
-        const ownDefaultIds = editableRoutesForModal
-          .filter((r) => doesRouteRunOnDay(r, thaiDay))
-          .map((r) => r.id);
         handleSaveDailySchedule(
           selectedDate,
           {
             ...existingSchedule,
-            routeIds: Array.from(new Set([...otherRouteIds, ...ownDefaultIds])),
+            routeIds: otherRouteIds,
             selfSwitchedRouteIds:
               remainingSelfSwitched.length > 0 ? remainingSelfSwitched : undefined,
             plannedRouteIdsBeforeSwitch:
@@ -508,7 +496,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
           },
           {
             actionType: 'reset_default',
-            notes: 'รีเซ็ตกลับสายปกติจากหน้าเช็คอินร้านค้า',
+            notes: 'ล้างแผนวิ่งสายประจำวันจากหน้าเช็คอินร้านค้า',
           }
         );
       }
@@ -528,7 +516,6 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
     }
 
     const schedule = activeDailySchedules[selectedDate];
-    const thaiDay = getThaiDayFromDate(selectedDate);
 
     // Match customer's assigned route
     const matchedRoute =
@@ -549,7 +536,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
         ? schedule.plannedRouteIdsBeforeSwitch
         : schedule
         ? schedule.routeIds
-        : routes.filter((r) => doesRouteRunOnDay(r, thaiDay)).map((r) => r.id);
+        : [];
 
     const baselineRelevantRoutes = relevantRoutesPool.filter((r) =>
       baselineRouteIds.includes(r.id)
@@ -2409,21 +2396,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
                     onClick={() => setEditingRouteIds([])}
                     className="text-[11px] font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
                   >
-                    ล้าง
-                  </button>
-                  <span className="text-slate-300">|</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const thaiDay = getThaiDayFromDate(selectedDate);
-                      const defaultIds = editableRoutesForModal
-                        .filter((r) => doesRouteRunOnDay(r, thaiDay))
-                        .map((r) => r.id);
-                      setEditingRouteIds(defaultIds);
-                    }}
-                    className="text-[11px] font-bold text-emerald-600 hover:underline cursor-pointer"
-                  >
-                    ตามรอบปกติ
+                    ล้างการเลือก
                   </button>
                 </div>
               </div>
@@ -2475,11 +2448,6 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
                                 {route.id}
                               </span>
                             </div>
-                            {route.visitDays && route.visitDays.length > 0 && (
-                              <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                                รอบปกติ: {route.visitDays.join(', ')}
-                              </div>
-                            )}
                           </div>
                         </div>
 
@@ -2513,7 +2481,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
                     className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 font-bold text-[11px] cursor-pointer shrink-0"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    <span>ใช้รอบปกติ</span>
+                    <span>ล้างแผนวันนี้</span>
                   </button>
                 )}
               </div>
