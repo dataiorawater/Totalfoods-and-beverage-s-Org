@@ -792,7 +792,8 @@ export type AppNavTabId =
   | 'hired_vehicles'
   | 'fleet_vehicles'
   | 'maintenance'
-  | 'online_delivery';
+  | 'online_delivery'
+  | 'online_customer_cases';
 
 export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   dashboard: 'dashboard:view',
@@ -808,6 +809,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   hired_vehicles: 'hired_vehicles:view',
   maintenance: 'maintenance:view',
   online_delivery: 'online_delivery:view',
+  online_customer_cases: 'online_delivery:view',
   export: 'export:run',
   routes: 'routes:manage',
   users: 'users:manage',
@@ -817,6 +819,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'dashboard',
   'logistics_dashboard',
   'online_delivery',
+  'online_customer_cases',
   'orders',
   'logistics',
   'customers',

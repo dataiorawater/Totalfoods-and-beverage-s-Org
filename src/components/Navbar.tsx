@@ -21,6 +21,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Package,
+  ClipboardList,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
 import {
@@ -45,7 +46,8 @@ export type NavTabId =
   | 'hired_vehicles'
   | 'fleet_vehicles'
   | 'maintenance'
-  | 'online_delivery';
+  | 'online_delivery'
+  | 'online_customer_cases';
 
 interface NavbarProps {
   activeTab: NavTabId;
@@ -300,6 +302,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         title: 'ข้อมูลการจัดส่ง',
         label: 'ข้อมูลการจัดส่ง',
       },
+      {
+        key: 'online_customer_cases',
+        sidebarId: 'sidebar-tab-online-customer-cases',
+        tab: 'online_customer_cases',
+        icon: ClipboardList,
+        title: 'บันทึกเคสลูกค้า',
+        label: 'บันทึกเคสลูกค้า',
+      },
     ];
 
     const allToolItems: NavItemConfig[] = [
@@ -418,6 +428,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     hired_vehicles: 'รถจ้าง',
     maintenance: 'ซ่อมบำรุง',
     online_delivery: 'จัดส่งออนไลน์',
+    online_customer_cases: 'เคสลูกค้า',
     export: 'ส่งออก',
     routes: 'สายเยี่ยม',
     users: 'ผู้ใช้งาน',

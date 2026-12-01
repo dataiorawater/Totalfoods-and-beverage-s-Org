@@ -235,7 +235,30 @@ type AppTab =
   | 'hired_vehicles'
   | 'fleet_vehicles'
   | 'maintenance'
-  | 'online_delivery';
+  | 'online_delivery'
+  | 'online_customer_cases';
+
+const ACTIVE_TAB_STORAGE_KEY = 'iora_active_tab';
+
+const VALID_APP_TABS: readonly AppTab[] = [
+  'orders',
+  'dashboard',
+  'customers',
+  'checkin',
+  'expenses',
+  'users',
+  'routes',
+  'export',
+  'new_order',
+  'logistics_dashboard',
+  'logistics',
+  'deposits',
+  'hired_vehicles',
+  'fleet_vehicles',
+  'maintenance',
+  'online_delivery',
+  'online_customer_cases',
+];
 
 // Lightweight fallback shown briefly while a lazy tab chunk loads
 const ViewLoadingFallback: React.FC = () => (
@@ -715,10 +738,32 @@ export default function App() {
     return INITIAL_FLEET_VEHICLES;
   });
 
-  const [activeTab, setActiveTab] = useState<AppTab>(() =>
-    getDefaultLandingTab(currentUser, roleList)
-  );
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    try {
+      const saved = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as AppTab | null;
+      if (saved && VALID_APP_TABS.includes(saved) && canAccessTab(currentUser, saved, roleList)) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return getDefaultLandingTab(currentUser, roleList);
+  });
   const [checkInEntryCount, setCheckInEntryCount] = useState<number>(0);
+  const mainContentRef = useRef<HTMLElement | null>(null);
+
+  const scrollViewportToTop = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+    if (typeof document !== 'undefined') {
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    }
+    if (mainContentRef.current) {
+      mainContentRef.current.scrollTop = 0;
+    }
+  }, []);
 
   const handleSelectTab = useCallback(
     (tab: AppTab) => {
@@ -729,9 +774,24 @@ export default function App() {
         setCheckInEntryCount((prev) => prev + 1);
       }
       setActiveTab(tab);
+      scrollViewportToTop();
     },
-    [currentUser, roleList]
+    [currentUser, roleList, scrollViewportToTop]
   );
+
+  // Persist last active menu across page refreshes
+  useEffect(() => {
+    safeSave(ACTIVE_TAB_STORAGE_KEY, activeTab);
+  }, [activeTab]);
+
+  // Always reset viewport scroll to top whenever the active menu changes
+  useEffect(() => {
+    scrollViewportToTop();
+    const rafId = window.requestAnimationFrame(() => {
+      scrollViewportToTop();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeTab, scrollViewportToTop]);
 
   useEffect(() => {
     if (!canAccessTab(currentUser, activeTab, roleList)) {
@@ -1547,6 +1607,11 @@ export default function App() {
   };
 
   const handleLogout = useCallback(() => {
+    try {
+      localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     setIsLoggedIn(false);
     showToast('info', 'ออกจากระบบเรียบร้อย', 'ท่านสามารถเข้าสู่ระบบด้วยบัญชีอื่นได้');
   }, [showToast]);
@@ -3147,7 +3212,10 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7">
+        <main
+          ref={mainContentRef}
+          className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7"
+        >
           <Suspense fallback={<ViewLoadingFallback />}>
           {activeTab === 'orders' ? (
             <OrderList
@@ -3339,6 +3407,8 @@ export default function App() {
               roleList={roleList}
               onShowToast={showToast}
             />
+          ) : activeTab === 'online_customer_cases' ? (
+            <div className="min-h-[60vh]" />
           ) : activeTab === 'new_order' ? (
             <OrderFormModal
               isOpen={true}
