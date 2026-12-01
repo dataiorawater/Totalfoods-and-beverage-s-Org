@@ -793,7 +793,8 @@ export type AppNavTabId =
   | 'fleet_vehicles'
   | 'maintenance'
   | 'online_delivery'
-  | 'online_customer_cases';
+  | 'online_customer_cases'
+  | 'settings';
 
 export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   dashboard: 'dashboard:view',
@@ -813,6 +814,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   export: 'export:run',
   routes: 'routes:manage',
   users: 'users:manage',
+  settings: 'settings:manage',
 };
 
 const LANDING_TAB_PRIORITY: AppNavTabId[] = [
@@ -832,6 +834,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'export',
   'routes',
   'users',
+  'settings',
 ];
 
 export function canAccessTab(

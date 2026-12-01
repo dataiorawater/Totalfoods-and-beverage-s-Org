@@ -236,7 +236,8 @@ type AppTab =
   | 'fleet_vehicles'
   | 'maintenance'
   | 'online_delivery'
-  | 'online_customer_cases';
+  | 'online_customer_cases'
+  | 'settings';
 
 const ACTIVE_TAB_STORAGE_KEY = 'iora_active_tab';
 
@@ -258,6 +259,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'maintenance',
   'online_delivery',
   'online_customer_cases',
+  'settings',
 ];
 
 // Lightweight fallback shown briefly while a lazy tab chunk loads
@@ -857,7 +859,6 @@ export default function App() {
   const [preselectedCustomerForCheckIn, setPreselectedCustomerForCheckIn] = useState<Customer | null>(null);
   const [isRoleSwitcherOpen, setIsRoleSwitcherOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [selectedOrderForDetail, setSelectedOrderForDetail] = useState<Order | null>(null);
   const [savedCustomerSuccessPopup, setSavedCustomerSuccessPopup] = useState<{
     customer: Customer;
@@ -3024,9 +3025,8 @@ export default function App() {
   }, []);
 
   const handleOpenSettingsModal = useCallback(() => {
-    if (!hasPermission(currentUser, 'settings:manage', roleList)) return;
-    setIsSettingsOpen(true);
-  }, [currentUser, roleList]);
+    handleSelectTab('settings');
+  }, [handleSelectTab]);
 
   const handleRefreshDatabaseFromNav = useCallback(async () => {
     showToast('info', 'กำลังซิงค์ฐานข้อมูล', 'กำลังดึงข้อมูลอัปเดตล่าสุดทั้งหมดจาก Google Sheets...');
@@ -3409,6 +3409,15 @@ export default function App() {
             />
           ) : activeTab === 'online_customer_cases' ? (
             <div className="min-h-[60vh]" />
+          ) : activeTab === 'settings' ? (
+            <SettingsModal
+              isOpen={true}
+              sheetsConfig={sheetsConfig}
+              lineSettings={lineSettings}
+              onUpdateSheetsConfig={handleUpdateSheetsConfig}
+              onUpdateLineSettings={setLineSettings}
+              onRefreshFromSheets={handleRefreshFromSheets}
+            />
           ) : activeTab === 'new_order' ? (
             <OrderFormModal
               isOpen={true}
@@ -3532,20 +3541,6 @@ export default function App() {
       )}
 
 
-
-      {isSettingsOpen && (
-        <SettingsModal
-          isOpen={isSettingsOpen}
-          sheetsConfig={sheetsConfig}
-          lineSettings={lineSettings}
-          onUpdateSheetsConfig={handleUpdateSheetsConfig}
-          onUpdateLineSettings={setLineSettings}
-          onClose={() => setIsSettingsOpen(false)}
-          
-          
-          onRefreshFromSheets={handleRefreshFromSheets}
-        />
-      )}
 
       {isRoleSwitcherOpen && (
         <RoleSwitcherModal

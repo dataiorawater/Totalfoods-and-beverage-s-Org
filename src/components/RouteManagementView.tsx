@@ -151,19 +151,19 @@ export const RouteManagementView: React.FC<RouteManagementViewProps> = ({
   };
 
   return (
-    <div className="w-full max-w-5xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
+    <div className="w-full space-y-5 pb-16 animate-in fade-in slide-in-from-bottom-4 duration-300">
       <div className="w-full bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden flex flex-col">
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200/70 flex items-center justify-center shrink-0">
+        <div className="p-5 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
               <Navigation className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight leading-tight truncate">
                 จัดการสายการเข้าเยี่ยม (Routes)
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
+              </h1>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums truncate">
                 {routes.length} สายการเข้าเยี่ยม · กำหนดรหัสสาย โซนพื้นที่ และพนักงานขายประจำสาย
               </p>
             </div>
@@ -176,7 +176,7 @@ export const RouteManagementView: React.FC<RouteManagementViewProps> = ({
                 type="button"
                 disabled={isProcessing}
                 onClick={() => setIsClearCacheConfirmOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-rose-50 text-rose-600 text-xs font-semibold transition-colors cursor-pointer border border-rose-200 disabled:opacity-50 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-rose-50 text-rose-600 text-xs font-semibold transition-colors cursor-pointer border border-rose-200 disabled:opacity-50 whitespace-nowrap"
                 title="ล้างแคชข้อมูลสายวิ่ง แผนรายวัน และประวัติที่ค้างในเครื่อง แล้วดึงข้อมูลล่าสุดจาก Google Sheets"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
@@ -190,10 +190,10 @@ export const RouteManagementView: React.FC<RouteManagementViewProps> = ({
                 setCalendarInitialMode('history');
                 setIsCalendarModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors cursor-pointer border border-slate-200 whitespace-nowrap tabular-nums"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors cursor-pointer border border-slate-200 whitespace-nowrap tabular-nums"
               title="ดูประวัติการตั้งค่าและการเปลี่ยนสายวิ่งทั้งหมด (ซิงค์ Google Sheets)"
             >
-              <History className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <History className="w-3.5 h-3.5 text-blue-600 shrink-0" />
               <span>
                 ประวัติสายวิ่ง
                 {routeScheduleHistory.length > 0 ? ` (${routeScheduleHistory.length})` : ''}
@@ -206,10 +206,10 @@ export const RouteManagementView: React.FC<RouteManagementViewProps> = ({
                 setCalendarInitialMode('calendar');
                 setIsCalendarModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/80 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums"
               title="เปิดปฏิทินจำลองเพื่อจัดตารางสายวิ่งรายวันและกำหนดวันไหนวิ่งสายไหนได้ด้วยตัวเอง"
             >
-              <Calendar className="w-3.5 h-3.5 shrink-0" />
+              <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
               <span>
                 ปฏิทินแผนวิ่งสาย
                 {Object.keys(dailySchedules).length > 0
@@ -222,7 +222,7 @@ export const RouteManagementView: React.FC<RouteManagementViewProps> = ({
               id="btn-open-add-route"
               type="button"
               onClick={handleOpenAddRoute}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-4 h-4 shrink-0" />
               <span>เพิ่มสายเข้าเยี่ยม</span>
@@ -231,77 +231,73 @@ export const RouteManagementView: React.FC<RouteManagementViewProps> = ({
         </div>
 
         {/* Content: Routes Table */}
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 bg-slate-50/50">
-          <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 text-slate-500 text-xs border-b border-slate-200/80">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold whitespace-nowrap">รหัสสาย</th>
-                    <th className="px-4 py-3 font-semibold whitespace-nowrap">ชื่อสาย</th>
-                    <th className="px-4 py-3 font-semibold whitespace-nowrap">เซลล์ผู้ดูแล</th>
-                    <th className="px-4 py-3 font-semibold text-right whitespace-nowrap">จัดการ</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {routes.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="px-4 py-12 text-center">
-                        <p className="text-sm font-semibold text-slate-700">ยังไม่มีข้อมูลสายการเข้าเยี่ยม</p>
-                        <p className="text-xs text-slate-500 mt-1">
-                          เริ่มต้นเพิ่มสายการเข้าเยี่ยมเพื่อกำหนดรหัสสายและพนักงานขายประจำสาย
-                        </p>
+        <div className="overflow-x-auto flex-1 bg-white">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-slate-50/80 text-slate-500 text-xs border-b border-slate-200/80">
+              <tr>
+                <th className="px-5 py-3 font-semibold whitespace-nowrap">รหัสสาย</th>
+                <th className="px-5 py-3 font-semibold whitespace-nowrap">ชื่อสาย</th>
+                <th className="px-5 py-3 font-semibold whitespace-nowrap">เซลล์ผู้ดูแล</th>
+                <th className="px-5 py-3 font-semibold text-right whitespace-nowrap">จัดการ</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {routes.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-5 py-14 text-center">
+                    <p className="text-sm font-semibold text-slate-700">ยังไม่มีข้อมูลสายการเข้าเยี่ยม</p>
+                    <p className="text-xs text-slate-500 mt-1">
+                      เริ่มต้นเพิ่มสายการเข้าเยี่ยมเพื่อกำหนดรหัสสายและพนักงานขายประจำสาย
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleOpenAddRoute}
+                      className="mt-4 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>เพิ่มสายเข้าเยี่ยม</span>
+                    </button>
+                  </td>
+                </tr>
+              ) : (
+                routes.map((r, idx) => (
+                  <tr key={`${r.id || r.name}-${idx}`} className="hover:bg-blue-50/30 transition-colors">
+                    <td className="px-5 py-3.5 font-bold text-blue-700 font-mono text-xs whitespace-nowrap">
+                      {r.id}
+                    </td>
+                    <td className="px-5 py-3.5">
+                      <div className="font-semibold text-slate-900 text-sm">{r.name}</div>
+                      {r.notes && <div className="text-xs text-slate-500 mt-0.5">{r.notes}</div>}
+                    </td>
+                    <td className="px-5 py-3.5 text-slate-600 text-xs font-medium whitespace-nowrap">
+                      {r.salesrepName || '-'}
+                    </td>
+                    <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          id={`btn-edit-route-${r.id}`}
+                          type="button"
+                          onClick={() => handleOpenEditRoute(r)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-blue-300 hover:bg-blue-50/70 text-slate-700 hover:text-blue-700 font-semibold text-xs transition-colors cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                          <span>แก้ไข</span>
+                        </button>
                         <button
                           type="button"
-                          onClick={handleOpenAddRoute}
-                          className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                          onClick={() => setRouteToDelete(r)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-rose-300 hover:bg-rose-50 text-slate-500 hover:text-rose-600 font-semibold text-xs transition-colors cursor-pointer"
                         >
-                          <Plus className="w-4 h-4" />
-                          <span>เพิ่มสายเข้าเยี่ยม</span>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>ลบ</span>
                         </button>
-                      </td>
-                    </tr>
-                  ) : (
-                    routes.map((r, idx) => (
-                      <tr key={`${r.id || r.name}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="px-4 py-3 font-bold text-slate-900 font-mono text-xs whitespace-nowrap">
-                          {r.id}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="font-semibold text-slate-900 text-sm">{r.name}</div>
-                          {r.notes && <div className="text-xs text-slate-500 mt-0.5">{r.notes}</div>}
-                        </td>
-                        <td className="px-4 py-3 text-slate-600 text-xs font-medium whitespace-nowrap">
-                          {r.salesrepName || '-'}
-                        </td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              id={`btn-edit-route-${r.id}`}
-                              type="button"
-                              onClick={() => handleOpenEditRoute(r)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-blue-300 hover:bg-blue-50/70 text-slate-700 hover:text-blue-700 font-semibold text-xs transition-colors cursor-pointer"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                              <span>แก้ไข</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setRouteToDelete(r)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-rose-300 hover:bg-rose-50 text-slate-500 hover:text-rose-600 font-semibold text-xs transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>ลบ</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 

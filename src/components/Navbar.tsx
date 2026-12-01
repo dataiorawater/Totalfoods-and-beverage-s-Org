@@ -47,7 +47,8 @@ export type NavTabId =
   | 'fleet_vehicles'
   | 'maintenance'
   | 'online_delivery'
-  | 'online_customer_cases';
+  | 'online_customer_cases'
+  | 'settings';
 
 interface NavbarProps {
   activeTab: NavTabId;
@@ -56,7 +57,7 @@ interface NavbarProps {
   onOpenNewOrder: () => void;
   onOpenNewCustomer?: () => void;
   onOpenRoleSwitcher: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings?: () => void;
   onOpenUserManagement?: () => void;
   onOpenRouteManagement?: () => void;
   onLogout?: () => void;
@@ -340,7 +341,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       {
         key: 'settings',
         sidebarId: 'sidebar-btn-settings',
-        onClick: onOpenSettings,
+        tab: 'settings',
         icon: Settings,
         title: 'ตั้งค่าระบบ & เชื่อมต่อ',
         label: 'ตั้งค่าระบบ',
@@ -432,6 +433,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     export: 'ส่งออก',
     routes: 'สายเยี่ยม',
     users: 'ผู้ใช้งาน',
+    settings: 'ตั้งค่า',
   };
 
   const getCountToneClass = (tone: NavItemConfig['alertTone'], isActive: boolean) => {

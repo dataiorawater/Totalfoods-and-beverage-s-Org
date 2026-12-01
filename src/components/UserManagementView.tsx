@@ -300,7 +300,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setEditingRole(null);
     setRoleName('');
     setRoleDescription('');
-    setRoleColor('emerald');
+    setRoleColor('blue');
     setRoleBaseTeam('general');
     setRolePermissions(['online_delivery:view']);
     setRoleScopes({ sales: 'own', expenses: 'own' });
@@ -490,22 +490,22 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   };
 
   return (
-    <div className="w-full max-w-5xl mx-auto animate-in fade-in slide-in-from-bottom-4 duration-300 space-y-4">
+    <div className="w-full space-y-5 pb-16 animate-in fade-in slide-in-from-bottom-4 duration-300">
       <div
         id="user-mgmt-card"
         className="w-full bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden flex flex-col"
       >
         {/* Top Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs shrink-0">
+        <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
               <Shield className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight leading-tight truncate">
                 จัดการผู้ใช้งานและระดับสิทธิ์
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5 tabular-nums truncate">
+              </h1>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums truncate">
                 {staffList.length} ผู้ใช้งาน · {normalizedRoles.length} บทบาท · รองรับปรับสิทธิ์รายบุคคล
               </p>
             </div>
@@ -519,7 +519,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 onClick={handleRefreshFromSheet}
                 disabled={isSyncing}
                 title="ดึงข้อมูลผู้ใช้และบทบาทล่าสุดจาก Google Sheets"
-                className="px-3 py-2 rounded-xl border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                className="px-3.5 py-2.5 rounded-xl border border-slate-200 hover:border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 text-blue-600 ${isSyncing ? 'animate-spin' : ''}`} />
                 <span className="hidden sm:inline">ซิงค์จาก Sheets</span>
@@ -531,7 +531,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 id="btn-open-add-user"
                 type="button"
                 onClick={handleStartAddUser}
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <UserPlus className="w-4 h-4" />
                 <span>เพิ่มผู้ใช้ใหม่</span>
@@ -541,7 +541,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 id="btn-open-add-role"
                 type="button"
                 onClick={handleStartAddRole}
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-4 h-4" />
                 <span>สร้างบทบาทใหม่</span>
@@ -551,11 +551,11 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         </div>
 
         {/* Sub-tab Segmented Bar */}
-        <div className="px-4 sm:px-5 py-3 bg-slate-50/70 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div
             role="tablist"
             aria-label="หมวดจัดการสิทธิ์"
-            className="inline-flex items-center bg-slate-200/70 p-1 rounded-xl gap-1 self-start"
+            className="inline-flex items-center bg-slate-200/60 p-1 rounded-xl gap-1 self-start"
           >
             <button
               id="tab-rbac-users"
@@ -563,13 +563,13 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
               role="tab"
               aria-selected={subTab === 'users'}
               onClick={() => setSubTab('users')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums inline-flex items-center gap-1.5 ${
+              className={`px-4 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums inline-flex items-center gap-2 ${
                 subTab === 'users'
-                  ? 'bg-white text-blue-700 shadow-2xs'
+                  ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Users className="w-3.5 h-3.5" />
+              <Users className={`w-3.5 h-3.5 ${subTab === 'users' ? 'text-blue-600' : 'text-slate-400'}`} />
               <span>ผู้ใช้งาน ({staffList.length})</span>
             </button>
             <button
@@ -578,13 +578,13 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
               role="tab"
               aria-selected={subTab === 'roles'}
               onClick={() => setSubTab('roles')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums inline-flex items-center gap-1.5 ${
+              className={`px-4 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums inline-flex items-center gap-2 ${
                 subTab === 'roles'
-                  ? 'bg-white text-blue-700 shadow-2xs'
+                  ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <SlidersHorizontal className={`w-3.5 h-3.5 ${subTab === 'roles' ? 'text-blue-600' : 'text-slate-400'}`} />
               <span>บทบาทและแม่แบบสิทธิ์ ({normalizedRoles.length})</span>
             </button>
           </div>
@@ -597,7 +597,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
                   placeholder="ค้นหาชื่อ, อีเมล, ตำแหน่ง..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                 />
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
@@ -605,7 +605,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 value={userRoleFilter}
                 onChange={(e) => setUserRoleFilter(e.target.value)}
                 aria-label="กรองตามบทบาท"
-                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-700 focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
+                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer"
               >
                 <option value="all">ทุกบทบาท</option>
                 {normalizedRoles.map((r) => (
@@ -660,7 +660,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                             avatar={user.avatar}
                             size="md"
                             className="border border-slate-200 shrink-0"
-                            fallbackClassName="bg-[#2563EB] text-white"
+                            fallbackClassName="bg-blue-600 text-white"
                           />
 
                           <div className="min-w-0 space-y-1">

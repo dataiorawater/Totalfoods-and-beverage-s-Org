@@ -52,18 +52,17 @@ import {
   Camera,
   MapPin,
   Package,
+  Settings,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 
 interface SettingsModalProps {
-  isOpen: boolean;
+  isOpen?: boolean;
   sheetsConfig: SheetsConfig;
   lineSettings: LineSettings;
   onUpdateSheetsConfig: (cfg: SheetsConfig) => void;
   onUpdateLineSettings: (settings: LineSettings) => void;
-  onClose: () => void;
-  
-  
+  onClose?: () => void;
   onRefreshFromSheets: () => Promise<void>;
 }
 
@@ -89,14 +88,11 @@ const ORDER_SCHEMA_COLS = [
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
-  isOpen,
+  isOpen = true,
   sheetsConfig,
   lineSettings,
   onUpdateSheetsConfig,
   onUpdateLineSettings,
-  onClose,
-  
-  
   onRefreshFromSheets,
 }) => {
   const [activeTab, setActiveTab] = useState<'sheets' | 'drive' | 'line'>('sheets');
@@ -523,84 +519,75 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div
-      id="settings-modal-overlay"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/70 gpu-layer animate-in fade-in duration-150"
-      onClick={onClose}
-    >
+    <div id="settings-page-view" className="w-full space-y-5 pb-16">
+      {/* Unified Full-Width Settings Card */}
       <div
         id="settings-modal-card"
-        className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-100 overflow-hidden flex flex-col my-auto max-h-[92vh]"
-        onClick={(e) => e.stopPropagation()}
+        className="w-full bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden flex flex-col"
       >
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
-          <div>
-            <h3 className="text-base sm:text-lg font-bold text-slate-900">
-              การเชื่อมต่อ & ตั้งค่าระบบ
-            </h3>
-            <p className="text-xs text-slate-500">
-              Google Sheets, Google Drive รูปภาพ และ LINE Notification
-            </p>
+        <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+              <Settings className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
+                ตั้งค่าระบบ & การเชื่อมต่อ
+              </h1>
+              <p className="text-xs text-slate-500 mt-1">
+                จัดการฐานข้อมูล Google Sheets, โฟลเดอร์รูปภาพ Google Drive และการแจ้งเตือนผ่าน LINE
+              </p>
+            </div>
           </div>
-          <button
-            onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200/60 transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
         </div>
 
-        {/* Tab switcher */}
-        <div className="flex border-b border-slate-200 bg-slate-50/50 px-3 sm:px-4 pt-2 overflow-x-auto">
-          <button
-            onClick={() => setActiveTab('sheets')}
-            className={`flex items-center gap-2 px-3 sm:px-4 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'sheets'
-                ? 'border-blue-600 text-blue-800 bg-white rounded-t-lg shadow-2xs'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <BrandLogo brand="google-sheets" className="w-4 h-4 text-[#34A853] shrink-0" />
-            <span>ฐานข้อมูล Google Sheets</span>
-            {sheetsConfig?.spreadsheetId ? (
-              <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-            ) : null}
-          </button>
+        {/* Segmented Tab Switcher (Matches Other Pages) */}
+        <div className="px-5 py-3 bg-slate-50/70 border-b border-slate-100 overflow-x-auto">
+          <div className="inline-flex items-center p-1 rounded-xl bg-slate-200/60 gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('sheets')}
+              className={`inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                activeTab === 'sheets'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BrandLogo brand="google-sheets" className="w-4 h-4 text-[#34A853] shrink-0" />
+              <span>ฐานข้อมูล Google Sheets</span>
+            </button>
 
-          <button
-            onClick={() => setActiveTab('drive')}
-            className={`flex items-center gap-2 px-3 sm:px-4 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'drive'
-                ? 'border-emerald-600 text-emerald-800 bg-white rounded-t-lg shadow-2xs'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <BrandLogo brand="google-drive" className="w-4 h-4 text-[#4285F4] shrink-0" />
-            <span>Google Drive รูปภาพ</span>
-            {(sheetsConfig?.storePhotoFolderId || sheetsConfig?.checkInPhotoFolderId) ? (
-              <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-            ) : null}
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('drive')}
+              className={`inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                activeTab === 'drive'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BrandLogo brand="google-drive" className="w-4 h-4 text-[#4285F4] shrink-0" />
+              <span>Google Drive รูปภาพ</span>
+            </button>
 
-          <button
-            onClick={() => setActiveTab('line')}
-            className={`flex items-center gap-2 px-3 sm:px-4 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'line'
-                ? 'border-blue-600 text-blue-800 bg-white rounded-t-lg shadow-2xs'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <BrandLogo brand="line" className="w-4 h-4 text-[#00C300] shrink-0" />
-            <span>แจ้งเตือนผ่าน LINE</span>
-            {lineSettings?.enabled && (
-              <span className="w-2 h-2 rounded-full bg-[#06C755]"></span>
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('line')}
+              className={`inline-flex items-center gap-2 px-4 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                activeTab === 'line'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BrandLogo brand="line" className="w-4 h-4 text-[#00C300] shrink-0" />
+              <span>แจ้งเตือนผ่าน LINE</span>
+            </button>
+          </div>
         </div>
 
         {/* Tab Content */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-5">
+        <div className="p-5 sm:p-6 space-y-5">
           {/* TAB 1: GOOGLE SHEETS */}
           {activeTab === 'sheets' && (
             <div className="space-y-4">
@@ -939,7 +926,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       onClick={handleFixOrderHeaders}
                       disabled={isFixingHeaders || !spreadsheetId.trim()}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-all shadow-2xs disabled:opacity-50 cursor-pointer shrink-0"
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition-all shadow-2xs disabled:opacity-50 cursor-pointer shrink-0"
                     >
                       {isFixingHeaders ? (
                         <>
@@ -1074,13 +1061,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
 
-              <div className="bg-emerald-50/70 p-4 rounded-xl border border-emerald-200/80 flex items-start gap-3">
+              <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100 flex items-start gap-3">
                 <BrandLogo brand="google-drive" className="w-5 h-5 text-[#4285F4] shrink-0 mt-0.5" />
                 <div className="space-y-1">
-                  <h4 className="text-sm font-bold text-emerald-900">
+                  <h4 className="text-sm font-bold text-blue-900">
                     เก็บรูปภาพแยกโฟลเดอร์บน Google Drive อัตโนมัติ
                   </h4>
-                  <p className="text-xs text-emerald-800 leading-relaxed">
+                  <p className="text-xs text-blue-700 leading-relaxed">
                     ระบบจะอัปโหลดรูปหน้าร้านค้าและรูปการเช็คอินขึ้น Google Drive ผ่าน Google Apps Script โดยอัตโนมัติ (พนักงานไม่ต้องล็อกอิน Google) และบันทึกเฉพาะ <strong>ลิงก์รูปภาพ</strong> ลงใน Google Sheets เพื่อให้ฐานข้อมูลโหลดเร็วและไม่เกินขีดจำกัดเซลล์
                   </p>
                 </div>
@@ -1176,7 +1163,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5 shadow-2xs">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                    <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                       <MapPin className="w-4 h-4" />
                     </div>
                     <div>
@@ -1204,7 +1191,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       onClick={handleTestCheckInFolder}
                       disabled={isTestingCheckInFolder}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
                     >
                       {isTestingCheckInFolder ? (
                         <>
@@ -1233,7 +1220,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setCheckInFolderTestResult(null);
                     }}
                     placeholder={`วางลิงก์โฟลเดอร์ หรือ Folder ID (ค่าเริ่มต้น: ${DEFAULT_CHECKIN_PHOTO_FOLDER_ID})`}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500"
                   />
                   <span className="text-[10px] text-slate-400 mt-1 block">
                     ค่าเริ่มต้นปัจจุบัน: <code className="font-mono text-slate-600">{DEFAULT_CHECKIN_PHOTO_FOLDER_ID}</code> (หากเว้นว่าง ระบบจะใช้โฟลเดอร์เริ่มต้นนี้ให้อัตโนมัติ)
@@ -1262,7 +1249,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5 shadow-2xs">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                    <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
                       <Package className="w-4 h-4" />
                     </div>
                     <div>
@@ -1290,7 +1277,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       onClick={handleTestOnlinePhotoFolder}
                       disabled={isTestingOnlinePhotoFolder}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
                     >
                       {isTestingOnlinePhotoFolder ? (
                         <>
@@ -1319,7 +1306,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setOnlinePhotoFolderTestResult(null);
                     }}
                     placeholder={`วางลิงก์โฟลเดอร์ หรือ Folder ID (ค่าเริ่มต้น: ${DEFAULT_ONLINE_PHOTO_FOLDER_ID})`}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500"
+                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500"
                   />
                   <span className="text-[10px] text-slate-400 mt-1 block">
                     ค่าเริ่มต้นปัจจุบัน: <code className="font-mono text-slate-600">{DEFAULT_ONLINE_PHOTO_FOLDER_ID}</code> (รองรับการอ่านรูปย้อนหลังทั้งโฟลเดอร์โดยไม่กระทบ AppSheet เดิม)
@@ -1349,7 +1336,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={handleSaveDriveConfig}
-                  className="flex-1 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-colors shadow-sm cursor-pointer"
+                  className="flex-1 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition-colors shadow-sm cursor-pointer"
                 >
                   บันทึกการตั้งค่าโฟลเดอร์ Google Drive
                 </button>
@@ -1543,7 +1530,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="flex items-center gap-3 pt-3 border-t border-slate-100 flex-wrap">
                 <button
                   onClick={handleSaveLineSettings}
-                  className="px-5 py-2.5 bg-slate-900 hover:bg-black text-white text-xs font-bold rounded-xl transition-colors cursor-pointer"
+                  className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition-colors cursor-pointer"
                 >
                   บันทึกการตั้งค่า LINE
                 </button>
@@ -1563,16 +1550,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           )}
-        </div>
-
-        {/* Modal Footer */}
-        <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end">
-          <button
-            onClick={onClose}
-            className="px-5 py-2 bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
-          >
-            ปิดหน้าต่าง
-          </button>
         </div>
       </div>
     </div>

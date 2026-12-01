@@ -315,7 +315,7 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
   };
 
   return (
-    <div id="expense-management-root" className="w-full max-w-5xl mx-auto space-y-4 sm:space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-300">
+    <div id="expense-management-root" className="w-full space-y-5 pb-16 animate-in fade-in slide-in-from-bottom-4 duration-300">
       {/* Page Header & Add Expense Button */}
       <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -438,7 +438,7 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
             </div>
 
             {/* Expense Cards Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {filteredExpenses.slice(0, visibleExpenseCount).map((exp) => {
                 const hasMileage =
                   exp.distance !== undefined ||
