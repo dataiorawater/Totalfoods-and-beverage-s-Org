@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   VehicleMaintenanceRecord,
   MaintenanceCategory,
@@ -55,8 +55,16 @@ import {
   Siren,
   ClipboardList,
   Package,
+  Upload,
+  Loader2,
+  ScanLine,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import {
+  prepareQuoteFileForOcr,
+  readMaintenanceQuoteFromFile,
+  MaintenanceQuoteOcrData,
+} from '../services/geminiOcr';
 
 interface VehicleMaintenanceViewProps {
   records: VehicleMaintenanceRecord[];
@@ -257,6 +265,22 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
   const [newPartName, setNewPartName] = useState('');
   const [newPartQty, setNewPartQty] = useState(1);
   const [newPartUnitPrice, setNewPartUnitPrice] = useState(0);
+  const [formValidationError, setFormValidationError] = useState<string | null>(null);
+
+  // AI Maintenance Quotation / Invoice Scanner State
+  const quoteFileInputRef = useRef<HTMLInputElement | null>(null);
+  const quoteCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const lastQuoteFileRef = useRef<File | null>(null);
+  const [isScanningQuote, setIsScanningQuote] = useState(false);
+  const [quoteScanError, setQuoteScanError] = useState<string | null>(null);
+  const [isDraggingQuote, setIsDraggingQuote] = useState(false);
+  const [quoteScanResult, setQuoteScanResult] = useState<{
+    fileName: string;
+    isPdf: boolean;
+    previewUrl?: string;
+    data: MaintenanceQuoteOcrData;
+    matchedFleetPlate?: string;
+  } | null>(null);
 
   // Vehicle list options (union of registered fleetVehicles + unique from records)
   const availableVehicles = useMemo(() => {
@@ -687,6 +711,10 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
     setNewPartName('');
     setNewPartQty(1);
     setNewPartUnitPrice(0);
+    setFormValidationError(null);
+    setQuoteScanError(null);
+    setQuoteScanResult(null);
+    lastQuoteFileRef.current = null;
 
     setFormData({
       id: `mnt-${Date.now().toString().slice(-6)}`,
@@ -714,6 +742,14 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
     setIsFormModalOpen(true);
   };
 
+  // Open Form Modal directly for AI Quote Scan
+  const handleOpenCreateModalWithAiScan = () => {
+    handleOpenCreateModal();
+    setTimeout(() => {
+      quoteFileInputRef.current?.click();
+    }, 120);
+  };
+
   // Open Form Modal for Edit
   const handleOpenEditModal = (rec: VehicleMaintenanceRecord) => {
     setEditingRecord(rec);
@@ -721,9 +757,150 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
     setNewPartName('');
     setNewPartQty(1);
     setNewPartUnitPrice(0);
+    setFormValidationError(null);
+    setQuoteScanError(null);
+    setQuoteScanResult(null);
+    lastQuoteFileRef.current = null;
 
     setFormData({ ...rec });
     setIsFormModalOpen(true);
+  };
+
+  // Match an extracted plate string against registered fleet vehicles (ignoring spaces/hyphens)
+  const matchFleetVehicleByPlate = (rawPlate: string) => {
+    const clean = String(rawPlate || '').trim();
+    if (!clean) return { matchedPlate: '', fleetMatch: undefined as (typeof effectiveFleetList)[number] | undefined };
+
+    const norm = (s: string) => s.replace(/[\s\-–—._/]+/g, '').toLowerCase();
+    const targetNorm = norm(clean);
+
+    const exactFleet = effectiveFleetList.find(
+      (v) => v.plate === clean || norm(v.plate) === targetNorm
+    );
+    if (exactFleet) return { matchedPlate: exactFleet.plate, fleetMatch: exactFleet };
+
+    const partialFleet = effectiveFleetList.find((v) => {
+      const vn = norm(v.plate);
+      return vn.length >= 4 && (vn.includes(targetNorm) || targetNorm.includes(vn));
+    });
+    if (partialFleet) return { matchedPlate: partialFleet.plate, fleetMatch: partialFleet };
+
+    const existingPlate = availableVehicles.find((p) => norm(p) === targetNorm);
+    if (existingPlate) return { matchedPlate: existingPlate, fleetMatch: undefined };
+
+    return { matchedPlate: clean, fleetMatch: undefined };
+  };
+
+  // Handle AI scanning of repair quotation / invoice / receipt (Image or PDF)
+  const handleScanQuoteFile = async (file: File) => {
+    lastQuoteFileRef.current = file;
+    setIsScanningQuote(true);
+    setQuoteScanError(null);
+    setFormValidationError(null);
+
+    try {
+      const prepared = await prepareQuoteFileForOcr(file);
+      const ocrResult = await readMaintenanceQuoteFromFile(prepared.dataUrl, {
+        fileName: prepared.fileName,
+        knownPlates: availableVehicles,
+      });
+
+      if (!ocrResult.success || !ocrResult.data) {
+        setQuoteScanError(ocrResult.error || 'ไม่สามารถอ่านข้อมูลจากเอกสารนี้ได้ กรุณาลองใหม่อีกครั้ง');
+        return;
+      }
+
+      const extracted = ocrResult.data;
+      const { matchedPlate, fleetMatch } = matchFleetVehicleByPlate(extracted.vehiclePlate);
+
+      const extractedParts: MaintenancePartItem[] = Array.isArray(extracted.partsList)
+        ? extracted.partsList.map((p) => ({
+            name: p.name,
+            quantity: p.quantity,
+            unitPrice: p.unitPrice,
+            totalPrice: p.totalPrice,
+          }))
+        : [];
+
+      if (extractedParts.length > 0) {
+        setFormParts(extractedParts);
+      }
+
+      const noteSegments: string[] = [];
+      if (extracted.documentType) {
+        noteSegments.push(`[AI อ่านจาก${extracted.documentType}]`);
+      }
+      if (extracted.vatAmount > 0) {
+        noteSegments.push(`VAT: ฿${extracted.vatAmount.toLocaleString()}`);
+      }
+      if (extracted.discountAmount > 0) {
+        noteSegments.push(`ส่วนลด: ฿${extracted.discountAmount.toLocaleString()}`);
+      }
+      if (extracted.notes) {
+        noteSegments.push(extracted.notes);
+      }
+      const composedNotes = noteSegments.join(' · ');
+
+      const isQuotation = /เสนอราคา|quotation|estimate/i.test(extracted.documentType || '');
+
+      setFormData((prev) => {
+        const nextPlate = matchedPlate || prev.vehiclePlate || '';
+        const maxRecMileage = nextPlate
+          ? records
+              .filter((r) => r.vehiclePlate === nextPlate)
+              .reduce((m, r) => Math.max(m, r.currentMileage || 0), 0)
+          : 0;
+        const resolvedMileage =
+          extracted.currentMileage > 0
+            ? extracted.currentMileage
+            : Math.max(fleetMatch?.currentMileage || 0, maxRecMileage, Number(prev.currentMileage) || 0);
+
+        const costParts = extracted.costParts;
+        const costLabor = extracted.costLabor;
+        const costOther = extracted.costOther;
+        const totalCost =
+          extracted.totalCost > 0
+            ? extracted.totalCost
+            : Math.max(0, Math.round((costParts + costLabor + costOther) * 100) / 100);
+
+        return {
+          ...prev,
+          date: extracted.date || prev.date,
+          vehiclePlate: nextPlate,
+          vehicleType: fleetMatch?.type || extracted.vehicleType || prev.vehicleType || '',
+          driverName: fleetMatch?.driver || extracted.driverName || prev.driverName || '',
+          currentMileage: resolvedMileage,
+          nextServiceMileage:
+            resolvedMileage > 0
+              ? resolvedMileage + 10000
+              : prev.nextServiceMileage,
+          serviceCategory: extracted.serviceCategory || prev.serviceCategory || 'other',
+          title: extracted.title || prev.title || '',
+          serviceCenter: extracted.serviceCenter || prev.serviceCenter || '',
+          invoiceNumber: extracted.invoiceNumber || prev.invoiceNumber || '',
+          costParts,
+          costLabor,
+          costOther,
+          totalCost,
+          status: !editingRecord && isQuotation ? 'in_progress' : prev.status || 'completed',
+          notes: composedNotes || prev.notes || '',
+        };
+      });
+
+      setQuoteScanResult({
+        fileName: prepared.fileName,
+        isPdf: prepared.isPdf,
+        previewUrl: prepared.isPdf ? undefined : prepared.dataUrl,
+        data: extracted,
+        matchedFleetPlate: fleetMatch?.plate,
+      });
+    } catch (err: any) {
+      setQuoteScanError(err?.message || 'เกิดข้อผิดพลาดในการอ่านไฟล์เอกสาร');
+    } finally {
+      setIsScanningQuote(false);
+      if (quoteFileInputRef.current) quoteFileInputRef.current.value = '';
+      if (quoteCameraInputRef.current) quoteCameraInputRef.current.value = '';
+    }
   };
 
   // Add Part Row in Form
@@ -790,9 +967,10 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.vehiclePlate || !formData.title || !formData.date) {
-      alert('กรุณากรอกข้อมูลทะเบียนรถ วันที่ และชื่องานบำรุงรักษาให้ครบถ้วน');
+      setFormValidationError('กรุณากรอกข้อมูลทะเบียนรถ วันที่ และชื่องานบำรุงรักษาให้ครบถ้วน');
       return;
     }
+    setFormValidationError(null);
 
     const recToSave: VehicleMaintenanceRecord = {
       id: editingRecord?.id || formData.id || `mnt-${Date.now().toString().slice(-6)}`,
@@ -918,8 +1096,19 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
         {/* Action Buttons */}
         <div className="flex items-center gap-2 flex-wrap">
           <button
+            type="button"
+            onClick={handleOpenCreateModalWithAiScan}
+            className="flex items-center gap-2 px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white font-semibold text-xs rounded-xl shadow-sm transition-all cursor-pointer whitespace-nowrap"
+            title="อัปโหลดรูปภาพหรือไฟล์ PDF ใบเสนอซ่อมเพื่อให้ AI กรอกข้อมูลให้อัตโนมัติ"
+          >
+            <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>สแกนใบเสนอซ่อม (AI)</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => handleOpenCreateModal()}
-            className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-semibold text-xs rounded-xl shadow-sm transition-all cursor-pointer"
+            className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-semibold text-xs rounded-xl shadow-sm transition-all cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             บันทึกงานซ่อม/บำรุงรักษา
@@ -2097,6 +2286,192 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveForm} className="p-5 space-y-4 max-h-[80vh] overflow-y-auto text-xs">
+              {/* AI Quote / Invoice Scanner Panel */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingQuote(true);
+                }}
+                onDragLeave={() => setIsDraggingQuote(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingQuote(false);
+                  const droppedFile = e.dataTransfer.files?.[0];
+                  if (droppedFile && !isScanningQuote) {
+                    handleScanQuoteFile(droppedFile);
+                  }
+                }}
+                className={`rounded-xl border transition-all p-3.5 ${
+                  isDraggingQuote
+                    ? 'border-blue-500 bg-blue-50/80 ring-2 ring-blue-500/20'
+                    : quoteScanResult
+                    ? 'border-emerald-200 bg-emerald-50/50'
+                    : 'border-slate-200 bg-slate-50/80'
+                }`}
+              >
+                <input
+                  ref={quoteFileInputRef}
+                  type="file"
+                  accept="image/*,application/pdf,.pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleScanQuoteFile(f);
+                  }}
+                />
+                <input
+                  ref={quoteCameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleScanQuoteFile(f);
+                  }}
+                />
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        isScanningQuote
+                          ? 'bg-blue-600 text-white'
+                          : quoteScanResult
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-900 text-amber-300'
+                      }`}
+                    >
+                      {isScanningQuote ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : quoteScanResult ? (
+                        <CheckCircle2 className="w-4 h-4" />
+                      ) : (
+                        <ScanLine className="w-4 h-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                        <span>อ่านใบเสนอซ่อม / ใบเสร็จด้วย AI อัตโนมัติ</span>
+                        <span className="text-[10px] font-semibold text-slate-500">
+                          (รองรับ JPG, PNG, PDF)
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                        {isScanningQuote
+                          ? 'กำลังให้ AI อ่านเอกสาร แยกรายการอะไหล่ ค่าแรง และคำนวณยอดรวม กรุณารอสักครู่...'
+                          : quoteScanResult
+                          ? `อ่านไฟล์ "${quoteScanResult.fileName}" สำเร็จ (${quoteScanResult.data.documentType}) — กรอกข้อมูลลงฟอร์มแล้ว กรุณาตรวจสอบก่อนบันทึก`
+                          : 'อัปโหลด ลากไฟล์มาวาง หรือถ่ายรูปใบเสนอซ่อม เพื่อให้ระบบดึงทะเบียน รายการอะไหล่ และค่าใช้จ่ายลงฟอร์มทันที'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                    <button
+                      type="button"
+                      disabled={isScanningQuote}
+                      onClick={() => quoteFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{quoteScanResult ? 'สแกนใบใหม่' : 'เลือกไฟล์ / PDF'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanningQuote}
+                      onClick={() => quoteCameraInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-200 font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-slate-500" />
+                      <span>ถ่ายรูป</span>
+                    </button>
+                  </div>
+                </div>
+
+                {quoteScanError && (
+                  <div className="mt-2.5 p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                      <span className="flex-1 leading-relaxed">{quoteScanError}</span>
+                    </div>
+                    {lastQuoteFileRef.current && (
+                      <button
+                        type="button"
+                        disabled={isScanningQuote}
+                        onClick={() => {
+                          if (lastQuoteFileRef.current) {
+                            handleScanQuoteFile(lastQuoteFileRef.current);
+                          }
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-semibold text-[11px] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>ลองสแกนใหม่</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {quoteScanResult && !isScanningQuote && (
+                  <div className="mt-2.5 pt-2.5 border-t border-emerald-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {quoteScanResult.previewUrl ? (
+                        <img
+                          src={quoteScanResult.previewUrl}
+                          alt="ตัวอย่างเอกสารใบเสนอซ่อม"
+                          className="w-11 h-11 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-lg bg-rose-50 border border-rose-200 text-rose-600 flex flex-col items-center justify-center shrink-0">
+                          <FileText className="w-4 h-4" />
+                          <span className="text-[9px] font-bold">PDF</span>
+                        </div>
+                      )}
+                      <div className="min-w-0 space-y-0.5 text-[11px] text-slate-700">
+                        <div className="flex items-center gap-2 flex-wrap tabular-nums">
+                          <span className="font-semibold text-emerald-800">
+                            ความมั่นใจ:{' '}
+                            {quoteScanResult.data.confidence === 'high'
+                              ? 'สูง'
+                              : quoteScanResult.data.confidence === 'low'
+                              ? 'ต่ำ (ควรตรวจซ้ำ)'
+                              : 'ปานกลาง'}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span>อะไหล่ {quoteScanResult.data.partsList.length} รายการ</span>
+                          <span className="text-slate-400">·</span>
+                          <span className="font-bold text-slate-900">
+                            ยอดสุทธิ ฿{quoteScanResult.data.totalCost.toLocaleString()}
+                          </span>
+                          {quoteScanResult.matchedFleetPlate && (
+                            <>
+                              <span className="text-slate-400">·</span>
+                              <span className="text-blue-700 font-semibold">
+                                จับคู่รถ {quoteScanResult.matchedFleetPlate} แล้ว
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {quoteScanResult.data.warnings.length > 0 && (
+                          <div className="text-amber-700 flex items-start gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>{quoteScanResult.data.warnings.join(' | ')}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {formValidationError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                  <span>{formValidationError}</span>
+                </div>
+              )}
+
               {/* Row 1: Vehicle & Driver */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -2127,6 +2502,12 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
                       required
                     >
                       <option value="">-- เลือกทะเบียนรถ --</option>
+                      {formData.vehiclePlate &&
+                        !availableVehicles.includes(formData.vehiclePlate) && (
+                          <option value={formData.vehiclePlate}>
+                            {formData.vehiclePlate} (จากใบเสนอซ่อม AI)
+                          </option>
+                        )}
                       {effectiveFleetList.map((v) => (
                         <option key={v.plate} value={v.plate}>
                           {v.plate} ({v.type} · {v.ownershipLabel})
