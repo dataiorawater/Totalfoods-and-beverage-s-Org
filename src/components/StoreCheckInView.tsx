@@ -29,6 +29,7 @@ import {
   AlertTriangle,
   Map as MapIcon,
   FileText,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   Customer,
@@ -43,12 +44,14 @@ import { calculateDistanceMeters, formatDistance, extractCustomerCoords, compres
 import {
   preUploadCheckInPhoto,
   getCachedPreUploadedUrl,
+  extractDriveFileId,
   getDriveImageDisplayUrl,
 } from '../services/googleDrive';
 import {
   getTodayDateIso,
   formatDateIso,
   formatThaiDate,
+  formatDatabaseDateTime,
   getThaiDayFromDate,
   isCustomerInDatePlan,
   isCustomerInRoute,
@@ -266,6 +269,11 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
 
   // 5. Full-size photo viewer & History Date/Salesperson Filter
   const [viewingPhotoUrl, setViewingPhotoUrl] = useState<string | null>(null);
+  const [viewingGallery, setViewingGallery] = useState<{
+    storeName: string;
+    photos: string[];
+    index: number;
+  } | null>(null);
   const [visibleHistoryCount, setVisibleHistoryCount] = useState<number>(20);
   const [historyDateFilter, setHistoryDateFilter] = useState<'today' | 'week' | 'month' | 'date' | 'all'>('today');
   const [historySelectedDate, setHistorySelectedDate] = useState<string>(() => getTodayDateIso());
@@ -281,6 +289,38 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
       setHistorySelectedSales('all');
     }
   }, [isSalesRole, currentUser.id, currentUser.name]);
+
+  // Keyboard navigation for storefront photo gallery modal
+  useEffect(() => {
+    if (!viewingGallery) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setViewingGallery(null);
+      } else if (e.key === 'ArrowRight' && viewingGallery.photos.length > 1) {
+        setViewingGallery((prev) =>
+          prev ? { ...prev, index: (prev.index + 1) % prev.photos.length } : null
+        );
+      } else if (e.key === 'ArrowLeft' && viewingGallery.photos.length > 1) {
+        setViewingGallery((prev) =>
+          prev
+            ? { ...prev, index: (prev.index - 1 + prev.photos.length) % prev.photos.length }
+            : null
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [viewingGallery]);
+
+  const handlePhotoImgError = (e: React.SyntheticEvent<HTMLImageElement>, rawUrl: string, size = 400) => {
+    const img = e.currentTarget;
+    if (img.dataset.fallbackTried === '1') return;
+    img.dataset.fallbackTried = '1';
+    const fileId = extractDriveFileId(rawUrl);
+    if (fileId) {
+      img.src = `https://lh3.googleusercontent.com/d/${fileId}=w${size}`;
+    }
+  };
 
   useEffect(() => {
     setVisibleHistoryCount(20);
@@ -1423,10 +1463,24 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
                   selectedSales: canViewAllRoutes ? effectiveSelectedSales : undefined,
                 });
 
+                const custPhotos = Array.isArray(customer.photoUrls)
+                  ? customer.photoUrls.filter((u) => Boolean(getDriveImageDisplayUrl(u, 300))).slice(0, 3)
+                  : [];
+                const primaryPhoto = custPhotos[0];
+                const extraPhotos = custPhotos.slice(1);
+                const primaryPhotoUrl = primaryPhoto ? getDriveImageDisplayUrl(primaryPhoto, 400) : '';
+                const validExtraPhotos = extraPhotos
+                  .map((pUrl, extraIdx) => ({
+                    raw: pUrl,
+                    display: getDriveImageDisplayUrl(pUrl, 240),
+                    extraIdx,
+                  }))
+                  .filter((item) => Boolean(item.display));
+
                 return (
                   <div
                     key={`${customer.id || customer.name || 'cust'}-${customer.phone || ''}-${idx}`}
-                    className={`bg-white p-3.5 sm:p-4 rounded-2xl border transition-all shadow-2xs flex flex-col justify-between gap-3 ${
+                    className={`bg-white p-3.5 sm:p-4 rounded-2xl border transition-all shadow-2xs flex flex-col justify-between gap-3 group ${
                       hasCheckedInDate && hasCheckedInOffRoute
                         ? 'border-amber-300 bg-amber-50/25'
                         : hasCheckedInDate
@@ -1438,104 +1492,169 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
                         : 'border-slate-200/80 hover:border-slate-300'
                     }`}
                   >
-                    <div>
-                      {/* Top row: Name, Route Badge, Visit Status & Distance */}
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-sm font-bold text-slate-900 leading-snug">
-                              {customer.name}
-                            </span>
-
-                            {/* Scheduled for this date badge */}
-                            {isScheduledForDate && !offRouteInfo.isOffRoute && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                                <Sparkles className="w-2.5 h-2.5 text-amber-600" />
-                                <span>สายประจำวัน</span>
+                    {/* Main Row: Storefront Photo on Left + Store Details on Right */}
+                    <div className="flex items-start gap-3">
+                      {/* Left: Storefront Photo Preview / Mini-Gallery (matching Customer Card) */}
+                      <div className="w-20 sm:w-24 shrink-0 flex flex-col gap-1">
+                        {primaryPhotoUrl ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setViewingGallery({
+                                storeName: customer.name || 'ร้านค้า',
+                                photos: custPhotos.filter((p) => Boolean(getDriveImageDisplayUrl(p, 400))),
+                                index: 0,
+                              })
+                            }
+                            title="แตะเพื่อดูรูปหน้าร้านค้าขนาดใหญ่"
+                            className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 hover:border-blue-400 hover:ring-2 hover:ring-blue-500/20 transition-all cursor-pointer block"
+                          >
+                            <img
+                              src={primaryPhotoUrl}
+                              onError={(e) => handlePhotoImgError(e, primaryPhoto!, 400)}
+                              alt={`${customer.name} รูปหน้าร้าน`}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                            />
+                            {custPhotos.length > 1 && (
+                              <span className="absolute bottom-1 right-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold backdrop-blur-[1px]">
+                                <Camera className="w-2.5 h-2.5" />
+                                <span>{custPhotos.length}</span>
                               </span>
                             )}
+                          </button>
+                        ) : (
+                          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-xl border border-dashed border-slate-200 bg-slate-50 flex flex-col items-center justify-center gap-1 px-1.5 text-center text-slate-400 select-none">
+                            <ImageIcon className="w-5 h-5 text-slate-300 shrink-0" />
+                            <span className="text-[10px] font-medium leading-tight">
+                              ยังไม่มีรูปร้านค้า
+                            </span>
+                          </div>
+                        )}
 
-                            {/* Self-switched / Off-route preview badge (before check-in) */}
-                            {!hasCheckedInDate && offRouteInfo.isOffRoute && (
+                        {validExtraPhotos.length > 0 && (
+                          <div className="grid grid-cols-2 gap-1">
+                            {validExtraPhotos.map(({ raw: pUrl, display, extraIdx }) => (
+                              <button
+                                key={`${customer.id || idx}-extra-${extraIdx}`}
+                                type="button"
+                                onClick={() =>
+                                  setViewingGallery({
+                                    storeName: customer.name || 'ร้านค้า',
+                                    photos: custPhotos.filter((p) => Boolean(getDriveImageDisplayUrl(p, 400))),
+                                    index: extraIdx + 1,
+                                  })
+                                }
+                                title={`ดูรูปหน้าร้านที่ ${extraIdx + 2}`}
+                                className="relative h-8 sm:h-9 w-full rounded-lg overflow-hidden border border-slate-200 bg-slate-100 hover:border-blue-400 transition-all cursor-pointer"
+                              >
+                                <img
+                                  src={display}
+                                  onError={(e) => handlePhotoImgError(e, pUrl, 240)}
+                                  alt={`${customer.name} รูปที่ ${extraIdx + 2}`}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right: Name, Route Badge, Visit Status, Distance & Address */}
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <h4 className="font-bold text-slate-900 text-sm sm:text-[15px] leading-snug line-clamp-2">
+                            {customer.name}
+                          </h4>
+
+                          {/* Distance Badge */}
+                          <div className="shrink-0 text-right">
+                            {distanceMeters !== undefined ? (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-2xs whitespace-nowrap ${
+                                  isVeryClose
+                                    ? 'bg-emerald-600 text-white ring-2 ring-emerald-300/50'
+                                    : isClose
+                                    ? 'bg-blue-100 text-blue-800 border border-blue-200'
+                                    : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                }`}
+                              >
+                                <Navigation className="w-2.5 h-2.5" />
+                                <span>{formatDistance(distanceMeters)}</span>
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full whitespace-nowrap">
+                                ไม่มีพิกัด
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Status & Schedule Badges */}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {customer.routeName && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-100 text-blue-800">
+                              <Navigation className="w-2.5 h-2.5 shrink-0" />
+                              <span className="truncate max-w-[140px] sm:max-w-none">{customer.routeName}</span>
+                            </span>
+                          )}
+
+                          {isScheduledForDate && !offRouteInfo.isOffRoute && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                              <Sparkles className="w-2.5 h-2.5 text-amber-600" />
+                              <span>สายประจำวัน</span>
+                            </span>
+                          )}
+
+                          {!hasCheckedInDate && offRouteInfo.isOffRoute && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                              <AlertTriangle className="w-2.5 h-2.5 text-amber-600" />
+                              <span>เปลี่ยนสายเอง (ไม่ตรงสาย)</span>
+                            </span>
+                          )}
+
+                          {hasCheckedInDate ? (
+                            hasCheckedInOffRoute ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
                                 <AlertTriangle className="w-2.5 h-2.5 text-amber-600" />
-                                <span>เปลี่ยนสายเอง (ไม่ตรงสาย)</span>
+                                <span>เช็คอินไม่ตรงสาย</span>
                               </span>
-                            )}
-
-                            {/* Checked-in status badge */}
-                            {hasCheckedInDate ? (
-                              hasCheckedInOffRoute ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                                  <AlertTriangle className="w-2.5 h-2.5 text-amber-600" />
-                                  <span>เช็คอินไม่ตรงสาย</span>
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                  <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
-                                  <span>เช็คอินแล้ว</span>
-                                </span>
-                              )
                             ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
-                                <Clock className="w-2.5 h-2.5 text-slate-400" />
-                                <span>รอเข้าเยี่ยม</span>
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
+                                <span>เช็คอินแล้ว</span>
                               </span>
-                            )}
-                          </div>
-
-
-                          {/* Route & Salesperson */}
-                          <div className="flex items-center gap-2 text-xs text-slate-600 mt-1 flex-wrap">
-                            {customer.routeName && (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-100">
-                                <MapPin className="w-2.5 h-2.5" />
-                                {customer.routeName}
-                              </span>
-                            )}
-                            {customer.salespersonName && (
-                              <span className="text-[11px] text-slate-500">
-                                เซลล์: {customer.salespersonName}
-                              </span>
-                            )}
-                          </div>
-
-                          {customer.phone && (
-                            <div className="flex items-center gap-1 text-xs text-slate-500 mt-1">
-                              <Phone className="w-3 h-3 text-slate-400 shrink-0" />
-                              <span>{customer.phone}</span>
-                            </div>
-                          )}
-
-                          {customer.address && (
-                            <div className="flex items-start gap-1 text-xs text-slate-500 mt-1">
-                              <MapPin className="w-3 h-3 text-slate-400 shrink-0 mt-0.5" />
-                              <span className="line-clamp-2 leading-relaxed">{customer.address}</span>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Distance Badge */}
-                        <div className="shrink-0 text-right">
-                          {distanceMeters !== undefined ? (
-                            <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold shadow-2xs ${
-                                isVeryClose
-                                  ? 'bg-emerald-600 text-white ring-2 ring-emerald-300/50'
-                                  : isClose
-                                  ? 'bg-blue-100 text-blue-800 border border-blue-200'
-                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
-                              }`}
-                            >
-                              <Navigation className="w-3 h-3" />
-                              <span>{formatDistance(distanceMeters)}</span>
-                            </span>
+                            )
                           ) : (
-                            <span className="text-[10px] text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full">
-                              ไม่มีพิกัด
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                              <Clock className="w-2.5 h-2.5 text-slate-400" />
+                              <span>รอเข้าเยี่ยม</span>
                             </span>
                           )}
                         </div>
+
+                        {customer.salespersonName && (
+                          <div className="text-[11px] text-slate-500">
+                            เซลล์: {customer.salespersonName}
+                          </div>
+                        )}
+
+                        {customer.phone && (
+                          <div className="flex items-center gap-1 text-xs text-slate-500">
+                            <Phone className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span>{customer.phone}</span>
+                          </div>
+                        )}
+
+                        {customer.address && (
+                          <div className="flex items-start gap-1 text-xs text-slate-600 leading-relaxed">
+                            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                            <span className="line-clamp-2 flex-1 min-w-0">{customer.address}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1894,112 +2013,119 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
               </div>
             </div>
           ) : (
-            <div className="space-y-2.5">
-              {filteredHistoryCheckIns.slice(0, visibleHistoryCount).map((item, idx) => (
-                <div
-                  key={item.id + '-' + idx}
-                  className="content-auto-card bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-2xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
-                >
-                  {/* Photo thumbnail */}
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    {(() => {
-                      const thumbUrl = item.photoUrl
-                        ? getDriveImageDisplayUrl(item.photoUrl, 400)
-                        : '';
-                      return thumbUrl ? (
-                        <div
-                          onClick={() => setViewingPhotoUrl(item.photoUrl)}
-                          className="relative w-16 h-16 sm:w-18 sm:h-18 rounded-xl overflow-hidden bg-slate-100 shrink-0 border border-slate-200 cursor-pointer group shadow-2xs"
-                          title="คลิกเพื่อดูภาพขยาย"
-                        >
-                          <img
-                            src={thumbUrl}
-                            alt={item.storeName}
-                            loading="lazy"
-                            decoding="async"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                          />
-                          <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
-                            <Eye className="w-4 h-4" />
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {filteredHistoryCheckIns.slice(0, visibleHistoryCount).map((item, idx) => {
+                  const formattedCheckInTime = formatDatabaseDateTime(item.createdAt || item.timestampStr);
+                  return (
+                  <div
+                    key={item.id + '-' + idx}
+                    className="content-auto-card bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-2xs flex flex-col justify-between h-full"
+                  >
+                    {/* Top Row: Photo thumbnail + Store & Check-in Details */}
+                    <div className="flex items-start gap-3 min-w-0 w-full">
+                      {(() => {
+                        const thumbUrl = item.photoUrl
+                          ? getDriveImageDisplayUrl(item.photoUrl, 400)
+                          : '';
+                        return thumbUrl ? (
+                          <div
+                            onClick={() => setViewingPhotoUrl(item.photoUrl)}
+                            className="relative w-16 h-16 sm:w-18 sm:h-18 rounded-xl overflow-hidden bg-slate-100 shrink-0 border border-slate-200 cursor-pointer group shadow-2xs"
+                            title="คลิกเพื่อดูภาพขยาย"
+                          >
+                            <img
+                              src={thumbUrl}
+                              alt={item.storeName}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                            <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                              <Eye className="w-4 h-4" />
+                            </div>
                           </div>
-                        </div>
-                      ) : (
-                        <div className="w-16 h-16 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
-                          <Camera className="w-6 h-6" />
-                        </div>
-                      );
-                    })()}
+                        ) : (
+                          <div className="w-16 h-16 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                            <Camera className="w-6 h-6" />
+                          </div>
+                        );
+                      })()}
 
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-bold text-slate-900 leading-snug">
+                      <div className="min-w-0 flex-1">
+                        <h4 className="text-sm sm:text-[15px] font-bold text-slate-900 leading-snug line-clamp-2">
                           {item.storeName}
-                        </span>
-                        <span className="text-[11px] font-mono text-blue-700 bg-blue-50 px-2 py-0.2 rounded-md font-semibold border border-blue-200/60">
-                          {item.timestampStr}
-                        </span>
-                      </div>
+                        </h4>
 
-                      <div className="flex items-center gap-3 text-xs text-slate-500 mt-1 flex-wrap">
-                        <span className="inline-flex items-center gap-1">
-                          <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>{item.salespersonName}</span>
-                        </span>
-                        {item.distanceMeters !== undefined && (
+                        <div className="flex items-center gap-x-3 gap-y-1 text-xs text-slate-500 mt-1.5 flex-wrap">
                           <span className="inline-flex items-center gap-1">
-                            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <span>ห่าง {formatDistance(item.distanceMeters)}</span>
+                            <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>{item.salespersonName}</span>
                           </span>
-                        )}
-                        {item.routeName && (
-                          <span className="inline-flex items-center gap-1 text-blue-700 font-medium">
-                            <MapIcon className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                            <span>สายร้าน: {item.routeName}</span>
-                          </span>
-                        )}
-                        {item.notes && (
-                          <span className="inline-flex items-center gap-1 text-slate-700 font-medium">
-                            <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <span>{item.notes}</span>
-                          </span>
-                        )}
+                          {item.distanceMeters !== undefined && (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span>ห่าง {formatDistance(item.distanceMeters)}</span>
+                            </span>
+                          )}
+                          {item.routeName && (
+                            <span className="inline-flex items-center gap-1 text-blue-700 font-medium">
+                              <MapIcon className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                              <span>สายร้าน: {item.routeName}</span>
+                            </span>
+                          )}
+                          {item.notes && (
+                            <span className="inline-flex items-center gap-1 text-slate-700 font-medium">
+                              <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span>{item.notes}</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
+                    </div>
+
+                    {/* Footer: Action + Date/Time matching Customer Card style */}
+                    <div className="mt-2.5 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                      {onOpenOrderForCustomer && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const matched = customers.find((c) => c.name === item.storeName);
+                            if (matched) {
+                              onOpenOrderForCustomer(matched);
+                            } else {
+                              onOpenOrderForCustomer({
+                                name: item.storeName,
+                                phone: item.customerPhone || '',
+                                address: item.address || '',
+                                mapsUrl: item.mapsUrl,
+                              });
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <ShoppingBag className="w-3.5 h-3.5" />
+                          <span>เปิดออเดอร์</span>
+                        </button>
+                      )}
+
+                      {formattedCheckInTime && (
+                        <span className="inline-flex items-center gap-1 text-[10px] sm:text-[11px] text-slate-400 ml-auto tabular-nums">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>เช็คอิน: {formattedCheckInTime}</span>
+                        </span>
+                      )}
                     </div>
                   </div>
-
-                  {/* Actions */}
-                  {onOpenOrderForCustomer && (
-                    <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const matched = customers.find((c) => c.name === item.storeName);
-                          if (matched) {
-                            onOpenOrderForCustomer(matched);
-                          } else {
-                            onOpenOrderForCustomer({
-                              name: item.storeName,
-                              phone: item.customerPhone || '',
-                              address: item.address || '',
-                              mapsUrl: item.mapsUrl,
-                            });
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 transition-colors cursor-pointer"
-                      >
-                        <ShoppingBag className="w-3.5 h-3.5" />
-                        <span>เปิดออเดอร์</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))}
+                  );
+                })}
+              </div>
 
               {filteredHistoryCheckIns.length > visibleHistoryCount && (
                 <button
                   type="button"
                   onClick={() => setVisibleHistoryCount((prev) => prev + 20)}
-                  className="w-full py-3 px-4 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-bold rounded-xl text-xs sm:text-sm transition-colors shadow-2xs flex items-center justify-center gap-2 cursor-pointer mt-3"
+                  className="w-full py-3 px-4 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-bold rounded-xl text-xs sm:text-sm transition-colors shadow-2xs flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <span>แสดงประวัติเพิ่มเติม (+20 จากทั้งหมด {filteredHistoryCheckIns.length} รายการ)</span>
                 </button>
@@ -2339,6 +2465,123 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Storefront Photo Gallery Lightbox Modal (matching CustomerManagementView) */}
+      {viewingGallery && viewingGallery.photos[viewingGallery.index] && (() => {
+        const activePhoto = viewingGallery.photos[viewingGallery.index];
+        const totalPhotos = viewingGallery.photos.length;
+        return (
+          <div
+            onClick={() => setViewingGallery(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-xs animate-in fade-in"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-2xl w-full max-h-[90vh] bg-slate-950 rounded-2xl overflow-hidden shadow-2xl border border-white/15 flex flex-col"
+            >
+              {/* Lightbox Header */}
+              <div className="px-4 py-3 bg-slate-950/95 border-b border-white/10 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h4 className="text-sm font-bold text-white truncate">
+                    {viewingGallery.storeName}
+                  </h4>
+                  <p className="text-[11px] text-slate-400">
+                    รูปถ่ายหน้าร้านค้า {viewingGallery.index + 1} / {totalPhotos}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingGallery(null)}
+                  aria-label="ปิดภาพขยาย"
+                  className="p-1.5 bg-white/10 text-white rounded-full hover:bg-white/20 cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Active Photo Viewer */}
+              <div className="relative flex-1 bg-black flex items-center justify-center min-h-[260px] max-h-[65vh] overflow-hidden">
+                {getDriveImageDisplayUrl(activePhoto, 1400) ? (
+                  <img
+                    key={activePhoto}
+                    src={getDriveImageDisplayUrl(activePhoto, 1400)}
+                    onError={(e) => handlePhotoImgError(e, activePhoto, 1400)}
+                    alt={`${viewingGallery.storeName} รูปที่ ${viewingGallery.index + 1}`}
+                    className="w-full h-full object-contain max-h-[65vh]"
+                  />
+                ) : (
+                  <div className="text-slate-400 text-xs p-6">ไม่สามารถแสดงรูปภาพนี้ได้</div>
+                )}
+
+                {totalPhotos > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewingGallery((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                index: (prev.index - 1 + prev.photos.length) % prev.photos.length,
+                              }
+                            : null
+                        )
+                      }
+                      aria-label="รูปก่อนหน้า"
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 hover:bg-black/85 text-white border border-white/15 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewingGallery((prev) =>
+                          prev ? { ...prev, index: (prev.index + 1) % prev.photos.length } : null
+                        )
+                      }
+                      aria-label="รูปถัดไป"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-2 rounded-full bg-black/60 hover:bg-black/85 text-white border border-white/15 cursor-pointer"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {/* Footer: Thumbnail Switcher */}
+              {totalPhotos > 1 && (
+                <div className="p-3 bg-slate-950/95 border-t border-white/10 flex items-center justify-center gap-2">
+                  {viewingGallery.photos.map((pUrl, pIdx) => {
+                    const thumbSrc = getDriveImageDisplayUrl(pUrl, 200);
+                    if (!thumbSrc) return null;
+                    return (
+                      <button
+                        key={`checkin-lb-thumb-${pIdx}`}
+                        type="button"
+                        onClick={() =>
+                          setViewingGallery((prev) => (prev ? { ...prev, index: pIdx } : null))
+                        }
+                        className={`w-11 h-11 rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
+                          pIdx === viewingGallery.index
+                            ? 'border-blue-400 ring-2 ring-blue-400/40'
+                            : 'border-white/15 opacity-60 hover:opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={thumbSrc}
+                          onError={(e) => handlePhotoImgError(e, pUrl, 200)}
+                          alt={`รูปย่อที่ ${pIdx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Self-Service Route Change Modal (Shows only current salesperson's own routes) */}
       {isRouteChangeModalOpen && (

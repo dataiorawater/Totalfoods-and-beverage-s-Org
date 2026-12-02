@@ -283,7 +283,28 @@ export function formatDatabaseDateTime(raw?: string | number | null): string {
     return formatParts(day, month, year);
   }
 
-  // 5. Fallback for JS Date strings (e.g. 'Sun Nov 22 2026 10:30:15 GMT+0700 ...')
+  // 5. Thai month format (e.g. '1 ธ.ค. 2569 13:30:00' or '1 ธันวาคม 2569, 13:30 น.')
+  const thaiMonthMatch = str.match(
+    /^(\d{1,2})\s+([ก-ฮ.]+)\s+(\d{2,4})(?:[,\s]+(?:เวลา\s*)?(\d{1,2}):(\d{2})(?::(\d{2}))?)?(?:\s*น\.)?$/
+  );
+  if (thaiMonthMatch) {
+    const [, dStr, monthToken, yStr, hStr, minStr, secStr] = thaiMonthMatch;
+    const shortIdx = THAI_MONTHS_SHORT.indexOf(monthToken as (typeof THAI_MONTHS_SHORT)[number]);
+    const fullIdx = THAI_MONTHS.indexOf(monthToken as (typeof THAI_MONTHS)[number]);
+    const monthIdx = shortIdx !== -1 ? shortIdx : fullIdx;
+    if (monthIdx !== -1) {
+      return formatParts(
+        Number(dStr),
+        monthIdx + 1,
+        Number(yStr),
+        hStr !== undefined ? Number(hStr) : undefined,
+        minStr !== undefined ? Number(minStr) : undefined,
+        secStr !== undefined ? Number(secStr) : undefined
+      );
+    }
+  }
+
+  // 6. Fallback for JS Date strings (e.g. 'Sun Nov 22 2026 10:30:15 GMT+0700 ...')
   const parsed = new Date(str);
   if (!isNaN(parsed.getTime())) {
     return formatDateInUtcPlus7(parsed, true);

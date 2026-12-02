@@ -134,10 +134,10 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   // Search & Pagination State
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [visibleCustomerCount, setVisibleCustomerCount] = useState<number>(25);
+  const [visibleCustomerCount, setVisibleCustomerCount] = useState<number>(24);
 
   useEffect(() => {
-    setVisibleCustomerCount(25);
+    setVisibleCustomerCount(24);
   }, [searchQuery, filterMode, selectedRouteId, selectedSales]);
 
   const scopedRoutes = useMemo(() => {
@@ -881,6 +881,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                 )}
               </div>
 
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {filteredCustomers.slice(0, visibleCustomerCount).map((cust, idx) => {
                 const isTodayPlan = isCustomerInDatePlan({
                   customer: cust,
@@ -897,7 +898,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                 return (
                   <div
                     key={`${cust.id || cust?.name || 'cust'}-${cust.phone || ''}-${idx}`}
-                    className={`content-auto bg-white rounded-2xl p-3 sm:p-4 border transition-all group ${
+                    className={`content-auto bg-white rounded-2xl p-3 sm:p-4 border transition-all group flex flex-col justify-between h-full ${
                       isTodayPlan && filterMode !== 'today'
                         ? 'border-blue-300 ring-1 ring-blue-500/10 shadow-xs'
                         : 'border-slate-200/80 shadow-xs hover:border-blue-300'
@@ -1097,14 +1098,15 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                   </div>
                 );
               })}
+              </div>
 
               {filteredCustomers.length > visibleCustomerCount && (
                 <button
                   type="button"
-                  onClick={() => setVisibleCustomerCount((prev) => prev + 25)}
-                  className="w-full py-3 px-4 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-bold rounded-xl text-xs sm:text-sm transition-colors shadow-2xs flex items-center justify-center gap-2 cursor-pointer mt-3"
+                  onClick={() => setVisibleCustomerCount((prev) => prev + 24)}
+                  className="w-full py-3 px-4 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-bold rounded-xl text-xs sm:text-sm transition-colors shadow-2xs flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <span>แสดงรายชื่อเพิ่มเติม (+25 จากทั้งหมด {filteredCustomers.length} ราย)</span>
+                  <span>แสดงรายชื่อเพิ่มเติม (+24 จากทั้งหมด {filteredCustomers.length} ราย)</span>
                 </button>
               )}
             </div>
