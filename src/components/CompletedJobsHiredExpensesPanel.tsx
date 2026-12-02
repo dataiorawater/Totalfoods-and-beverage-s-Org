@@ -2841,7 +2841,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
               <div className="flex items-center gap-2 min-w-0">
                 <Printer className="w-4 h-4 text-blue-600 shrink-0" />
                 <span className="text-sm font-bold text-slate-900 truncate">
-                  พิมพ์สรุปปะหน้า — ใบสำคัญจ่าย (AC.01_041202)
+                  พิมพ์สรุปปะหน้า — ใบสำคัญจ่าย (AC.01_041202 · A4 แนวตั้ง ครึ่งหน้า A4)
                 </span>
               </div>
               <button
@@ -2934,19 +2934,19 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
               </button>
             </div>
 
-            {/* Live AC.01_041202 Preview Sheet */}
+            {/* Live AC.01_041202 Preview Sheet (Half-A4 on A4 Portrait) */}
             <div className="p-6 overflow-y-auto bg-slate-100/70">
-              <div className="bg-white border border-slate-300 shadow-sm p-6 mx-auto max-w-[920px] text-black">
-                <div className="text-right text-xs font-bold text-black mb-1 tracking-wide">
+              <div className="bg-white border border-slate-300 shadow-sm p-5 mx-auto max-w-[760px] text-black">
+                <div className="text-right text-[11px] font-bold text-black mb-1 tracking-wide">
                   AC.01_041202
                 </div>
 
                 <div className="border-[1.5px] border-black">
                   <table className="w-full border-collapse table-fixed">
                     <colgroup>
-                      <col style={{ width: '74%' }} />
-                      <col style={{ width: '20%' }} />
-                      <col style={{ width: '6%' }} />
+                      <col style={{ width: '72%' }} />
+                      <col style={{ width: '21%' }} />
+                      <col style={{ width: '7%' }} />
                     </colgroup>
                     <tbody>
                       {/* Row 1: บริษัท / ใบสำคัญ / [ ] รับ / [✓] จ่าย */}

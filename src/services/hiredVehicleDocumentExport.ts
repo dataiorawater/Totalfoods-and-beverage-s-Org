@@ -1392,16 +1392,18 @@ function buildCoverSummaryVoucherInnerHtml(params: CoverSummaryVoucherParams): s
 
   const MIN_ROWS = 10;
   const rowCount = Math.max(MIN_ROWS, params.items.length);
-  const rowHeightPx = rowCount > 14 ? 24 : rowCount > 11 ? 27 : 31;
+  // Fit strictly within Half-A4 height (~133mm ≈ 505px at 96dpi; fixed header/footer chrome ≈ 253px)
+  const rowHeightPx = Math.min(22, Math.max(14, Math.floor(252 / rowCount)));
+  const itemFontSizePx = rowHeightPx <= 16 ? 10 : 11;
 
   const itemRowsHtml = Array.from({ length: rowCount }, (_, idx) => {
     const item = params.items[idx];
     if (!item) {
       return `
         <tr style="height:${rowHeightPx}px;">
-          <td style="border:1px solid #000000;padding:3px 10px;">&nbsp;</td>
-          <td style="border:1px solid #000000;padding:3px 8px;text-align:right;">&nbsp;</td>
-          <td style="border:1px solid #000000;padding:3px 6px;text-align:center;">&nbsp;</td>
+          <td style="border:1px solid #000000;padding:1.5px 7px;line-height:1.15;">&nbsp;</td>
+          <td style="border:1px solid #000000;padding:1.5px 6px;text-align:right;line-height:1.15;">&nbsp;</td>
+          <td style="border:1px solid #000000;padding:1.5px 4px;text-align:center;line-height:1.15;">&nbsp;</td>
         </tr>`;
     }
     const hasAmount = item.amount !== null && item.amount !== undefined && Number.isFinite(item.amount);
@@ -1409,63 +1411,63 @@ function buildCoverSummaryVoucherInnerHtml(params: CoverSummaryVoucherParams): s
     const descWeight = item.isHeader ? 'font-weight:700;' : '';
     return `
       <tr style="height:${rowHeightPx}px;">
-        <td style="border:1px solid #000000;padding:3px 10px;text-align:left;color:#000000;font-size:13.5px;${descWeight}white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+        <td style="border:1px solid #000000;padding:1.5px 7px;text-align:left;color:#000000;font-size:${itemFontSizePx}px;line-height:1.15;${descWeight}white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
           ${escapeHtml(item.description)}
         </td>
-        <td style="border:1px solid #000000;padding:3px 8px;text-align:right;color:#000000;font-size:13.5px;font-variant-numeric:tabular-nums;white-space:nowrap;">
+        <td style="border:1px solid #000000;padding:1.5px 6px;text-align:right;color:#000000;font-size:${itemFontSizePx}px;line-height:1.15;font-variant-numeric:tabular-nums;white-space:nowrap;">
           ${parts ? escapeHtml(parts.baht) : '&nbsp;'}
         </td>
-        <td style="border:1px solid #000000;padding:3px 6px;text-align:center;color:#000000;font-size:13.5px;font-variant-numeric:tabular-nums;white-space:nowrap;">
+        <td style="border:1px solid #000000;padding:1.5px 4px;text-align:center;color:#000000;font-size:${itemFontSizePx}px;line-height:1.15;font-variant-numeric:tabular-nums;white-space:nowrap;">
           ${parts ? escapeHtml(parts.satang) : '&nbsp;'}
         </td>
       </tr>`;
   }).join('');
 
   const sigCell = (label: string) => `
-    <td style="border:1px solid #000000;padding:12px 12px 8px 12px;vertical-align:bottom;height:72px;width:33.333%;">
-      <div style="display:flex;align-items:flex-end;gap:4px;font-size:13.5px;font-weight:700;color:#000000;margin-bottom:10px;">
+    <td style="border:1px solid #000000;padding:6px 8px 5px 8px;vertical-align:bottom;height:52px;width:33.333%;">
+      <div style="display:flex;align-items:flex-end;gap:3px;font-size:10.5px;font-weight:700;color:#000000;margin-bottom:6px;">
         <span style="white-space:nowrap;">${label}</span>
-        <span style="flex:1;border-bottom:1.25px dotted #000000;margin-bottom:3px;"></span>
+        <span style="flex:1;border-bottom:1px dotted #000000;margin-bottom:2px;"></span>
       </div>
-      <div style="text-align:center;font-size:12.5px;color:#000000;letter-spacing:0.5px;">
-        ............../............../..............
+      <div style="text-align:center;font-size:9.5px;color:#000000;letter-spacing:0.3px;">
+        ............/............/............
       </div>
     </td>`;
 
   return `
     <div style="width:100%;font-family:'Sarabun','Prompt',sans-serif;color:#000000;background:#FFFFFF;">
-      <div style="text-align:right;font-size:12px;font-weight:700;color:#000000;margin-bottom:4px;letter-spacing:0.2px;">
+      <div style="text-align:right;font-size:9.5px;font-weight:700;color:#000000;margin-bottom:2px;letter-spacing:0.2px;">
         AC.01_041202
       </div>
 
       <div style="border:1.5px solid #000000;">
         <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
           <colgroup>
-            <col style="width:74%;" />
-            <col style="width:20%;" />
-            <col style="width:6%;" />
+            <col style="width:72%;" />
+            <col style="width:21%;" />
+            <col style="width:7%;" />
           </colgroup>
           <tbody>
             <!-- Row 1: บริษัท / ใบสำคัญ / [ ] รับ / [✓] จ่าย -->
             <tr>
-              <td colspan="3" style="border-bottom:1px solid #000000;padding:7px 12px;">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-                  <div style="display:flex;align-items:baseline;gap:8px;min-width:0;flex:1;">
-                    <span style="font-size:14.5px;font-weight:700;white-space:nowrap;">บริษัท :</span>
-                    <span style="font-size:15px;font-weight:700;color:#000000;">${escapeHtml(companyName)}</span>
+              <td colspan="3" style="border-bottom:1px solid #000000;padding:4px 8px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <div style="display:flex;align-items:baseline;gap:5px;min-width:0;flex:1;">
+                    <span style="font-size:11.5px;font-weight:700;white-space:nowrap;">บริษัท :</span>
+                    <span style="font-size:12px;font-weight:700;color:#000000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(companyName)}</span>
                   </div>
 
-                  <div style="display:flex;align-items:center;gap:28px;flex-shrink:0;padding-right:48px;">
-                    <span style="font-size:18px;font-weight:700;letter-spacing:0.3px;">ใบสำคัญ</span>
+                  <div style="display:flex;align-items:center;gap:16px;flex-shrink:0;padding-right:16px;">
+                    <span style="font-size:14px;font-weight:700;letter-spacing:0.2px;">ใบสำคัญ</span>
 
-                    <div style="display:flex;flex-direction:column;gap:4px;">
-                      <div style="display:flex;align-items:center;gap:10px;">
-                        <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:18px;border:1.25px solid #000000;background:#FFFFFF;"></span>
-                        <span style="font-size:14px;font-weight:700;">รับ</span>
+                    <div style="display:flex;flex-direction:column;gap:2.5px;">
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <span style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:13px;border:1px solid #000000;background:#FFFFFF;"></span>
+                        <span style="font-size:11px;font-weight:700;line-height:1;">รับ</span>
                       </div>
-                      <div style="display:flex;align-items:center;gap:10px;">
-                        <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:18px;border:1.25px solid #000000;background:#FFFFFF;font-size:15px;font-weight:800;line-height:1;">&#10003;</span>
-                        <span style="font-size:14px;font-weight:700;">จ่าย</span>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <span style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:13px;border:1px solid #000000;background:#FFFFFF;font-size:11.5px;font-weight:800;line-height:1;">&#10003;</span>
+                        <span style="font-size:11px;font-weight:700;line-height:1;">จ่าย</span>
                       </div>
                     </div>
                   </div>
@@ -1474,38 +1476,38 @@ function buildCoverSummaryVoucherInnerHtml(params: CoverSummaryVoucherParams): s
             </tr>
 
             <!-- Row 2: สำหรับ : | เลขที่................ -->
-            <tr style="height:34px;">
-              <td style="border-right:1px solid #000000;border-bottom:1px solid #000000;padding:5px 12px;font-size:14px;font-weight:700;">
+            <tr style="height:23px;">
+              <td style="border-right:1px solid #000000;border-bottom:1px solid #000000;padding:2px 8px;font-size:11px;font-weight:700;">
                 <span>สำหรับ :</span>
-                ${forText ? `<span style="font-weight:600;margin-left:8px;">${escapeHtml(forText)}</span>` : ''}
+                ${forText ? `<span style="font-weight:600;margin-left:6px;">${escapeHtml(forText)}</span>` : ''}
               </td>
-              <td colspan="2" style="border-bottom:1px solid #000000;padding:5px 10px;font-size:14px;font-weight:700;">
-                <div style="display:flex;align-items:flex-end;gap:6px;">
+              <td colspan="2" style="border-bottom:1px solid #000000;padding:2px 8px;font-size:11px;font-weight:700;">
+                <div style="display:flex;align-items:flex-end;gap:4px;">
                   <span style="white-space:nowrap;">เลขที่</span>
-                  <span style="flex:1;border-bottom:1.25px dotted #000000;text-align:center;font-weight:600;min-height:18px;line-height:16px;">${escapeHtml(voucherNo)}</span>
+                  <span style="flex:1;border-bottom:1px dotted #000000;text-align:center;font-weight:600;min-height:14px;line-height:13px;">${escapeHtml(voucherNo)}</span>
                 </div>
               </td>
             </tr>
 
             <!-- Row 3: การเงิน | วันที่................ -->
-            <tr style="height:34px;">
-              <td style="border-right:1px solid #000000;border-bottom:1px solid #000000;padding:5px 12px;text-align:center;font-size:15px;font-weight:700;">
+            <tr style="height:23px;">
+              <td style="border-right:1px solid #000000;border-bottom:1px solid #000000;padding:2px 8px;text-align:center;font-size:11.5px;font-weight:700;">
                 การเงิน
               </td>
-              <td colspan="2" style="border-bottom:1px solid #000000;padding:5px 10px;font-size:14px;font-weight:700;">
-                <div style="display:flex;align-items:flex-end;gap:6px;">
+              <td colspan="2" style="border-bottom:1px solid #000000;padding:2px 8px;font-size:11px;font-weight:700;">
+                <div style="display:flex;align-items:flex-end;gap:4px;">
                   <span style="white-space:nowrap;">วันที่</span>
-                  <span style="flex:1;border-bottom:1.25px dotted #000000;text-align:center;font-weight:700;min-height:18px;line-height:16px;font-variant-numeric:tabular-nums;">${escapeHtml(printDateText)}</span>
+                  <span style="flex:1;border-bottom:1px dotted #000000;text-align:center;font-weight:700;min-height:14px;line-height:13px;font-variant-numeric:tabular-nums;">${escapeHtml(printDateText)}</span>
                 </div>
               </td>
             </tr>
 
             <!-- Row 4: รายการ | จำนวนเงิน -->
-            <tr style="height:34px;">
-              <td style="border-right:1px solid #000000;border-bottom:1px solid #000000;padding:5px 12px;text-align:center;font-size:15px;font-weight:700;">
+            <tr style="height:23px;">
+              <td style="border-right:1px solid #000000;border-bottom:1px solid #000000;padding:2px 8px;text-align:center;font-size:11.5px;font-weight:700;">
                 รายการ
               </td>
-              <td colspan="2" style="border-bottom:1px solid #000000;padding:5px 10px;text-align:center;font-size:15px;font-weight:700;">
+              <td colspan="2" style="border-bottom:1px solid #000000;padding:2px 8px;text-align:center;font-size:11.5px;font-weight:700;">
                 จำนวนเงิน
               </td>
             </tr>
@@ -1514,18 +1516,18 @@ function buildCoverSummaryVoucherInnerHtml(params: CoverSummaryVoucherParams): s
             ${itemRowsHtml}
 
             <!-- Total Row: รวมเงิน (ข้อความภาษาไทย) | ยอดรวมบาท | สตางค์ -->
-            <tr style="height:36px;">
-              <td style="border:1px solid #000000;padding:5px 10px;font-size:14px;font-weight:700;">
-                <div style="display:flex;align-items:flex-end;gap:4px;">
+            <tr style="height:25px;">
+              <td style="border:1px solid #000000;padding:2.5px 7px;font-size:11px;font-weight:700;">
+                <div style="display:flex;align-items:flex-end;gap:3px;">
                   <span style="white-space:nowrap;">รวมเงิน (</span>
-                  <span style="flex:1;border-bottom:1.25px dotted #000000;text-align:center;font-weight:700;padding:0 6px;line-height:18px;">${escapeHtml(thaiTotalText)}</span>
+                  <span style="flex:1;border-bottom:1px dotted #000000;text-align:center;font-weight:700;padding:0 4px;line-height:14px;">${escapeHtml(thaiTotalText)}</span>
                   <span style="white-space:nowrap;">)</span>
                 </div>
               </td>
-              <td style="border:1px solid #000000;padding:5px 8px;text-align:right;font-size:14.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">
+              <td style="border:1px solid #000000;padding:2.5px 6px;text-align:right;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">
                 ${escapeHtml(totalParts.baht)}
               </td>
-              <td style="border:1px solid #000000;padding:5px 6px;text-align:center;font-size:14.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">
+              <td style="border:1px solid #000000;padding:2.5px 4px;text-align:center;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">
                 ${escapeHtml(totalParts.satang)}
               </td>
             </tr>
@@ -1563,8 +1565,8 @@ export async function printCoverSummaryVoucher(
   ${FONT_LINK_TAG}
   <style>
     @page {
-      size: A4 landscape;
-      margin: 12mm 14mm;
+      size: A4 portrait;
+      margin: 8mm 10mm;
     }
     * {
       box-sizing: border-box;
@@ -1579,6 +1581,10 @@ export async function printCoverSummaryVoucher(
       color: #000000;
       background: #FFFFFF;
     }
+    .half-a4-sheet {
+      width: 190mm;
+      max-width: 100%;
+    }
     tr {
       page-break-inside: avoid;
       break-inside: avoid;
@@ -1586,7 +1592,9 @@ export async function printCoverSummaryVoucher(
   </style>
 </head>
 <body>
-  ${buildCoverSummaryVoucherInnerHtml(params)}
+  <div class="half-a4-sheet">
+    ${buildCoverSummaryVoucherInnerHtml(params)}
+  </div>
 </body>
 </html>`;
   await printHtmlInHiddenIframe(html);
@@ -1604,13 +1612,14 @@ export async function exportCoverSummaryVoucherPdf(
     import('jspdf'),
   ]);
 
-  const CANVAS_WIDTH_PX = 1040;
+  // A4 portrait printable width (190mm at ~96dpi ≈ 720px) rendered at 2x scale
+  const CANVAS_WIDTH_PX = 720;
   const host = document.createElement('div');
   host.style.position = 'fixed';
   host.style.left = '-100000px';
   host.style.top = '0';
   host.style.width = `${CANVAS_WIDTH_PX}px`;
-  host.style.padding = '28px 34px';
+  host.style.padding = '4px 0';
   host.style.backgroundColor = '#FFFFFF';
   host.style.color = '#000000';
   host.style.fontFamily = "'Sarabun', 'Prompt', sans-serif";
@@ -1626,25 +1635,26 @@ export async function exportCoverSummaryVoucherPdf(
       logging: false,
     });
 
-    const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-    const pageWidthMm = pdf.internal.pageSize.getWidth(); // 297mm
-    const pageHeightMm = pdf.internal.pageSize.getHeight(); // 210mm
+    // A4 Portrait (210mm × 297mm), printing strictly in the top half-A4 zone (max height ~135mm)
+    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    const pageWidthMm = pdf.internal.pageSize.getWidth(); // 210mm
+    const pageHeightMm = pdf.internal.pageSize.getHeight(); // 297mm
     const marginX = 10;
-    const marginY = 10;
-    const availW = pageWidthMm - marginX * 2;
-    const availH = pageHeightMm - marginY * 2;
+    const marginY = 8;
+    const availW = pageWidthMm - marginX * 2; // 190mm
+    const halfA4MaxH = pageHeightMm / 2 - marginY - 5; // 135.5mm (top half of A4 portrait)
 
     const imgW = availW;
     const imgH = (canvas.height * imgW) / canvas.width;
     const imgData = canvas.toDataURL('image/png');
 
-    if (imgH <= availH) {
+    if (imgH <= halfA4MaxH) {
       pdf.addImage(imgData, 'PNG', marginX, marginY, imgW, imgH);
     } else {
-      // Scale proportionally to fit single A4 landscape page cleanly
-      const scale = availH / imgH;
+      // Scale proportionally to stay within the top half of A4 portrait
+      const scale = halfA4MaxH / imgH;
       const fittedW = imgW * scale;
-      const fittedH = availH;
+      const fittedH = halfA4MaxH;
       const offsetX = (pageWidthMm - fittedW) / 2;
       pdf.addImage(imgData, 'PNG', offsetX, marginY, fittedW, fittedH);
     }
