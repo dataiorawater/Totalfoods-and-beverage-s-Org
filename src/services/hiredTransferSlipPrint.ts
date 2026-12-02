@@ -19,11 +19,52 @@ function escapeHtml(raw: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+export function normalizeWorkDateIso(rawDate?: string): string {
+  const clean = String(rawDate || '').replace(/^'+/, '').trim();
+  if (!clean) return '';
+
+  // Pure YYYY-MM-DD
+  const pureIso = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (pureIso) {
+    let year = Number(pureIso[1]);
+    if (year >= 2400) year -= 543;
+    return `${String(year).padStart(4, '0')}-${pureIso[2]}-${pureIso[3]}`;
+  }
+
+  // DD/MM/YYYY (with or without trailing time)
+  const dmy = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+.*)?$/);
+  if (dmy) {
+    let year = Number(dmy[3]);
+    if (year >= 2400) year -= 543;
+    return `${String(year).padStart(4, '0')}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+
+  // ISO timestamp or Date string (e.g. from Google Sheets: "2026-12-01T17:00:00.000Z")
+  const parsed = new Date(clean);
+  if (!Number.isNaN(parsed.getTime())) {
+    const bkk = new Date(parsed.getTime() + 7 * 60 * 60 * 1000);
+    const y = bkk.getUTCFullYear();
+    const m = String(bkk.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(bkk.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  // Fallback: take leading YYYY-MM-DD if present
+  const prefixIso = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (prefixIso) {
+    let year = Number(prefixIso[1]);
+    if (year >= 2400) year -= 543;
+    return `${String(year).padStart(4, '0')}-${prefixIso[2]}-${prefixIso[3]}`;
+  }
+
+  return clean;
+}
+
 export function formatThaiWorkDate(isoDate?: string): string {
-  const clean = String(isoDate || '').trim();
-  if (!clean) return '-';
-  const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) return clean;
+  const normalized = normalizeWorkDateIso(isoDate);
+  if (!normalized) return '-';
+  const match = normalized.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return normalized;
   const yearCe = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);

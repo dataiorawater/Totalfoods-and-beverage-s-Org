@@ -1330,8 +1330,9 @@ export async function exportLegacyHiredDocumentPdf(
 // ============================================================================
 
 export interface CoverSummaryVoucherItem {
-  description: string; // e.g. "นายสมชาย ใจดี (15/02/2026)"
-  amount: number; // คงเหลือยอดจ่ายของผู้รับงานแต่ละคน
+  description: string; // e.g. "นายสมชาย ใจดี (15/02/2026)" หรือบรรทัดหัวข้อแรก
+  amount: number | null; // null สำหรับบรรทัดหัวข้อ (ไม่แสดงจำนวนเงิน) หรือ คงเหลือยอดจ่ายของผู้รับงานแต่ละคน
+  isHeader?: boolean; // true สำหรับบรรทัดหัวข้อแรกของรายละเอียดรายการ
 }
 
 export interface CoverSummaryVoucherParams {
@@ -1394,17 +1395,19 @@ function buildCoverSummaryVoucherInnerHtml(params: CoverSummaryVoucherParams): s
           <td style="border:1px solid #000000;padding:3px 6px;text-align:center;">&nbsp;</td>
         </tr>`;
     }
-    const parts = splitBahtSatang(item.amount);
+    const hasAmount = item.amount !== null && item.amount !== undefined && Number.isFinite(item.amount);
+    const parts = hasAmount ? splitBahtSatang(item.amount as number) : null;
+    const descWeight = item.isHeader ? 'font-weight:700;' : '';
     return `
       <tr style="height:${rowHeightPx}px;">
-        <td style="border:1px solid #000000;padding:3px 10px;text-align:left;color:#000000;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+        <td style="border:1px solid #000000;padding:3px 10px;text-align:left;color:#000000;font-size:13.5px;${descWeight}white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
           ${escapeHtml(item.description)}
         </td>
         <td style="border:1px solid #000000;padding:3px 8px;text-align:right;color:#000000;font-size:13.5px;font-variant-numeric:tabular-nums;white-space:nowrap;">
-          ${escapeHtml(parts.baht)}
+          ${parts ? escapeHtml(parts.baht) : '&nbsp;'}
         </td>
         <td style="border:1px solid #000000;padding:3px 6px;text-align:center;color:#000000;font-size:13.5px;font-variant-numeric:tabular-nums;white-space:nowrap;">
-          ${escapeHtml(parts.satang)}
+          ${parts ? escapeHtml(parts.satang) : '&nbsp;'}
         </td>
       </tr>`;
   }).join('');

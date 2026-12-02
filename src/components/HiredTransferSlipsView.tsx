@@ -13,6 +13,7 @@ import {
 import { extractGoogleSheetId } from '../services/onlineDeliverySheet';
 import {
   formatThaiWorkDate,
+  normalizeWorkDateIso,
   printHiredTransferSlips4Up,
   resolveSlipImageSrc,
 } from '../services/hiredTransferSlipPrint';
@@ -81,7 +82,12 @@ function loadCachedSlips(): HiredTransferSlip[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((s: any) => s && typeof s.id === 'string');
+    return parsed
+      .filter((s: any) => s && typeof s.id === 'string')
+      .map((s: any) => ({
+        ...s,
+        workDate: normalizeWorkDateIso(s.workDate),
+      }));
   } catch {
     return [];
   }
@@ -507,7 +513,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
 
   const handleStartEdit = (slip: HiredTransferSlip) => {
     setEditingSlip(slip);
-    setEditWorkDate(slip.workDate);
+    setEditWorkDate(normalizeWorkDateIso(slip.workDate));
     setEditDriverName(slip.driverName);
     setEditNote(slip.note);
   };
@@ -517,7 +523,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
     setIsSavingEdit(true);
     const updated: HiredTransferSlip = {
       ...editingSlip,
-      workDate: editWorkDate,
+      workDate: normalizeWorkDateIso(editWorkDate),
       driverName: editDriverName.trim(),
       note: editNote.trim(),
     };
@@ -608,7 +614,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight truncate">
-              อัพโหลดใบโอนรถจ้าง
+              ใบโอนรถจ้าง
             </h1>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
               ทั้งหมด {slips.length.toLocaleString('th-TH')} สลิป · {dateSummaries.length} วันวิ่งงาน

@@ -3474,9 +3474,10 @@ export const HIRED_TRANSFER_SLIPS_HEADERS = [
 ];
 
 function serializeHiredTransferSlipRow(slip: HiredTransferSlip): any[] {
+  const cleanWorkDate = normalizeSheetsPlanDate(slip.workDate);
   return [
     slip.id,
-    slip.workDate,
+    cleanWorkDate ? `'${cleanWorkDate}` : '',
     slip.driverName || '',
     slip.note || '',
     slip.fileId || '',
@@ -3494,7 +3495,7 @@ export const parseHiredTransferSlips = (values: any[]): HiredTransferSlip[] => {
     const row = values[i];
     if (!Array.isArray(row)) continue;
     const id = String(row[0] ?? '').trim();
-    const workDate = String(row[1] ?? '').trim();
+    const workDate = normalizeSheetsPlanDate(row[1]);
     const fileId = String(row[4] ?? '').trim();
     const imageUrl = String(row[5] ?? '').trim();
     if (!id && !imageUrl && !fileId) continue;

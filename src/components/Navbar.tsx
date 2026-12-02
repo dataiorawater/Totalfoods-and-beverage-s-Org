@@ -288,8 +288,8 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         sidebarId: 'sidebar-tab-hired-transfer-slips',
         tab: 'hired_transfer_slips',
         icon: Receipt,
-        title: 'อัพโหลดใบโอนรถจ้าง',
-        label: 'อัพโหลดใบโอนรถจ้าง',
+        title: 'ใบโอนรถจ้าง',
+        label: 'ใบโอนรถจ้าง',
       },
       {
         key: 'maintenance',

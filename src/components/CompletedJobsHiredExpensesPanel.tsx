@@ -1215,18 +1215,23 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
   // Build items & totals for Cover Summary Voucher (ใบสำคัญ จ่าย — AC.01_041202)
   const coverVoucherData = useMemo(() => {
-    const items: CoverSummaryVoucherItem[] = driverSummaries.map((d) => {
+    const allDateEntries: Array<{ iso: string; display: string }> = [];
+    const seenAllDisplay = new Set<string>();
+
+    const driverItems: CoverSummaryVoucherItem[] = driverSummaries.map((d) => {
       const dateEntries: Array<{ iso: string; display: string }> = [];
       const seenDisplay = new Set<string>();
       for (const row of d.rows) {
         const display = String(row.deliveredDateDisplay || '').trim();
         if (!display || display === '-') continue;
+        const iso = String(row.deliveredDateIso || '').trim() || display;
         if (!seenDisplay.has(display)) {
           seenDisplay.add(display);
-          dateEntries.push({
-            iso: String(row.deliveredDateIso || '').trim() || display,
-            display,
-          });
+          dateEntries.push({ iso, display });
+        }
+        if (!seenAllDisplay.has(display)) {
+          seenAllDisplay.add(display);
+          allDateEntries.push({ iso, display });
         }
       }
       dateEntries.sort((a, b) => a.iso.localeCompare(b.iso));
@@ -1246,7 +1251,45 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       };
     });
 
-    const grandTotal = round2(items.reduce((sum, it) => round2(sum + it.amount), 0));
+    allDateEntries.sort((a, b) => a.iso.localeCompare(b.iso));
+    const formatIsoToDmy = (iso: string): string => {
+      const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+    };
+
+    let overallWorkDateLabel = '-';
+    if (allDateEntries.length === 1) {
+      overallWorkDateLabel = allDateEntries[0].display;
+    } else if (allDateEntries.length === 2) {
+      overallWorkDateLabel = `${allDateEntries[0].display}, ${allDateEntries[1].display}`;
+    } else if (allDateEntries.length >= 3) {
+      overallWorkDateLabel = `${allDateEntries[0].display} - ${allDateEntries[allDateEntries.length - 1].display}`;
+    } else if (customStartDate && customEndDate) {
+      overallWorkDateLabel =
+        customStartDate === customEndDate
+          ? formatIsoToDmy(customStartDate)
+          : `${formatIsoToDmy(customStartDate)} - ${formatIsoToDmy(customEndDate)}`;
+    } else if (customStartDate) {
+      overallWorkDateLabel = formatIsoToDmy(customStartDate);
+    } else if (customEndDate) {
+      overallWorkDateLabel = formatIsoToDmy(customEndDate);
+    }
+
+    const items: CoverSummaryVoucherItem[] =
+      driverItems.length > 0
+        ? [
+            {
+              description: `ค่าใช้จ่ายรถเงินสดออนไลน์(วันที่ ${overallWorkDateLabel})`,
+              amount: null,
+              isHeader: true,
+            },
+            ...driverItems,
+          ]
+        : [];
+
+    const grandTotal = round2(
+      driverItems.reduce((sum, it) => round2(sum + (it.amount ?? 0)), 0)
+    );
     const printDateText = formatThaiCurrentDate();
     return {
       companyName: 'บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด',
@@ -1255,7 +1298,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       printDateText,
       thaiTotalText: bahtText(grandTotal),
     };
-  }, [driverSummaries, bahtText]);
+  }, [driverSummaries, customStartDate, customEndDate, bahtText]);
 
   const handleExecuteCoverVoucher = useCallback(
     async (mode: 'print' | 'pdf') => {
@@ -2985,10 +3028,16 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         { length: Math.max(10, coverVoucherData.items.length) },
                         (_, idx) => {
                           const item = coverVoucherData.items[idx];
-                          const parts = item ? splitBahtSatang(item.amount) : null;
+                          const hasAmount =
+                            item && item.amount !== null && item.amount !== undefined && Number.isFinite(item.amount);
+                          const parts = hasAmount ? splitBahtSatang(item.amount as number) : null;
                           return (
                             <tr key={idx} className="h-7">
-                              <td className="border border-black px-2.5 py-0.5 text-xs text-black truncate">
+                              <td
+                                className={`border border-black px-2.5 py-0.5 text-xs text-black truncate ${
+                                  item?.isHeader ? 'font-bold' : ''
+                                }`}
+                              >
                                 {item ? item.description : '\u00A0'}
                               </td>
                               <td className="border border-black px-2 py-0.5 text-right text-xs tabular-nums text-black">
