@@ -1138,7 +1138,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                   value={channelFilter}
                   onChange={(e) => setChannelFilter(e.target.value)}
                   aria-label="กรองตามช่องทาง"
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  className="min-w-0 max-w-full sm:max-w-[180px] px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer truncate"
                 >
                   <option value="all">ทุกช่องทาง</option>
                   {distinctChannels.map((ch) => (
@@ -1153,7 +1153,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
                   aria-label="กรองตามสถานะจัดส่ง"
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  className="min-w-0 max-w-full sm:max-w-[200px] px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer truncate"
                 >
                   <option value="all">ทุกสถานะ</option>
                   <option value="pending">รอจัดส่ง / กำลังดำเนินการ</option>
@@ -1167,7 +1167,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                   value={driverFilter}
                   onChange={(e) => setDriverFilter(e.target.value)}
                   aria-label="กรองตามพนักงานจัดส่งหรือทะเบียนรถ"
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  className="min-w-0 max-w-full sm:max-w-[210px] px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer truncate"
                 >
                   <option value="all">รถ/คนขับทั้งหมด</option>
                   {distinctDrivers.map((d) => (
@@ -1182,7 +1182,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                   value={checkedFilter}
                   onChange={(e) => setCheckedFilter(e.target.value)}
                   aria-label="กรองตามสถานะการตรวจสอบ"
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                  className="min-w-0 max-w-full sm:max-w-[190px] px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer truncate"
                 >
                   <option value="all">การตรวจสอบทั้งหมด</option>
                   {distinctChecked.map((c) => (
@@ -1235,117 +1235,165 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
               </div>
             ) : (
               <>
-                {/* Desktop High-Density Data Table */}
-                <div className="hidden lg:block bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="bg-slate-50/90 border-b border-slate-200/80 text-[11px] font-semibold text-slate-500">
-                          <th className="py-3 px-4 whitespace-nowrap">แท็บ / วันที่สั่ง</th>
-                          <th className="py-3 px-4 whitespace-nowrap">รหัสงาน & ช่องทาง</th>
-                          <th className="py-3 px-4">ลูกค้า & เขตจัดส่ง</th>
-                          <th className="py-3 px-4 whitespace-nowrap">สินค้า (SKU)</th>
-                          <th className="py-3 px-4 text-right whitespace-nowrap">จำนวนแพ็ค</th>
-                          <th className="py-3 px-4 whitespace-nowrap">รถ / คนขับ</th>
-                          <th className="py-3 px-4 whitespace-nowrap">สถานะ</th>
-                          <th className="py-3 px-3 w-8" aria-label="รายละเอียด" />
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-xs">
-                        {visibleRecords.map((rec) => {
-                          const statusInfo = classifyDeliveryStatus(rec.status);
-                          const packParts: string[] = [];
-                          if (rec.qty350ml > 0) packParts.push(`350ml ×${rec.qty350ml}`);
-                          if (rec.qty600ml > 0) packParts.push(`600ml ×${rec.qty600ml}`);
-                          if (rec.qty1500ml > 0) packParts.push(`1500ml ×${rec.qty1500ml}`);
+                {/* Desktop High-Density Data Table — Fits 100% viewport width with proportional columns */}
+                <div className="hidden lg:block w-full bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+                  <table className="w-full table-fixed text-left border-collapse">
+                    <colgroup>
+                      <col className="w-[12%]" />
+                      <col className="w-[14%]" />
+                      <col className="w-[21%]" />
+                      <col className="w-[16%]" />
+                      <col className="w-[7%]" />
+                      <col className="w-[14%]" />
+                      <col className="w-[13%]" />
+                      <col className="w-[3%]" />
+                    </colgroup>
+                    <thead>
+                      <tr className="bg-slate-50/90 border-b border-slate-200/80 text-[11px] font-semibold text-slate-500">
+                        <th className="py-3 pl-3.5 xl:pl-4 pr-2 truncate">แท็บ / วันที่</th>
+                        <th className="py-3 px-2 xl:px-2.5 truncate">รหัสงาน / ช่องทาง</th>
+                        <th className="py-3 px-2 xl:px-2.5 truncate">ลูกค้า / เขตจัดส่ง</th>
+                        <th className="py-3 px-2 xl:px-2.5 truncate">สินค้า (SKU)</th>
+                        <th className="py-3 px-2 text-right truncate">แพ็ค</th>
+                        <th className="py-3 px-2 xl:px-2.5 truncate">รถ / คนขับ</th>
+                        <th className="py-3 px-2 xl:px-2.5 truncate">สถานะ</th>
+                        <th className="py-3 pl-1 pr-2.5 xl:pr-3" aria-label="รายละเอียด" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {visibleRecords.map((rec) => {
+                        const statusInfo = classifyDeliveryStatus(rec.status);
+                        const packParts: string[] = [];
+                        if (rec.qty350ml > 0) packParts.push(`350ml ×${rec.qty350ml}`);
+                        if (rec.qty600ml > 0) packParts.push(`600ml ×${rec.qty600ml}`);
+                        if (rec.qty1500ml > 0) packParts.push(`1500ml ×${rec.qty1500ml}`);
+                        const customerSubline =
+                          [rec.customerPhone, rec.district].filter(Boolean).join(' · ') || '-';
+                        const packSummary = packParts.join(' · ') || '-';
+                        const driverDisplay =
+                          formatOnlineDriverLabel(rec.driver, rec.driverName) || '-';
 
-                          return (
-                            <tr
-                              key={rec.uid}
-                              onClick={() => setSelectedRecord(rec)}
-                              onMouseEnter={() => handleRowHoverPrefetch(rec)}
-                              onMouseLeave={handleRowHoverCancel}
-                              className="hover:bg-slate-50/90 transition-colors cursor-pointer group"
-                            >
-                              <td className="py-3 px-4 align-top whitespace-nowrap tabular-nums">
-                                <div className="font-semibold text-slate-900">{rec.sheetTab}</div>
-                                <div className="text-[11px] text-slate-400 mt-0.5">
-                                  {rec.purchaseDateDisplay || '-'}
-                                </div>
-                              </td>
+                        return (
+                          <tr
+                            key={rec.uid}
+                            onClick={() => setSelectedRecord(rec)}
+                            onMouseEnter={() => handleRowHoverPrefetch(rec)}
+                            onMouseLeave={handleRowHoverCancel}
+                            className="hover:bg-blue-50/30 transition-colors cursor-pointer group"
+                          >
+                            <td className="py-3 pl-3.5 xl:pl-4 pr-2 align-top tabular-nums">
+                              <div className="font-semibold text-slate-900 truncate" title={rec.sheetTab}>
+                                {rec.sheetTab}
+                              </div>
+                              <div
+                                className="text-[11px] text-slate-400 mt-0.5 truncate"
+                                title={rec.purchaseDateDisplay || '-'}
+                              >
+                                {rec.purchaseDateDisplay || '-'}
+                              </div>
+                            </td>
 
-                              <td className="py-3 px-4 align-top whitespace-nowrap">
-                                <div className="font-mono text-[12px] font-semibold text-slate-900 tabular-nums">
-                                  {rec.jobId}
-                                </div>
-                                <div className={`text-[11px] font-semibold mt-0.5 ${getChannelAccentClass(rec.jobType)}`}>
-                                  {rec.jobType}
-                                </div>
-                              </td>
+                            <td className="py-3 px-2 xl:px-2.5 align-top">
+                              <div
+                                className="font-mono text-[11px] xl:text-[12px] font-semibold text-slate-900 tabular-nums truncate"
+                                title={rec.jobId}
+                              >
+                                {rec.jobId}
+                              </div>
+                              <div
+                                className={`text-[11px] font-semibold mt-0.5 truncate ${getChannelAccentClass(rec.jobType)}`}
+                                title={rec.jobType}
+                              >
+                                {rec.jobType}
+                              </div>
+                            </td>
 
-                              <td className="py-3 px-4 align-top max-w-[300px]">
-                                <div className="font-semibold text-slate-900 truncate">
-                                  {rec.customerName}
-                                </div>
-                                <div className="text-[11px] text-slate-500 mt-0.5 truncate tabular-nums">
-                                  {[rec.customerPhone, rec.district].filter(Boolean).join(' · ') || '-'}
-                                </div>
-                              </td>
+                            <td className="py-3 px-2 xl:px-2.5 align-top">
+                              <div
+                                className="font-semibold text-slate-900 truncate"
+                                title={rec.customerName}
+                              >
+                                {rec.customerName}
+                              </div>
+                              <div
+                                className="text-[11px] text-slate-500 mt-0.5 truncate tabular-nums"
+                                title={customerSubline}
+                              >
+                                {customerSubline}
+                              </div>
+                            </td>
 
-                              <td className="py-3 px-4 align-top whitespace-nowrap">
-                                <div className="font-mono text-[12px] font-medium text-slate-800">
-                                  {rec.sku || '-'}
-                                </div>
-                                <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                                  {packParts.join(' · ') || '-'}
-                                </div>
-                              </td>
+                            <td className="py-3 px-2 xl:px-2.5 align-top">
+                              <div
+                                className="font-mono text-[11px] xl:text-[12px] font-medium text-slate-800 truncate"
+                                title={rec.sku || '-'}
+                              >
+                                {rec.sku || '-'}
+                              </div>
+                              <div
+                                className="text-[11px] text-slate-500 mt-0.5 truncate tabular-nums"
+                                title={packSummary}
+                              >
+                                {packSummary}
+                              </div>
+                            </td>
 
-                              <td className="py-3 px-4 align-top text-right whitespace-nowrap tabular-nums">
-                                <span className="font-bold text-slate-900 text-[13px]">
-                                  {rec.totalQty.toLocaleString()}
-                                </span>
-                              </td>
+                            <td className="py-3 px-2 align-top text-right tabular-nums">
+                              <span className="font-bold text-slate-900 text-[13px] whitespace-nowrap">
+                                {rec.totalQty.toLocaleString()}
+                              </span>
+                            </td>
 
-                              <td className="py-3 px-4 align-top max-w-[230px]">
+                            <td className="py-3 px-2 xl:px-2.5 align-top">
+                              <div
+                                className="font-medium text-slate-800 truncate"
+                                title={driverDisplay}
+                              >
+                                {driverDisplay}
+                              </div>
+                              {rec.checkedStatus && (
                                 <div
-                                  className="font-medium text-slate-800 truncate"
-                                  title={formatOnlineDriverLabel(rec.driver, rec.driverName) || '-'}
+                                  className="text-[11px] text-slate-400 mt-0.5 truncate"
+                                  title={rec.checkedStatus}
                                 >
-                                  {formatOnlineDriverLabel(rec.driver, rec.driverName) || '-'}
+                                  {rec.checkedStatus}
                                 </div>
-                                {rec.checkedStatus && (
-                                  <div className="text-[11px] text-slate-400 mt-0.5 truncate">
-                                    {rec.checkedStatus}
-                                  </div>
-                                )}
-                              </td>
+                              )}
+                            </td>
 
-                              <td className="py-3 px-4 align-top max-w-[210px] tabular-nums">
-                                <div className={`font-semibold ${statusInfo.textClass}`}>
-                                  {statusInfo.label}
+                            <td className="py-3 px-2 xl:px-2.5 align-top tabular-nums">
+                              <div
+                                className={`font-semibold truncate ${statusInfo.textClass}`}
+                                title={statusInfo.label}
+                              >
+                                {statusInfo.label}
+                              </div>
+                              {rec.deliveredTimeDisplay && (
+                                <div
+                                  className="text-[11px] text-slate-500 mt-0.5 truncate"
+                                  title={`ส่ง ${rec.deliveredTimeDisplay}`}
+                                >
+                                  ส่ง {rec.deliveredTimeDisplay}
                                 </div>
-                                {rec.deliveredTimeDisplay && (
-                                  <div className="text-[11px] text-slate-500 mt-0.5 whitespace-nowrap">
-                                    ส่ง {rec.deliveredTimeDisplay}
-                                  </div>
-                                )}
-                                {rec.driverNote && (
-                                  <div className="text-[11px] text-slate-400 mt-0.5 truncate" title={rec.driverNote}>
-                                    {rec.driverNote}
-                                  </div>
-                                )}
-                              </td>
+                              )}
+                              {rec.driverNote && (
+                                <div
+                                  className="text-[11px] text-slate-400 mt-0.5 truncate"
+                                  title={rec.driverNote}
+                                >
+                                  {rec.driverNote}
+                                </div>
+                              )}
+                            </td>
 
-                              <td className="py-3 px-3 align-middle text-right">
-                                <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-blue-600 transition-colors inline-block" />
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                            <td className="py-3 pl-1 pr-2.5 xl:pr-3 align-middle text-right">
+                              <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-blue-600 transition-colors inline-block" />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
 
                 {/* Mobile Clean Card List */}
