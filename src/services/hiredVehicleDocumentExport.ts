@@ -462,7 +462,7 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
   <style>
     @page {
       size: A4 landscape;
-      margin: 7mm 7mm;
+      margin: 5mm 6mm;
     }
     * {
       box-sizing: border-box;
@@ -476,45 +476,49 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
       font-family: 'Sarabun', 'Prompt', -apple-system, BlinkMacSystemFont, sans-serif;
       color: #0F172A;
       background: #FFFFFF;
-      font-size: 10.5px;
-      line-height: 1.3;
+      font-size: 9px;
+      line-height: 1.15;
     }
     .header {
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      border-bottom: 2px solid #0F172A;
-      padding-bottom: 6px;
-      margin-bottom: 8px;
+      border-bottom: 1.5px solid #0F172A;
+      padding-bottom: 4px;
+      margin-bottom: 5px;
     }
     .brand-title {
       font-family: 'Prompt', 'Sarabun', sans-serif;
-      font-size: 14.5px;
+      font-size: 13px;
       font-weight: 700;
       color: #0F172A;
       margin: 0;
+      line-height: 1.2;
     }
     .brand-sub {
-      font-size: 10.5px;
+      font-size: 9px;
       color: #475569;
-      margin: 2px 0 0 0;
+      margin: 1px 0 0 0;
+      line-height: 1.2;
     }
     .meta-right {
       text-align: right;
-      font-size: 10px;
+      font-size: 8.5px;
+      line-height: 1.2;
       color: #334155;
       white-space: nowrap;
     }
     .meta-code {
       font-weight: 700;
       color: #1D4ED8;
-      font-size: 10.5px;
+      font-size: 9.5px;
     }
     table {
       width: 100%;
       border-collapse: collapse;
       table-layout: fixed;
-      font-size: 9.5px;
+      font-size: 8.5px;
+      line-height: 1.15;
     }
     thead {
       display: table-header-group;
@@ -528,21 +532,26 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
     }
     th, td {
       border: 1px solid #CBD5E1;
-      padding: 3.5px 4px;
+      padding: 1px 3.5px;
       vertical-align: middle;
       overflow: hidden;
+    }
+    tbody tr {
+      height: 15px;
     }
     th {
       background: #0F172A;
       color: #FFFFFF;
       font-weight: 600;
-      font-size: 9px;
+      font-size: 8.5px;
+      padding: 2.5px 3px;
       white-space: nowrap;
       text-overflow: ellipsis;
     }
     .one-line {
       display: block;
       width: 100%;
+      line-height: 12px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -553,32 +562,32 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
     tfoot td {
       background: #F1F5F9;
       font-weight: 700;
-      border-top: 2px solid #0F172A;
-      padding: 5px 4px;
+      border-top: 1.5px solid #0F172A;
+      padding: 3px 3.5px;
       white-space: nowrap;
     }
     .c { text-align: center; }
     .l { text-align: left; }
     .r { text-align: right; }
     .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8px; }
     .nowrap { white-space: nowrap; }
     .bold { font-weight: 700; }
     .amber { color: #B45309; }
     .green { color: #047857; }
     .summary-strip {
-      margin-top: 8px;
-      padding: 7px 12px;
+      margin-top: 5px;
+      padding: 4px 10px;
       background: #F8FAFC;
       border: 1px solid #CBD5E1;
-      border-radius: 6px;
+      border-radius: 5px;
       display: flex;
       justify-content: space-between;
       align-items: center;
       page-break-inside: avoid;
     }
     .summary-baht {
-      font-size: 11px;
+      font-size: 9.5px;
       color: #334155;
     }
     .summary-baht strong {
@@ -586,41 +595,41 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
     }
     .summary-total {
       font-family: 'Prompt', 'Sarabun', sans-serif;
-      font-size: 14.5px;
+      font-size: 13px;
       font-weight: 700;
       color: #047857;
       font-variant-numeric: tabular-nums;
     }
     .signatures {
-      margin-top: 22px;
+      margin-top: 10px;
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 28px;
+      gap: 24px;
       text-align: center;
-      font-size: 10.5px;
+      font-size: 9.5px;
       color: #334155;
       page-break-inside: avoid;
     }
     .sig-line {
       border-bottom: 1px solid #64748B;
-      height: 26px;
-      margin-bottom: 5px;
+      height: 18px;
+      margin-bottom: 3px;
     }
     .sig-role {
       font-weight: 700;
       color: #0F172A;
     }
     .sig-sub {
-      font-size: 9.5px;
+      font-size: 8.5px;
       color: #64748B;
-      margin-top: 2px;
+      margin-top: 1px;
     }
   </style>
 </head>
 <body>
   <div class="header">
-    <div style="display:flex;align-items:center;gap:12px;">
-      ${buildTotalEmblemHtml(42, 'svg', 'totalEmblemCompletedPrintClip')}
+    <div style="display:flex;align-items:center;gap:10px;">
+      ${buildTotalEmblemHtml(34, 'svg', 'totalEmblemCompletedPrintClip')}
       <div>
         <h1 class="brand-title">${escapeHtml(docTitle)}</h1>
         <p class="brand-sub">
@@ -636,17 +645,17 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
       <div>พิมพ์เมื่อ: ${escapeHtml(formatThaiNow())}</div>
       ${
         driverTarget
-          ? `<div style="font-weight:700;color:#0F172A;margin-top:2px;">ผู้รับงาน: ${escapeHtml(
+          ? `<div style="font-weight:700;color:#0F172A;margin-top:1px;">ผู้รับงาน: ${escapeHtml(
               driverTarget.assigneeName
             )}${
               driverTarget.driverPlate && driverTarget.driverPlate !== driverTarget.assigneeName
                 ? ` (${escapeHtml(driverTarget.driverPlate)})`
                 : ''
             }</div>
-            <div style="color:#1E293B;margin-top:1px;">ธนาคาร: <strong style="color:#0F172A;">${escapeHtml(
+            <div style="color:#1E293B;">ธนาคาร: <strong style="color:#0F172A;">${escapeHtml(
               driverBankInfo?.bankName || '-'
             )}</strong></div>
-            <div style="color:#1E293B;margin-top:1px;">เลขที่บัญชี: <strong style="color:#0F172A;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHtml(
+            <div style="color:#1E293B;">เลขที่บัญชี: <strong style="color:#0F172A;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHtml(
               driverBankInfo?.bankAccountNumber || '-'
             )}</strong></div>`
           : ''
@@ -770,9 +779,9 @@ export async function exportCompletedJobsHiredDocumentPdf(
   const CANVAS_WIDTH_PX = 1122;
   const CANVAS_HEIGHT_PX = 793;
 
-  // With strict 1-line 24px rows: 22 rows fit comfortably on body pages, 16 rows + totals + signatures on final page
-  const ROWS_PER_PAGE = 22;
-  const MAX_ROWS_ON_FINAL_WITH_FOOTER = 16;
+  // With compact 1-line 15px rows: 42 rows fit on body pages, 35 rows + totals + summary + signatures fit on 1 single A4 landscape page
+  const ROWS_PER_PAGE = 42;
+  const MAX_ROWS_ON_FINAL_WITH_FOOTER = 35;
   const pageChunks: CompletedJobExpenseRow[][] = [];
 
   if (rows.length === 0) {
@@ -812,7 +821,7 @@ export async function exportCompletedJobsHiredDocumentPdf(
       const pageEl = document.createElement('div');
       pageEl.style.width = `${CANVAS_WIDTH_PX}px`;
       pageEl.style.height = `${CANVAS_HEIGHT_PX}px`;
-      pageEl.style.padding = '18px 20px 16px 20px';
+      pageEl.style.padding = '10px 16px 10px 16px';
       pageEl.style.backgroundColor = '#FFFFFF';
       pageEl.style.color = '#0F172A';
       pageEl.style.fontFamily = "'Sarabun', 'Prompt', sans-serif";
@@ -822,31 +831,31 @@ export async function exportCompletedJobsHiredDocumentPdf(
       pageEl.style.overflow = 'hidden';
 
       const oneLineStyle =
-        'display:block;width:100%;height:16px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+        'display:block;width:100%;height:12px;line-height:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
 
       const rowsHtml = chunk
         .map((r, idx) => {
-          const safeAssignee = truncateSingleLineVisual(r.assigneeName, 17);
-          const safeCustomer = truncateSingleLineVisual(r.customerName, 21);
-          const safeOrder = truncateSingleLineVisual(r.orderNumber, 17);
-          const safeLocation = truncateSingleLineVisual(r.locationText, 27);
+          const safeAssignee = truncateSingleLineVisual(r.assigneeName, 19);
+          const safeCustomer = truncateSingleLineVisual(r.customerName, 24);
+          const safeOrder = truncateSingleLineVisual(r.orderNumber, 19);
+          const safeLocation = truncateSingleLineVisual(r.locationText, 30);
 
           return `
-          <tr style="background-color:${idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF'};height:24px;">
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:center;color:#475569;white-space:nowrap;">${r.seq}</td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;white-space:nowrap;">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;font-weight:600;color:#0F172A;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeAssignee)}</div></td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;font-family:monospace;font-size:9.5px;color:#334155;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeOrder)}</div></td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;color:#1E293B;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeCustomer)}</div></td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;color:#475569;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeLocation)}</div></td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#334155;white-space:nowrap;">${fmtInt(r.qty350ml)}</td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#334155;white-space:nowrap;">${fmtInt(r.qty600ml)}</td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#334155;white-space:nowrap;">${fmtInt(r.qty1500ml)}</td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;font-weight:700;color:#0F172A;white-space:nowrap;">${fmtInt(r.totalPacks)}</td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#334155;white-space:nowrap;">${fmtMoney(r.ratePerPack)}</td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;font-weight:600;color:#0F172A;white-space:nowrap;">${fmtMoney(r.totalFreight)}</td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#B45309;white-space:nowrap;">${fmtMoney(r.whtAmount)}</td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;font-weight:700;color:#047857;white-space:nowrap;">${fmtMoney(r.netPayable)}</td>
+          <tr style="background-color:${idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF'};height:15px;">
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:center;color:#475569;white-space:nowrap;line-height:12px;">${r.seq}</td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;white-space:nowrap;line-height:12px;">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;font-weight:600;color:#0F172A;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeAssignee)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;font-family:monospace;font-size:8px;color:#334155;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeOrder)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;color:#1E293B;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeCustomer)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;color:#475569;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeLocation)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#334155;white-space:nowrap;line-height:12px;">${fmtInt(r.qty350ml)}</td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#334155;white-space:nowrap;line-height:12px;">${fmtInt(r.qty600ml)}</td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#334155;white-space:nowrap;line-height:12px;">${fmtInt(r.qty1500ml)}</td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;font-weight:700;color:#0F172A;white-space:nowrap;line-height:12px;">${fmtInt(r.totalPacks)}</td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#334155;white-space:nowrap;line-height:12px;">${fmtMoney(r.ratePerPack)}</td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;font-weight:600;color:#0F172A;white-space:nowrap;line-height:12px;">${fmtMoney(r.totalFreight)}</td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#B45309;white-space:nowrap;line-height:12px;">${fmtMoney(r.whtAmount)}</td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;font-weight:700;color:#047857;white-space:nowrap;line-height:12px;">${fmtMoney(r.netPayable)}</td>
           </tr>`;
         })
         .join('');
@@ -854,48 +863,48 @@ export async function exportCompletedJobsHiredDocumentPdf(
       const totalsFooterHtml = isLastPage
         ? `
           <tfoot>
-            <tr style="background-color:#F1F5F9;font-weight:700;height:28px;">
-              <td colspan="6" style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 6px;text-align:right;color:#0F172A;white-space:nowrap;">
+            <tr style="background-color:#F1F5F9;font-weight:700;height:20px;">
+              <td colspan="6" style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 5px;text-align:right;color:#0F172A;white-space:nowrap;">
                 รวมทั้งสิ้น (${fmtInt(rows.length)} รายการ)
               </td>
-              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.qty350ml)}</td>
-              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.qty600ml)}</td>
-              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.qty1500ml)}</td>
-              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.totalPacks)}</td>
-              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#64748B;white-space:nowrap;">-</td>
-              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtMoney(totals.totalFreight)}</td>
-              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#B45309;white-space:nowrap;">${fmtMoney(totals.whtAmount)}</td>
-              <td style="border:1px solid #94A3B8;border-top:2px solid #0F172A;padding:5px 4px;text-align:right;color:#047857;white-space:nowrap;">${fmtMoney(totals.netPayable)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.qty350ml)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.qty600ml)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.qty1500ml)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.totalPacks)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#64748B;white-space:nowrap;">-</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtMoney(totals.totalFreight)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#B45309;white-space:nowrap;">${fmtMoney(totals.whtAmount)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#047857;white-space:nowrap;">${fmtMoney(totals.netPayable)}</td>
             </tr>
           </tfoot>`
         : '';
 
       const lastPageFooterHtml = isLastPage
         ? `
-          <div style="margin-top:10px;padding:8px 14px;background-color:#F8FAFC;border:1px solid #CBD5E1;border-radius:6px;display:flex;justify-content:space-between;align-items:center;">
-            <div style="font-size:11.5px;color:#334155;">
+          <div style="margin-top:5px;padding:4px 10px;background-color:#F8FAFC;border:1px solid #CBD5E1;border-radius:5px;display:flex;justify-content:space-between;align-items:center;">
+            <div style="font-size:10px;color:#334155;">
               ยอดจ่ายสุทธิ (ตัวอักษร): <strong style="color:#0F172A;">(${escapeHtml(bahtText(totals.netPayable))})</strong>
             </div>
-            <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:15.5px;font-weight:700;color:#047857;">
+            <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:13.5px;font-weight:700;color:#047857;">
               ฿${fmtMoney(totals.netPayable)}
             </div>
           </div>
 
-          <div style="margin-top:18px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:32px;text-align:center;font-size:11px;color:#334155;">
+          <div style="margin-top:8px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:28px;text-align:center;font-size:9.5px;color:#334155;">
             <div>
-              <div style="border-bottom:1px solid #64748B;height:24px;margin-bottom:5px;"></div>
+              <div style="border-bottom:1px solid #64748B;height:18px;margin-bottom:3px;"></div>
               <div style="font-weight:700;color:#0F172A;">ผู้จัดทำเอกสาร</div>
-              <div style="font-size:10px;color:#64748B;margin-top:2px;">(${escapeHtml(preparedBy || 'เจ้าหน้าที่')})</div>
+              <div style="font-size:8.5px;color:#64748B;margin-top:1px;">(${escapeHtml(preparedBy || 'เจ้าหน้าที่')})</div>
             </div>
             <div>
-              <div style="border-bottom:1px solid #64748B;height:24px;margin-bottom:5px;"></div>
+              <div style="border-bottom:1px solid #64748B;height:18px;margin-bottom:3px;"></div>
               <div style="font-weight:700;color:#0F172A;">ผู้ตรวจสอบ / ผู้อนุมัติ</div>
-              <div style="font-size:10px;color:#64748B;margin-top:2px;">วันที่ ....... / ....... / .......</div>
+              <div style="font-size:8.5px;color:#64748B;margin-top:1px;">วันที่ ....... / ....... / .......</div>
             </div>
             <div>
-              <div style="border-bottom:1px solid #64748B;height:24px;margin-bottom:5px;"></div>
+              <div style="border-bottom:1px solid #64748B;height:18px;margin-bottom:3px;"></div>
               <div style="font-weight:700;color:#0F172A;">ผู้รับเงิน</div>
-              <div style="font-size:10px;color:#64748B;margin-top:2px;">${
+              <div style="font-size:8.5px;color:#64748B;margin-top:1px;">${
                 driverTarget
                   ? `(${escapeHtml(driverTarget.assigneeName)})`
                   : 'วันที่ ....... / ....... / .......'
@@ -905,24 +914,24 @@ export async function exportCompletedJobsHiredDocumentPdf(
         : '';
 
       pageEl.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0F172A;padding-bottom:6px;margin-bottom:8px;">
-          <div style="display:flex;align-items:center;gap:12px;">
-            ${buildTotalEmblemHtml(42, 'img')}
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1.5px solid #0F172A;padding-bottom:4px;margin-bottom:5px;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            ${buildTotalEmblemHtml(34, 'img')}
             <div>
-              <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:15px;font-weight:700;color:#0F172A;">
+              <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:13.5px;font-weight:700;color:#0F172A;line-height:1.2;">
                 ${escapeHtml(docTitle)}
               </div>
-              <div style="font-size:10.5px;color:#475569;margin-top:2px;">
+              <div style="font-size:9.5px;color:#475569;margin-top:1px;line-height:1.2;">
                 บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะเช็ค: ${escapeHtml(checkedFilterLabel)}
               </div>
             </div>
           </div>
-          <div style="text-align:right;font-size:9.5px;line-height:1.32;color:#334155;white-space:nowrap;">
+          <div style="text-align:right;font-size:8.5px;line-height:1.2;color:#334155;white-space:nowrap;">
             <div style="font-weight:700;color:#1D4ED8;">หน้า ${pIdx + 1} / ${totalPages}</div>
             <div>วันที่ออกเอกสาร: ${escapeHtml(printedAt)}</div>
             ${
               driverTarget
-                ? `<div style="font-weight:700;color:#0F172A;margin-top:1px;">ผู้รับงาน: ${escapeHtml(
+                ? `<div style="font-weight:700;color:#0F172A;">ผู้รับงาน: ${escapeHtml(
                     driverTarget.assigneeName
                   )}${
                     driverTarget.driverPlate && driverTarget.driverPlate !== driverTarget.assigneeName
@@ -940,24 +949,24 @@ export async function exportCompletedJobsHiredDocumentPdf(
           </div>
         </div>
 
-        <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:10px;">
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:8.5px;">
           ${buildColGroupHtml()}
           <thead>
-            <tr style="background-color:#0F172A;color:#FFFFFF;height:26px;">
-              <th style="border:1px solid #334155;padding:4px 3px;text-align:center;font-weight:600;white-space:nowrap;">ลำดับ</th>
-              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">วันที่จัดส่ง</th>
-              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อผู้รับงาน</th>
-              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">หมายเลขคำสั่งซื้อ</th>
-              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อลูกค้า</th>
-              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">สถานที่</th>
-              <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">350ML</th>
-              <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">600ml</th>
-              <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">1500 ml</th>
-              <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">รวมแพ็ค</th>
-              <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">ค่าขนส่ง/แพ็ค</th>
-              <th style="border:1px solid #334155;padding:4px 4px;text-align:right;font-weight:600;white-space:nowrap;">รวมค่าขนส่ง</th>
-              <th style="border:1px solid #334155;padding:4px 4px;text-align:right;font-weight:600;white-space:nowrap;">หัก ณ ที่จ่าย</th>
-              <th style="border:1px solid #334155;padding:4px 4px;text-align:right;font-weight:600;white-space:nowrap;">คงเหลือยอดจ่าย</th>
+            <tr style="background-color:#0F172A;color:#FFFFFF;height:20px;">
+              <th style="border:1px solid #334155;padding:2px 2px;text-align:center;font-weight:600;white-space:nowrap;">ลำดับ</th>
+              <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">วันที่จัดส่ง</th>
+              <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อผู้รับงาน</th>
+              <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">หมายเลขคำสั่งซื้อ</th>
+              <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อลูกค้า</th>
+              <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">สถานที่</th>
+              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">350ML</th>
+              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">600ml</th>
+              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">1500 ml</th>
+              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">รวมแพ็ค</th>
+              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">ค่าขนส่ง/แพ็ค</th>
+              <th style="border:1px solid #334155;padding:2px 3px;text-align:right;font-weight:600;white-space:nowrap;">รวมค่าขนส่ง</th>
+              <th style="border:1px solid #334155;padding:2px 3px;text-align:right;font-weight:600;white-space:nowrap;">หัก ณ ที่จ่าย</th>
+              <th style="border:1px solid #334155;padding:2px 3px;text-align:right;font-weight:600;white-space:nowrap;">คงเหลือยอดจ่าย</th>
             </tr>
           </thead>
           <tbody>

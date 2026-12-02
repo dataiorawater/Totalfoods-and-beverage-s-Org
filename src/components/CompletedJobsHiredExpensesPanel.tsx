@@ -2674,7 +2674,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
               {/* Exact 14-Column Printable Table (A4 Landscape Proportions, 1-line cells) */}
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[1040px] table-fixed text-[11px] border-collapse border border-slate-300">
+                <table className="w-full min-w-[1040px] table-fixed text-[10px] leading-tight border-collapse border border-slate-300">
                   <colgroup>
                     <col style={{ width: '3.0%' }} />
                     <col style={{ width: '6.6%' }} />
@@ -2692,74 +2692,74 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     <col style={{ width: '7.0%' }} />
                   </colgroup>
                   <thead>
-                    <tr className="bg-slate-900 text-white text-[10px]">
-                      <th className="border border-slate-700 py-1.5 px-1 text-center whitespace-nowrap">ลำดับ</th>
-                      <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">วันที่จัดส่ง</th>
-                      <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">ชื่อผู้รับงาน</th>
-                      <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">หมายเลขคำสั่งซื้อ</th>
-                      <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">ชื่อลูกค้า</th>
-                      <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">สถานที่</th>
-                      <th className="border border-slate-700 py-1.5 px-1 text-right whitespace-nowrap">350ML</th>
-                      <th className="border border-slate-700 py-1.5 px-1 text-right whitespace-nowrap">600ml</th>
-                      <th className="border border-slate-700 py-1.5 px-1 text-right whitespace-nowrap">1500 ml</th>
-                      <th className="border border-slate-700 py-1.5 px-1 text-right whitespace-nowrap">รวมแพ็ค</th>
-                      <th className="border border-slate-700 py-1.5 px-1 text-right whitespace-nowrap">ค่าขนส่ง/แพ็ค</th>
-                      <th className="border border-slate-700 py-1.5 px-1.5 text-right whitespace-nowrap">รวมค่าขนส่ง</th>
-                      <th className="border border-slate-700 py-1.5 px-1.5 text-right whitespace-nowrap">หัก ณ ที่จ่าย</th>
-                      <th className="border border-slate-700 py-1.5 px-1.5 text-right whitespace-nowrap">คงเหลือยอดจ่าย</th>
+                    <tr className="bg-slate-900 text-white text-[9.5px]">
+                      <th className="border border-slate-700 py-1 px-1 text-center whitespace-nowrap">ลำดับ</th>
+                      <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">วันที่จัดส่ง</th>
+                      <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">ชื่อผู้รับงาน</th>
+                      <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">หมายเลขคำสั่งซื้อ</th>
+                      <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">ชื่อลูกค้า</th>
+                      <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">สถานที่</th>
+                      <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">350ML</th>
+                      <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">600ml</th>
+                      <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">1500 ml</th>
+                      <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">รวมแพ็ค</th>
+                      <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">ค่าขนส่ง/แพ็ค</th>
+                      <th className="border border-slate-700 py-1 px-1.5 text-right whitespace-nowrap">รวมค่าขนส่ง</th>
+                      <th className="border border-slate-700 py-1 px-1.5 text-right whitespace-nowrap">หัก ณ ที่จ่าย</th>
+                      <th className="border border-slate-700 py-1 px-1.5 text-right whitespace-nowrap">คงเหลือยอดจ่าย</th>
                     </tr>
                   </thead>
                   <tbody>
                     {printRows.map((r, idx) => (
                       <tr key={r.record.uid} className={idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}>
-                        <td className="border border-slate-300 py-1 px-1 text-center tabular-nums whitespace-nowrap">
+                        <td className="border border-slate-300 py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
                           {r.seq}
                         </td>
-                        <td className="border border-slate-300 py-1 px-1.5 whitespace-nowrap tabular-nums">
+                        <td className="border border-slate-300 py-0.5 px-1.5 whitespace-nowrap tabular-nums">
                           {r.deliveredDateDisplay}
                         </td>
-                        <td className="border border-slate-300 py-1 px-1.5">
+                        <td className="border border-slate-300 py-0.5 px-1.5">
                           <div className="truncate" title={r.assigneeName}>
                             {r.assigneeName}
                           </div>
                         </td>
-                        <td className="border border-slate-300 py-1 px-1.5 font-mono text-[10px]">
+                        <td className="border border-slate-300 py-0.5 px-1.5 font-mono text-[9.5px]">
                           <div className="truncate" title={r.orderNumber}>
                             {r.orderNumber}
                           </div>
                         </td>
-                        <td className="border border-slate-300 py-1 px-1.5">
+                        <td className="border border-slate-300 py-0.5 px-1.5">
                           <div className="truncate" title={r.customerName}>
                             {r.customerName}
                           </div>
                         </td>
-                        <td className="border border-slate-300 py-1 px-1.5">
+                        <td className="border border-slate-300 py-0.5 px-1.5">
                           <div className="truncate" title={r.locationText}>
                             {r.locationText}
                           </div>
                         </td>
-                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                        <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
                           {formatInt(r.qty350ml)}
                         </td>
-                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                        <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
                           {formatInt(r.qty600ml)}
                         </td>
-                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                        <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
                           {formatInt(r.qty1500ml)}
                         </td>
-                        <td className="border border-slate-300 py-1 px-1 text-right font-bold tabular-nums whitespace-nowrap">
+                        <td className="border border-slate-300 py-0.5 px-1 text-right font-bold tabular-nums whitespace-nowrap">
                           {formatInt(r.totalPacks)}
                         </td>
-                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                        <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
                           {formatMoney(r.ratePerPack)}
                         </td>
-                        <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums whitespace-nowrap">
+                        <td className="border border-slate-300 py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
                           {formatMoney(r.totalFreight)}
                         </td>
-                        <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums text-amber-700 whitespace-nowrap">
+                        <td className="border border-slate-300 py-0.5 px-1.5 text-right tabular-nums text-amber-700 whitespace-nowrap">
                           {formatMoney(r.whtAmount)}
                         </td>
-                        <td className="border border-slate-300 py-1 px-1.5 text-right font-bold tabular-nums text-emerald-700 whitespace-nowrap">
+                        <td className="border border-slate-300 py-0.5 px-1.5 text-right font-bold tabular-nums text-emerald-700 whitespace-nowrap">
                           {formatMoney(r.netPayable)}
                         </td>
                       </tr>
@@ -2767,29 +2767,29 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   </tbody>
                   <tfoot>
                     <tr className="bg-slate-100 font-bold">
-                      <td colSpan={6} className="border border-slate-300 py-2 px-2 text-right whitespace-nowrap">
+                      <td colSpan={6} className="border border-slate-300 py-1 px-2 text-right whitespace-nowrap">
                         รวมทั้งสิ้น ({formatInt(printRows.length)} รายการ)
                       </td>
-                      <td className="border border-slate-300 py-2 px-1 text-right tabular-nums whitespace-nowrap">
+                      <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
                         {formatInt(printTotals.qty350ml)}
                       </td>
-                      <td className="border border-slate-300 py-2 px-1 text-right tabular-nums whitespace-nowrap">
+                      <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
                         {formatInt(printTotals.qty600ml)}
                       </td>
-                      <td className="border border-slate-300 py-2 px-1 text-right tabular-nums whitespace-nowrap">
+                      <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
                         {formatInt(printTotals.qty1500ml)}
                       </td>
-                      <td className="border border-slate-300 py-2 px-1 text-right tabular-nums whitespace-nowrap">
+                      <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
                         {formatInt(printTotals.totalPacks)}
                       </td>
-                      <td className="border border-slate-300 py-2 px-1 text-right whitespace-nowrap">-</td>
-                      <td className="border border-slate-300 py-2 px-1.5 text-right tabular-nums whitespace-nowrap">
+                      <td className="border border-slate-300 py-1 px-1 text-right whitespace-nowrap">-</td>
+                      <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums whitespace-nowrap">
                         {formatMoney(printTotals.totalFreight)}
                       </td>
-                      <td className="border border-slate-300 py-2 px-1.5 text-right tabular-nums text-amber-700 whitespace-nowrap">
+                      <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums text-amber-700 whitespace-nowrap">
                         {formatMoney(printTotals.whtAmount)}
                       </td>
-                      <td className="border border-slate-300 py-2 px-1.5 text-right tabular-nums text-emerald-700 whitespace-nowrap">
+                      <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums text-emerald-700 whitespace-nowrap">
                         {formatMoney(printTotals.netPayable)}
                       </td>
                     </tr>
