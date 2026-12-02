@@ -174,6 +174,7 @@ const LogisticsDashboardView = lazyWithRetry(() => import('./components/Logistic
 const LogisticsManagementView = lazyWithRetry(() => import('./components/LogisticsManagementView').then((m) => ({ default: m.LogisticsManagementView })), 'LogisticsManagementView');
 const DepositManagementView = lazyWithRetry(() => import('./components/DepositManagementView').then((m) => ({ default: m.DepositManagementView })), 'DepositManagementView');
 const HiredVehicleExpensesView = lazyWithRetry(() => import('./components/HiredVehicleExpensesView').then((m) => ({ default: m.HiredVehicleExpensesView })), 'HiredVehicleExpensesView');
+const HiredTransferSlipsView = lazyWithRetry(() => import('./components/HiredTransferSlipsView').then((m) => ({ default: m.HiredTransferSlipsView })), 'HiredTransferSlipsView');
 const FleetManagementView = lazyWithRetry(() => import('./components/FleetManagementView').then((m) => ({ default: m.FleetManagementView })), 'FleetManagementView');
 const VehicleMaintenanceView = lazyWithRetry(() => import('./components/VehicleMaintenanceView').then((m) => ({ default: m.VehicleMaintenanceView })), 'VehicleMaintenanceView');
 const OnlineDeliveryView = lazyWithRetry(() => import('./components/OnlineDeliveryView').then((m) => ({ default: m.OnlineDeliveryView })), 'OnlineDeliveryView');
@@ -233,6 +234,7 @@ type AppTab =
   | 'logistics'
   | 'deposits'
   | 'hired_vehicles'
+  | 'hired_transfer_slips'
   | 'fleet_vehicles'
   | 'maintenance'
   | 'online_delivery'
@@ -255,6 +257,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'logistics',
   'deposits',
   'hired_vehicles',
+  'hired_transfer_slips',
   'fleet_vehicles',
   'maintenance',
   'online_delivery',
@@ -3411,6 +3414,13 @@ export default function App() {
               onUpdateTrip={handleUpdateHiredTrip}
               onDeleteTrip={handleDeleteHiredTrip}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
+              sheetsConfig={sheetsConfig}
+              onShowToast={showToast}
+            />
+          ) : activeTab === 'hired_transfer_slips' ? (
+            <HiredTransferSlipsView
+              currentUser={currentUser}
+              fleetVehicles={fleetVehicles}
               sheetsConfig={sheetsConfig}
               onShowToast={showToast}
             />

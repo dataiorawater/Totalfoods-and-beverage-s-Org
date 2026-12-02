@@ -668,3 +668,17 @@ export interface ResolvedOnlineDeliveryPhotos {
   error?: string;
   resolvedAt: string;
 }
+
+export interface HiredTransferSlip {
+  id: string;
+  workDate: string; // YYYY-MM-DD (วันที่วิ่งงาน)
+  driverName: string; // ชื่อผู้รับงาน (optional, may be empty)
+  note: string; // หมายเหตุเพิ่มเติม (optional, may be empty)
+  fileId: string; // Google Drive fileId
+  imageUrl: string; // Direct display URL for Drive image
+  webViewLink: string; // Google Drive view link
+  uploadedAt: string; // ISO timestamp
+  uploadedBy: string; // Staff name
+  localPreviewUrl?: string; // Ephemeral in-memory dataUrl for instant rendering / PDF
+}
+

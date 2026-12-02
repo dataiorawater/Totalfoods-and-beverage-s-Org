@@ -458,6 +458,97 @@ export async function uploadCheckInPhotoToDrive(
   };
 }
 
+export async function uploadHiredTransferSlipToDrive(
+  fileOrDataUrl: File | Blob | string,
+  options: {
+    workDate: string; // YYYY-MM-DD
+    driverName?: string;
+    sequenceNumber?: number;
+  }
+): Promise<DriveUploadResult & { localDataUrl: string }> {
+  // High clarity for A4 2x2 printing while staying compact (~150-320KB)
+  const compressedDataUrl = await compressImageFile(fileOrDataUrl, 1400, 1400, 0.82);
+  const { gasUrl, spreadsheetId, storePhotoFolderId } = getConfiguredSheetsSettings();
+
+  const cleanWorkDate = /^\d{4}-\d{2}-\d{2}$/.test(options.workDate)
+    ? options.workDate
+    : new Date().toISOString().slice(0, 10);
+  const yearMonth = cleanWorkDate.slice(0, 7);
+  const subFolderName = `ใบโอนรถจ้าง_${yearMonth}`;
+  const safeDriver = sanitizeFilenamePart(options.driverName || '', 'slip');
+  const seq = options.sequenceNumber || 1;
+  const customFileName = `slip_${cleanWorkDate}_${safeDriver}_${Date.now()}_${seq}.jpg`;
+
+  const mimeMatch = compressedDataUrl.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const base64Data = compressedDataUrl.replace(/^data:[a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+;base64,/, '');
+
+  const performSlipUpload = (cfg: {
+    gasUrl?: string;
+    spreadsheetId: string;
+    storePhotoFolderId: string;
+  }) => {
+    const parentId = cfg.storePhotoFolderId || DEFAULT_STORE_PHOTO_FOLDER_ID;
+    return callDriveApiWithFallback(
+      '/api/drive/upload-store-photo',
+      {
+        category: 'checkin',
+        parentFolderId: parentId,
+        useCheckInRootSubfolder: false,
+        subFolderName,
+        customFileName,
+        storeName: subFolderName,
+        slotNumber: seq,
+        imageDataUrl: compressedDataUrl,
+        gasUrl: cfg.gasUrl,
+        spreadsheetId: cfg.spreadsheetId,
+      },
+      {
+        action: 'uploadDrivePhoto',
+        spreadsheetId: cfg.spreadsheetId,
+        parentFolderId: parentId,
+        category: 'checkin',
+        useCheckInRootSubfolder: false,
+        subFolderName,
+        customFileName,
+        storeName: subFolderName,
+        slotNumber: seq,
+        base64Data,
+        mimeType,
+      },
+      cfg.gasUrl
+    );
+  };
+
+  let data = await performSlipUpload({ gasUrl, spreadsheetId, storePhotoFolderId });
+
+  if (!data?.success && isStaleGasActionError(data?.error)) {
+    const healed = await trySelfHealDriveSettingsFromCloud(spreadsheetId, gasUrl);
+    if (healed) {
+      data = await performSlipUpload(healed);
+    }
+  }
+
+  if (!data?.success) {
+    throw new Error(data?.error || 'อัพโหลดรูปสลิปขึ้น Google Drive ไม่สำเร็จ');
+  }
+
+  const fileId = String(data.fileId || '');
+  const webViewLink =
+    data.webViewLink || (fileId ? `https://drive.google.com/file/d/${fileId}/view` : '');
+
+  return {
+    fileId,
+    fileName: String(data.fileName || customFileName),
+    folderId: data.folderId ? String(data.folderId) : undefined,
+    folderName: data.folderName ? String(data.folderName) : subFolderName,
+    webViewLink,
+    thumbnailUrl: getDriveImageDisplayUrl(fileId || webViewLink, 1400),
+    localDataUrl: compressedDataUrl,
+  };
+}
+
+
 export async function uploadUserAvatarToDrive(
   fileOrDataUrl: File | Blob | string,
   user: { id: string; name?: string }

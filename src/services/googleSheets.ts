@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
   normalizeCustomerNameKey,
@@ -35,6 +35,7 @@ export const PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME = 'PartnerDepositDeductions';
 export const PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME = 'PartnerDepositWithdrawals';
 export const HIRED_VEHICLES_TAB_NAME = 'HiredVehicles';
 export const HIRED_RATE_CONFIG_TAB_NAME = 'HiredRateConfig';
+export const HIRED_TRANSFER_SLIPS_TAB_NAME = 'HiredTransferSlips';
 export const MAINTENANCE_TAB_NAME = 'VehicleMaintenance';
 export const FLEET_VEHICLES_TAB_NAME = 'FleetVehicles';
 export const SYSTEM_CONFIG_TAB_NAME = 'SystemConfig';
@@ -3455,6 +3456,183 @@ export const saveHiredRateConfigToSheet = async (
     rowCount: desiredMap.size,
   };
 };
+
+// ============================================================================
+// HiredTransferSlips — Transfer Slips for Hired Vehicles (Google Sheets + Drive)
+// ============================================================================
+
+export const HIRED_TRANSFER_SLIPS_HEADERS = [
+  'id',
+  'workDate',
+  'driverName',
+  'note',
+  'fileId',
+  'imageUrl',
+  'webViewLink',
+  'uploadedAt',
+  'uploadedBy',
+];
+
+function serializeHiredTransferSlipRow(slip: HiredTransferSlip): any[] {
+  return [
+    slip.id,
+    slip.workDate,
+    slip.driverName || '',
+    slip.note || '',
+    slip.fileId || '',
+    slip.imageUrl || '',
+    slip.webViewLink || '',
+    slip.uploadedAt || new Date().toISOString(),
+    slip.uploadedBy || '',
+  ];
+}
+
+export const parseHiredTransferSlips = (values: any[]): HiredTransferSlip[] => {
+  if (!Array.isArray(values) || values.length <= 1) return [];
+  const result: HiredTransferSlip[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    if (!Array.isArray(row)) continue;
+    const id = String(row[0] ?? '').trim();
+    const workDate = String(row[1] ?? '').trim();
+    const fileId = String(row[4] ?? '').trim();
+    const imageUrl = String(row[5] ?? '').trim();
+    if (!id && !imageUrl && !fileId) continue;
+
+    result.push({
+      id: id || `slip_row_${i + 1}`,
+      workDate: workDate || '',
+      driverName: String(row[2] ?? '').trim(),
+      note: String(row[3] ?? '').trim(),
+      fileId,
+      imageUrl:
+        imageUrl ||
+        (fileId ? `https://lh3.googleusercontent.com/d/${fileId}=s1400` : ''),
+      webViewLink:
+        String(row[6] ?? '').trim() ||
+        (fileId ? `https://drive.google.com/file/d/${fileId}/view` : ''),
+      uploadedAt: String(row[7] ?? '').trim(),
+      uploadedBy: String(row[8] ?? '').trim(),
+    });
+  }
+  return result.sort((a, b) => {
+    const dateCmp = b.workDate.localeCompare(a.workDate);
+    if (dateCmp !== 0) return dateCmp;
+    return b.uploadedAt.localeCompare(a.uploadedAt);
+  });
+};
+
+/**
+ * Fetches HiredTransferSlips records from the main spreadsheet.
+ * Never auto-creates the tab on read.
+ */
+export const fetchHiredTransferSlipsFromSheet = async (
+  spreadsheetId: string
+): Promise<HiredTransferSlip[]> => {
+  if (!spreadsheetId) return [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', HIRED_TRANSFER_SLIPS_TAB_NAME);
+    const values = res?.values || [];
+    if (!Array.isArray(values) || values.length <= 1) return [];
+    return parseHiredTransferSlips(values);
+  } catch {
+    return [];
+  }
+};
+
+async function ensureHiredTransferSlipsTabReady(spreadsheetId: string): Promise<any[]> {
+  let existingRows: any[] = [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', HIRED_TRANSFER_SLIPS_TAB_NAME);
+    existingRows = Array.isArray(res?.values) ? res.values : [];
+  } catch {
+    existingRows = [];
+  }
+
+  if (existingRows.length === 0) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'createSheet',
+        HIRED_TRANSFER_SLIPS_TAB_NAME,
+        undefined,
+        HIRED_TRANSFER_SLIPS_HEADERS
+      );
+    } catch {
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        HIRED_TRANSFER_SLIPS_TAB_NAME,
+        undefined,
+        HIRED_TRANSFER_SLIPS_HEADERS
+      );
+    }
+    return [HIRED_TRANSFER_SLIPS_HEADERS];
+  }
+  return existingRows;
+}
+
+export const appendHiredTransferSlipsToSheet = async (
+  spreadsheetId: string,
+  slips: HiredTransferSlip[]
+): Promise<void> => {
+  if (!spreadsheetId || slips.length === 0) return;
+  await ensureHiredTransferSlipsTabReady(spreadsheetId);
+  const rowsData = slips.map(serializeHiredTransferSlipRow);
+  try {
+    await gasRequest(spreadsheetId, 'appendRows', HIRED_TRANSFER_SLIPS_TAB_NAME, undefined, undefined, {
+      rowsData,
+    });
+  } catch {
+    for (const row of rowsData) {
+      await gasRequest(spreadsheetId, 'appendRow', HIRED_TRANSFER_SLIPS_TAB_NAME, undefined, row);
+    }
+  }
+};
+
+export const updateHiredTransferSlipInSheet = async (
+  spreadsheetId: string,
+  slip: HiredTransferSlip
+): Promise<void> => {
+  if (!spreadsheetId) return;
+  const existingRows = await ensureHiredTransferSlipsTabReady(spreadsheetId);
+  const rowIndex = existingRows.findIndex(
+    (row, idx) => idx >= 1 && Array.isArray(row) && String(row[0] ?? '').trim() === slip.id
+  );
+  const serialized = serializeHiredTransferSlipRow(slip);
+  if (rowIndex >= 1) {
+    await gasRequest(
+      spreadsheetId,
+      'updateRow',
+      HIRED_TRANSFER_SLIPS_TAB_NAME,
+      rowIndex + 1,
+      serialized
+    );
+  } else {
+    await gasRequest(spreadsheetId, 'appendRow', HIRED_TRANSFER_SLIPS_TAB_NAME, undefined, serialized);
+  }
+};
+
+export const deleteHiredTransferSlipFromSheet = async (
+  spreadsheetId: string,
+  slipId: string
+): Promise<void> => {
+  if (!spreadsheetId || !slipId) return;
+  const res = await gasRequest(spreadsheetId, 'getData', HIRED_TRANSFER_SLIPS_TAB_NAME);
+  const existingRows: any[] = Array.isArray(res?.values) ? res.values : [];
+  const matchingIndices: number[] = [];
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (Array.isArray(row) && String(row[0] ?? '').trim() === slipId) {
+      matchingIndices.push(i + 1);
+    }
+  }
+  matchingIndices.sort((a, b) => b - a);
+  for (const rIdx of matchingIndices) {
+    await gasRequest(spreadsheetId, 'deleteRow', HIRED_TRANSFER_SLIPS_TAB_NAME, rIdx);
+  }
+};
+
 
 
 

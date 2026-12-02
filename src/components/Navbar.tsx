@@ -22,6 +22,7 @@ import {
   ChevronRight,
   Package,
   ClipboardList,
+  Receipt,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
 import {
@@ -44,6 +45,7 @@ export type NavTabId =
   | 'logistics'
   | 'deposits'
   | 'hired_vehicles'
+  | 'hired_transfer_slips'
   | 'fleet_vehicles'
   | 'maintenance'
   | 'online_delivery'
@@ -282,6 +284,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         alertTone: hiredVehicleCount > 0 ? 'amber' : 'neutral',
       },
       {
+        key: 'hired_transfer_slips',
+        sidebarId: 'sidebar-tab-hired-transfer-slips',
+        tab: 'hired_transfer_slips',
+        icon: Receipt,
+        title: 'อัพโหลดใบโอนรถจ้าง',
+        label: 'อัพโหลดใบโอนรถจ้าง',
+      },
+      {
         key: 'maintenance',
         sidebarId: 'sidebar-tab-maintenance',
         tab: 'maintenance',
@@ -427,6 +437,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',
     hired_vehicles: 'รถจ้าง',
+    hired_transfer_slips: 'ใบโอนรถจ้าง',
     maintenance: 'ซ่อมบำรุง',
     online_delivery: 'จัดส่งออนไลน์',
     online_customer_cases: 'เคสลูกค้า',
