@@ -1348,7 +1348,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                         }}
                         className="rounded border-slate-300"
                       />
-                      แสดงรถบริษัทด้วย
+                      แสดงรถบริษัท/รถเงินสดด้วย
                     </label>
                   </div>
 
@@ -1370,7 +1370,11 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                           {fv.plateNumber}
                           {fv.province ? ` ${fv.province}` : ''} —{' '}
                           {fv.driverName || 'ยังไม่ระบุคนขับ'}
-                          {fv.ownershipType === 'hired' ? ' [รถร่วม]' : ' [รถบริษัท]'}
+                          {fv.ownershipType === 'hired'
+                            ? ' [รถร่วม]'
+                            : fv.ownershipType === 'cash'
+                              ? ' [รถเงินสด]'
+                              : ' [รถบริษัท]'}
                         </option>
                       ))}
                     </select>
@@ -1429,7 +1433,11 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
                     <div>
                       <span className="text-slate-500">ประเภท: </span>
                       <strong className="text-[#0F172A]">
-                        {selectedFleetVehicle.ownershipType === 'hired' ? 'รถร่วม' : 'รถบริษัท'}
+                        {selectedFleetVehicle.ownershipType === 'hired'
+                          ? 'รถร่วม'
+                          : selectedFleetVehicle.ownershipType === 'cash'
+                            ? 'รถเงินสด'
+                            : 'รถบริษัท'}
                       </strong>
                     </div>
                     <div>

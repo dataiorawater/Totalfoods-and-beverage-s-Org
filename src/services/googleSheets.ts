@@ -1,6 +1,11 @@
 import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
+  normalizeCustomerNameKey,
+  normalizeCustomerPhoneKey,
+  isSyntheticRowId,
+} from '../utils/customerDuplicateUtils';
+import {
   OnlineOrderRawRow,
   OnlinePostalRouteMapping,
   buildOnlineRowDedupKey,
@@ -8,8 +13,6 @@ import {
   parseOnlineStatusFromThai,
 } from '../utils/onlineOrderCsv';
 import {
-  DEFAULT_ROLES,
-  mergeRolesWithDefaults,
   parsePermissionOverridesJson,
   sanitizePermissionsList,
   sanitizeRoleColor,
@@ -20,17 +23,6 @@ import {
 
 export const USERS_TAB_NAME = 'Users';
 export const ROLES_TAB_NAME = 'ระดับสิทธิ์ (Roles)';
-export const ROLES_HEADERS = [
-  'id',
-  'name',
-  'description',
-  'color',
-  'isSystem',
-  'baseTeam',
-  'permissions',
-  'scopes',
-  'updatedAt',
-];
 export const ORDERS_TAB_NAME = 'Orders';
 export const PRODUCTS_TAB_NAME = 'Products';
 export const CUSTOMERS_TAB_NAME = 'Customers';
@@ -50,130 +42,7 @@ export const ONLINE_POSTAL_ROUTES_TAB_NAME = 'OnlinePostalRoutes';
 export const DAILY_ROUTE_SCHEDULES_TAB_NAME = 'DailyRouteSchedules';
 export const ROUTE_SCHEDULE_HISTORY_TAB_NAME = 'RouteScheduleHistory';
 
-export const PARTNER_DEPOSIT_VEHICLES_HEADERS = [
-  'vehicleId',
-  'licensePlate',
-  'driverName',
-  'phone',
-  'startDate',
-  'monthlyDeduction',
-  'targetAmount',
-  'status',
-  'notes',
-  'fleetVehicleId',
-];
-
-export const PARTNER_DEPOSIT_DEDUCTIONS_HEADERS = [
-  'deductionId',
-  'vehicleId',
-  'monthYear',
-  'date',
-  'amount',
-  'notes',
-];
-
-export const PARTNER_DEPOSIT_WITHDRAWALS_HEADERS = [
-  'withdrawalId',
-  'vehicleId',
-  'date',
-  'amount',
-  'reason',
-  'notes',
-];
-
-export const FLEET_VEHICLES_HEADERS = [
-  'id',
-  'plateNumber',
-  'province',
-  'ownershipType',
-  'vehicleType',
-  'brand',
-  'model',
-  'modelYear',
-  'color',
-  'fuelType',
-  'status',
-  'driverName',
-  'driverPhone',
-  'currentMileage',
-  'taxExpiryDate',
-  'taxCost',
-  'prbCompany',
-  'prbPolicyNumber',
-  'prbExpiryDate',
-  'prbCost',
-  'insuranceCompany',
-  'insuranceType',
-  'insurancePolicyNumber',
-  'insuranceExpiryDate',
-  'insuranceCost',
-  'photoUrls',
-  'notes',
-  'updatedAt',
-  'depositEnabled',
-  'depositCode',
-  'depositStartDate',
-  'depositMonthlyDeduction',
-  'depositTargetAmount',
-  'depositStatus',
-  'depositNotes',
-];
-
-export const DAILY_ROUTE_SCHEDULES_HEADERS = [
-  'วันที่วิ่ง',
-  'พนักงานขาย',
-  'รหัสสายวิ่ง',
-  'ชื่อสายวิ่ง',
-  'ร้านนัดพิเศษนอกสาย',
-  'หมายเหตุประจำวัน',
-  'รหัสสายที่พนักงานเปลี่ยนเอง',
-  'รหัสสายเดิมก่อนเปลี่ยน',
-  'ผู้ตั้งค่าล่าสุด',
-  'อัปเดตล่าสุด',
-];
-
-export const ROUTE_SCHEDULE_HISTORY_HEADERS = [
-  'รหัสประวัติ',
-  'วันเวลาที่ทำรายการ',
-  'วันที่ของแผน',
-  'ประเภทการแก้ไข',
-  'ผู้ทำรายการ',
-  'ตำแหน่ง',
-  'สายวิ่งเดิม',
-  'สายวิ่งใหม่',
-  'หมายเหตุ',
-];
-
-export const ONLINE_DELIVERY_PLAN_HEADERS = [
-  'วันที่จัดส่ง',
-  'หมายเลขคำสั่งซื้อ',
-  'แพลตฟอร์ม',
-  'ชื่อผู้รับ',
-  'เบอร์โทรศัพท์',
-  'ที่อยู่รับสินค้า',
-  'เมือง/เขต',
-  'รหัสไปรษณีย์',
-  'ชื่อสินค้า',
-  'SKU',
-  'จำนวน',
-  'หมายเหตุผู้ซื้อ',
-  'หมายเหตุผู้ขาย',
-  'เวลาสั่งซื้อ',
-  'สายรถจัดส่ง',
-  'พนักงานขับรถ',
-  'สถานะจัดส่ง',
-  'อัปเดตล่าสุด',
-];
-
-export const ONLINE_POSTAL_ROUTES_HEADERS = [
-  'รหัสไปรษณีย์',
-  'สายรถจัดส่ง',
-  'พนักงานขับรถประจำสาย',
-  'หมายเหตุ',
-  'อัปเดตล่าสุด',
-];
-
-// หัวคอลัมภ์มาตรฐาน 18 คอลัมน์สำหรับฐานข้อมูลออเดอร์ ตรงกับโครงสร้างข้อมูล 100%
+// หัวคอลัมภ์มาตรฐาน 18 คอลัมน์สำหรับฐานข้อมูลออเดอร์ (ใช้เฉพาะปุ่มปรับแก้ในหน้าตั้งค่าระบบ)
 export const ORDER_HEADERS_CANONICAL = [
   'เลขที่ออเดอร์',
   'วันที่',
@@ -193,27 +62,6 @@ export const ORDER_HEADERS_CANONICAL = [
   'พิกัดแผนที่',
   'สถานะ',
   'อัปเดตล่าสุด'
-];
-
-export const ORDER_HEADERS_ENGLISH = [
-  'orderNumber',
-  'date',
-  'time',
-  'salespersonId',
-  'salespersonName',
-  'customerName',
-  'customerPhone',
-  'requestedDeliveryDate',
-  'itemName',
-  'quantity',
-  'totalAmount',
-  'discount',
-  'netAmount',
-  'paymentMethod',
-  'note',
-  'mapsUrl',
-  'status',
-  'updatedAt'
 ];
 
 export const LEGACY_DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbzfqWujgz3EhJJ4fJ6DEf6J6RibJvyp_b8QA2OwVAhN1WG4gVEr2OnrOXtqvJnJqMU9/exec';
@@ -383,235 +231,6 @@ export const fixAndAlignOrderHeaders = async (
   }
 };
 
-export const migrateOrderHeaders = async (id: string, sheetName = ORDERS_TAB_NAME) => {
-  return await fixAndAlignOrderHeaders(id, sheetName);
-};
-
-export const migrateRouteHeaders = async (id: string) => {
-  const res = await gasRequest(id, 'getData', ROUTES_TAB_NAME);
-  if (!res || !res.values || res.values.length === 0) {
-    await gasRequest(id, 'appendRow', ROUTES_TAB_NAME, undefined, ['id', 'name', 'salesrepName', 'notes']);
-  } else {
-    await gasRequest(id, 'updateRow', ROUTES_TAB_NAME, 1, ['id', 'name', 'salesrepName', 'notes']);
-  }
-};
-
-export const ensureAllSheetsTabs = async (spreadsheetId: string, customOrderSheet = ORDERS_TAB_NAME) => {
-  const tabs = [
-    {
-      name: USERS_TAB_NAME,
-      headers: ['id', 'name', 'email', 'role', 'phone', 'password', 'status', 'createdAt', 'lastLogin', 'avatar', 'position', 'customPermissions', 'teamGroup'],
-    },
-    {
-      name: ROLES_TAB_NAME,
-      headers: ROLES_HEADERS,
-    },
-    {
-      name: customOrderSheet || ORDERS_TAB_NAME,
-      headers: ORDER_HEADERS_CANONICAL,
-    },
-    {
-      name: PRODUCTS_TAB_NAME,
-      headers: ['id', 'name', 'sku', 'category', 'price', 'unit', 'stock', 'imageUrl'],
-    },
-    {
-      name: CUSTOMERS_TAB_NAME,
-      headers: ['id', 'name', 'phone', 'address', 'routeName', 'mapsUrl', 'latitude', 'longitude', 'notes', 'updatedAt', 'photoUrls'],
-    },
-    {
-      name: ROUTES_TAB_NAME,
-      headers: ['id', 'name', 'salesrepName', 'notes'],
-    },
-    {
-      name: CHECKIN_TAB_NAME,
-      headers: [
-        'id',
-        'createdAt',
-        'timestampStr',
-        'storeName',
-        'customerPhone',
-        'address',
-        'salespersonName',
-        'latitude',
-        'longitude',
-        'mapsUrl',
-        'photoUrl',
-        'notes',
-        'distanceMeters',
-        'routeStatus',
-        'routeName',
-        'scheduledRouteName',
-      ],
-    },
-    {
-      name: EXPENSES_TAB_NAME,
-      headers: [
-        'id',
-        'createdAt',
-        'date',
-        'salespersonId',
-        'salespersonName',
-        'expenseType',
-        'amount',
-        'receiptUrl',
-        'note',
-        'status',
-        'startMileage',
-        'endMileage',
-        'distance',
-        'startMileagePhoto',
-        'endMileagePhoto',
-      ],
-    },
-    {
-      name: DEPOSITS_TAB_NAME,
-      headers: [
-        'id',
-        'depositNumber',
-        'createdAt',
-        'customerId',
-        'customerName',
-        'customerPhone',
-        'customerAddress',
-        'routeName',
-        'itemType',
-        'quantity',
-        'unitPrice',
-        'totalAmount',
-        'refundedAmount',
-        'deductedAmount',
-        'status',
-        'paymentMethod',
-        'receivedBy',
-        'refundedAt',
-        'refundedBy',
-        'refundReason',
-        'notes',
-        'slipPhotoUrl',
-      ],
-    },
-    {
-      name: HIRED_VEHICLES_TAB_NAME,
-      headers: [
-        'id',
-        'date',
-        'vehiclePlate',
-        'vehicleType',
-        'driverName',
-        'driverPhone',
-        'routeName',
-        'tripNumber',
-        'dropCount',
-        'totalUnitsDelivered',
-        'baseTripRate',
-        'dropRate',
-        'totalDropFee',
-        'unitRate',
-        'totalUnitFee',
-        'fuelAllowance',
-        'overtimeOrSpecialFee',
-        'deductions',
-        'deductionReason',
-        'grossAmount',
-        'taxWithholdingPercent',
-        'taxWithholdingAmount',
-        'netPayout',
-        'payoutStatus',
-        'paidAt',
-        'paidBy',
-        'paymentMethod',
-        'paymentRef',
-        'notes',
-      ],
-    },
-    {
-      name: MAINTENANCE_TAB_NAME,
-      headers: [
-        'id',
-        'date',
-        'vehiclePlate',
-        'vehicleType',
-        'driverName',
-        'currentMileage',
-        'serviceCategory',
-        'title',
-        'description',
-        'serviceCenter',
-        'invoiceNumber',
-        'costParts',
-        'costLabor',
-        'costOther',
-        'totalCost',
-        'status',
-        'nextServiceMileage',
-        'nextServiceDate',
-        'recordedBy',
-        'notes',
-        'receiptPhotoUrl',
-      ],
-    },
-    {
-      name: FLEET_VEHICLES_TAB_NAME,
-      headers: FLEET_VEHICLES_HEADERS,
-    },
-    {
-      name: SYSTEM_CONFIG_TAB_NAME,
-      headers: ['key', 'value', 'updatedAt'],
-    },
-    {
-      name: ONLINE_DELIVERY_PLAN_TAB_NAME,
-      headers: ONLINE_DELIVERY_PLAN_HEADERS,
-    },
-    {
-      name: ONLINE_POSTAL_ROUTES_TAB_NAME,
-      headers: ONLINE_POSTAL_ROUTES_HEADERS,
-    },
-    {
-      name: DAILY_ROUTE_SCHEDULES_TAB_NAME,
-      headers: DAILY_ROUTE_SCHEDULES_HEADERS,
-    },
-    {
-      name: ROUTE_SCHEDULE_HISTORY_TAB_NAME,
-      headers: ROUTE_SCHEDULE_HISTORY_HEADERS,
-    },
-    {
-      name: PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME,
-      headers: PARTNER_DEPOSIT_DEDUCTIONS_HEADERS,
-    },
-    {
-      name: PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME,
-      headers: PARTNER_DEPOSIT_WITHDRAWALS_HEADERS,
-    },
-  ];
-
-  for (const tab of tabs) {
-    try {
-      await gasRequest(spreadsheetId, 'addSheet', tab.name);
-      const res = await gasRequest(spreadsheetId, 'getData', tab.name);
-      if (!res || !res.values || res.values.length === 0) {
-        await gasRequest(spreadsheetId, 'appendRow', tab.name, undefined, tab.headers);
-      } else if (tab.name === (customOrderSheet || ORDERS_TAB_NAME) || tab.name === ORDERS_TAB_NAME) {
-        // ตรวจสอบว่าหัวคอลัมภ์เดิมไม่ตรงหรือไม่ เช่น เริ่มด้วย 'id' หรือมีคำว่า 'items' ก่อน total
-        const row0 = res.values[0] || [];
-        const firstCell = String(row0[0] || '').trim().toLowerCase();
-        const secondCell = String(row0[1] || '').trim().toLowerCase();
-        const sixthCell = String(row0[6] || '').trim().toLowerCase();
-        
-        // ถ้าแถวที่ 1 เป็นหัวคอลัมภ์แบบเก่า หรือไม่ตรงกับข้อมูล
-        if (
-          (firstCell === 'id' && (secondCell === 'ordernumber' || secondCell === 'order_number')) ||
-          sixthCell === 'items'
-        ) {
-          console.info(`[GoogleSheets] Auto-repairing mismatched order headers in tab "${tab.name}"...`);
-          await gasRequest(spreadsheetId, 'updateRow', tab.name, 1, tab.headers);
-        }
-      }
-    } catch (e) {
-      console.warn(`[ensureAllSheetsTabs] Warning for tab ${tab.name}:`, e);
-    }
-  }
-};
-
 export interface SharedSystemConfig {
   gasUrl?: string;
   onlineSpreadsheetId?: string;
@@ -765,12 +384,6 @@ export const saveSharedSystemConfig = async (
 
   for (const url of candidates) {
     try {
-      await postGasWithUrl(url, {
-        action: 'addSheet',
-        spreadsheetId,
-        sheet: SYSTEM_CONFIG_TAB_NAME,
-      });
-
       const existingRes = await postGasWithUrl(url, {
         action: 'getData',
         spreadsheetId,
@@ -778,14 +391,6 @@ export const saveSharedSystemConfig = async (
       });
 
       const rows: any[][] = Array.isArray(existingRes?.values) ? existingRes.values : [];
-      if (rows.length === 0) {
-        await postGasWithUrl(url, {
-          action: 'appendRow',
-          spreadsheetId,
-          sheet: SYSTEM_CONFIG_TAB_NAME,
-          rowData: ['key', 'value', 'updatedAt'],
-        });
-      }
 
       const keyToRowIndex = new Map<string, number>();
       for (let i = 1; i < rows.length; i++) {
@@ -952,50 +557,12 @@ export const fetchRolesFromSheets = async (id: string): Promise<RoleDefinition[]
   }
 };
 
-export const ensureRolesTabExists = async (
-  id: string,
-  seedRoles: RoleDefinition[] = DEFAULT_ROLES
-): Promise<RoleDefinition[]> => {
-  try {
-    await gasRequest(id, 'addSheet', ROLES_TAB_NAME);
-  } catch {
-    // Tab may already exist
-  }
-
-  let existingValues: any[] = [];
-  try {
-    const res = await gasRequest(id, 'getData', ROLES_TAB_NAME);
-    if (res && Array.isArray(res.values)) {
-      existingValues = res.values;
-    }
-  } catch {
-    existingValues = [];
-  }
-
-  if (existingValues.length === 0) {
-    await gasRequest(id, 'appendRow', ROLES_TAB_NAME, undefined, ROLES_HEADERS);
-    for (const r of mergeRolesWithDefaults(seedRoles)) {
-      await gasRequest(id, 'appendRow', ROLES_TAB_NAME, undefined, serializeRoleRow(r));
-    }
-    return fetchRolesFromSheets(id);
-  }
-
-  if (existingValues.length === 1) {
-    for (const r of mergeRolesWithDefaults(seedRoles)) {
-      await gasRequest(id, 'appendRow', ROLES_TAB_NAME, undefined, serializeRoleRow(r));
-    }
-    return fetchRolesFromSheets(id);
-  }
-
-  return parseRoles(existingValues);
-};
-
 export const saveRoleToSheet = async (
   id: string,
   role: RoleDefinition,
-  allCurrentRoles?: RoleDefinition[]
+  _allCurrentRoles?: RoleDefinition[]
 ): Promise<void> => {
-  const existing = await ensureRolesTabExists(id, allCurrentRoles || DEFAULT_ROLES);
+  const existing = await fetchRolesFromSheets(id);
   const found = existing.find((r) => r.id === role.id);
   const rowData = serializeRoleRow({
     ...role,
@@ -1114,42 +681,141 @@ export const fetchCustomersFromSheet = async (id: string): Promise<Customer[]> =
   }));
 };
 
+let customerWriteChain: Promise<unknown> = Promise.resolve();
+
+export interface SaveCustomerSheetResult {
+  id: string;
+  sheetsRowIndex?: number;
+  action: 'updated' | 'appended';
+}
+
 export const saveCustomerToSheet = async (
   id: string,
   c: Customer,
-  options?: { isNew?: boolean }
-) => {
-  const serializedPhotos =
-    Array.isArray(c.photoUrls) && c.photoUrls.length > 0
-      ? JSON.stringify(c.photoUrls.slice(0, 3))
-      : '';
-  const rowData = [
-    c.id || Date.now().toString(), c.name || '', formatPhoneForGoogleSheets(c.phone), c.address || '', 
-    c.routeName || '', c.mapsUrl || '', c.latitude || '', c.longitude || '', 
-    c.notes || '', c.updatedAt || new Date().toISOString(), serializedPhotos
-  ];
-
-  // Fast path 1: New customer -> append directly without reading the entire Customers tab first
-  if (options?.isNew) {
-    await gasRequest(id, 'appendRow', CUSTOMERS_TAB_NAME, undefined, rowData);
-    return;
+  options?: {
+    isNew?: boolean;
+    originalName?: string;
+    originalPhone?: string;
   }
+): Promise<SaveCustomerSheetResult> => {
+  const runTask = async (): Promise<SaveCustomerSheetResult> => {
+    const serializedPhotos =
+      Array.isArray(c.photoUrls) && c.photoUrls.length > 0
+        ? JSON.stringify(c.photoUrls.slice(0, 3))
+        : '';
 
-  // Fast path 2: Known sheetsRowIndex -> update row directly without reading the entire Customers tab
-  const knownRowIndex = Number(c.sheetsRowIndex);
-  if (Number.isInteger(knownRowIndex) && knownRowIndex >= 2) {
-    await gasRequest(id, 'updateRow', CUSTOMERS_TAB_NAME, knownRowIndex, rowData);
-    return;
-  }
+    const buildRowData = (resolvedId: string) => [
+      resolvedId,
+      c.name || '',
+      formatPhoneForGoogleSheets(c.phone),
+      c.address || '',
+      c.routeName || '',
+      c.mapsUrl || '',
+      c.latitude || '',
+      c.longitude || '',
+      c.notes || '',
+      c.updatedAt || new Date().toISOString(),
+      serializedPhotos,
+    ];
 
-  // Fallback for editing records whose row index is not yet cached locally
-  const existing = await fetchCustomersFromSheet(id);
-  const found = existing.find(x => x.id === c.id);
-  if (found && (found as any).sheetsRowIndex) {
-    await gasRequest(id, 'updateRow', CUSTOMERS_TAB_NAME, (found as any).sheetsRowIndex, rowData);
-  } else {
-    await gasRequest(id, 'appendRow', CUSTOMERS_TAB_NAME, undefined, rowData);
-  }
+    // Always verify against latest Customers rows in Google Sheets before writing
+    // (prevents duplicate rows on network retry, multi-device concurrent adds, or shifted legacy rows)
+    const existing = await fetchCustomersFromSheet(id);
+
+    const targetId = String(c.id || '').trim();
+    const targetNameKey = normalizeCustomerNameKey(c.name);
+    const targetPhoneKey = normalizeCustomerPhoneKey(c.phone);
+    const originalNameKey = normalizeCustomerNameKey(options?.originalName);
+    const originalPhoneKey = normalizeCustomerPhoneKey(options?.originalPhone);
+    const knownRowIndex = Number(c.sheetsRowIndex);
+
+    // Priority 1: Exact non-synthetic ID match
+    let found =
+      targetId && !isSyntheticRowId(targetId)
+        ? existing.find((x) => String(x.id || '').trim() === targetId)
+        : undefined;
+
+    // Priority 2: Verified sheetsRowIndex match (only when row still belongs to the same customer)
+    if (!found && Number.isInteger(knownRowIndex) && knownRowIndex >= 2) {
+      const rowAtIndex = existing.find((x) => x.sheetsRowIndex === knownRowIndex);
+      if (rowAtIndex) {
+        const rowId = String(rowAtIndex.id || '').trim();
+        const rowNameKey = normalizeCustomerNameKey(rowAtIndex.name);
+        const rowPhoneKey = normalizeCustomerPhoneKey(rowAtIndex.phone);
+        const matchesId = Boolean(targetId && rowId && rowId === targetId);
+        const matchesOriginal = Boolean(
+          originalNameKey &&
+            rowNameKey === originalNameKey &&
+            (!originalPhoneKey || !rowPhoneKey || rowPhoneKey === originalPhoneKey)
+        );
+        const matchesCurrent = Boolean(
+          targetNameKey &&
+            rowNameKey === targetNameKey &&
+            (!targetPhoneKey || !rowPhoneKey || rowPhoneKey === targetPhoneKey)
+        );
+        if (matchesId || matchesOriginal || matchesCurrent) {
+          found = rowAtIndex;
+        }
+      }
+    }
+
+    // Priority 3: Legacy row edited after row indices shifted -> match by original name & phone
+    if (!found && originalNameKey) {
+      found = existing.find((x) => {
+        const xNameKey = normalizeCustomerNameKey(x.name);
+        if (xNameKey !== originalNameKey) return false;
+        if (!originalPhoneKey) return true;
+        return normalizeCustomerPhoneKey(x.phone) === originalPhoneKey;
+      });
+    }
+
+    // Priority 4: Exact normalized Name + Phone match (deduplicates concurrent adds / retries)
+    if (!found && targetNameKey && targetPhoneKey) {
+      found = existing.find(
+        (x) =>
+          normalizeCustomerNameKey(x.name) === targetNameKey &&
+          normalizeCustomerPhoneKey(x.phone) === targetPhoneKey
+      );
+    }
+
+    if (found && found.sheetsRowIndex) {
+      const existingRealId =
+        found.id && !isSyntheticRowId(found.id) ? String(found.id).trim() : '';
+      const resolvedId =
+        existingRealId ||
+        (targetId && !isSyntheticRowId(targetId) ? targetId : `CUST-${Date.now()}`);
+
+      await gasRequest(
+        id,
+        'updateRow',
+        CUSTOMERS_TAB_NAME,
+        found.sheetsRowIndex,
+        buildRowData(resolvedId)
+      );
+      return {
+        id: resolvedId,
+        sheetsRowIndex: found.sheetsRowIndex,
+        action: 'updated',
+      };
+    }
+
+    const resolvedId =
+      targetId && !isSyntheticRowId(targetId) ? targetId : `CUST-${Date.now()}`;
+    await gasRequest(id, 'appendRow', CUSTOMERS_TAB_NAME, undefined, buildRowData(resolvedId));
+    return {
+      id: resolvedId,
+      sheetsRowIndex: existing.length + 2,
+      action: 'appended',
+    };
+  };
+
+  // Serialize customer writes within this client to prevent local read-then-write races
+  const nextOp = customerWriteChain.then(runTask, runTask);
+  customerWriteChain = nextOp.then(
+    () => undefined,
+    () => undefined
+  );
+  return nextOp;
 };
 
 export const deleteCustomerFromSheet = async (
@@ -2420,7 +2086,9 @@ export const parseFleetVehicles = (values: any[]): FleetVehicle[] => {
     const ownershipType: FleetVehicle['ownershipType'] =
       rawOwnership === 'hired' || rawOwnership.includes('ร่วม') || rawOwnership.includes('จ้าง')
         ? 'hired'
-        : 'company';
+        : rawOwnership === 'cash' || rawOwnership.includes('เงินสด')
+          ? 'cash'
+          : 'company';
 
     const rawStatus = String(row[10] || '').toLowerCase().trim();
     let status: FleetVehicle['status'] = 'active';
@@ -2476,6 +2144,8 @@ export const parseFleetVehicles = (values: any[]): FleetVehicle[] => {
           : undefined,
       depositStatus: row[33] ? normalizePartnerDepositStatus(row[33]) : undefined,
       depositNotes: row[34] ? String(row[34]).trim() : undefined,
+      bankName: row[35] ? String(row[35]).trim() : '',
+      bankAccountNumber: row[36] ? String(row[36]).replace(/^'+/, '').trim() : '',
       syncedToSheets: true,
     });
   });
@@ -2486,7 +2156,7 @@ const serializeFleetVehicleRow = (v: FleetVehicle): any[] => [
   v.id,
   v.plateNumber,
   v.province || '',
-  v.ownershipType === 'hired' ? 'รถร่วม' : 'รถบริษัท',
+  v.ownershipType === 'hired' ? 'รถร่วม' : v.ownershipType === 'cash' ? 'รถเงินสด' : 'รถบริษัท',
   v.vehicleType || '',
   v.brand || '',
   v.model || '',
@@ -2518,6 +2188,8 @@ const serializeFleetVehicleRow = (v: FleetVehicle): any[] => [
   v.depositEnabled && v.depositTargetAmount !== undefined ? Number(v.depositTargetAmount) : '',
   v.depositEnabled && v.depositStatus ? v.depositStatus : '',
   v.depositEnabled && v.depositNotes ? v.depositNotes : '',
+  v.bankName || '',
+  v.bankAccountNumber ? formatSheetsTextCell(v.bankAccountNumber) : '',
 ];
 
 export const fetchFleetVehiclesFromSheet = async (spreadsheetId: string): Promise<FleetVehicle[]> => {
@@ -2553,7 +2225,7 @@ export const deleteFleetVehicleFromSheet = async (spreadsheetId: string, vehicle
   const all = await fetchFleetVehiclesFromSheet(spreadsheetId);
   const found = all.find((item) => item.id === vehicleId);
   if (found && found.sheetsRowIndex) {
-    const emptyRow = new Array(FLEET_VEHICLES_HEADERS.length).fill('');
+    const emptyRow = new Array(37).fill('');
     await gasRequest(spreadsheetId, 'updateRow', FLEET_VEHICLES_TAB_NAME, found.sheetsRowIndex, emptyRow);
   }
 };
@@ -2591,24 +2263,6 @@ const normalizeSheetsPostalCode = (val: unknown): { postalCode: string; rawPosta
     return { postalCode: match[1], rawPostalCode: match[1], isMasked: false };
   }
   return { postalCode: 'MASKED', rawPostalCode: cleaned || '****', isMasked: true };
-};
-
-export const ensureOnlineLogisticsTabs = async (spreadsheetId: string): Promise<void> => {
-  const tabs = [
-    { name: ONLINE_DELIVERY_PLAN_TAB_NAME, headers: ONLINE_DELIVERY_PLAN_HEADERS },
-    { name: ONLINE_POSTAL_ROUTES_TAB_NAME, headers: ONLINE_POSTAL_ROUTES_HEADERS },
-  ];
-  for (const tab of tabs) {
-    try {
-      await gasRequest(spreadsheetId, 'addSheet', tab.name);
-      const res = await gasRequest(spreadsheetId, 'getData', tab.name);
-      if (!res || !res.values || res.values.length === 0) {
-        await gasRequest(spreadsheetId, 'appendRow', tab.name, undefined, tab.headers);
-      }
-    } catch (err) {
-      console.warn(`[ensureOnlineLogisticsTabs] Warning for ${tab.name}:`, err);
-    }
-  }
 };
 
 export const fetchOnlineDeliveryPlanFromSheet = async (
@@ -2761,8 +2415,6 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
   driverAssignments: Record<string, string>,
   options: { skipMasked?: boolean } = {}
 ): Promise<SaveOnlinePlanResult> => {
-  await ensureOnlineLogisticsTabs(spreadsheetId);
-
   // Read existing rows to prevent duplicates on same delivery date
   const existingRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
   const existingKeySet = new Set<string>();
@@ -2883,7 +2535,6 @@ export const saveOnlinePostalRoutesBatchToSheet = async (
   );
   if (validMappings.length === 0) return 0;
 
-  await ensureOnlineLogisticsTabs(spreadsheetId);
   const existing = await fetchOnlinePostalRoutesFromSheet(spreadsheetId);
   const existingMap = new Map<string, OnlinePostalRouteMapping>();
   for (const item of existing) {
@@ -2984,24 +2635,6 @@ const parseRouteScheduleActionType = (raw: string): RouteScheduleActionType => {
   if (s === 'clear_monthly' || s.includes('ล้างแผน')) return 'clear_monthly';
   if (s === 'set_daily' || s.includes('ตั้งค่า')) return 'set_daily';
   return 'update_daily';
-};
-
-export const ensureRouteScheduleTabs = async (spreadsheetId: string): Promise<void> => {
-  const tabs = [
-    { name: DAILY_ROUTE_SCHEDULES_TAB_NAME, headers: DAILY_ROUTE_SCHEDULES_HEADERS },
-    { name: ROUTE_SCHEDULE_HISTORY_TAB_NAME, headers: ROUTE_SCHEDULE_HISTORY_HEADERS },
-  ];
-  for (const tab of tabs) {
-    try {
-      await gasRequest(spreadsheetId, 'addSheet', tab.name);
-      const res = await gasRequest(spreadsheetId, 'getData', tab.name);
-      if (!res || !res.values || res.values.length === 0) {
-        await gasRequest(spreadsheetId, 'appendRow', tab.name, undefined, tab.headers);
-      }
-    } catch (err) {
-      console.warn(`[ensureRouteScheduleTabs] Warning for ${tab.name}:`, err);
-    }
-  }
 };
 
 export const parseDailyRouteSchedules = (values: any[]): Record<string, DailyRouteSchedule> => {
@@ -3118,7 +2751,6 @@ export const upsertDailyRouteScheduleToSheet = async (
   schedule: DailyRouteSchedule,
   routes: Route[]
 ): Promise<void> => {
-  await ensureRouteScheduleTabs(spreadsheetId);
   const res = await gasRequest(spreadsheetId, 'getData', DAILY_ROUTE_SCHEDULES_TAB_NAME);
   const values: any[][] = res?.values || [];
   let foundRowIndex: number | null = null;
@@ -3143,7 +2775,6 @@ export const upsertBatchDailyRouteSchedulesToSheet = async (
   routes: Route[],
   deletedDateStrings: string[] = []
 ): Promise<void> => {
-  await ensureRouteScheduleTabs(spreadsheetId);
   const res = await gasRequest(spreadsheetId, 'getData', DAILY_ROUTE_SCHEDULES_TAB_NAME);
   const values: any[][] = res?.values || [];
 
@@ -3174,7 +2805,7 @@ export const upsertBatchDailyRouteSchedulesToSheet = async (
     const existingIdx = existingRowIndexByDate.get(delDate);
     if (existingIdx && !schedules[delDate]) {
       updateIndices.push(existingIdx);
-      updateData.push(new Array(DAILY_ROUTE_SCHEDULES_HEADERS.length).fill(''));
+      updateData.push(new Array(10).fill(''));
     }
   }
 
@@ -3190,7 +2821,6 @@ export const deleteDailyRouteScheduleFromSheet = async (
   spreadsheetId: string,
   dateStr: string
 ): Promise<void> => {
-  await ensureRouteScheduleTabs(spreadsheetId);
   const res = await gasRequest(spreadsheetId, 'getData', DAILY_ROUTE_SCHEDULES_TAB_NAME);
   const values: any[][] = res?.values || [];
   for (let i = 1; i < values.length; i++) {
@@ -3206,7 +2836,6 @@ export const appendRouteScheduleHistoryToSheet = async (
   spreadsheetId: string,
   entry: RouteScheduleHistoryEntry
 ): Promise<void> => {
-  await ensureRouteScheduleTabs(spreadsheetId);
   const rowData = [
     entry.id,
     entry.timestamp,
@@ -3246,26 +2875,6 @@ const normalizePartnerDepositStatus = (raw: any): PartnerDepositStatus => {
   if (s === 'ครบกำหนดหักแล้ว' || s === 'completed') return 'ครบกำหนดหักแล้ว';
   if (s === 'หยุดวิ่งงาน' || s === 'inactive' || s === 'stopped') return 'หยุดวิ่งงาน';
   return 'กำลังหักเงิน';
-};
-
-export const ensurePartnerDepositTabs = async (spreadsheetId: string): Promise<void> => {
-  const tabs = [
-    { name: PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME, headers: PARTNER_DEPOSIT_DEDUCTIONS_HEADERS },
-    { name: PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME, headers: PARTNER_DEPOSIT_WITHDRAWALS_HEADERS },
-  ];
-  for (const tab of tabs) {
-    try {
-      await gasRequest(spreadsheetId, 'addSheet', tab.name);
-      const res = await gasRequest(spreadsheetId, 'getData', tab.name);
-      const rows: any[][] = res?.values || [];
-      const isBlank = rows.length === 0 || (rows.length === 1 && rows[0].every((c: any) => !String(c ?? '').trim()));
-      if (isBlank) {
-        await gasRequest(spreadsheetId, 'updateRow', tab.name, 1, tab.headers);
-      }
-    } catch (err) {
-      console.warn(`[ensurePartnerDepositTabs] Warning for ${tab.name}:`, err);
-    }
-  }
 };
 
 export const parsePartnerDepositVehicles = (values: any[]): PartnerDepositVehicle[] => {
@@ -3403,7 +3012,6 @@ export const appendPartnerDepositVehicleToSheet = async (
   spreadsheetId: string,
   vehicle: PartnerDepositVehicle
 ): Promise<void> => {
-  await ensurePartnerDepositTabs(spreadsheetId);
   await gasRequest(
     spreadsheetId,
     'appendRow',
@@ -3417,7 +3025,6 @@ export const updatePartnerDepositVehicleInSheet = async (
   spreadsheetId: string,
   vehicle: PartnerDepositVehicle
 ): Promise<void> => {
-  await ensurePartnerDepositTabs(spreadsheetId);
   const rowData = buildPartnerDepositVehicleRow(vehicle);
   const res = await gasRequest(spreadsheetId, 'getData', PARTNER_DEPOSIT_VEHICLES_TAB_NAME);
   const rows: any[][] = res?.values || [];
@@ -3472,7 +3079,6 @@ export const appendPartnerDepositDeductionToSheet = async (
   spreadsheetId: string,
   deduction: PartnerDepositDeduction
 ): Promise<void> => {
-  await ensurePartnerDepositTabs(spreadsheetId);
   const rowData = [
     deduction.deductionId,
     deduction.vehicleId,
@@ -3502,7 +3108,6 @@ export const appendPartnerDepositWithdrawalToSheet = async (
   spreadsheetId: string,
   withdrawal: PartnerDepositWithdrawal
 ): Promise<void> => {
-  await ensurePartnerDepositTabs(spreadsheetId);
   const rowData = [
     withdrawal.withdrawalId,
     withdrawal.vehicleId,

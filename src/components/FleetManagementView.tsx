@@ -51,6 +51,9 @@ import {
   Calendar,
   Building2,
   Handshake,
+  Banknote,
+  Landmark,
+  Copy,
   Image as ImageIcon,
 } from 'lucide-react';
 
@@ -80,7 +83,43 @@ const VEHICLE_TYPE_OPTIONS = [
 
 const FUEL_TYPE_OPTIONS = ['ดีเซล', 'เบนซิน', 'แก๊สโซฮอล์', 'NGV/LPG', 'ไฮบริด', 'ไฟฟ้า (EV)'];
 
+const THAI_BANK_OPTIONS = [
+  'ธนาคารกสิกรไทย',
+  'ธนาคารไทยพาณิชย์',
+  'ธนาคารกรุงไทย',
+  'ธนาคารกรุงเทพ',
+  'ธนาคารกรุงศรีอยุธยา',
+  'ธนาคารทหารไทยธนชาต (ttb)',
+  'ธนาคารออมสิน',
+  'ธนาคารเพื่อการเกษตรและสหกรณ์การเกษตร (ธ.ก.ส.)',
+  'ธนาคารยูโอบี',
+  'ธนาคารซีไอเอ็มบี ไทย',
+  'ธนาคารเกียรตินาคินภัทร',
+  'ธนาคารทิสโก้',
+  'ธนาคารแลนด์ แอนด์ เฮ้าส์',
+  'ธนาคารอาคารสงเคราะห์ (ธอส.)',
+  'ธนาคารอิสลามแห่งประเทศไทย',
+];
+
 const INSURANCE_TYPE_OPTIONS = ['ชั้น 1', 'ชั้น 2+', 'ชั้น 2', 'ชั้น 3+', 'ชั้น 3', 'ไม่มีประกันภาคสมัครใจ'];
+
+const OWNERSHIP_META: Record<
+  VehicleOwnershipType,
+  { label: string; textClass: string }
+> = {
+  company: {
+    label: 'รถบริษัท',
+    textClass: 'text-[#2563EB]',
+  },
+  hired: {
+    label: 'รถร่วม',
+    textClass: 'text-slate-600',
+  },
+  cash: {
+    label: 'รถเงินสด',
+    textClass: 'text-emerald-600',
+  },
+};
 
 const STATUS_META: Record<
   FleetVehicleStatus,
@@ -153,6 +192,8 @@ function createEmptyVehicleForm(): Partial<FleetVehicle> {
     status: 'active',
     driverName: '',
     driverPhone: '',
+    bankName: '',
+    bankAccountNumber: '',
     currentMileage: 0,
     taxExpiryDate: '',
     taxCost: 0,
@@ -251,6 +292,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
     const total = vehicles.length;
     const companyCount = vehicles.filter((v) => v.ownershipType === 'company').length;
     const hiredCount = vehicles.filter((v) => v.ownershipType === 'hired').length;
+    const cashCount = vehicles.filter((v) => v.ownershipType === 'cash').length;
     const activeCount = vehicles.filter((v) => v.status === 'active').length;
     const maintenanceCount = vehicles.filter((v) => v.status === 'maintenance').length;
     const inactiveCount = vehicles.filter((v) => v.status === 'inactive').length;
@@ -267,6 +309,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
       total,
       companyCount,
       hiredCount,
+      cashCount,
       activeCount,
       maintenanceCount,
       inactiveCount,
@@ -292,11 +335,14 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
         const haystack = [
           v.plateNumber,
           v.province,
+          (OWNERSHIP_META[v.ownershipType] || OWNERSHIP_META.company).label,
           v.brand,
           v.model,
           v.vehicleType,
           v.driverName,
           v.driverPhone,
+          v.bankName,
+          v.bankAccountNumber,
           v.insuranceCompany,
           v.prbCompany,
           v.insurancePolicyNumber,
@@ -480,6 +526,8 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
         status: (formData.status || 'active') as FleetVehicleStatus,
         driverName: String(formData.driverName || '').trim(),
         driverPhone: String(formData.driverPhone || '').trim(),
+        bankName: String(formData.bankName || '').trim(),
+        bankAccountNumber: String(formData.bankAccountNumber || '').trim(),
         currentMileage: Number(formData.currentMileage) || 0,
         taxExpiryDate: String(formData.taxExpiryDate || '').trim(),
         taxCost: Number(formData.taxCost) || 0,
@@ -588,7 +636,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
           'ลำดับ': idx + 1,
           'ทะเบียนรถ': v.plateNumber,
           'จังหวัด': v.province || '',
-          'ประเภทกรรมสิทธิ์': v.ownershipType === 'company' ? 'รถบริษัท' : 'รถร่วม/รถจ้าง',
+          'กองรถ': (OWNERSHIP_META[v.ownershipType] || OWNERSHIP_META.company).label,
           'ลักษณะตัวถัง': v.vehicleType || '',
           'ยี่ห้อ': v.brand || '',
           'รุ่นรถ': v.model || '',
@@ -598,6 +646,8 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
           'สถานะรถ': STATUS_META[v.status]?.label || v.status,
           'คนขับประจำ': v.driverName || '',
           'เบอร์โทรคนขับ': v.driverPhone || '',
+          'ชื่อธนาคาร': v.bankName || '',
+          'หมายเลขบัญชีธนาคาร': v.bankAccountNumber || '',
           'เลขไมล์ล่าสุด (กม.)': getEffectiveMileage(v),
           'วันหมดอายุภาษี': v.taxExpiryDate || '',
           'สถานะภาษี': taxEval.label,
@@ -672,7 +722,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
               จัดการรถ (Fleet Management)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              ทะเบียนกองรถบริษัทและรถร่วม คนขับประจำ เลขไมล์ และวันหมดอายุภาษี พ.ร.บ. ประกันภัย
+              ทะเบียนกองรถบริษัท รถร่วม และรถเงินสด คนขับประจำ เลขไมล์ และวันหมดอายุภาษี พ.ร.บ. ประกันภัย
             </p>
           </div>
         </div>
@@ -720,7 +770,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
             {kpiStats.total} <span className="text-xs font-medium text-slate-400">คัน</span>
           </div>
           <div className="mt-1.5 text-[11px] text-slate-400">
-            รถบริษัท {kpiStats.companyCount} · รถร่วม {kpiStats.hiredCount}
+            รถบริษัท {kpiStats.companyCount} · รถร่วม {kpiStats.hiredCount} · รถเงินสด {kpiStats.cashCount}
           </div>
         </div>
 
@@ -870,6 +920,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                   { id: 'all', label: 'ทั้งหมด' },
                   { id: 'company', label: 'รถบริษัท' },
                   { id: 'hired', label: 'รถร่วม' },
+                  { id: 'cash', label: 'รถเงินสด' },
                 ] as const
               ).map((item) => (
                 <button
@@ -949,7 +1000,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
             </h3>
             <p className="text-xs text-slate-500 mt-1">
               {vehicles.length === 0
-                ? 'เริ่มต้นเพิ่มทะเบียนรถบริษัทหรือรถร่วมเพื่อติดตามภาษี พ.ร.บ. ประกันภัย และเชื่อมต่อไปยังหน้าซ่อมบำรุง'
+                ? 'เริ่มต้นเพิ่มทะเบียนรถบริษัท รถร่วม หรือรถเงินสดเพื่อติดตามภาษี พ.ร.บ. ประกันภัย และเชื่อมต่อไปยังหน้าซ่อมบำรุง'
                 : 'ลองล้างตัวกรองหรือเปลี่ยนคำค้นหา'}
             </p>
           </div>
@@ -1010,13 +1061,11 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5">
                           <span
-                            className={
-                              v.ownershipType === 'company'
-                                ? 'text-[#2563EB] font-semibold'
-                                : 'text-slate-600 font-semibold'
-                            }
+                            className={`${
+                              (OWNERSHIP_META[v.ownershipType] || OWNERSHIP_META.company).textClass
+                            } font-semibold`}
                           >
-                            {v.ownershipType === 'company' ? 'รถบริษัท' : 'รถร่วม'}
+                            {(OWNERSHIP_META[v.ownershipType] || OWNERSHIP_META.company).label}
                           </span>
                           {v.province && (
                             <>
@@ -1046,6 +1095,14 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                           {effMileage > 0 ? `${effMileage.toLocaleString()} กม.` : 'ยังไม่บันทึกไมล์'}
                           {photoCount > 0 && ` · รูป ${photoCount}`}
                         </div>
+                        {(v.bankName || v.bankAccountNumber) && (
+                          <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1 truncate max-w-[210px]">
+                            <Landmark className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span className="truncate">
+                              {[v.bankName, v.bankAccountNumber].filter(Boolean).join(' · ')}
+                            </span>
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 align-top">{renderExpiryCell(v.taxExpiryDate)}</td>
@@ -1135,10 +1192,10 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                         </span>
                         <span
                           className={`text-[11px] font-semibold ${
-                            v.ownershipType === 'company' ? 'text-[#2563EB]' : 'text-slate-500'
+                            (OWNERSHIP_META[v.ownershipType] || OWNERSHIP_META.company).textClass
                           }`}
                         >
-                          {v.ownershipType === 'company' ? 'รถบริษัท' : 'รถร่วม'}
+                          {(OWNERSHIP_META[v.ownershipType] || OWNERSHIP_META.company).label}
                         </span>
                         {v.depositEnabled && v.depositCode && (
                           <span
@@ -1166,15 +1223,25 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                   </div>
 
                   {/* Driver & Mileage */}
-                  <div className="flex items-center justify-between text-xs py-2.5 border-y border-slate-100 tabular-nums">
-                    <div className="flex items-center gap-1.5 text-slate-600 min-w-0">
-                      <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span className="truncate font-medium">{v.driverName || 'ไม่ระบุคนขับ'}</span>
+                  <div className="py-2.5 border-y border-slate-100 tabular-nums space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-1.5 text-slate-600 min-w-0">
+                        <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate font-medium">{v.driverName || 'ไม่ระบุคนขับ'}</span>
+                      </div>
+                      <div className="flex items-center gap-1 text-slate-500 shrink-0">
+                        <Gauge className="w-3.5 h-3.5 text-slate-400" />
+                        <span className="font-semibold text-[#111827]">{effMileage.toLocaleString()} กม.</span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1 text-slate-500 shrink-0">
-                      <Gauge className="w-3.5 h-3.5 text-slate-400" />
-                      <span className="font-semibold text-[#111827]">{effMileage.toLocaleString()} กม.</span>
-                    </div>
+                    {(v.bankName || v.bankAccountNumber) && (
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0">
+                        <Landmark className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">
+                          {[v.bankName, v.bankAccountNumber].filter(Boolean).join(' · ')}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* 3 Compliance Dates (Single-elevation divided columns) */}
@@ -1290,10 +1357,10 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
               <div className="space-y-3">
                 <div className="text-xs font-extrabold text-[#0F172A] border-b border-slate-200 pb-1.5 flex items-center gap-1.5">
                   <Truck className="w-4 h-4 text-[#1D4ED8]" />
-                  <span>1. ข้อมูลพื้นฐานและประเภทกรรมสิทธิ์</span>
+                  <span>1. ข้อมูลพื้นฐานและกองรถ</span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">
                       ทะเบียนรถ <span className="text-[#DC2626]">*</span>
@@ -1317,34 +1384,49 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-[#F1F5F9]/50 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none"
                     />
                   </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">ประเภทกรรมสิทธิ์</label>
-                    <div className="grid grid-cols-2 gap-1.5 bg-[#F1F5F9] p-1 rounded-xl border border-slate-200">
-                      <button
-                        type="button"
-                        onClick={() => setFormData({ ...formData, ownershipType: 'company' })}
-                        className={`py-1.5 rounded-lg font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                          formData.ownershipType === 'company'
-                            ? 'bg-[#1D4ED8] text-white'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        <Building2 className="w-3.5 h-3.5" />
-                        <span>รถบริษัท</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFormData({ ...formData, ownershipType: 'hired' })}
-                        className={`py-1.5 rounded-lg font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                          formData.ownershipType === 'hired'
-                            ? 'bg-[#1D4ED8] text-white'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        <Handshake className="w-3.5 h-3.5" />
-                        <span>รถร่วม</span>
-                      </button>
-                    </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    กองรถ <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 bg-[#F1F5F9] p-1 rounded-xl border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setFormData({ ...formData, ownershipType: 'company' })}
+                      className={`py-2 rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        formData.ownershipType === 'company'
+                          ? 'bg-[#1D4ED8] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Building2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>รถบริษัท</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormData({ ...formData, ownershipType: 'hired' })}
+                      className={`py-2 rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        formData.ownershipType === 'hired'
+                          ? 'bg-[#1D4ED8] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Handshake className="w-3.5 h-3.5 shrink-0" />
+                      <span>รถร่วม</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormData({ ...formData, ownershipType: 'cash' })}
+                      className={`py-2 rounded-lg font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        formData.ownershipType === 'cash'
+                          ? 'bg-[#1D4ED8] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Banknote className="w-3.5 h-3.5 shrink-0" />
+                      <span>รถเงินสด</span>
+                    </button>
                   </div>
                 </div>
 
@@ -1441,11 +1523,11 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                 </div>
               </div>
 
-              {/* Section 2: Driver & Mileage */}
+              {/* Section 2: Driver, Bank Account & Mileage */}
               <div className="space-y-3">
                 <div className="text-xs font-extrabold text-[#0F172A] border-b border-slate-200 pb-1.5 flex items-center gap-1.5">
                   <User className="w-4 h-4 text-[#1D4ED8]" />
-                  <span>2. พนักงานขับรถประจำคัน &amp; เลขไมล์ล่าสุด</span>
+                  <span>2. พนักงานขับรถ, บัญชีธนาคาร &amp; เลขไมล์ล่าสุด</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
@@ -1492,6 +1574,45 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                         setFormData({ ...formData, currentMileage: Number(e.target.value) || 0 })
                       }
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-[#F1F5F9]/50 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                {/* Bank Account Info for Payouts (all 3 fleet types) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      ชื่อธนาคาร{' '}
+                      {formData.ownershipType === 'cash' && (
+                        <span className="text-[11px] font-medium text-emerald-600">
+                          (ใช้ทำจ่ายรถเงินสด)
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      list="fleet-thai-bank-options"
+                      value={formData.bankName || ''}
+                      onChange={(e) => setFormData({ ...formData, bankName: e.target.value })}
+                      placeholder="เลือกหรือพิมพ์ชื่อธนาคาร เช่น ธนาคารกสิกรไทย"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-[#F1F5F9]/50 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none"
+                    />
+                    <datalist id="fleet-thai-bank-options">
+                      {THAI_BANK_OPTIONS.map((bank) => (
+                        <option key={bank} value={bank} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">หมายเลขบัญชีธนาคาร</label>
+                    <input
+                      type="text"
+                      value={formData.bankAccountNumber || ''}
+                      onChange={(e) =>
+                        setFormData({ ...formData, bankAccountNumber: e.target.value })
+                      }
+                      placeholder="เช่น 123-4-56789-0"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-[#F1F5F9]/50 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none tabular-nums font-medium"
                     />
                   </div>
                 </div>
@@ -1959,7 +2080,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                 <div className="flex items-center gap-2">
                   <h3 className="text-base font-extrabold">{detailVehicle.plateNumber}</h3>
                   <span className="text-[11px] font-semibold text-blue-200">
-                    · {detailVehicle.ownershipType === 'company' ? 'รถบริษัท' : 'รถร่วม/รถจ้าง'}
+                    · {(OWNERSHIP_META[detailVehicle.ownershipType] || OWNERSHIP_META.company).label}
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 mt-0.5">
@@ -2029,6 +2150,48 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                     </span>
                   </div>
                 </div>
+              </div>
+
+              {/* Bank Account Info */}
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-white border border-slate-200 text-[#1D4ED8] flex items-center justify-center shrink-0">
+                    <Landmark className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-semibold text-slate-500">
+                      บัญชีธนาคารสำหรับทำจ่าย
+                    </div>
+                    <div className="font-bold text-[#0F172A] mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>{detailVehicle.bankName || 'ยังไม่ระบุชื่อธนาคาร'}</span>
+                      {detailVehicle.bankAccountNumber && (
+                        <>
+                          <span className="text-slate-300 font-normal">·</span>
+                          <span className="font-mono text-[#1D4ED8]">
+                            {detailVehicle.bankAccountNumber}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {detailVehicle.bankAccountNumber && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(detailVehicle.bankAccountNumber || '');
+                      onShowToast?.(
+                        'success',
+                        'คัดลอกเลขบัญชีแล้ว',
+                        `${detailVehicle.bankName ? `${detailVehicle.bankName} ` : ''}${detailVehicle.bankAccountNumber}`
+                      );
+                    }}
+                    className="nordic-btn-soft px-3 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 self-start sm:self-center shrink-0 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-slate-500" />
+                    <span>คัดลอกเลขบัญชี</span>
+                  </button>
+                )}
               </div>
 
               {/* Tax / PRB / Insurance cards */}

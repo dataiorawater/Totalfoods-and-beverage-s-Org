@@ -46,6 +46,7 @@ import {
 } from './data/mockData';
 import { formatNowUtcPlus7Iso } from './utils/callPlanUtils';
 import { normalizeThaiPhone } from './utils/phoneUtils';
+import { findCustomerDuplicates } from './utils/customerDuplicateUtils';
 import { parseDateRobust, formatThaiDateTime } from './utils/dateUtils';
 import { getRoleShortLabel } from './utils/roleUtils';
 import { getVehicleComplianceAlerts, EXPIRY_WARNING_DAYS } from './utils/fleetUtils';
@@ -58,9 +59,6 @@ import {
   saveRouteToSheet,
   deleteRouteFromSheet,
   updateOrderStatusInSheet,
-  ensureAllSheetsTabs,
-  migrateOrderHeaders,
-  migrateRouteHeaders,
   fetchAllDataBulk,
   fetchUsersFromSheets,
   fetchRolesFromSheets,
@@ -203,6 +201,8 @@ type PendingSyncJob =
       label: string;
       isNew: boolean;
       payload: Customer;
+      originalName?: string;
+      originalPhone?: string;
       status: 'pending' | 'syncing' | 'failed';
       error?: string;
       createdAt: number;
@@ -1181,10 +1181,6 @@ export default function App() {
     options?.onProgress?.('กำลังเชื่อมต่อฐานข้อมูล Google Sheets...', 15);
 
     try {
-      // 1. Auto-repair tabs and headers in background
-      ensureAllSheetsTabs(sheetsConfig.spreadsheetId, sheetsConfig.sheetName)
-        .catch(e => console.warn('ensureAllSheetsTabs error:', e));
-
       options?.onProgress?.('กำลังดึงข้อมูลทั้งหมดจากฐานข้อมูล...', 35);
 
       // 2. Try bulk fetch first (fastest, single roundtrip)
@@ -1900,17 +1896,39 @@ export default function App() {
                 syncedToSheets: true,
               };
 
-              await saveCustomerToSheet(spreadsheetId, finalCustomer, {
+              const savedMeta = await saveCustomerToSheet(spreadsheetId, finalCustomer, {
                 isNew: targetJob.isNew,
+                originalName: targetJob.originalName,
+                originalPhone: targetJob.originalPhone,
               });
 
-              // Replace temporary local base64 previews with final Google Drive links in state
-              setCustomers((prev) =>
-                prev.map((c) => (c.id === finalCustomer.id ? { ...c, ...finalCustomer } : c))
-              );
+              const syncedCustomer: Customer = {
+                ...finalCustomer,
+                id: savedMeta.id || finalCustomer.id,
+                sheetsRowIndex: savedMeta.sheetsRowIndex ?? finalCustomer.sheetsRowIndex,
+                syncedToSheets: true,
+              };
+
+              // Replace temporary local base64 previews with final Google Drive links & canonical Sheet row index/ID
+              setCustomers((prev) => {
+                const updated = prev.map((c) =>
+                  c.id === targetJob.payload.id || c.id === syncedCustomer.id
+                    ? { ...c, ...syncedCustomer }
+                    : c
+                );
+                // Deduplicate in case sheet upsert merged into an already-existing customer ID
+                const seen = new Set<string>();
+                return updated.filter((c) => {
+                  if (!c.id) return true;
+                  if (seen.has(c.id)) return false;
+                  seen.add(c.id);
+                  return true;
+                });
+              });
               setSavedCustomerSuccessPopup((prev) =>
-                prev && prev.customer.id === finalCustomer.id
-                  ? { ...prev, customer: finalCustomer }
+                prev &&
+                (prev.customer.id === targetJob.payload.id || prev.customer.id === syncedCustomer.id)
+                  ? { ...prev, customer: syncedCustomer }
                   : prev
               );
             } else if (targetJob.kind === 'checkin') {
@@ -2204,6 +2222,24 @@ export default function App() {
     const existingCustomer = isEditMode
       ? customers.find((c) => c.id === custData.id)
       : undefined;
+
+    // Strict defense-in-depth guard: block creating a new customer if both name & phone already exist
+    if (!isEditMode) {
+      const dupCheck = findCustomerDuplicates(customers, {
+        name: custData.name,
+        phone: custData.phone,
+      });
+      if (dupCheck.hasExactDuplicate) {
+        const matched = dupCheck.exactMatches[0];
+        showToast(
+          'error',
+          'พบข้อมูลลูกค้าซ้ำในระบบ',
+          `มีลูกค้า "${matched.name}" (${matched.phone || '-'}) อยู่ในระบบแล้ว กรุณาแก้ไขรายการเดิมแทนการเพิ่มใหม่`
+        );
+        return false;
+      }
+    }
+
     const parsedCoords = extractCustomerCoords({
       id: custData.id || '',
       name: custData.name,
@@ -2246,6 +2282,8 @@ export default function App() {
         label: `${isEditMode ? 'อัปเดตลูกค้า' : 'ลูกค้าใหม่'}: ${newCustomer.name}`,
         isNew: !isEditMode,
         payload: newCustomer,
+        originalName: existingCustomer?.name,
+        originalPhone: existingCustomer?.phone,
         status: 'pending',
         createdAt: Date.now(),
       });
@@ -3476,6 +3514,7 @@ export default function App() {
           onClose={() => setIsNewCustomerOpen(false)}
           currentUser={currentUser}
           routes={routes}
+          customers={customers}
           onSaveCustomer={handleSaveCustomer}
           sheetsConnected={!!sheetsConfig?.spreadsheetId}
         />

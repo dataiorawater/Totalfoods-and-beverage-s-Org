@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { hasPermission, isOwnDataScope, isUserInTeam } from '../services/permissions';
 import {
   UserPlus,
@@ -36,6 +36,7 @@ import {
 import { BrandLogo } from './BrandLogo';
 import { Customer, StaffUser, Route, DailyRouteSchedule } from '../types';
 import { normalizeThaiPhone, toTelHref } from '../utils/phoneUtils';
+import { findCustomerDuplicates } from '../utils/customerDuplicateUtils';
 import { StorePhotoUploader } from './StorePhotoUploader';
 import {
   getCachedPreUploadedUrl,
@@ -109,6 +110,8 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [confirmBranchDuplicate, setConfirmBranchDuplicate] = useState(false);
   const [uploadStatusText, setUploadStatusText] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -374,9 +377,26 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     setRouteName(newRouteName);
   };
 
+  // Real-time strict duplicate detection (checks against ALL customers in system)
+  const duplicateCheck = useMemo(
+    () =>
+      findCustomerDuplicates(customers, {
+        id: editingId,
+        name,
+        phone,
+      }),
+    [customers, editingId, name, phone]
+  );
+
+  // Reset branch confirmation whenever name, phone, or editing target changes
+  useEffect(() => {
+    setConfirmBranchDuplicate(false);
+  }, [name, phone, editingId, isFormModalOpen]);
+
   // Submit New / Edited Customer
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg(null);
     setSuccessMsg(null);
 
@@ -395,6 +415,21 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
       setErrorMsg('กรุณากรอกเบอร์โทรศัพท์ลูกค้า');
       return;
     }
+
+    // Strict duplicate check: block exact (name + phone) duplicate, require explicit confirmation for partial duplicate
+    if (duplicateCheck.hasExactDuplicate) {
+      setErrorMsg(
+        'พบลูกค้าชื่อและเบอร์โทรนี้ในระบบแล้ว ไม่สามารถบันทึกซ้ำได้ กรุณากดแก้ไขข้อมูลลูกค้าเดิมแทน'
+      );
+      return;
+    }
+    if (duplicateCheck.hasPartialDuplicate && !confirmBranchDuplicate) {
+      setErrorMsg(
+        'พบข้อมูลลูกค้าที่ชื่อหรือเบอร์โทรซ้ำกับในระบบ กรุณาติ๊กยืนยันว่าเป็นคนละสาขา หรือเลือกแก้ไขรายการเดิมแทน'
+      );
+      return;
+    }
+
     if (!cleanRouteName) {
       setErrorMsg('กรุณาระบุสายการเข้าเยี่ยม');
       return;
@@ -412,6 +447,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     setUploadStatusText('กำลังบันทึก...');
     try {
@@ -444,14 +480,16 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         setRouteName('');
         setMapsUrl('');
         setPhotoUrls([]);
+        setConfirmBranchDuplicate(false);
         setErrorMsg(null);
         setIsFormModalOpen(false);
       } else {
-        setErrorMsg('ไม่สามารถบันทึกข้อมูลลูกค้าได้ กรุณาตรวจสอบการเชื่อมต่อ');
+        setErrorMsg('ไม่สามารถบันทึกข้อมูลลูกค้าได้ กรุณาตรวจสอบข้อมูลซ้ำหรือการเชื่อมต่อ');
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'เกิดข้อผิดพลาดในการบันทึกข้อมูลลูกค้า');
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
       setUploadStatusText(null);
     }
@@ -1195,6 +1233,115 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                 </div>
               </div>
 
+              {/* Strict Real-Time Duplicate Detection Banner */}
+              {duplicateCheck.hasExactDuplicate && (() => {
+                const exact = duplicateCheck.exactMatches[0];
+                return (
+                  <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl space-y-2">
+                    <div className="flex items-start gap-2 text-rose-800">
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold">
+                          พบข้อมูลลูกค้านี้ในระบบแล้ว (ชื่อร้านและเบอร์โทรซ้ำ)
+                        </p>
+                        <p className="text-[11px] text-rose-700 mt-0.5 leading-relaxed">
+                          ไม่สามารถบันทึกซ้ำได้: <span className="font-bold">{exact.name}</span>
+                          {exact.phone ? ` • ${exact.phone}` : ''}
+                          {exact.routeName ? ` • สาย ${exact.routeName}` : ''}
+                        </p>
+                        {exact.address && (
+                          <p className="text-[11px] text-rose-600/90 mt-0.5 line-clamp-1">
+                            {exact.address}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    {!editingId && canEditCustomer && (
+                      <button
+                        type="button"
+                        onClick={() => handleEditClick(exact)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition-colors cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>เปิดแก้ไขข้อมูลลูกค้านี้แทน</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {!duplicateCheck.hasExactDuplicate && duplicateCheck.hasPartialDuplicate && (() => {
+                const partialItems = [
+                  ...duplicateCheck.nameOnlyMatches.map((c) => ({ customer: c, reason: 'ชื่อร้านซ้ำ' })),
+                  ...duplicateCheck.phoneOnlyMatches.map((c) => ({ customer: c, reason: 'เบอร์โทรซ้ำ' })),
+                ];
+                return (
+                  <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-2.5">
+                    <div className="flex items-start gap-2 text-amber-900">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold">
+                          พบข้อมูลลูกค้าที่อาจซ้ำกันในระบบ ({partialItems.length} รายการ)
+                        </p>
+                        <p className="text-[11px] text-amber-800/90 mt-0.5">
+                          กรุณาตรวจสอบว่าไม่ใช่ร้านเดิมก่อนบันทึก หากเป็นร้านเดิมให้กดแก้ไขรายการเดิมแทน
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 max-h-32 overflow-y-auto pr-0.5">
+                      {partialItems.slice(0, 3).map(({ customer: dup, reason }) => (
+                        <div
+                          key={`${dup.id}-${reason}`}
+                          className="flex items-center justify-between gap-2 bg-white/90 border border-amber-200/80 rounded-lg px-2.5 py-1.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[11px] font-bold text-slate-900 truncate">
+                                {dup.name}
+                              </span>
+                              <span className="text-[10px] font-semibold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                                {reason}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                              {dup.phone || '-'}
+                              {dup.routeName ? ` · สาย ${dup.routeName}` : ''}
+                            </p>
+                          </div>
+                          {!editingId && canEditCustomer && (
+                            <button
+                              type="button"
+                              onClick={() => handleEditClick(dup)}
+                              className="shrink-0 px-2 py-1 text-[10px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors cursor-pointer"
+                            >
+                              แก้ไขรายการนี้
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      {partialItems.length > 3 && (
+                        <p className="text-[10px] text-amber-700 pl-1">
+                          และอีก {partialItems.length - 3} รายการที่คล้ายกัน
+                        </p>
+                      )}
+                    </div>
+
+                    <label className="flex items-start gap-2 pt-1 border-t border-amber-200/80 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={confirmBranchDuplicate}
+                        onChange={(e) => setConfirmBranchDuplicate(e.target.checked)}
+                        className="mt-0.5 w-3.5 h-3.5 rounded border-amber-400 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                      />
+                      <span className="text-[11px] font-semibold text-amber-950 leading-snug">
+                        ยืนยันว่าเป็นคนละสาขา / ต้องการบันทึกเป็นข้อมูลลูกค้าใหม่
+                      </span>
+                    </label>
+                  </div>
+                );
+              })()}
+
               {/* 3. Route */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1311,12 +1458,16 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={
+                    isSubmitting ||
+                    duplicateCheck.hasExactDuplicate ||
+                    (duplicateCheck.hasPartialDuplicate && !confirmBranchDuplicate)
+                  }
                   className={`inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-xl font-bold text-xs sm:text-sm shadow-md transition-all cursor-pointer ${
                     editingId
                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-600/20'
                       : 'bg-blue-600 hover:bg-blue-700 text-white shadow-blue-600/20'
-                  } disabled:opacity-50`}
+                  } disabled:opacity-50 disabled:cursor-not-allowed`}
                 >
                   {isSubmitting ? (
                     <>

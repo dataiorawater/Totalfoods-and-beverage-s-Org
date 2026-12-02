@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { isOwnDataScope } from '../services/permissions';
 import {
   X,
@@ -11,20 +11,23 @@ import {
   Save,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
-import { StaffUser, Route } from '../types';
+import { StaffUser, Route, Customer } from '../types';
 import { StorePhotoUploader } from './StorePhotoUploader';
 import { getCachedPreUploadedUrl } from '../services/googleDrive';
 import { doesRouteBelongToUser } from '../utils/callPlanUtils';
+import { findCustomerDuplicates } from '../utils/customerDuplicateUtils';
 
 interface NewCustomerModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentUser?: StaffUser;
   routes?: Route[];
+  customers?: Customer[];
   onSaveCustomer: (customer: {
     name: string;
     phone: string;
@@ -41,6 +44,7 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
   onClose,
   currentUser,
   routes = [],
+  customers = [],
   onSaveCustomer,
   sheetsConnected,
 }) => {
@@ -53,6 +57,8 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
 
   const [isLocating, setIsLocating] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [confirmBranchDuplicate, setConfirmBranchDuplicate] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -137,10 +143,20 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
+  const duplicateCheck = useMemo(
+    () => findCustomerDuplicates(customers, { name, phone }),
+    [customers, name, phone]
+  );
+
+  useEffect(() => {
+    setConfirmBranchDuplicate(false);
+  }, [name, phone, isOpen]);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg(null);
     setSuccessMsg(null);
 
@@ -159,6 +175,20 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
       setErrorMsg('กรุณากรอกเบอร์โทรศัพท์ลูกค้า');
       return;
     }
+
+    if (duplicateCheck.hasExactDuplicate) {
+      setErrorMsg(
+        'พบลูกค้าชื่อและเบอร์โทรนี้ในระบบแล้ว ไม่สามารถเพิ่มซ้ำได้ กรุณาไปแก้ไขที่หน้าข้อมูลลูกค้าแทน'
+      );
+      return;
+    }
+    if (duplicateCheck.hasPartialDuplicate && !confirmBranchDuplicate) {
+      setErrorMsg(
+        'พบข้อมูลลูกค้าที่ชื่อหรือเบอร์โทรซ้ำกับในระบบ กรุณาติ๊กยืนยันว่าเป็นคนละสาขาก่อนบันทึก'
+      );
+      return;
+    }
+
     if (!cleanRouteName) {
       setErrorMsg('กรุณาระบุสายการเข้าเยี่ยม');
       return;
@@ -176,6 +206,7 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       // Reuse any Drive URLs that already finished pre-uploading; remaining photos upload in parallel in background
@@ -199,14 +230,16 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
         setRouteName('');
         setMapsUrl('');
         setPhotoUrls([]);
+        setConfirmBranchDuplicate(false);
         setSuccessMsg(null);
         onClose();
       } else {
-        setErrorMsg('ไม่สามารถบันทึกลง Google Sheets ได้ กรุณาตรวจสอบการเชื่อมต่อ');
+        setErrorMsg('ไม่สามารถบันทึกลง Google Sheets ได้ กรุณาตรวจสอบข้อมูลซ้ำหรือการเชื่อมต่อ');
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'เกิดข้อผิดพลาดในการบันทึกข้อมูลลูกค้า');
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -287,6 +320,78 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
               <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
             </div>
           </div>
+
+          {/* Strict Real-Time Duplicate Detection Banner */}
+          {duplicateCheck.hasExactDuplicate && (() => {
+            const exact = duplicateCheck.exactMatches[0];
+            return (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2 text-rose-800">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold">
+                    พบข้อมูลลูกค้านี้ในระบบแล้ว (ชื่อร้านและเบอร์โทรซ้ำ)
+                  </p>
+                  <p className="text-[11px] text-rose-700 mt-0.5 leading-relaxed">
+                    ไม่สามารถเพิ่มซ้ำได้: <span className="font-bold">{exact.name}</span>
+                    {exact.phone ? ` • ${exact.phone}` : ''}
+                    {exact.routeName ? ` • สาย ${exact.routeName}` : ''}
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+
+          {!duplicateCheck.hasExactDuplicate && duplicateCheck.hasPartialDuplicate && (() => {
+            const partialItems = [
+              ...duplicateCheck.nameOnlyMatches.map((c) => ({ customer: c, reason: 'ชื่อร้านซ้ำ' })),
+              ...duplicateCheck.phoneOnlyMatches.map((c) => ({ customer: c, reason: 'เบอร์โทรซ้ำ' })),
+            ];
+            return (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-2">
+                <div className="flex items-start gap-2 text-amber-900">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold">
+                      พบข้อมูลลูกค้าที่อาจซ้ำกันในระบบ ({partialItems.length} รายการ)
+                    </p>
+                    <p className="text-[11px] text-amber-800/90 mt-0.5">
+                      กรุณาตรวจสอบว่าไม่ใช่ลูกค้าเดิมก่อนบันทึก
+                    </p>
+                  </div>
+                </div>
+                <div className="space-y-1 max-h-28 overflow-y-auto">
+                  {partialItems.slice(0, 3).map(({ customer: dup, reason }) => (
+                    <div
+                      key={`${dup.id}-${reason}`}
+                      className="bg-white/90 border border-amber-200/80 rounded-lg px-2.5 py-1.5"
+                    >
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] font-bold text-slate-900 truncate">{dup.name}</span>
+                        <span className="text-[10px] font-semibold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                          {reason}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                        {dup.phone || '-'}
+                        {dup.routeName ? ` · สาย ${dup.routeName}` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+                <label className="flex items-start gap-2 pt-1 border-t border-amber-200/80 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={confirmBranchDuplicate}
+                    onChange={(e) => setConfirmBranchDuplicate(e.target.checked)}
+                    className="mt-0.5 w-3.5 h-3.5 rounded border-amber-400 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                  />
+                  <span className="text-[11px] font-semibold text-amber-950 leading-snug">
+                    ยืนยันว่าเป็นคนละสาขา / ต้องการบันทึกเป็นข้อมูลลูกค้าใหม่
+                  </span>
+                </label>
+              </div>
+            );
+          })()}
 
           {/* Route */}
           <div>
@@ -414,8 +519,12 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer"
+              disabled={
+                isSubmitting ||
+                duplicateCheck.hasExactDuplicate ||
+                (duplicateCheck.hasPartialDuplicate && !confirmBranchDuplicate)
+              }
+              className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer"
             >
               {isSubmitting ? (
                 <>

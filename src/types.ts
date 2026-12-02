@@ -446,7 +446,7 @@ export interface VehicleMaintenanceRecord {
   sheetsRowIndex?: number;
 }
 
-export type VehicleOwnershipType = 'company' | 'hired';
+export type VehicleOwnershipType = 'company' | 'hired' | 'cash';
 
 export type FleetVehicleStatus = 'active' | 'maintenance' | 'inactive';
 
@@ -454,7 +454,7 @@ export interface FleetVehicle {
   id: string;
   plateNumber: string;            // ทะเบียนรถ เช่น 1ฒศ-8899
   province?: string;              // จังหวัดทะเบียนรถ
-  ownershipType: VehicleOwnershipType; // 'company' (รถบริษัท) | 'hired' (รถร่วม/รถจ้าง)
+  ownershipType: VehicleOwnershipType; // 'company' (รถบริษัท) | 'hired' (รถร่วม) | 'cash' (รถเงินสด)
   vehicleType: string;            // ลักษณะตัวถัง เช่น กระบะตอนเดียวตู้ทึบ, กระบะคอก, 4 ล้อใหญ่
   brand: string;                  // ยี่ห้อ เช่น Toyota, Isuzu
   model: string;                  // รุ่นรถ เช่น Hilux Revo 2.4
@@ -464,6 +464,8 @@ export interface FleetVehicle {
   status: FleetVehicleStatus;     // 'active' | 'maintenance' | 'inactive'
   driverName?: string;            // พนักงานขับรถประจำคัน
   driverPhone?: string;           // เบอร์โทรคนขับ
+  bankName?: string;              // ชื่อธนาคาร (สำหรับทำจ่ายเงินค่ารถ)
+  bankAccountNumber?: string;     // หมายเลขบัญชีธนาคาร
   currentMileage?: number;        // เลขไมล์ล่าสุด (กม.)
   taxExpiryDate?: string;         // วันหมดอายุภาษีรถยนต์ (YYYY-MM-DD)
   taxCost?: number;               // ค่าต่อภาษีล่าสุด (บาท)

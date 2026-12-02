@@ -204,7 +204,12 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
       driver: v.driverName || '',
       phone: v.driverPhone || '',
       currentMileage: v.currentMileage || 0,
-      ownershipLabel: v.ownershipType === 'hired' ? 'รถร่วม' : 'รถบริษัท',
+      ownershipLabel:
+        v.ownershipType === 'hired'
+          ? 'รถร่วม'
+          : v.ownershipType === 'cash'
+            ? 'รถเงินสด'
+            : 'รถบริษัท',
     }));
   }, [fleetVehicles]);
   // Navigation / Main Tab View: 'dashboard' (Analytics & Comparison Charts) | 'records' (Log & Tables)
