@@ -356,6 +356,15 @@ export async function uploadFleetPhotoToDrive(
   return uploadStorePhotoToDrive(fileOrDataUrl, `รถ_${cleanPlate}`, slotNumber);
 }
 
+export async function uploadMaintenancePhotoToDrive(
+  fileOrDataUrl: File | Blob | string,
+  plateNumber: string,
+  slotNumber = 1
+): Promise<DriveUploadResult> {
+  const cleanPlate = String(plateNumber || '').trim() || 'ซ่อมบำรุง';
+  return uploadStorePhotoToDrive(fileOrDataUrl, `ซ่อมบำรุง_${cleanPlate}`, slotNumber);
+}
+
 export async function uploadCheckInPhotoToDrive(
   fileOrDataUrl: File | Blob | string,
   options: {

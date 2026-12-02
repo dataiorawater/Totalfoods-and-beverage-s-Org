@@ -173,7 +173,11 @@ async function startServer() {
 
   // Health check
   app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+    res.json({
+      status: 'ok',
+      timestamp: new Date().toISOString(),
+      routes: ['drive-upload', 'read-odometer', 'read-maintenance-quote'],
+    });
   });
 
   // Backend Google Drive upload for storefront & check-in photos (no client sign-in required)
@@ -1312,9 +1316,7 @@ async function startServer() {
 
       // Candidate models with fallback for high resilience
       const candidateModels = [
-        'gemini-3.6-flash',
-        'gemini-3.8-flash',
-        'gemini-flash-latest',
+        'gemini-4-hydrogen',
         'gemini-3.1-flash-lite',
       ];
 
@@ -1790,6 +1792,13 @@ async function startServer() {
             error: 'ระบบ AI กำลังมีผู้ใช้งานหนาแน่นชั่วคราว (503) ระบบได้ลองเชื่อมต่อซ้ำอัตโนมัติแล้วแต่ยังไม่สำเร็จ กรุณารอ 5–10 วินาทีแล้วกด "ลองสแกนใหม่"',
           });
         }
+        if (lastErrorInfo.code === 404) {
+          return res.status(503).json({
+            success: false,
+            retryable: true,
+            error: 'โมเดล AI ไม่พร้อมใช้งานชั่วคราว กรุณาลองสแกนใหม่อีกครั้งหรือกรอกข้อมูลด้วยตนเอง',
+          });
+        }
         return res.status(500).json({
           success: false,
           retryable: true,
@@ -1956,6 +1965,14 @@ async function startServer() {
           : 'เกิดข้อผิดพลาดในการอ่านใบเสนอซ่อมด้วย AI กรุณาลองใหม่อีกครั้ง',
       });
     }
+  });
+
+  // Ensure unmatched /api/* endpoints always return JSON instead of HTML
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      success: false,
+      error: `ไม่พบเส้นทาง API ที่ร้องขอ (${req.method} ${req.originalUrl})`,
+    });
   });
 
   // Vite middleware for development

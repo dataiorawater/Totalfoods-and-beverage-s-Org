@@ -57,12 +57,19 @@ import {
   Upload,
   Loader2,
   ScanLine,
+  ExternalLink,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   prepareQuoteFileForOcr,
   readMaintenanceQuoteFromFile,
   MaintenanceQuoteOcrData,
 } from '../services/geminiOcr';
+import {
+  uploadMaintenancePhotoToDrive,
+  getDriveImageDisplayUrl,
+  getDriveViewUrl,
+} from '../services/googleDrive';
 
 interface VehicleMaintenanceViewProps {
   records: VehicleMaintenanceRecord[];
@@ -271,10 +278,13 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
   // AI Maintenance Quotation / Invoice Scanner State
   const quoteFileInputRef = useRef<HTMLInputElement | null>(null);
   const quoteCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const receiptPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const lastQuoteFileRef = useRef<File | null>(null);
   const [isScanningQuote, setIsScanningQuote] = useState(false);
   const [quoteScanError, setQuoteScanError] = useState<string | null>(null);
   const [isDraggingQuote, setIsDraggingQuote] = useState(false);
+  const [isUploadingReceipt, setIsUploadingReceipt] = useState(false);
+  const [receiptUploadError, setReceiptUploadError] = useState<string | null>(null);
   const [quoteScanResult, setQuoteScanResult] = useState<{
     fileName: string;
     isPdf: boolean;
@@ -715,6 +725,8 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
     setFormValidationError(null);
     setQuoteScanError(null);
     setQuoteScanResult(null);
+    setReceiptUploadError(null);
+    setIsUploadingReceipt(false);
     lastQuoteFileRef.current = null;
 
     setFormData({
@@ -753,6 +765,8 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
     setFormValidationError(null);
     setQuoteScanError(null);
     setQuoteScanResult(null);
+    setReceiptUploadError(null);
+    setIsUploadingReceipt(false);
     lastQuoteFileRef.current = null;
 
     setFormData({ ...rec });
@@ -784,7 +798,27 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
     return { matchedPlate: clean, fleetMatch: undefined };
   };
 
+  // Upload receipt/quotation image directly to Google Drive (with automatic Apps Script fallback)
+  const handleUploadReceiptPhoto = async (fileOrDataUrl: File | string, plateOverride?: string) => {
+    setIsUploadingReceipt(true);
+    setReceiptUploadError(null);
+    try {
+      const targetPlate = String(plateOverride || formData.vehiclePlate || 'ทั่วไป').trim();
+      const uploaded = await uploadMaintenancePhotoToDrive(fileOrDataUrl, targetPlate, Date.now() % 1000);
+      if (uploaded.webViewLink) {
+        setFormData((prev) => ({ ...prev, receiptPhotoUrl: uploaded.webViewLink }));
+      }
+      return uploaded.webViewLink;
+    } catch (err: any) {
+      setReceiptUploadError(err?.message || 'อัปโหลดรูปใบเสร็จขึ้น Google Drive ไม่สำเร็จ');
+      return '';
+    } finally {
+      setIsUploadingReceipt(false);
+    }
+  };
+
   // Handle AI scanning of repair quotation / invoice / receipt (Image or PDF)
+  // Also independently attaches image files to Google Drive so users never lose photos even if AI OCR fails.
   const handleScanQuoteFile = async (file: File) => {
     lastQuoteFileRef.current = file;
     setIsScanningQuote(true);
@@ -793,10 +827,18 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
 
     try {
       const prepared = await prepareQuoteFileForOcr(file);
+
+      // Independently upload & attach image to Google Drive (works even if AI OCR backend returns 404/503)
+      const driveUploadPromise = !prepared.isPdf
+        ? handleUploadReceiptPhoto(prepared.dataUrl, formData.vehiclePlate)
+        : Promise.resolve('');
+
       const ocrResult = await readMaintenanceQuoteFromFile(prepared.dataUrl, {
         fileName: prepared.fileName,
         knownPlates: availableVehicles,
       });
+
+      await driveUploadPromise;
 
       if (!ocrResult.success || !ocrResult.data) {
         setQuoteScanError(ocrResult.error || 'ไม่สามารถอ่านข้อมูลจากเอกสารนี้ได้ กรุณาลองใหม่อีกครั้ง');
@@ -2267,6 +2309,7 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
+                    e.target.value = '';
                     if (f) handleScanQuoteFile(f);
                   }}
                 />
@@ -2278,6 +2321,7 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
+                    e.target.value = '';
                     if (f) handleScanQuoteFile(f);
                   }}
                 />
@@ -2851,6 +2895,90 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
                 />
               </div>
 
+              {/* Row 9: Receipt / Repair Photo Attachment (Google Drive, independent of AI OCR) */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-bold text-slate-700">
+                    <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                    <span>รูปใบเสร็จ / เอกสารงานซ่อม (บันทึกลง Google Drive)</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={receiptPhotoInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) handleUploadReceiptPhoto(f);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={isUploadingReceipt}
+                      onClick={() => receiptPhotoInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-200 font-semibold text-[11px] transition-colors cursor-pointer"
+                    >
+                      {isUploadingReceipt ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5 text-slate-500" />
+                      )}
+                      <span>
+                        {isUploadingReceipt
+                          ? 'กำลังอัปโหลด...'
+                          : formData.receiptPhotoUrl
+                          ? 'เปลี่ยนรูปแนบ'
+                          : 'แนบรูปใบเสร็จ'}
+                      </span>
+                    </button>
+                    {formData.receiptPhotoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setFormData((prev) => ({ ...prev, receiptPhotoUrl: '' }))}
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-semibold text-[11px] transition-colors cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>ลบ</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {receiptUploadError && (
+                  <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{receiptUploadError}</span>
+                  </div>
+                )}
+
+                {formData.receiptPhotoUrl && (
+                  <div className="flex items-center gap-3 p-2 rounded-lg bg-white border border-slate-200">
+                    <img
+                      src={getDriveImageDisplayUrl(formData.receiptPhotoUrl, 320)}
+                      alt="รูปใบเสร็จงานซ่อม"
+                      className="w-14 h-14 rounded-lg object-cover border border-slate-200 bg-slate-50 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="text-[11px] font-semibold text-emerald-700 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>แนบรูปเอกสารเรียบร้อยแล้ว</span>
+                      </div>
+                      <a
+                        href={getDriveViewUrl(formData.receiptPhotoUrl)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>เปิดดูรูปต้นฉบับบน Google Drive</span>
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Modal Buttons */}
               <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
                 <button
@@ -3006,6 +3134,31 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
                   ฿{detailRecord.totalCost.toLocaleString()}
                 </div>
               </div>
+
+              {detailRecord.receiptPhotoUrl && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={getDriveImageDisplayUrl(detailRecord.receiptPhotoUrl, 320)}
+                      alt="รูปเอกสารใบเสร็จ"
+                      className="w-12 h-12 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 text-xs">รูปใบเสร็จ / เอกสารแนบ</div>
+                      <div className="text-[11px] text-slate-500">จัดเก็บไว้บน Google Drive</div>
+                    </div>
+                  </div>
+                  <a
+                    href={getDriveViewUrl(detailRecord.receiptPhotoUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-blue-600 border border-slate-200 font-semibold text-[11px] shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>เปิดดูรูป</span>
+                  </a>
+                </div>
+              )}
 
               {/* Bottom Actions */}
               <div className="pt-2 flex items-center justify-end gap-2">

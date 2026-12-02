@@ -8,6 +8,72 @@ export interface OdometerOcrResult {
   error?: string;
 }
 
+const TRANSIENT_PROXY_STATUSES = new Set([404, 502, 503, 504]);
+
+async function postGeminiJsonWithRetry(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  timeoutMs: number
+): Promise<{ ok: boolean; status: number; isJson: boolean; data: any }> {
+  const maxAttempts = 2;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const isJson = contentType.includes('application/json');
+      const data = isJson ? await res.json().catch(() => null) : null;
+
+      // Retry once if reverse proxy / cold-starting server returned a non-JSON 404/502/503/504
+      if (!res.ok && !isJson && TRANSIENT_PROXY_STATUSES.has(res.status) && attempt < maxAttempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        continue;
+      }
+
+      return { ok: res.ok, status: res.status, isJson, data };
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      if (err?.name === 'AbortError' || attempt >= maxAttempts - 1) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+
+  return { ok: false, status: 500, isJson: false, data: null };
+}
+
+function formatBackendStatusError(status: number, isJson: boolean, serverError?: string): string {
+  if (serverError && typeof serverError === 'string' && serverError.trim()) {
+    return serverError.trim();
+  }
+  if (status === 404) {
+    return isJson
+      ? 'ไม่พบเส้นทางบริการ AI บนเซิร์ฟเวอร์ (404) กรุณารีเฟรชหน้าเว็บหรือ Deploy แอปเวอร์ชันล่าสุดใหม่'
+      : 'ไม่พบบริการ AI บนเซิร์ฟเวอร์ (404) — หากเปิดผ่านลิงก์ Shared App หรือลิงก์ที่ Deploy ไว้ กรุณากด Deploy เวอร์ชันล่าสุดใหม่ หรือรีเฟรชหน้าเว็บ (ยังสามารถแนบรูปและกรอกข้อมูลบันทึกได้ตามปกติ)';
+  }
+  if (status === 413) {
+    return 'ขนาดไฟล์ใหญ่เกินที่เซิร์ฟเวอร์รองรับ (413) กรุณาย่อขนาดไฟล์หรือถ่ายรูปใหม่';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return `เซิร์ฟเวอร์กำลังประมวลผลหนักหรือกำลังเริ่มต้นระบบใหม่ (${status}) กรุณารอสักครู่แล้วกดลองใหม่อีกครั้ง`;
+  }
+  return `เซิร์ฟเวอร์ตอบกลับสถานะ ${status}`;
+}
+
 /**
  * Call server-side Gemini API endpoint to read vehicle odometer numbers from photo.
  */
@@ -16,35 +82,25 @@ export async function readOdometerFromImage(
   mileageType: 'start' | 'end' = 'start'
 ): Promise<OdometerOcrResult> {
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 25000);
-
-    const res = await fetch('/api/gemini/read-odometer', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+    const result = await postGeminiJsonWithRetry(
+      '/api/gemini/read-odometer',
+      {
         image: imageBase64,
         mileageType,
-      }),
-      signal: controller.signal,
-    });
+      },
+      25000
+    );
 
-    clearTimeout(timeoutId);
-
-    const data = await res.json().catch(() => null);
-
-    if (!res.ok) {
+    if (!result.ok || !result.data) {
       return {
         success: false,
-        error: data?.error || `เซิร์ฟเวอร์ตอบกลับสถานะ ${res.status}`,
+        error: formatBackendStatusError(result.status, result.isJson, result.data?.error),
       };
     }
 
-    return data as OdometerOcrResult;
+    return result.data as OdometerOcrResult;
   } catch (err: any) {
-    if (err.name === 'AbortError') {
+    if (err?.name === 'AbortError') {
       return {
         success: false,
         error: 'หมดเวลาการเชื่อมต่อ AI (Timeout) กรุณาลองใหม่อีกครั้ง หรือระบุตัวเลขด้วยตนเอง',
@@ -101,6 +157,7 @@ export interface MaintenanceQuoteOcrResult {
   data?: MaintenanceQuoteOcrData;
   error?: string;
   retryable?: boolean;
+  statusCode?: number;
 }
 
 const MAX_QUOTE_FILE_BYTES = 18 * 1024 * 1024;
@@ -188,28 +245,22 @@ export async function readMaintenanceQuoteFromFile(
   options?: { fileName?: string; knownPlates?: string[] }
 ): Promise<MaintenanceQuoteOcrResult> {
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 90000);
-
-    const res = await fetch('/api/gemini/read-maintenance-quote', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+    const result = await postGeminiJsonWithRetry(
+      '/api/gemini/read-maintenance-quote',
+      {
         fileDataUrl,
         fileName: options?.fileName,
         knownPlates: options?.knownPlates,
-      }),
-      signal: controller.signal,
-    });
+      },
+      90000
+    );
 
-    clearTimeout(timeoutId);
-
-    const data = await res.json().catch(() => null);
-
-    if (!res.ok) {
-      let friendlyError = data?.error || `เซิร์ฟเวอร์ตอบกลับสถานะ ${res.status}`;
+    if (!result.ok || !result.data) {
+      let friendlyError = formatBackendStatusError(
+        result.status,
+        result.isJson,
+        result.data?.error
+      );
       if (
         typeof friendlyError === 'string' &&
         (friendlyError.includes('"code":503') ||
@@ -221,12 +272,16 @@ export async function readMaintenanceQuoteFromFile(
       }
       return {
         success: false,
+        statusCode: result.status,
         error: friendlyError,
-        retryable: Boolean(data?.retryable ?? (res.status >= 500 || res.status === 429)),
+        retryable: Boolean(
+          result.data?.retryable ??
+            (result.status >= 500 || result.status === 429 || result.status === 404)
+        ),
       };
     }
 
-    return data as MaintenanceQuoteOcrResult;
+    return result.data as MaintenanceQuoteOcrResult;
   } catch (err: any) {
     if (err?.name === 'AbortError') {
       return {
@@ -242,4 +297,3 @@ export async function readMaintenanceQuoteFromFile(
     };
   }
 }
-
