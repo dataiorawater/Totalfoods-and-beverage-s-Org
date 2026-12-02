@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CompletedJobDriverSummary,
   CompletedJobExpenseRow,
@@ -9,6 +9,7 @@ import {
   OnlineDeliveryRecord,
   SheetsConfig,
   StaffUser,
+  VehicleOwnershipType,
 } from '../types';
 import {
   DEFAULT_ONLINE_SPREADSHEET_ID,
@@ -21,8 +22,14 @@ import { exportCompletedJobsHiredExpensesToExcel } from '../services/excelExport
 import {
   exportCompletedJobsHiredDocumentPdf,
   findFleetVehicleBankInfo,
+  findMatchingFleetVehicle,
   printCompletedJobsHiredDocument,
 } from '../services/hiredVehicleDocumentExport';
+import {
+  fetchHiredRateConfigFromSheet,
+  HiredRateConfigDisplayMeta,
+  saveHiredRateConfigToSheet,
+} from '../services/googleSheets';
 import { hasPermission } from '../services/permissions';
 import { TotalEmblem } from './TotalLogo';
 import {
@@ -63,6 +70,13 @@ const WHT_OPTIONS: CompletedJobWhtPercent[] = [0, 1, 3];
 type PeriodFilterMode = 'all' | 'today' | 'this_week' | 'this_month' | 'custom';
 type CheckedFilterMode = 'all' | 'checked' | 'unchecked';
 type DeliveryStatusFilterMode = 'all' | 'completed' | 'postponed' | 'cancelled';
+type FleetTypeFilterMode = 'all' | VehicleOwnershipType;
+
+const FLEET_TYPE_LABELS: Record<VehicleOwnershipType, string> = {
+  company: 'รถบริษัท',
+  hired: 'รถร่วม',
+  cash: 'รถเงินสด',
+};
 
 interface CompletedJobsHiredExpensesPanelProps {
   currentUser: StaffUser;
@@ -220,19 +234,43 @@ function saveRateConfig(config: CompletedJobsRateConfig): void {
   }
 }
 
-function resolveAssignee(record: OnlineDeliveryRecord): {
+function resolveAssignee(
+  record: OnlineDeliveryRecord,
+  fleetVehicles?: FleetVehicle[]
+): {
   assigneeName: string;
   assigneeKey: string;
+  legacyAssigneeKey: string;
   driverPlate: string;
+  ownershipType?: VehicleOwnershipType;
 } {
-  const name = String(record.driverName || '').trim();
-  const plate = String(record.driver || '').trim();
-  const display = name || plate || 'ไม่ระบุผู้รับงาน';
-  const key = (name || plate || '__unassigned__').toLowerCase().replace(/\s+/g, ' ').trim();
+  const rawName = String(record.driverName || '').trim();
+  const rawPlate = String(record.driver || '').trim();
+  const matchedVehicle = findMatchingFleetVehicle(fleetVehicles, {
+    plate: rawPlate,
+    driverName: rawName,
+    assigneeName: rawName || rawPlate,
+    driverPhone: record.driverPhone,
+  });
+
+  const fleetFullName = String(matchedVehicle?.driverName || '').trim();
+  const fleetPlate = String(matchedVehicle?.plateNumber || '').trim();
+  const display = fleetFullName || rawName || fleetPlate || rawPlate || 'ไม่ระบุผู้รับงาน';
+  const key = (fleetFullName || rawName || fleetPlate || rawPlate || '__unassigned__')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  const legacyKey = (rawName || rawPlate || '__unassigned__')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
   return {
     assigneeName: display,
     assigneeKey: key,
-    driverPlate: plate,
+    legacyAssigneeKey: legacyKey,
+    driverPlate: fleetPlate || rawPlate,
+    ownershipType: matchedVehicle?.ownershipType,
   };
 }
 
@@ -281,6 +319,12 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     [sheetsConfig?.onlineSpreadsheetId]
   );
 
+  // Main database spreadsheet ID (for persisting HiredRateConfig tab)
+  const dbSpreadsheetId = useMemo(
+    () => extractGoogleSheetId(sheetsConfig?.spreadsheetId) || '',
+    [sheetsConfig?.spreadsheetId]
+  );
+
   // Dataset State
   const [dataset, setDataset] = useState<OnlineDeliveryDataset | null>(() =>
     getOnlineDeliveryCache(targetSpreadsheetId)
@@ -289,11 +333,20 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Rate & WHT Config (persisted in localStorage)
+  // Rate & WHT Config (synced with Google Sheets HiredRateConfig + localStorage cache)
   const [rateConfig, setRateConfig] = useState<CompletedJobsRateConfig>(() => loadRateConfig());
   const [globalRateDraft, setGlobalRateDraft] = useState<string>(() =>
     String(loadRateConfig().globalRatePerPack)
   );
+  const [isSavingRateConfig, setIsSavingRateConfig] = useState<boolean>(false);
+  const [rateConfigDbMeta, setRateConfigDbMeta] = useState<{
+    syncedFromDb: boolean;
+    updatedAt?: string;
+    updatedBy?: string;
+  } | null>(null);
+  const rateSyncTimerRef = useRef<number | null>(null);
+  const rateConfigRef = useRef<CompletedJobsRateConfig>(rateConfig);
+  rateConfigRef.current = rateConfig;
 
   // Filter States
   const [deliveryStatusFilter, setDeliveryStatusFilter] = useState<DeliveryStatusFilterMode>('all');
@@ -306,6 +359,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   const [customEndDate, setCustomEndDate] = useState<string>(() => getTodayBangkokIso());
   const [selectedDriverKey, setSelectedDriverKey] = useState<string>('all');
   const [selectedDistrict, setSelectedDistrict] = useState<string>('all');
+  const [fleetTypeFilter, setFleetTypeFilter] = useState<FleetTypeFilterMode>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   // UI Controls
@@ -332,21 +386,57 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
   // Sync rateConfig to localStorage whenever updated
   const updateRateConfig = useCallback(
-    (updater: (prev: CompletedJobsRateConfig) => CompletedJobsRateConfig) => {
-      setRateConfig((prev) => {
-        const next = updater(prev);
-        saveRateConfig(next);
-        return next;
-      });
+    (updater: (prev: CompletedJobsRateConfig) => CompletedJobsRateConfig): CompletedJobsRateConfig => {
+      const next = updater(rateConfigRef.current);
+      rateConfigRef.current = next;
+      setRateConfig(next);
+      saveRateConfig(next);
+      return next;
     },
     []
   );
+
+  // Load rate & WHT config from main Google Sheets database (HiredRateConfig)
+  const loadRateConfigFromDb = useCallback(async () => {
+    if (!dbSpreadsheetId) return;
+    try {
+      const res = await fetchHiredRateConfigFromSheet(dbSpreadsheetId);
+      if (res.exists && res.config) {
+        rateConfigRef.current = res.config;
+        setRateConfig(res.config);
+        setGlobalRateDraft(String(res.config.globalRatePerPack));
+        saveRateConfig(res.config);
+        setRateConfigDbMeta({
+          syncedFromDb: true,
+          updatedAt: res.updatedAt,
+          updatedBy: res.updatedBy,
+        });
+      } else {
+        setRateConfigDbMeta({ syncedFromDb: false });
+      }
+    } catch {
+      // Keep localStorage cache silently on transient read failures
+    }
+  }, [dbSpreadsheetId]);
+
+  useEffect(() => {
+    void loadRateConfigFromDb();
+  }, [loadRateConfigFromDb]);
+
+  useEffect(() => {
+    return () => {
+      if (rateSyncTimerRef.current !== null) {
+        window.clearTimeout(rateSyncTimerRef.current);
+      }
+    };
+  }, []);
 
   // Load dataset from cache or GAS
   const loadData = useCallback(
     async (forceRefresh = false) => {
       if (forceRefresh) {
         setIsRefreshing(true);
+        void loadRateConfigFromDb();
       } else {
         const cached = getOnlineDeliveryCache(targetSpreadsheetId);
         if (cached) {
@@ -383,7 +473,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         setIsRefreshing(false);
       }
     },
-    [targetSpreadsheetId, sheetsConfig?.gasUrl, onShowToast]
+    [targetSpreadsheetId, sheetsConfig?.gasUrl, onShowToast, loadRateConfigFromDb]
   );
 
   useEffect(() => {
@@ -400,21 +490,33 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   const allAssignees = useMemo(() => {
     const map = new Map<
       string,
-      { assigneeKey: string; assigneeName: string; driverPlate: string; driverPhone: string; count: number }
+      {
+        assigneeKey: string;
+        legacyAssigneeKey: string;
+        assigneeName: string;
+        driverPlate: string;
+        driverPhone: string;
+        ownershipType?: VehicleOwnershipType;
+        count: number;
+      }
     >();
     for (const r of completedRecords) {
-      const { assigneeKey, assigneeName, driverPlate } = resolveAssignee(r);
+      const { assigneeKey, legacyAssigneeKey, assigneeName, driverPlate, ownershipType } =
+        resolveAssignee(r, fleetVehicles);
       const existing = map.get(assigneeKey);
       if (existing) {
         existing.count += 1;
         if (!existing.driverPlate && driverPlate) existing.driverPlate = driverPlate;
         if (!existing.driverPhone && r.driverPhone) existing.driverPhone = r.driverPhone;
+        if (!existing.ownershipType && ownershipType) existing.ownershipType = ownershipType;
       } else {
         map.set(assigneeKey, {
           assigneeKey,
+          legacyAssigneeKey,
           assigneeName,
           driverPlate,
           driverPhone: r.driverPhone || '',
+          ownershipType,
           count: 1,
         });
       }
@@ -422,7 +524,21 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     return Array.from(map.values()).sort((a, b) =>
       a.assigneeName.localeCompare(b.assigneeName, 'th')
     );
-  }, [completedRecords]);
+  }, [completedRecords, fleetVehicles]);
+
+  // Counts for Fleet Ownership Type filter tabs (รถบริษัท / รถร่วม / รถเงินสด)
+  const fleetTypeCounts = useMemo(() => {
+    let company = 0;
+    let hired = 0;
+    let cash = 0;
+    for (const r of completedRecords) {
+      const { ownershipType } = resolveAssignee(r, fleetVehicles);
+      if (ownershipType === 'company') company += 1;
+      else if (ownershipType === 'hired') hired += 1;
+      else if (ownershipType === 'cash') cash += 1;
+    }
+    return { total: completedRecords.length, company, hired, cash };
+  }, [completedRecords, fleetVehicles]);
 
   const allDistricts = useMemo(() => {
     const set = new Set<string>();
@@ -497,8 +613,12 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         if (customEndDate && dateInfo.iso > customEndDate) continue;
       }
 
-      // 3. Driver / Assignee filter
-      const { assigneeKey, assigneeName, driverPlate } = resolveAssignee(r);
+      // 3. Fleet Ownership Type & Driver / Assignee filter
+      const { assigneeKey, assigneeName, driverPlate, ownershipType } = resolveAssignee(
+        r,
+        fleetVehicles
+      );
+      if (fleetTypeFilter !== 'all' && ownershipType !== fleetTypeFilter) continue;
       if (selectedDriverKey !== 'all' && assigneeKey !== selectedDriverKey) continue;
 
       // 4. District filter
@@ -512,7 +632,10 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
           r.jobId,
           r.customerName,
           assigneeName,
+          r.driverName,
           driverPlate,
+          r.driver,
+          ownershipType ? FLEET_TYPE_LABELS[ownershipType] : '',
           r.district,
           r.deliveryAddress,
           dateInfo.dateDisplay,
@@ -528,7 +651,10 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
     return filtered.map((r, index) => {
       const dateInfo = resolveDeliveredDateInfo(r);
-      const { assigneeKey, assigneeName, driverPlate } = resolveAssignee(r);
+      const { assigneeKey, legacyAssigneeKey, assigneeName, driverPlate } = resolveAssignee(
+        r,
+        fleetVehicles
+      );
       const qty350ml = Number(r.qty350ml) || 0;
       const qty600ml = Number(r.qty600ml) || 0;
       const qty1500ml = Number(r.qty1500ml) || 0;
@@ -543,6 +669,12 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       } else if (Object.prototype.hasOwnProperty.call(rateConfig.driverRates, assigneeKey)) {
         ratePerPack = rateConfig.driverRates[assigneeKey];
         rateSource = 'driver';
+      } else if (
+        legacyAssigneeKey !== assigneeKey &&
+        Object.prototype.hasOwnProperty.call(rateConfig.driverRates, legacyAssigneeKey)
+      ) {
+        ratePerPack = rateConfig.driverRates[legacyAssigneeKey];
+        rateSource = 'driver';
       }
 
       // WHT Resolution: Driver Override > Global WHT
@@ -550,6 +682,12 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       let whtSource: 'driver' | 'global' = 'global';
       if (Object.prototype.hasOwnProperty.call(rateConfig.driverWht, assigneeKey)) {
         whtPercent = rateConfig.driverWht[assigneeKey];
+        whtSource = 'driver';
+      } else if (
+        legacyAssigneeKey !== assigneeKey &&
+        Object.prototype.hasOwnProperty.call(rateConfig.driverWht, legacyAssigneeKey)
+      ) {
+        whtPercent = rateConfig.driverWht[legacyAssigneeKey];
         whtSource = 'driver';
       }
 
@@ -585,8 +723,10 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     });
   }, [
     completedRecords,
+    fleetVehicles,
     deliveryStatusFilter,
     checkedFilter,
+    fleetTypeFilter,
     periodMode,
     customStartDate,
     customEndDate,
@@ -602,6 +742,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   }, [
     deliveryStatusFilter,
     checkedFilter,
+    fleetTypeFilter,
     periodMode,
     customStartDate,
     customEndDate,
@@ -738,14 +879,21 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       ? 'ยกเลิก'
       : 'ทั้งหมด';
 
-  const combinedDocStatusLabel =
-    deliveryStatusFilter === 'all'
-      ? checkedFilterLabel
-      : `${checkedFilterLabel} · สถานะจัดส่ง: ${deliveryStatusFilterLabel}`;
+  const fleetTypeFilterLabel =
+    fleetTypeFilter === 'all' ? 'ทุกกองรถ' : FLEET_TYPE_LABELS[fleetTypeFilter];
+
+  const combinedDocStatusLabel = [
+    checkedFilterLabel,
+    deliveryStatusFilter !== 'all' ? `สถานะจัดส่ง: ${deliveryStatusFilterLabel}` : '',
+    fleetTypeFilter !== 'all' ? `กองรถ: ${fleetTypeFilterLabel}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const hasActiveFilters =
     deliveryStatusFilter !== 'all' ||
     checkedFilter !== 'all' ||
+    fleetTypeFilter !== 'all' ||
     periodMode !== 'all' ||
     selectedDriverKey !== 'all' ||
     selectedDistrict !== 'all' ||
@@ -761,24 +909,103 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     Object.keys(rateConfig.driverRates).length === 0 &&
     totalRowOverridesCount === 0;
 
+  // Build readable display metadata for HiredRateConfig rows in Google Sheets
+  const buildRateDisplayMetaMap = useCallback((): Record<string, HiredRateConfigDisplayMeta> => {
+    const map: Record<string, HiredRateConfigDisplayMeta> = {};
+    for (const a of allAssignees) {
+      map[a.assigneeKey] = {
+        displayName: a.assigneeName,
+        plateNumber: a.driverPlate || '',
+      };
+    }
+    for (const row of calculatedRows) {
+      map[row.record.uid] = {
+        displayName: `${row.orderNumber} · ${row.customerName}`,
+        plateNumber: row.driverPlate || '',
+      };
+    }
+    return map;
+  }, [allAssignees, calculatedRows]);
+
+  const persistRateConfigToDb = useCallback(
+    async (
+      configToSave: CompletedJobsRateConfig,
+      options?: { showSuccessToast?: boolean; silentError?: boolean }
+    ): Promise<boolean> => {
+      if (!dbSpreadsheetId) {
+        if (options?.showSuccessToast) {
+          onShowToast?.(
+            'บันทึกการตั้งค่าไว้ในเครื่องแล้ว (ยังไม่ได้เชื่อมต่อ Google Sheets ฐานข้อมูลหลัก)',
+            'info'
+          );
+        }
+        return false;
+      }
+      setIsSavingRateConfig(true);
+      try {
+        const res = await saveHiredRateConfigToSheet(dbSpreadsheetId, configToSave, {
+          displayMetaMap: buildRateDisplayMetaMap(),
+          updatedBy: currentUser.name || 'เจ้าหน้าที่',
+        });
+        setRateConfigDbMeta({
+          syncedFromDb: true,
+          updatedAt: res.updatedAt,
+          updatedBy: res.updatedBy,
+        });
+        if (options?.showSuccessToast) {
+          onShowToast?.('บันทึกการตั้งค่าเรทและหัก ณ ที่จ่ายลงฐานข้อมูลเรียบร้อยแล้ว', 'success');
+        }
+        return true;
+      } catch (err: any) {
+        if (!options?.silentError) {
+          onShowToast?.(
+            `บันทึกในเครื่องแล้ว แต่ไม่สามารถบันทึกลงฐานข้อมูลได้: ${err?.message || err}`,
+            'error'
+          );
+        }
+        return false;
+      } finally {
+        setIsSavingRateConfig(false);
+      }
+    },
+    [dbSpreadsheetId, buildRateDisplayMetaMap, currentUser.name, onShowToast]
+  );
+
+  const scheduleRateConfigDbSync = useCallback(
+    (nextConfig: CompletedJobsRateConfig, delayMs = 650) => {
+      if (!dbSpreadsheetId) return;
+      if (rateSyncTimerRef.current !== null) {
+        window.clearTimeout(rateSyncTimerRef.current);
+      }
+      rateSyncTimerRef.current = window.setTimeout(() => {
+        rateSyncTimerRef.current = null;
+        void persistRateConfigToDb(nextConfig, { showSuccessToast: false, silentError: false });
+      }, delayMs);
+    },
+    [dbSpreadsheetId, persistRateConfigToDb]
+  );
+
   // Quick Global Rate commit
   const handleGlobalRateChange = (rawVal: string) => {
     if (!canEdit) return;
     setGlobalRateDraft(rawVal);
     if (rawVal.trim() === '') {
-      updateRateConfig((prev) => ({ ...prev, globalRatePerPack: 0 }));
+      const next = updateRateConfig((prev) => ({ ...prev, globalRatePerPack: 0 }));
+      scheduleRateConfigDbSync(next, 750);
       return;
     }
     const parsed = Number(rawVal);
     if (Number.isFinite(parsed) && parsed >= 0) {
-      updateRateConfig((prev) => ({ ...prev, globalRatePerPack: parsed }));
+      const next = updateRateConfig((prev) => ({ ...prev, globalRatePerPack: parsed }));
+      scheduleRateConfigDbSync(next, 750);
     }
   };
 
   // Quick WHT toggle
   const handleSelectGlobalWht = (pct: CompletedJobWhtPercent) => {
     if (!canEdit) return;
-    updateRateConfig((prev) => ({ ...prev, globalWhtPercent: pct }));
+    const next = updateRateConfig((prev) => ({ ...prev, globalWhtPercent: pct }));
+    scheduleRateConfigDbSync(next, 350);
   };
 
   // Inline Row Rate Edit handlers
@@ -797,15 +1024,16 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
     if (trimmed === '') {
       // Empty clears override back to inherited rate
-      updateRateConfig((prev) => {
+      const next = updateRateConfig((prev) => {
         const nextOverrides = { ...prev.rowRateOverrides };
         delete nextOverrides[row.record.uid];
         return { ...prev, rowRateOverrides: nextOverrides };
       });
+      scheduleRateConfigDbSync(next, 350);
     } else {
       const parsed = Number(trimmed);
       if (Number.isFinite(parsed) && parsed >= 0) {
-        updateRateConfig((prev) => {
+        const next = updateRateConfig((prev) => {
           const nextOverrides = { ...prev.rowRateOverrides };
           if (parsed === inheritedRate) {
             delete nextOverrides[row.record.uid];
@@ -814,6 +1042,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
           }
           return { ...prev, rowRateOverrides: nextOverrides };
         });
+        scheduleRateConfigDbSync(next, 350);
       }
     }
     setEditingRowUid(null);
@@ -821,16 +1050,18 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
   const handleResetRowOverride = (uid: string) => {
     if (!canEdit) return;
-    updateRateConfig((prev) => {
+    const next = updateRateConfig((prev) => {
       const nextOverrides = { ...prev.rowRateOverrides };
       delete nextOverrides[uid];
       return { ...prev, rowRateOverrides: nextOverrides };
     });
+    scheduleRateConfigDbSync(next, 350);
   };
 
   const handleClearAllRowOverrides = () => {
     if (!canEdit) return;
-    updateRateConfig((prev) => ({ ...prev, rowRateOverrides: {} }));
+    const next = updateRateConfig((prev) => ({ ...prev, rowRateOverrides: {} }));
+    scheduleRateConfigDbSync(next, 200);
     onShowToast?.('ล้างการปรับค่าขนส่งรายแถวทั้งหมดแล้ว', 'info');
   };
 
@@ -842,18 +1073,37 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     for (const [k, v] of Object.entries(rateConfig.driverRates)) {
       dRates[k] = String(v);
     }
-    setDraftDriverRates(dRates);
     const dWht: Record<string, 'global' | CompletedJobWhtPercent> = {};
     for (const [k, v] of Object.entries(rateConfig.driverWht) as Array<[string, CompletedJobWhtPercent]>) {
       dWht[k] = v;
     }
+    // Carry over any previously saved short-name keys into the new full-name assigneeKey
+    for (const a of allAssignees) {
+      if (
+        dRates[a.assigneeKey] === undefined &&
+        a.legacyAssigneeKey !== a.assigneeKey &&
+        dRates[a.legacyAssigneeKey] !== undefined
+      ) {
+        dRates[a.assigneeKey] = dRates[a.legacyAssigneeKey];
+        delete dRates[a.legacyAssigneeKey];
+      }
+      if (
+        dWht[a.assigneeKey] === undefined &&
+        a.legacyAssigneeKey !== a.assigneeKey &&
+        dWht[a.legacyAssigneeKey] !== undefined
+      ) {
+        dWht[a.assigneeKey] = dWht[a.legacyAssigneeKey];
+        delete dWht[a.legacyAssigneeKey];
+      }
+    }
+    setDraftDriverRates(dRates);
     setDraftDriverWht(dWht);
     setModalDriverSearch('');
     setIsRateModalOpen(true);
   };
 
-  const handleSaveRateModal = () => {
-    if (!canEdit) return;
+  const handleSaveRateModal = async () => {
+    if (!canEdit || isSavingRateConfig) return;
     const parsedGlobal = Number(draftGlobalRate);
     const safeGlobal = Number.isFinite(parsedGlobal) && parsedGlobal >= 0 ? parsedGlobal : 0;
 
@@ -874,7 +1124,12 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       }
     }
 
-    updateRateConfig((prev) => ({
+    if (rateSyncTimerRef.current !== null) {
+      window.clearTimeout(rateSyncTimerRef.current);
+      rateSyncTimerRef.current = null;
+    }
+
+    const nextConfig = updateRateConfig((prev) => ({
       ...prev,
       globalRatePerPack: safeGlobal,
       globalWhtPercent: draftGlobalWht,
@@ -882,8 +1137,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       driverWht: nextDriverWht,
     }));
     setGlobalRateDraft(String(safeGlobal));
+
+    await persistRateConfigToDb(nextConfig, { showSuccessToast: true });
     setIsRateModalOpen(false);
-    onShowToast?.('บันทึกการตั้งค่าเรทค่าขนส่งและหัก ณ ที่จ่ายเรียบร้อยแล้ว', 'success');
   };
 
   const handleExportExcel = async () => {
@@ -911,6 +1167,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   const handleResetFilters = () => {
     setDeliveryStatusFilter('all');
     setCheckedFilter('all');
+    setFleetTypeFilter('all');
     setPeriodMode('all');
     setSelectedDriverKey('all');
     setSelectedDistrict('all');
@@ -1400,6 +1657,52 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   ))}
                 </div>
               </div>
+
+              {/* Fleet Ownership Type Segmented Control (รถบริษัท / รถร่วม / รถเงินสด) */}
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-semibold text-slate-500">
+                  ประเภทกองรถ:
+                </span>
+                <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl flex-wrap">
+                  {(
+                    [
+                      {
+                        id: 'all',
+                        label: `ทั้งหมด (${formatInt(fleetTypeCounts.total)})`,
+                        activeClass: 'bg-slate-900 text-white',
+                      },
+                      {
+                        id: 'company',
+                        label: `รถบริษัท (${formatInt(fleetTypeCounts.company)})`,
+                        activeClass: 'bg-blue-700 text-white',
+                      },
+                      {
+                        id: 'hired',
+                        label: `รถร่วม (${formatInt(fleetTypeCounts.hired)})`,
+                        activeClass: 'bg-violet-700 text-white',
+                      },
+                      {
+                        id: 'cash',
+                        label: `รถเงินสด (${formatInt(fleetTypeCounts.cash)})`,
+                        activeClass: 'bg-emerald-700 text-white',
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setFleetTypeFilter(item.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                        fleetTypeFilter === item.id
+                          ? item.activeClass
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
           {/* Date Period Presets */}
@@ -1466,7 +1769,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
               {allAssignees.map((a) => (
                 <option key={a.assigneeKey} value={a.assigneeKey}>
                   {a.assigneeName}
-                  {a.driverPlate && a.driverPlate !== a.assigneeName ? ` (${a.driverPlate})` : ''} · {a.count} งาน
+                  {a.driverPlate && a.driverPlate !== a.assigneeName ? ` (${a.driverPlate})` : ''}
+                  {a.ownershipType ? ` · ${FLEET_TYPE_LABELS[a.ownershipType]}` : ''} · {a.count} งาน
                 </option>
               ))}
             </select>
@@ -1799,8 +2103,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     <th className="py-2.5 px-2.5 text-center font-semibold w-12">ลำดับ</th>
                     <th className="py-2.5 px-2.5 text-left font-semibold whitespace-nowrap">วันที่จัดส่ง</th>
                     <th className="py-2.5 px-2.5 text-left font-semibold whitespace-nowrap">ชื่อผู้รับงาน</th>
-                    <th className="py-2.5 px-2.5 text-left font-semibold whitespace-nowrap">ชื่อลูกค้า</th>
                     <th className="py-2.5 px-2.5 text-left font-semibold whitespace-nowrap">หมายเลขคำสั่งซื้อ</th>
+                    <th className="py-2.5 px-2.5 text-left font-semibold whitespace-nowrap">ชื่อลูกค้า</th>
                     <th className="py-2.5 px-2.5 text-left font-semibold min-w-[180px]">สถานที่</th>
                     <th className="py-2.5 px-2.5 text-right font-semibold whitespace-nowrap">ขนาดน้ำ 350ML</th>
                     <th className="py-2.5 px-2.5 text-right font-semibold whitespace-nowrap">ขนาดน้ำ 600ml</th>
@@ -1856,22 +2160,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                           )}
                         </td>
 
-                        {/* 4. ชื่อลูกค้า */}
-                        <td className="py-2 px-2.5 text-left">
-                          <div className="flex items-center gap-1.5 max-w-[170px]">
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                row.isChecked ? 'bg-emerald-500' : 'bg-amber-400'
-                              }`}
-                              title={row.isChecked ? 'เช็คแล้ว' : 'ยังไม่เช็ค'}
-                            />
-                            <span className="text-slate-800 truncate" title={row.customerName}>
-                              {row.customerName}
-                            </span>
-                          </div>
-                        </td>
-
-                        {/* 5. หมายเลขคำสั่งซื้อ */}
+                        {/* 4. หมายเลขคำสั่งซื้อ */}
                         <td className="py-2 px-2.5 text-left whitespace-nowrap">
                           <div className="font-mono text-[11px] text-slate-700">
                             {row.orderNumber}
@@ -1892,6 +2181,21 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                               {row.record.status || 'ยกเลิก'}
                             </div>
                           )}
+                        </td>
+
+                        {/* 5. ชื่อลูกค้า */}
+                        <td className="py-2 px-2.5 text-left">
+                          <div className="flex items-center gap-1.5 max-w-[170px]">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                row.isChecked ? 'bg-emerald-500' : 'bg-amber-400'
+                              }`}
+                              title={row.isChecked ? 'เช็คแล้ว' : 'ยังไม่เช็ค'}
+                            />
+                            <span className="text-slate-800 truncate" title={row.customerName}>
+                              {row.customerName}
+                            </span>
+                          </div>
                         </td>
 
                         {/* 6. สถานที่ */}
@@ -2118,13 +2422,14 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                             if (val === '' || (Number.isFinite(num) && num === inherited)) {
                               handleResetRowOverride(row.record.uid);
                             } else if (Number.isFinite(num) && num >= 0) {
-                              updateRateConfig((prev) => ({
+                              const next = updateRateConfig((prev) => ({
                                 ...prev,
                                 rowRateOverrides: {
                                   ...prev.rowRateOverrides,
                                   [row.record.uid]: num,
                                 },
                               }));
+                              scheduleRateConfigDbSync(next, 350);
                             }
                           }}
                           className="w-16 h-7 px-2 text-right font-bold tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
@@ -2202,6 +2507,15 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   ลำดับความสำคัญ: ปรับรายแถว &gt; เรทประจำผู้รับงาน &gt; เรทกลาง
+                  {rateConfigDbMeta?.updatedAt
+                    ? ` · บันทึกล่าสุด ${new Date(rateConfigDbMeta.updatedAt).toLocaleString('th-TH', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}${rateConfigDbMeta.updatedBy ? ` (${rateConfigDbMeta.updatedBy})` : ''}`
+                    : ''}
                 </p>
               </div>
               <button
@@ -2377,17 +2691,20 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={isSavingRateConfig}
                   onClick={() => setIsRateModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="button"
-                  onClick={handleSaveRateModal}
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                  disabled={isSavingRateConfig}
+                  onClick={() => void handleSaveRateModal()}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
-                  บันทึกการตั้งค่า
+                  {isSavingRateConfig && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{isSavingRateConfig ? 'กำลังบันทึกลงฐานข้อมูล...' : 'บันทึกการตั้งค่า'}</span>
                 </button>
               </div>
             </div>
@@ -2542,8 +2859,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     <col style={{ width: '3.0%' }} />
                     <col style={{ width: '6.6%' }} />
                     <col style={{ width: '9.8%' }} />
-                    <col style={{ width: '12.0%' }} />
                     <col style={{ width: '9.2%' }} />
+                    <col style={{ width: '12.0%' }} />
                     <col style={{ width: '15.2%' }} />
                     <col style={{ width: '4.4%' }} />
                     <col style={{ width: '4.4%' }} />
@@ -2559,8 +2876,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                       <th className="border border-slate-700 py-1.5 px-1 text-center whitespace-nowrap">ลำดับ</th>
                       <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">วันที่จัดส่ง</th>
                       <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">ชื่อผู้รับงาน</th>
-                      <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">ชื่อลูกค้า</th>
                       <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">หมายเลขคำสั่งซื้อ</th>
+                      <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">ชื่อลูกค้า</th>
                       <th className="border border-slate-700 py-1.5 px-1.5 text-left whitespace-nowrap">สถานที่</th>
                       <th className="border border-slate-700 py-1.5 px-1 text-right whitespace-nowrap">350ML</th>
                       <th className="border border-slate-700 py-1.5 px-1 text-right whitespace-nowrap">600ml</th>
@@ -2586,14 +2903,14 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                             {r.assigneeName}
                           </div>
                         </td>
-                        <td className="border border-slate-300 py-1 px-1.5">
-                          <div className="truncate" title={r.customerName}>
-                            {r.customerName}
-                          </div>
-                        </td>
                         <td className="border border-slate-300 py-1 px-1.5 font-mono text-[10px]">
                           <div className="truncate" title={r.orderNumber}>
                             {r.orderNumber}
+                          </div>
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1.5">
+                          <div className="truncate" title={r.customerName}>
+                            {r.customerName}
                           </div>
                         </td>
                         <td className="border border-slate-300 py-1 px-1.5">

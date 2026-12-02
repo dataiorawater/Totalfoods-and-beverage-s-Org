@@ -329,8 +329,8 @@ export const exportCompletedJobsHiredExpensesToExcel = async (
     'ลำดับ': row.seq,
     'วันที่จัดส่ง': sanitizeExcelText(row.deliveredDateDisplay || '-'),
     'ชื่อผู้รับงาน': sanitizeExcelText(row.assigneeName || '-'),
-    'ชื่อลูกค้า': sanitizeExcelText(row.customerName || '-'),
     'หมายเลขคำสั่งซื้อ': sanitizeExcelText(row.orderNumber || '-'),
+    'ชื่อลูกค้า': sanitizeExcelText(row.customerName || '-'),
     'สถานที่': sanitizeExcelText(row.locationText || '-'),
     'ขนาดน้ำ 350ML': row.qty350ml,
     'ขนาดน้ำ 600ml': row.qty600ml,
@@ -369,8 +369,8 @@ export const exportCompletedJobsHiredExpensesToExcel = async (
       'ลำดับ': '',
       'วันที่จัดส่ง': '',
       'ชื่อผู้รับงาน': '',
-      'ชื่อลูกค้า': '',
-      'หมายเลขคำสั่งซื้อ': 'รวมทั้งสิ้น',
+      'หมายเลขคำสั่งซื้อ': '',
+      'ชื่อลูกค้า': 'รวมทั้งสิ้น',
       'สถานที่': `${rows.length.toLocaleString()} รายการ`,
       'ขนาดน้ำ 350ML': totals.qty350ml,
       'ขนาดน้ำ 600ml': totals.qty600ml,
@@ -425,8 +425,8 @@ export const exportCompletedJobsHiredExpensesToExcel = async (
     { wch: 7 },  // 1. ลำดับ
     { wch: 14 }, // 2. วันที่จัดส่ง
     { wch: 22 }, // 3. ชื่อผู้รับงาน
-    { wch: 24 }, // 4. ชื่อลูกค้า
-    { wch: 20 }, // 5. หมายเลขคำสั่งซื้อ
+    { wch: 20 }, // 4. หมายเลขคำสั่งซื้อ
+    { wch: 24 }, // 5. ชื่อลูกค้า
     { wch: 36 }, // 6. สถานที่
     { wch: 14 }, // 7. ขนาดน้ำ 350ML
     { wch: 14 }, // 8. ขนาดน้ำ 600ml

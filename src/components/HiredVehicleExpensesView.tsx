@@ -6,6 +6,7 @@ import {
   StaffUser,
   Order,
   Route,
+  VehicleOwnershipType,
   VehicleRateConfig,
   SheetsConfig,
 } from '../types';
@@ -14,6 +15,7 @@ import { CompletedJobsHiredExpensesPanel } from './CompletedJobsHiredExpensesPan
 import {
   exportLegacyHiredDocumentPdf,
   findFleetVehicleBankInfo,
+  findMatchingFleetVehicle,
   printLegacyHiredDocument,
 } from '../services/hiredVehicleDocumentExport';
 import { formatThaiDateShort } from '../utils/dateUtils';
@@ -176,10 +178,24 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
   });
 
   // Filters
+  const [filterFleetType, setFilterFleetType] = useState<'all' | VehicleOwnershipType>('all');
   const [filterVehicle, setFilterVehicle] = useState<string>('all');
   const [filterDriver, setFilterDriver] = useState<string>('all');
   const [filterPayoutStatus, setFilterPayoutStatus] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
+
+  const resolveTripFleetDisplay = (trip: HiredVehicleTripRecord) => {
+    const matched = findMatchingFleetVehicle(fleetVehicles, {
+      plate: trip.vehiclePlate,
+      driverName: trip.driverName,
+      driverPhone: trip.driverPhone,
+    });
+    return {
+      matchedVehicle: matched,
+      fullDriverName: String(matched?.driverName || '').trim() || trip.driverName,
+      ownershipType: matched?.ownershipType,
+    };
+  };
 
   // Modals
   const [isAddTripModalOpen, setIsAddTripModalOpen] = useState(false);
@@ -418,6 +434,12 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
         return false;
       }
 
+      // 1.5 Fleet Ownership Type Filter (รถบริษัท / รถร่วม / รถเงินสด)
+      const { fullDriverName, ownershipType } = resolveTripFleetDisplay(trip);
+      if (filterFleetType !== 'all' && ownershipType !== filterFleetType) {
+        return false;
+      }
+
       // 4. Payout Status Filter
       if (filterPayoutStatus !== 'all' && trip.payoutStatus !== filterPayoutStatus) {
         return false;
@@ -427,7 +449,8 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         const matchPlate = trip.vehiclePlate.toLowerCase().includes(q);
-        const matchDriver = trip.driverName.toLowerCase().includes(q);
+        const matchDriver =
+          trip.driverName.toLowerCase().includes(q) || fullDriverName.toLowerCase().includes(q);
         const matchRoute = (trip.routeName || '').toLowerCase().includes(q);
         const matchNote = (trip.notes || '').toLowerCase().includes(q);
         if (!matchPlate && !matchDriver && !matchRoute && !matchNote) {
@@ -439,11 +462,13 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
     });
   }, [
     trips,
+    fleetVehicles,
     periodMode,
     selectedDate,
     weekStartDate,
     weekEndDate,
     selectedMonth,
+    filterFleetType,
     filterVehicle,
     filterDriver,
     filterPayoutStatus,
@@ -771,13 +796,21 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
       ? findFleetVehicleBankInfo(fleetVehicles, {
           plate: printVoucherTrip.vehiclePlate,
           driverName: printVoucherTrip.driverName,
+          driverPhone: printVoucherTrip.driverPhone,
         })
+      : null;
+
+    const tripForDoc = printVoucherTrip
+      ? {
+          ...printVoucherTrip,
+          driverName: resolveTripFleetDisplay(printVoucherTrip).fullDriverName,
+        }
       : null;
 
     setIsProcessingLegacyDoc(true);
     try {
       const payload = {
-        trip: printVoucherTrip,
+        trip: tripForDoc,
         vehicleBankInfo,
         periodLabel,
         vehicleScopeLabel,
@@ -828,7 +861,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
       if (!map.has(plate)) {
         map.set(plate, {
           vehiclePlate: plate,
-          driverName: t.driverName,
+          driverName: resolveTripFleetDisplay(t).fullDriverName,
           driverPhone: t.driverPhone,
           vehicleType: t.vehicleType,
           trips: [],
@@ -1167,8 +1200,25 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
           </div>
         </div>
 
-        {/* 3. Filter Bar: Vehicle, Driver, Payout Status, Search */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-4">
+        {/* 3. Filter Bar: Fleet Type, Vehicle, Driver, Payout Status, Search */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-4">
+          {/* Fleet Ownership Type Filter */}
+          <div>
+            <label className="block text-[11px] font-bold text-slate-500 mb-1">
+              ประเภทกองรถ:
+            </label>
+            <select
+              value={filterFleetType}
+              onChange={(e) => setFilterFleetType(e.target.value as 'all' | VehicleOwnershipType)}
+              className="w-full text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700 focus:outline-none focus:border-blue-500"
+            >
+              <option value="all">-- ทุกกองรถ --</option>
+              <option value="company">รถบริษัท</option>
+              <option value="hired">รถร่วม</option>
+              <option value="cash">รถเงินสด</option>
+            </select>
+          </div>
+
           {/* Vehicle Filter */}
           <div>
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
@@ -1425,7 +1475,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
                       {/* Driver & Route */}
                       <td className="py-3 px-3.5 whitespace-nowrap">
                         <div className="font-semibold text-slate-800">
-                          {trip.driverName}
+                          {resolveTripFleetDisplay(trip).fullDriverName}
                         </div>
                         <div className="text-[10px] text-slate-400">
                           {trip.routeName || 'สายส่งประจำ'}
@@ -2210,11 +2260,13 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
                     const bankInfo = findFleetVehicleBankInfo(fleetVehicles, {
                       plate: printVoucherTrip.vehiclePlate,
                       driverName: printVoucherTrip.driverName,
+                      driverPhone: printVoucherTrip.driverPhone,
                     });
+                    const fullDriverName = resolveTripFleetDisplay(printVoucherTrip).fullDriverName;
                     return (
                       <div className="mt-1.5 text-xs text-slate-700 space-y-0.5">
                         <div className="font-bold text-slate-900">
-                          ผู้รับงาน: {printVoucherTrip.driverName}
+                          ผู้รับงาน: {fullDriverName}
                           {printVoucherTrip.vehiclePlate ? ` (${printVoucherTrip.vehiclePlate})` : ''}
                         </div>
                         <div>
@@ -2261,7 +2313,9 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
                   </div>
                   <div>
                     <span className="text-slate-500">พนักงานขับรถ/ผู้รับเงิน:</span>{' '}
-                    <span className="font-bold text-slate-900">{printVoucherTrip.driverName}</span>
+                    <span className="font-bold text-slate-900">
+                      {resolveTripFleetDisplay(printVoucherTrip).fullDriverName}
+                    </span>
                     {printVoucherTrip.driverPhone && (
                       <span className="text-slate-500 ml-1">({printVoucherTrip.driverPhone})</span>
                     )}
@@ -2494,7 +2548,9 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
                   <div className="h-10 border-b border-dashed border-slate-400"></div>
                   <div>
                     <p className="font-bold text-slate-800">
-                      {printVoucherTrip ? printVoucherTrip.driverName : 'ผู้รับเงิน / คนขับรถ'}
+                      {printVoucherTrip
+                        ? resolveTripFleetDisplay(printVoucherTrip).fullDriverName
+                        : 'ผู้รับเงิน / คนขับรถ'}
                     </p>
                     <p className="text-[10px] text-slate-500">(พนักงานขับรถรับจ้าง)</p>
                   </div>

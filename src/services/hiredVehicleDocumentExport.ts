@@ -26,37 +26,42 @@ function normalizePersonNameKey(raw?: string): string {
     .trim();
 }
 
+function normalizePhoneDigits(raw?: string): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.startsWith('660') && digits.length >= 12) return '0' + digits.slice(3, 12);
+  if (digits.startsWith('66') && digits.length === 11) return '0' + digits.slice(2);
+  if (digits.length === 9 && /^[689]/.test(digits)) return '0' + digits;
+  return digits;
+}
+
 /**
- * Matches a payment voucher's vehicle plate or assignee/driver name against the
- * FleetVehicles database and returns its bank name and bank account number.
+ * Matches a job/trip's vehicle plate, phone, or assignee/driver name against
+ * the FleetVehicles database and returns the matching FleetVehicle record.
  */
-export function findFleetVehicleBankInfo(
+export function findMatchingFleetVehicle(
   fleetVehicles: FleetVehicle[] | undefined,
-  query: { plate?: string; assigneeName?: string; driverName?: string }
-): VehicleBankInfo | null {
+  query: { plate?: string; assigneeName?: string; driverName?: string; driverPhone?: string }
+): FleetVehicle | null {
   if (!fleetVehicles || fleetVehicles.length === 0) return null;
 
-  const hasBankDetails = (v: FleetVehicle) =>
-    Boolean((v.bankName || '').trim() || (v.bankAccountNumber || '').trim());
+  const scoreCompleteness = (v: FleetVehicle) =>
+    (Boolean((v.bankName || '').trim() || (v.bankAccountNumber || '').trim()) ? 2 : 0) +
+    (Boolean((v.driverName || '').trim()) ? 1 : 0);
 
-  // Prefer vehicles that already have bank info filled in when resolving ties
+  // Prefer vehicles that already have bank details & driver full name when resolving ties
   const orderedVehicles = [...fleetVehicles].sort(
-    (a, b) => Number(hasBankDetails(b)) - Number(hasBankDetails(a))
+    (a, b) => scoreCompleteness(b) - scoreCompleteness(a)
   );
 
   const plateCandidates = [query.plate, query.assigneeName]
     .map(normalizePlateKey)
     .filter((k) => k.length > 0);
 
+  const phoneCandidate = normalizePhoneDigits(query.driverPhone);
+
   const nameCandidates = [query.driverName, query.assigneeName]
     .map(normalizePersonNameKey)
     .filter((k) => k.length > 0);
-
-  const toResult = (v: FleetVehicle): VehicleBankInfo => ({
-    plateNumber: (v.plateNumber || '').trim() || undefined,
-    bankName: (v.bankName || '').trim(),
-    bankAccountNumber: (v.bankAccountNumber || '').trim(),
-  });
 
   // 1. Exact normalized license plate match
   if (plateCandidates.length > 0) {
@@ -64,7 +69,7 @@ export function findFleetVehicleBankInfo(
       const vp = normalizePlateKey(v.plateNumber);
       return vp.length > 0 && plateCandidates.includes(vp);
     });
-    if (exactPlate) return toResult(exactPlate);
+    if (exactPlate) return exactPlate;
   }
 
   // 2. Embedded / partial license plate match (e.g. "สมชาย (1ฒศ-8899)" vs "1ฒศ-8899")
@@ -76,19 +81,28 @@ export function findFleetVehicleBankInfo(
         (cand) => cand.includes(vp) || (cand.length >= 4 && vp.includes(cand))
       );
     });
-    if (partialPlate) return toResult(partialPlate);
+    if (partialPlate) return partialPlate;
   }
 
-  // 3. Exact normalized driver name match
+  // 3. Normalized driver phone match
+  if (phoneCandidate.length >= 9) {
+    const phoneMatch = orderedVehicles.find((v) => {
+      const vp = normalizePhoneDigits(v.driverPhone);
+      return vp.length >= 9 && vp === phoneCandidate;
+    });
+    if (phoneMatch) return phoneMatch;
+  }
+
+  // 4. Exact normalized driver name match
   if (nameCandidates.length > 0) {
     const exactName = orderedVehicles.find((v) => {
       const vn = normalizePersonNameKey(v.driverName);
       return vn.length > 0 && nameCandidates.includes(vn);
     });
-    if (exactName) return toResult(exactName);
+    if (exactName) return exactName;
   }
 
-  // 4. Partial driver name match (e.g. first name or nickname with plate suffix)
+  // 5. Partial driver name match (e.g. short name/nickname vs full name in Fleet Management)
   if (nameCandidates.length > 0) {
     const partialName = orderedVehicles.find((v) => {
       const vn = normalizePersonNameKey(v.driverName);
@@ -97,10 +111,27 @@ export function findFleetVehicleBankInfo(
         (cand) => cand.includes(vn) || (cand.length >= 3 && vn.includes(cand))
       );
     });
-    if (partialName) return toResult(partialName);
+    if (partialName) return partialName;
   }
 
   return null;
+}
+
+/**
+ * Matches a payment voucher's vehicle plate or assignee/driver name against the
+ * FleetVehicles database and returns its bank name and bank account number.
+ */
+export function findFleetVehicleBankInfo(
+  fleetVehicles: FleetVehicle[] | undefined,
+  query: { plate?: string; assigneeName?: string; driverName?: string; driverPhone?: string }
+): VehicleBankInfo | null {
+  const matched = findMatchingFleetVehicle(fleetVehicles, query);
+  if (!matched) return null;
+  return {
+    plateNumber: (matched.plateNumber || '').trim() || undefined,
+    bankName: (matched.bankName || '').trim(),
+    bankAccountNumber: (matched.bankAccountNumber || '').trim(),
+  };
 }
 
 export interface CompletedJobsDocumentParams {
@@ -148,6 +179,54 @@ export interface LegacyHiredDocumentParams {
 
 const FONT_LINK_TAG =
   '<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">';
+
+function buildTotalEmblemSvgMarkup(sizePx: number, clipId = 'totalEmblemClip'): string {
+  return `<svg width="${sizePx}" height="${sizePx}" viewBox="14 14 228 228" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;flex-shrink:0;width:${sizePx}px;height:${sizePx}px;">
+    <defs>
+      <clipPath id="${clipId}">
+        <circle cx="128" cy="128" r="95" />
+      </clipPath>
+    </defs>
+    <circle cx="128" cy="128" r="102" fill="#ffffff" stroke="#1D5297" stroke-width="17" />
+    <g clip-path="url(#${clipId})">
+      <rect x="0" y="0" width="256" height="256" fill="#ffffff" />
+      <circle cx="104" cy="85" r="14" fill="#5A88B7" />
+      <path d="M 110 100 C 136 68, 174 76, 193 103 C 208 123, 204 156, 189 176 C 174 196, 136 198, 113 186 C 90 175, 94 122, 110 100 Z" fill="#1B75BC" />
+      <path d="M 48 110 C 63 99, 86 103, 105 122 C 132 149, 170 145, 185 176 C 166 206, 120 218, 86 210 C 55 202, 40 167, 44 133 C 46 122, 47 114, 48 110 Z" fill="#12376A" />
+      <path d="M 105 122 C 124 110, 151 114, 166 133 C 180 151, 185 176, 166 195 C 147 210, 116 206, 105 191 C 86 166, 91 136, 105 122 Z" fill="#174E93" opacity="0.85" />
+    </g>
+  </svg>`;
+}
+
+const TOTAL_EMBLEM_SVG_DATA_URI = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+  buildTotalEmblemSvgMarkup(228, 'totalEmblemDataClip')
+)}`;
+
+function buildTotalEmblemHtml(sizePx: number, mode: 'svg' | 'img', clipId?: string): string {
+  if (mode === 'img') {
+    return `<img src="${TOTAL_EMBLEM_SVG_DATA_URI}" width="${sizePx}" height="${sizePx}" alt="TOTAL Foods &amp; Beverage Logo" style="display:block;flex-shrink:0;width:${sizePx}px;height:${sizePx}px;" />`;
+  }
+  return buildTotalEmblemSvgMarkup(sizePx, clipId || 'totalEmblemPrintClip');
+}
+
+async function waitForImages(root: HTMLElement): Promise<void> {
+  const imgs = Array.from(root.querySelectorAll('img'));
+  await Promise.all(
+    imgs.map(
+      (img) =>
+        new Promise<void>((resolve) => {
+          if (img.complete && img.naturalWidth > 0) {
+            resolve();
+            return;
+          }
+          const done = () => resolve();
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+          window.setTimeout(done, 1200);
+        })
+    )
+  );
+}
 
 function escapeHtml(raw: unknown): string {
   return String(raw ?? '')
@@ -274,8 +353,8 @@ const COMPLETED_JOBS_14_COL_WIDTHS = [
   '3.0%',  // 1. ลำดับ
   '6.6%',  // 2. วันที่จัดส่ง
   '9.8%',  // 3. ชื่อผู้รับงาน
-  '12.0%', // 4. ชื่อลูกค้า
-  '9.2%',  // 5. หมายเลขคำสั่งซื้อ
+  '9.2%',  // 4. หมายเลขคำสั่งซื้อ
+  '12.0%', // 5. ชื่อลูกค้า
   '15.2%', // 6. สถานที่
   '4.4%',  // 7. ขนาดน้ำ 350ML
   '4.4%',  // 8. ขนาดน้ำ 600ml
@@ -359,8 +438,8 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
         <td class="c num">${r.seq}</td>
         <td class="l nowrap num">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
         <td class="l"><div class="one-line">${escapeHtml(r.assigneeName)}</div></td>
-        <td class="l"><div class="one-line">${escapeHtml(r.customerName)}</div></td>
         <td class="l mono"><div class="one-line">${escapeHtml(r.orderNumber)}</div></td>
+        <td class="l"><div class="one-line">${escapeHtml(r.customerName)}</div></td>
         <td class="l"><div class="one-line">${escapeHtml(r.locationText)}</div></td>
         <td class="r num">${fmtInt(r.qty350ml)}</td>
         <td class="r num">${fmtInt(r.qty600ml)}</td>
@@ -540,14 +619,17 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
 </head>
 <body>
   <div class="header">
-    <div>
-      <h1 class="brand-title">${escapeHtml(docTitle)}</h1>
-      <p class="brand-sub">
-        บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · แหล่งข้อมูล: Completed_Jobs
-      </p>
-      <p class="brand-sub">
-        ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะตรวจสอบ: ${escapeHtml(checkedFilterLabel)} · ทั้งหมด ${fmtInt(rows.length)} รายการ
-      </p>
+    <div style="display:flex;align-items:center;gap:12px;">
+      ${buildTotalEmblemHtml(42, 'svg', 'totalEmblemCompletedPrintClip')}
+      <div>
+        <h1 class="brand-title">${escapeHtml(docTitle)}</h1>
+        <p class="brand-sub">
+          บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · แหล่งข้อมูล: Completed_Jobs
+        </p>
+        <p class="brand-sub">
+          ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะตรวจสอบ: ${escapeHtml(checkedFilterLabel)} · ทั้งหมด ${fmtInt(rows.length)} รายการ
+        </p>
+      </div>
     </div>
     <div class="meta-right">
       <div class="meta-code">${escapeHtml(docCode)}</div>
@@ -579,8 +661,8 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
         <th class="c">ลำดับ</th>
         <th class="l">วันที่จัดส่ง</th>
         <th class="l">ชื่อผู้รับงาน</th>
-        <th class="l">ชื่อลูกค้า</th>
         <th class="l">หมายเลขคำสั่งซื้อ</th>
+        <th class="l">ชื่อลูกค้า</th>
         <th class="l">สถานที่</th>
         <th class="r">350ML</th>
         <th class="r">600ml</th>
@@ -754,8 +836,8 @@ export async function exportCompletedJobsHiredDocumentPdf(
             <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:center;color:#475569;white-space:nowrap;">${r.seq}</td>
             <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;white-space:nowrap;">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
             <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;font-weight:600;color:#0F172A;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeAssignee)}</div></td>
-            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;color:#1E293B;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeCustomer)}</div></td>
             <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;font-family:monospace;font-size:9.5px;color:#334155;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeOrder)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;color:#1E293B;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeCustomer)}</div></td>
             <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:left;color:#475569;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeLocation)}</div></td>
             <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#334155;white-space:nowrap;">${fmtInt(r.qty350ml)}</td>
             <td style="border:1px solid #CBD5E1;padding:3px 4px;text-align:right;color:#334155;white-space:nowrap;">${fmtInt(r.qty600ml)}</td>
@@ -824,12 +906,15 @@ export async function exportCompletedJobsHiredDocumentPdf(
 
       pageEl.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0F172A;padding-bottom:6px;margin-bottom:8px;">
-          <div>
-            <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:15px;font-weight:700;color:#0F172A;">
-              ${escapeHtml(docTitle)}
-            </div>
-            <div style="font-size:10.5px;color:#475569;margin-top:2px;">
-              บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะเช็ค: ${escapeHtml(checkedFilterLabel)}
+          <div style="display:flex;align-items:center;gap:12px;">
+            ${buildTotalEmblemHtml(42, 'img')}
+            <div>
+              <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:15px;font-weight:700;color:#0F172A;">
+                ${escapeHtml(docTitle)}
+              </div>
+              <div style="font-size:10.5px;color:#475569;margin-top:2px;">
+                บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะเช็ค: ${escapeHtml(checkedFilterLabel)}
+              </div>
             </div>
           </div>
           <div style="text-align:right;font-size:9.5px;line-height:1.32;color:#334155;white-space:nowrap;">
@@ -862,8 +947,8 @@ export async function exportCompletedJobsHiredDocumentPdf(
               <th style="border:1px solid #334155;padding:4px 3px;text-align:center;font-weight:600;white-space:nowrap;">ลำดับ</th>
               <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">วันที่จัดส่ง</th>
               <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อผู้รับงาน</th>
-              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อลูกค้า</th>
               <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">หมายเลขคำสั่งซื้อ</th>
+              <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อลูกค้า</th>
               <th style="border:1px solid #334155;padding:4px 4px;text-align:left;font-weight:600;white-space:nowrap;">สถานที่</th>
               <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">350ML</th>
               <th style="border:1px solid #334155;padding:4px 3px;text-align:right;font-weight:600;white-space:nowrap;">600ml</th>
@@ -886,6 +971,7 @@ export async function exportCompletedJobsHiredDocumentPdf(
 
       host.innerHTML = '';
       host.appendChild(pageEl);
+      await waitForImages(pageEl);
 
       const canvas = await html2canvas(pageEl, {
         width: CANVAS_WIDTH_PX,
@@ -926,7 +1012,10 @@ export async function exportCompletedJobsHiredDocumentPdf(
 // 2. Legacy Hired Vehicle Voucher / Period Summary (Print & PDF - A4 Portrait)
 // ============================================================================
 
-function buildLegacyHiredInnerHtml(params: LegacyHiredDocumentParams): string {
+function buildLegacyHiredInnerHtml(
+  params: LegacyHiredDocumentParams,
+  logoMode: 'svg' | 'img' = 'svg'
+): string {
   const { trip, vehicleBankInfo, periodLabel, vehicleScopeLabel, preparedBy, bahtText, metrics } =
     params;
   const docCode = trip
@@ -1054,10 +1143,13 @@ function buildLegacyHiredInnerHtml(params: LegacyHiredDocumentParams): string {
 
   return `
     <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0F172A;padding-bottom:12px;">
-      <div>
-        <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:18px;font-weight:700;color:#0F172A;">TOTAL WATER &amp; LOGISTICS</div>
-        <div style="font-size:12px;color:#475569;margin-top:2px;">บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด</div>
-        <div style="font-size:10.5px;color:#64748B;">ระบบบริหารจัดการค่าขนส่งและค่าจ้างรถร่วมบริการ (Delivery Freight Voucher)</div>
+      <div style="display:flex;align-items:center;gap:12px;">
+        ${buildTotalEmblemHtml(46, logoMode, 'totalEmblemLegacyPrintClip')}
+        <div>
+          <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:18px;font-weight:700;color:#0F172A;">TOTAL WATER &amp; LOGISTICS</div>
+          <div style="font-size:12px;color:#475569;margin-top:2px;">บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด</div>
+          <div style="font-size:10.5px;color:#64748B;">ระบบบริหารจัดการค่าขนส่งและค่าจ้างรถร่วมบริการ (Delivery Freight Voucher)</div>
+        </div>
       </div>
       <div style="text-align:right;">
         <div style="display:inline-block;font-size:11px;font-weight:700;color:#1D4ED8;border:1px solid #1D4ED8;padding:2px 8px;border-radius:4px;">เอกสารทางการเงิน</div>
@@ -1161,7 +1253,7 @@ export async function printLegacyHiredDocument(params: LegacyHiredDocumentParams
   </style>
 </head>
 <body>
-  ${buildLegacyHiredInnerHtml(params)}
+  ${buildLegacyHiredInnerHtml(params, 'svg')}
 </body>
 </html>`;
   await printHtmlInHiddenIframe(html);
@@ -1189,10 +1281,11 @@ export async function exportLegacyHiredDocumentPdf(
   container.style.color = '#0F172A';
   container.style.fontFamily = "'Sarabun', 'Prompt', sans-serif";
   container.style.boxSizing = 'border-box';
-  container.innerHTML = buildLegacyHiredInnerHtml(params);
+  container.innerHTML = buildLegacyHiredInnerHtml(params, 'img');
 
   document.body.appendChild(container);
   try {
+    await waitForImages(container);
     const canvas = await html2canvas(container, {
       scale: 2,
       backgroundColor: '#FFFFFF',

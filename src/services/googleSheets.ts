@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
   normalizeCustomerNameKey,
@@ -34,6 +34,7 @@ export const PARTNER_DEPOSIT_VEHICLES_TAB_NAME = 'PartnerDepositVehicles';
 export const PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME = 'PartnerDepositDeductions';
 export const PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME = 'PartnerDepositWithdrawals';
 export const HIRED_VEHICLES_TAB_NAME = 'HiredVehicles';
+export const HIRED_RATE_CONFIG_TAB_NAME = 'HiredRateConfig';
 export const MAINTENANCE_TAB_NAME = 'VehicleMaintenance';
 export const FLEET_VEHICLES_TAB_NAME = 'FleetVehicles';
 export const SYSTEM_CONFIG_TAB_NAME = 'SystemConfig';
@@ -3131,6 +3132,328 @@ export const deletePartnerDepositWithdrawalFromSheet = async (
       break;
     }
   }
+};
+
+// ============================================================================
+// HIRED VEHICLE RATE & WHT CONFIG (Google Sheets Tab: HiredRateConfig)
+// ============================================================================
+
+export const HIRED_RATE_CONFIG_HEADERS = [
+  'recordType',
+  'targetKey',
+  'displayName',
+  'plateNumber',
+  'ratePerPack',
+  'whtPercent',
+  'updatedAt',
+  'updatedBy',
+];
+
+export interface HiredRateConfigFetchResult {
+  config: CompletedJobsRateConfig | null;
+  exists: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface HiredRateConfigDisplayMeta {
+  displayName?: string;
+  plateNumber?: string;
+}
+
+const parseValidWht = (raw: unknown): CompletedJobWhtPercent | null => {
+  const str = String(raw ?? '').trim();
+  if (str === '') return null;
+  const num = Number(str);
+  if (num === 0 || num === 1 || num === 3) return num;
+  return null;
+};
+
+const parseValidNonNegativeRate = (raw: unknown): number | null => {
+  const str = String(raw ?? '').trim().replace(/,/g, '');
+  if (str === '') return null;
+  const num = Number(str);
+  if (Number.isFinite(num) && num >= 0) return num;
+  return null;
+};
+
+export const fetchHiredRateConfigFromSheet = async (
+  spreadsheetId: string
+): Promise<HiredRateConfigFetchResult> => {
+  if (!spreadsheetId) {
+    return { config: null, exists: false };
+  }
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', HIRED_RATE_CONFIG_TAB_NAME);
+    const rows: any[][] = Array.isArray(res?.values) ? res.values : [];
+    if (rows.length <= 1) {
+      return { config: null, exists: false };
+    }
+
+    const config: CompletedJobsRateConfig = {
+      globalRatePerPack: 0,
+      globalWhtPercent: 0,
+      driverRates: {},
+      driverWht: {},
+      rowRateOverrides: {},
+    };
+
+    let hasAnyValidRecord = false;
+    let latestUpdatedAt = '';
+    let latestUpdatedBy = '';
+
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      if (!Array.isArray(row)) continue;
+
+      const recordType = String(row[0] ?? '').trim().toLowerCase();
+      const targetKey = String(row[1] ?? '').trim();
+      const rateVal = parseValidNonNegativeRate(row[4]);
+      const whtVal = parseValidWht(row[5]);
+      const updatedAt = String(row[6] ?? '').trim();
+      const updatedBy = String(row[7] ?? '').trim();
+
+      if (updatedAt && (!latestUpdatedAt || updatedAt >= latestUpdatedAt)) {
+        latestUpdatedAt = updatedAt;
+        if (updatedBy) latestUpdatedBy = updatedBy;
+      }
+
+      if (recordType === 'global') {
+        if (rateVal !== null) config.globalRatePerPack = rateVal;
+        if (whtVal !== null) config.globalWhtPercent = whtVal;
+        hasAnyValidRecord = true;
+      } else if (recordType === 'driver' && targetKey) {
+        if (rateVal !== null) {
+          config.driverRates[targetKey] = rateVal;
+          hasAnyValidRecord = true;
+        }
+        if (whtVal !== null) {
+          config.driverWht[targetKey] = whtVal;
+          hasAnyValidRecord = true;
+        }
+      } else if (recordType === 'row' && targetKey) {
+        if (rateVal !== null) {
+          config.rowRateOverrides[targetKey] = rateVal;
+          hasAnyValidRecord = true;
+        }
+      }
+    }
+
+    if (!hasAnyValidRecord) {
+      return { config: null, exists: false };
+    }
+
+    return {
+      config,
+      exists: true,
+      updatedAt: latestUpdatedAt || undefined,
+      updatedBy: latestUpdatedBy || undefined,
+    };
+  } catch (err) {
+    console.warn('[fetchHiredRateConfigFromSheet] Could not read HiredRateConfig:', err);
+    return { config: null, exists: false };
+  }
+};
+
+export const saveHiredRateConfigToSheet = async (
+  spreadsheetId: string,
+  config: CompletedJobsRateConfig,
+  options?: {
+    displayMetaMap?: Record<string, HiredRateConfigDisplayMeta>;
+    updatedBy?: string;
+  }
+): Promise<{ updatedAt: string; updatedBy: string; rowCount: number }> => {
+  if (!spreadsheetId) {
+    throw new Error('ยังไม่ได้เชื่อมต่อ Google Sheets ฐานข้อมูลหลัก');
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedBy = (options?.updatedBy || 'เจ้าหน้าที่').trim();
+  const metaMap = options?.displayMetaMap || {};
+
+  // 1. Read existing tab or create it cleanly on first save
+  let existingRows: any[][] = [];
+  let tabExists = false;
+  try {
+    const existingRes = await gasRequest(spreadsheetId, 'getData', HIRED_RATE_CONFIG_TAB_NAME);
+    existingRows = Array.isArray(existingRes?.values) ? existingRes.values : [];
+    tabExists = existingRows.length > 0;
+  } catch {
+    tabExists = false;
+  }
+
+  if (!tabExists) {
+    try {
+      await gasRequest(spreadsheetId, 'addSheet', HIRED_RATE_CONFIG_TAB_NAME);
+    } catch {
+      // Tab may already exist with 0 rows
+    }
+    await gasRequest(
+      spreadsheetId,
+      'appendRow',
+      HIRED_RATE_CONFIG_TAB_NAME,
+      undefined,
+      HIRED_RATE_CONFIG_HEADERS
+    );
+    existingRows = [HIRED_RATE_CONFIG_HEADERS];
+  } else if (String(existingRows[0]?.[0] ?? '').trim().toLowerCase() !== 'recordtype') {
+    await gasRequest(
+      spreadsheetId,
+      'updateRow',
+      HIRED_RATE_CONFIG_TAB_NAME,
+      1,
+      HIRED_RATE_CONFIG_HEADERS
+    );
+  }
+
+  // 2. Build desired rows map keyed by `${recordType}::${targetKey}`
+  const desiredMap = new Map<string, any[]>();
+
+  desiredMap.set('global::global', [
+    'global',
+    'global',
+    'ค่าเริ่มต้นกลาง (Global)',
+    '',
+    Number(config.globalRatePerPack) || 0,
+    config.globalWhtPercent === 1 || config.globalWhtPercent === 3 ? config.globalWhtPercent : 0,
+    nowIso,
+    updatedBy,
+  ]);
+
+  const driverKeys = Array.from(
+    new Set([...Object.keys(config.driverRates || {}), ...Object.keys(config.driverWht || {})])
+  ).sort((a, b) => a.localeCompare(b, 'th'));
+
+  for (const key of driverKeys) {
+    const cleanKey = key.trim();
+    if (!cleanKey) continue;
+    const hasRate = Object.prototype.hasOwnProperty.call(config.driverRates, key);
+    const hasWht = Object.prototype.hasOwnProperty.call(config.driverWht, key);
+    if (!hasRate && !hasWht) continue;
+    const meta = metaMap[cleanKey] || metaMap[key];
+    desiredMap.set(`driver::${cleanKey}`, [
+      'driver',
+      cleanKey,
+      (meta?.displayName || cleanKey).trim(),
+      (meta?.plateNumber || '').trim(),
+      hasRate ? Number(config.driverRates[key]) || 0 : '',
+      hasWht ? config.driverWht[key] : '',
+      nowIso,
+      updatedBy,
+    ]);
+  }
+
+  const rowKeys = Object.keys(config.rowRateOverrides || {}).sort();
+  for (const uid of rowKeys) {
+    const cleanUid = uid.trim();
+    if (!cleanUid) continue;
+    const meta = metaMap[cleanUid] || metaMap[uid];
+    desiredMap.set(`row::${cleanUid}`, [
+      'row',
+      cleanUid,
+      (meta?.displayName || cleanUid).trim(),
+      (meta?.plateNumber || '').trim(),
+      Number(config.rowRateOverrides[uid]) || 0,
+      '',
+      nowIso,
+      updatedBy,
+    ]);
+  }
+
+  // 3. Diff existing sheet rows against desired rows
+  const existingKeyToRow = new Map<string, { rowIndex: number; row: any[] }>();
+  const duplicateRowIndices: number[] = [];
+
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (!Array.isArray(row)) continue;
+    const recordType = String(row[0] ?? '').trim().toLowerCase();
+    const targetKey = String(row[1] ?? '').trim();
+    const compositeKey = `${recordType}::${targetKey}`;
+    if (!recordType || !targetKey || existingKeyToRow.has(compositeKey)) {
+      duplicateRowIndices.push(i + 1);
+      continue;
+    }
+    existingKeyToRow.set(compositeKey, { rowIndex: i + 1, row });
+  }
+
+  const updateRowIndices: number[] = [];
+  const updateRowsData: any[][] = [];
+  const appendRowsData: any[][] = [];
+  const deleteRowIndices: number[] = [...duplicateRowIndices];
+
+  const isCellSame = (a: unknown, b: unknown): boolean => String(a ?? '').trim() === String(b ?? '').trim();
+
+  for (const [compositeKey, desiredRow] of desiredMap.entries()) {
+    const existing = existingKeyToRow.get(compositeKey);
+    if (!existing) {
+      appendRowsData.push(desiredRow);
+      continue;
+    }
+    const prev = existing.row;
+    const unchanged =
+      compositeKey !== 'global::global' &&
+      isCellSame(prev[2], desiredRow[2]) &&
+      isCellSame(prev[3], desiredRow[3]) &&
+      isCellSame(prev[4], desiredRow[4]) &&
+      isCellSame(prev[5], desiredRow[5]);
+
+    if (!unchanged) {
+      updateRowIndices.push(existing.rowIndex);
+      updateRowsData.push(desiredRow);
+    }
+  }
+
+  for (const [compositeKey, existing] of existingKeyToRow.entries()) {
+    if (!desiredMap.has(compositeKey)) {
+      deleteRowIndices.push(existing.rowIndex);
+    }
+  }
+
+  // 4. Apply updates, appends, and descending deletes
+  if (updateRowIndices.length > 0) {
+    try {
+      await gasRequest(spreadsheetId, 'updateRows', HIRED_RATE_CONFIG_TAB_NAME, undefined, undefined, {
+        rowIndices: updateRowIndices,
+        rowsData: updateRowsData,
+      });
+    } catch {
+      for (let i = 0; i < updateRowIndices.length; i++) {
+        await gasRequest(
+          spreadsheetId,
+          'updateRow',
+          HIRED_RATE_CONFIG_TAB_NAME,
+          updateRowIndices[i],
+          updateRowsData[i]
+        );
+      }
+    }
+  }
+
+  if (appendRowsData.length > 0) {
+    try {
+      await gasRequest(spreadsheetId, 'appendRows', HIRED_RATE_CONFIG_TAB_NAME, undefined, undefined, {
+        rowsData: appendRowsData,
+      });
+    } catch {
+      for (const row of appendRowsData) {
+        await gasRequest(spreadsheetId, 'appendRow', HIRED_RATE_CONFIG_TAB_NAME, undefined, row);
+      }
+    }
+  }
+
+  if (deleteRowIndices.length > 0) {
+    const sortedDesc = [...deleteRowIndices].sort((a, b) => b - a);
+    for (const rIdx of sortedDesc) {
+      await gasRequest(spreadsheetId, 'deleteRow', HIRED_RATE_CONFIG_TAB_NAME, rIdx);
+    }
+  }
+
+  return {
+    updatedAt: nowIso,
+    updatedBy,
+    rowCount: desiredMap.size,
+  };
 };
 
 
