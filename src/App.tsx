@@ -3403,6 +3403,7 @@ export default function App() {
             <HiredVehicleExpensesView
               trips={hiredVehicles}
               orders={orders}
+              fleetVehicles={fleetVehicles}
               currentUser={currentUser}
               staffList={staffList}
               routes={routes}

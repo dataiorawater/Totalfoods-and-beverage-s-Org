@@ -596,18 +596,22 @@ export async function deleteStorePhotoFromDrive(urlOrId: string): Promise<void> 
   if (!fileId) return;
 
   const { gasUrl, spreadsheetId } = getConfiguredSheetsSettings();
-  const res = await fetch('/api/drive/delete-store-photo', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const data = await callDriveApiWithFallback(
+    '/api/drive/delete-store-photo',
+    {
       fileId,
       gasUrl,
       spreadsheetId,
-    }),
-  });
+    },
+    {
+      action: 'deleteDrivePhoto',
+      spreadsheetId,
+      fileId,
+    },
+    gasUrl
+  );
 
-  const data = (await res.json().catch(() => ({}))) as Record<string, any>;
-  if (!res.ok || data?.success === false) {
+  if (data?.success === false) {
     throw new Error(data?.error || 'ไม่สามารถลบไฟล์รูปภาพได้');
   }
 }

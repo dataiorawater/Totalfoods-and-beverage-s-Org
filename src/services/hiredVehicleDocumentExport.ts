@@ -1,12 +1,112 @@
 import {
   CompletedJobDriverSummary,
   CompletedJobExpenseRow,
+  FleetVehicle,
   HiredVehicleTripRecord,
 } from '../types';
+
+export interface VehicleBankInfo {
+  plateNumber?: string;
+  bankName: string;
+  bankAccountNumber: string;
+}
+
+function normalizePlateKey(raw?: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[\s\-_./()[\]]+/g, '')
+    .trim();
+}
+
+function normalizePersonNameKey(raw?: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/^(นาย|นาง|นางสาว|คุณ)\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Matches a payment voucher's vehicle plate or assignee/driver name against the
+ * FleetVehicles database and returns its bank name and bank account number.
+ */
+export function findFleetVehicleBankInfo(
+  fleetVehicles: FleetVehicle[] | undefined,
+  query: { plate?: string; assigneeName?: string; driverName?: string }
+): VehicleBankInfo | null {
+  if (!fleetVehicles || fleetVehicles.length === 0) return null;
+
+  const hasBankDetails = (v: FleetVehicle) =>
+    Boolean((v.bankName || '').trim() || (v.bankAccountNumber || '').trim());
+
+  // Prefer vehicles that already have bank info filled in when resolving ties
+  const orderedVehicles = [...fleetVehicles].sort(
+    (a, b) => Number(hasBankDetails(b)) - Number(hasBankDetails(a))
+  );
+
+  const plateCandidates = [query.plate, query.assigneeName]
+    .map(normalizePlateKey)
+    .filter((k) => k.length > 0);
+
+  const nameCandidates = [query.driverName, query.assigneeName]
+    .map(normalizePersonNameKey)
+    .filter((k) => k.length > 0);
+
+  const toResult = (v: FleetVehicle): VehicleBankInfo => ({
+    plateNumber: (v.plateNumber || '').trim() || undefined,
+    bankName: (v.bankName || '').trim(),
+    bankAccountNumber: (v.bankAccountNumber || '').trim(),
+  });
+
+  // 1. Exact normalized license plate match
+  if (plateCandidates.length > 0) {
+    const exactPlate = orderedVehicles.find((v) => {
+      const vp = normalizePlateKey(v.plateNumber);
+      return vp.length > 0 && plateCandidates.includes(vp);
+    });
+    if (exactPlate) return toResult(exactPlate);
+  }
+
+  // 2. Embedded / partial license plate match (e.g. "สมชาย (1ฒศ-8899)" vs "1ฒศ-8899")
+  if (plateCandidates.length > 0) {
+    const partialPlate = orderedVehicles.find((v) => {
+      const vp = normalizePlateKey(v.plateNumber);
+      if (vp.length < 4) return false;
+      return plateCandidates.some(
+        (cand) => cand.includes(vp) || (cand.length >= 4 && vp.includes(cand))
+      );
+    });
+    if (partialPlate) return toResult(partialPlate);
+  }
+
+  // 3. Exact normalized driver name match
+  if (nameCandidates.length > 0) {
+    const exactName = orderedVehicles.find((v) => {
+      const vn = normalizePersonNameKey(v.driverName);
+      return vn.length > 0 && nameCandidates.includes(vn);
+    });
+    if (exactName) return toResult(exactName);
+  }
+
+  // 4. Partial driver name match (e.g. first name or nickname with plate suffix)
+  if (nameCandidates.length > 0) {
+    const partialName = orderedVehicles.find((v) => {
+      const vn = normalizePersonNameKey(v.driverName);
+      if (vn.length < 3) return false;
+      return nameCandidates.some(
+        (cand) => cand.includes(vn) || (cand.length >= 3 && vn.includes(cand))
+      );
+    });
+    if (partialName) return toResult(partialName);
+  }
+
+  return null;
+}
 
 export interface CompletedJobsDocumentParams {
   rows: CompletedJobExpenseRow[];
   driverTarget: CompletedJobDriverSummary | null; // null = full filtered report
+  driverBankInfo?: VehicleBankInfo | null;
   periodLabel: string;
   checkedFilterLabel: string;
   preparedBy: string;
@@ -24,6 +124,7 @@ export interface CompletedJobsDocumentParams {
 
 export interface LegacyHiredDocumentParams {
   trip: HiredVehicleTripRecord | null; // null = period summary
+  vehicleBankInfo?: VehicleBankInfo | null;
   periodLabel: string;
   vehicleScopeLabel: string;
   preparedBy: string;
@@ -232,8 +333,16 @@ function truncateSingleLineVisual(raw: unknown, maxVisualUnits: number): string 
 }
 
 function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): string {
-  const { rows, driverTarget, periodLabel, checkedFilterLabel, preparedBy, bahtText, totals } =
-    params;
+  const {
+    rows,
+    driverTarget,
+    driverBankInfo,
+    periodLabel,
+    checkedFilterLabel,
+    preparedBy,
+    bahtText,
+    totals,
+  } = params;
 
   const isDriverVoucher = Boolean(driverTarget);
   const docTitle = isDriverVoucher
@@ -451,7 +560,13 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
               driverTarget.driverPlate && driverTarget.driverPlate !== driverTarget.assigneeName
                 ? ` (${escapeHtml(driverTarget.driverPlate)})`
                 : ''
-            }</div>`
+            }</div>
+            <div style="color:#1E293B;margin-top:1px;">ธนาคาร: <strong style="color:#0F172A;">${escapeHtml(
+              driverBankInfo?.bankName || '-'
+            )}</strong></div>
+            <div style="color:#1E293B;margin-top:1px;">เลขที่บัญชี: <strong style="color:#0F172A;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHtml(
+              driverBankInfo?.bankAccountNumber || '-'
+            )}</strong></div>`
           : ''
       }
     </div>
@@ -543,8 +658,16 @@ export async function printCompletedJobsHiredDocument(
 export async function exportCompletedJobsHiredDocumentPdf(
   params: CompletedJobsDocumentParams
 ): Promise<void> {
-  const { rows, driverTarget, periodLabel, checkedFilterLabel, preparedBy, bahtText, totals } =
-    params;
+  const {
+    rows,
+    driverTarget,
+    driverBankInfo,
+    periodLabel,
+    checkedFilterLabel,
+    preparedBy,
+    bahtText,
+    totals,
+  } = params;
 
   if (document.fonts?.ready) {
     await document.fonts.ready;
@@ -709,12 +832,24 @@ export async function exportCompletedJobsHiredDocumentPdf(
               บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะเช็ค: ${escapeHtml(checkedFilterLabel)}
             </div>
           </div>
-          <div style="text-align:right;font-size:10px;color:#334155;white-space:nowrap;">
+          <div style="text-align:right;font-size:9.5px;line-height:1.32;color:#334155;white-space:nowrap;">
             <div style="font-weight:700;color:#1D4ED8;">หน้า ${pIdx + 1} / ${totalPages}</div>
             <div>วันที่ออกเอกสาร: ${escapeHtml(printedAt)}</div>
             ${
               driverTarget
-                ? `<div style="font-weight:700;color:#0F172A;">ผู้รับงาน: ${escapeHtml(driverTarget.assigneeName)}</div>`
+                ? `<div style="font-weight:700;color:#0F172A;margin-top:1px;">ผู้รับงาน: ${escapeHtml(
+                    driverTarget.assigneeName
+                  )}${
+                    driverTarget.driverPlate && driverTarget.driverPlate !== driverTarget.assigneeName
+                      ? ` (${escapeHtml(driverTarget.driverPlate)})`
+                      : ''
+                  }</div>
+                  <div style="color:#1E293B;">ธนาคาร: <strong style="color:#0F172A;">${escapeHtml(
+                    driverBankInfo?.bankName || '-'
+                  )}</strong></div>
+                  <div style="color:#1E293B;">เลขที่บัญชี: <strong style="color:#0F172A;font-family:monospace;">${escapeHtml(
+                    driverBankInfo?.bankAccountNumber || '-'
+                  )}</strong></div>`
                 : `<div style="color:#475569;">จำนวนรายการทั้งหมด: ${fmtInt(rows.length)} รายการ</div>`
             }
           </div>
@@ -792,7 +927,8 @@ export async function exportCompletedJobsHiredDocumentPdf(
 // ============================================================================
 
 function buildLegacyHiredInnerHtml(params: LegacyHiredDocumentParams): string {
-  const { trip, periodLabel, vehicleScopeLabel, preparedBy, bahtText, metrics } = params;
+  const { trip, vehicleBankInfo, periodLabel, vehicleScopeLabel, preparedBy, bahtText, metrics } =
+    params;
   const docCode = trip
     ? `DOC-${trip.id.slice(-8).toUpperCase()}`
     : `SUM-${new Date().toISOString().slice(0, 10)}`;
@@ -927,6 +1063,19 @@ function buildLegacyHiredInnerHtml(params: LegacyHiredDocumentParams): string {
         <div style="display:inline-block;font-size:11px;font-weight:700;color:#1D4ED8;border:1px solid #1D4ED8;padding:2px 8px;border-radius:4px;">เอกสารทางการเงิน</div>
         <div style="font-family:monospace;font-size:12px;font-weight:700;color:#334155;margin-top:4px;">${escapeHtml(docCode)}</div>
         <div style="font-size:10px;color:#64748B;">พิมพ์เมื่อ: ${escapeHtml(printedAt)}</div>
+        ${
+          trip
+            ? `<div style="font-size:11px;font-weight:700;color:#0F172A;margin-top:4px;">ผู้รับงาน: ${escapeHtml(
+                trip.driverName
+              )}${trip.vehiclePlate ? ` (${escapeHtml(trip.vehiclePlate)})` : ''}</div>
+              <div style="font-size:10.5px;color:#1E293B;margin-top:1px;">ธนาคาร: <strong style="color:#0F172A;">${escapeHtml(
+                vehicleBankInfo?.bankName || '-'
+              )}</strong></div>
+              <div style="font-size:10.5px;color:#1E293B;margin-top:1px;">เลขที่บัญชี: <strong style="color:#0F172A;font-family:monospace;">${escapeHtml(
+                vehicleBankInfo?.bankAccountNumber || '-'
+              )}</strong></div>`
+            : ''
+        }
       </div>
     </div>
 

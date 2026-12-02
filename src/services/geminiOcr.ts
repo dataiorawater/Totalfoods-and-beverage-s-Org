@@ -66,7 +66,7 @@ function formatBackendStatusError(status: number, isJson: boolean, serverError?:
       : 'ไม่พบบริการ AI บนเซิร์ฟเวอร์ (404) — หากเปิดผ่านลิงก์ Shared App หรือลิงก์ที่ Deploy ไว้ กรุณากด Deploy เวอร์ชันล่าสุดใหม่ หรือรีเฟรชหน้าเว็บ (ยังสามารถแนบรูปและกรอกข้อมูลบันทึกได้ตามปกติ)';
   }
   if (status === 413) {
-    return 'ขนาดไฟล์ใหญ่เกินที่เซิร์ฟเวอร์รองรับ (413) กรุณาย่อขนาดไฟล์หรือถ่ายรูปใหม่';
+    return 'ขนาดไฟล์ใหญ่เกินที่เซิร์ฟเวอร์รองรับ (จำกัด ~4 MB บน Vercel) กรุณาย่อขนาดไฟล์หรือถ่ายรูปใหม่';
   }
   if (status === 502 || status === 503 || status === 504) {
     return `เซิร์ฟเวอร์กำลังประมวลผลหนักหรือกำลังเริ่มต้นระบบใหม่ (${status}) กรุณารอสักครู่แล้วกดลองใหม่อีกครั้ง`;
@@ -177,30 +177,40 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function compressDocumentImage(dataUrl: string, maxDimension = 1800, quality = 0.88): Promise<string> {
+function compressDocumentImage(dataUrl: string, maxDimension = 1800, quality = 0.86): Promise<string> {
+  const MAX_SAFE_DATA_URL_CHARS = 2.6 * 1024 * 1024; // Keep well below Vercel's 4.5 MB request body limit
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
       const { width, height } = img;
-      if (width <= maxDimension && height <= maxDimension && dataUrl.length < 1.8 * 1024 * 1024) {
+      if (width <= maxDimension && height <= maxDimension && dataUrl.length <= 1.6 * 1024 * 1024) {
         resolve(dataUrl);
         return;
       }
-      const scale = Math.min(1, maxDimension / Math.max(width, height));
-      const targetW = Math.max(1, Math.round(width * scale));
-      const targetH = Math.max(1, Math.round(height * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(dataUrl);
-        return;
+
+      const renderAt = (dim: number, q: number): string => {
+        const scale = Math.min(1, dim / Math.max(width, height));
+        const targetW = Math.max(1, Math.round(width * scale));
+        const targetH = Math.max(1, Math.round(height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return dataUrl;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        return canvas.toDataURL('image/jpeg', q);
+      };
+
+      let result = renderAt(maxDimension, quality);
+      if (result.length > MAX_SAFE_DATA_URL_CHARS) {
+        result = renderAt(1400, 0.78);
       }
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, targetW, targetH);
-      ctx.drawImage(img, 0, 0, targetW, targetH);
-      resolve(canvas.toDataURL('image/jpeg', quality));
+      if (result.length > MAX_SAFE_DATA_URL_CHARS) {
+        result = renderAt(1100, 0.7);
+      }
+      resolve(result);
     };
     img.onerror = () => resolve(dataUrl);
     img.src = dataUrl;

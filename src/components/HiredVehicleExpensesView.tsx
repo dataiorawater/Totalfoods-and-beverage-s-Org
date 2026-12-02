@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import {
+  FleetVehicle,
   HiredVehicleTripRecord,
   PayoutStatus,
   StaffUser,
@@ -12,6 +13,7 @@ import { TotalEmblem } from './TotalLogo';
 import { CompletedJobsHiredExpensesPanel } from './CompletedJobsHiredExpensesPanel';
 import {
   exportLegacyHiredDocumentPdf,
+  findFleetVehicleBankInfo,
   printLegacyHiredDocument,
 } from '../services/hiredVehicleDocumentExport';
 import { formatThaiDateShort } from '../utils/dateUtils';
@@ -52,6 +54,7 @@ import {
 interface HiredVehicleExpensesViewProps {
   trips: HiredVehicleTripRecord[];
   orders: Order[];
+  fleetVehicles?: FleetVehicle[];
   currentUser: StaffUser;
   staffList: StaffUser[];
   routes: Route[];
@@ -126,6 +129,7 @@ const formatThaiDate = (dateStr?: string, showYear = true): string =>
 export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> = ({
   trips,
   orders,
+  fleetVehicles,
   currentUser,
   staffList,
   routes,
@@ -763,10 +767,18 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
     const vehicleScopeLabel =
       filterVehicle === 'all' ? `รถทุกคัน (${metrics.vehicleCount} คัน)` : filterVehicle;
 
+    const vehicleBankInfo = printVoucherTrip
+      ? findFleetVehicleBankInfo(fleetVehicles, {
+          plate: printVoucherTrip.vehiclePlate,
+          driverName: printVoucherTrip.driverName,
+        })
+      : null;
+
     setIsProcessingLegacyDoc(true);
     try {
       const payload = {
         trip: printVoucherTrip,
+        vehicleBankInfo,
         periodLabel,
         vehicleScopeLabel,
         preparedBy: currentUser.name || 'เจ้าหน้าที่การเงิน',
@@ -888,6 +900,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
       {activeWorkspaceTab === 'completed_jobs' ? (
         <CompletedJobsHiredExpensesPanel
           currentUser={currentUser}
+          fleetVehicles={fleetVehicles}
           sheetsConfig={sheetsConfig}
           bahtText={bahtText}
           onShowToast={onShowToast}
@@ -2193,6 +2206,32 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
                   <p className="text-[10px] text-slate-500">
                     พิมพ์เมื่อ: {new Date().toLocaleString('th-TH')}
                   </p>
+                  {printVoucherTrip && (() => {
+                    const bankInfo = findFleetVehicleBankInfo(fleetVehicles, {
+                      plate: printVoucherTrip.vehiclePlate,
+                      driverName: printVoucherTrip.driverName,
+                    });
+                    return (
+                      <div className="mt-1.5 text-xs text-slate-700 space-y-0.5">
+                        <div className="font-bold text-slate-900">
+                          ผู้รับงาน: {printVoucherTrip.driverName}
+                          {printVoucherTrip.vehiclePlate ? ` (${printVoucherTrip.vehiclePlate})` : ''}
+                        </div>
+                        <div>
+                          ธนาคาร:{' '}
+                          <span className="font-semibold text-slate-900">
+                            {bankInfo?.bankName || '-'}
+                          </span>
+                        </div>
+                        <div>
+                          เลขที่บัญชี:{' '}
+                          <span className="font-mono font-semibold text-slate-900">
+                            {bankInfo?.bankAccountNumber || '-'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 

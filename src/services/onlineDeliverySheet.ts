@@ -536,7 +536,8 @@ function parseTargetTabsPayload(
     const colCustomerName = findColumnIndex(normalizedHeaders, ['customer name', 'customer', 'ชื่อลูกค้า']);
     const colCustomerPhone = findColumnIndex(normalizedHeaders, ['customer phone', 'phone', 'เบอร์โทร']);
     const colAddress = findColumnIndex(normalizedHeaders, ['delivery address', 'address', 'ที่อยู่']);
-    const colDistrict = findColumnIndex(normalizedHeaders, ['district', 'เขต', 'อำเภอ']);
+    const detectedDistrictCol = findColumnIndex(normalizedHeaders, ['district', 'เขต', 'อำเภอ']);
+    const colDistrict = detectedDistrictCol >= 0 ? detectedDistrictCol : 5;
     const colCustomerNote = findColumnIndex(normalizedHeaders, ['customer note', 'หมายเหตุลูกค้า']);
     const colSku = findColumnIndex(normalizedHeaders, ['sku', 'รหัสสินค้า']);
     const colQty350 = findColumnIndex(normalizedHeaders, ['quantity 350 ml', 'qty 350 ml', '350 ml', '350ml']);

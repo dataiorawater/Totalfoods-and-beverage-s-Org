@@ -4,6 +4,7 @@ import {
   CompletedJobExpenseRow,
   CompletedJobWhtPercent,
   CompletedJobsRateConfig,
+  FleetVehicle,
   OnlineDeliveryDataset,
   OnlineDeliveryRecord,
   SheetsConfig,
@@ -19,6 +20,7 @@ import {
 import { exportCompletedJobsHiredExpensesToExcel } from '../services/excelExport';
 import {
   exportCompletedJobsHiredDocumentPdf,
+  findFleetVehicleBankInfo,
   printCompletedJobsHiredDocument,
 } from '../services/hiredVehicleDocumentExport';
 import { hasPermission } from '../services/permissions';
@@ -64,6 +66,7 @@ type DeliveryStatusFilterMode = 'all' | 'completed' | 'postponed' | 'cancelled';
 
 interface CompletedJobsHiredExpensesPanelProps {
   currentUser: StaffUser;
+  fleetVehicles?: FleetVehicle[];
   sheetsConfig?: SheetsConfig;
   bahtText: (num: number) => string;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -260,17 +263,12 @@ function resolveDeliveredDateInfo(record: OnlineDeliveryRecord): {
 }
 
 function formatLocationText(record: OnlineDeliveryRecord): string {
-  const district = String(record.district || '').trim();
-  const addr = String(record.deliveryAddress || '').trim();
-  if (district && addr) {
-    if (addr.includes(district)) return addr;
-    return `${district} · ${addr}`;
-  }
-  return district || addr || '-';
+  return String(record.district || '').trim() || '-';
 }
 
 export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpensesPanelProps> = ({
   currentUser,
+  fleetVehicles,
   sheetsConfig,
   bahtText,
   onShowToast,
@@ -964,6 +962,15 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     };
   }, [printTarget, totals]);
 
+  const printTargetBankInfo = useMemo(() => {
+    if (!printTarget || printTarget === 'all') return null;
+    return findFleetVehicleBankInfo(fleetVehicles, {
+      plate: printTarget.driverPlate,
+      assigneeName: printTarget.assigneeName,
+      driverName: printTarget.assigneeName,
+    });
+  }, [fleetVehicles, printTarget]);
+
   const buildDocParams = useCallback(
     (target: 'all' | CompletedJobDriverSummary) => {
       const targetRows =
@@ -990,10 +997,19 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
               whtAmount: target.whtAmount,
               netPayable: target.netPayable,
             };
+      const driverBankInfo =
+        target === 'all'
+          ? null
+          : findFleetVehicleBankInfo(fleetVehicles, {
+              plate: target.driverPlate,
+              assigneeName: target.assigneeName,
+              driverName: target.assigneeName,
+            });
 
       return {
         rows: targetRows,
         driverTarget: target === 'all' ? null : target,
+        driverBankInfo,
         periodLabel: activePeriodLabel,
         checkedFilterLabel: combinedDocStatusLabel,
         preparedBy: currentUser.name || 'เจ้าหน้าที่',
@@ -1001,7 +1017,15 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         totals: targetTotals,
       };
     },
-    [calculatedRows, totals, activePeriodLabel, combinedDocStatusLabel, currentUser.name, bahtText]
+    [
+      calculatedRows,
+      totals,
+      fleetVehicles,
+      activePeriodLabel,
+      combinedDocStatusLabel,
+      currentUser.name,
+      bahtText,
+    ]
   );
 
   const handleExecuteDocAction = useCallback(
@@ -2484,15 +2508,29 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     </p>
                   </div>
                 </div>
-                <div className="text-right text-xs text-slate-600">
+                <div className="text-right text-xs text-slate-600 space-y-0.5">
                   <div>วันที่พิมพ์: {new Date().toLocaleDateString('th-TH')}</div>
                   {printTarget !== 'all' && (
-                    <div className="font-bold text-slate-900 mt-0.5">
-                      ผู้รับงาน: {printTarget.assigneeName}
-                      {printTarget.driverPlate && printTarget.driverPlate !== printTarget.assigneeName
-                        ? ` (${printTarget.driverPlate})`
-                        : ''}
-                    </div>
+                    <>
+                      <div className="font-bold text-slate-900 mt-0.5">
+                        ผู้รับงาน: {printTarget.assigneeName}
+                        {printTarget.driverPlate && printTarget.driverPlate !== printTarget.assigneeName
+                          ? ` (${printTarget.driverPlate})`
+                          : ''}
+                      </div>
+                      <div className="text-slate-700">
+                        ธนาคาร:{' '}
+                        <span className="font-semibold text-slate-900">
+                          {printTargetBankInfo?.bankName || '-'}
+                        </span>
+                      </div>
+                      <div className="text-slate-700">
+                        เลขที่บัญชี:{' '}
+                        <span className="font-mono font-semibold text-slate-900">
+                          {printTargetBankInfo?.bankAccountNumber || '-'}
+                        </span>
+                      </div>
+                    </>
                   )}
                 </div>
               </div>
