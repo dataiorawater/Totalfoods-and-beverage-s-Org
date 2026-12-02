@@ -1324,3 +1324,325 @@ export async function exportLegacyHiredDocumentPdf(
     }
   }
 }
+
+// ============================================================================
+// 3. Cover Summary Voucher (ใบสำคัญ จ่าย — AC.01_041202)
+// ============================================================================
+
+export interface CoverSummaryVoucherItem {
+  description: string; // e.g. "นายสมชาย ใจดี (15/02/2026)"
+  amount: number; // คงเหลือยอดจ่ายของผู้รับงานแต่ละคน
+}
+
+export interface CoverSummaryVoucherParams {
+  companyName?: string;
+  forText?: string;
+  voucherNo?: string;
+  printDateText?: string; // วันที่ปัจจุบันที่สั่งพิมพ์เอกสาร (DD/MM/YYYY พ.ศ.)
+  items: CoverSummaryVoucherItem[];
+  grandTotal: number;
+  bahtText: (num: number) => string;
+}
+
+export function formatThaiCurrentDate(): string {
+  try {
+    return new Date().toLocaleDateString('th-TH', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  } catch {
+    const d = new Date();
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear() + 543;
+    return `${dd}/${mm}/${yyyy}`;
+  }
+}
+
+export function splitBahtSatang(amount: number): { baht: string; satang: string } {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const fixed = safe.toFixed(2);
+  const [intPart, decPart] = fixed.split('.');
+  const formattedInt = Number(intPart).toLocaleString('th-TH');
+  return {
+    baht: formattedInt,
+    satang: decPart || '00',
+  };
+}
+
+function buildCoverSummaryVoucherInnerHtml(params: CoverSummaryVoucherParams): string {
+  const companyName = params.companyName || 'บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด';
+  const forText = (params.forText ?? 'วงเงินทดลอง ( นิวตั้น )').trim();
+  const voucherNo = (params.voucherNo || '').trim();
+  const printDateText = params.printDateText || formatThaiCurrentDate();
+  const grandTotal = Number(params.grandTotal) || 0;
+  const totalParts = splitBahtSatang(grandTotal);
+  const thaiTotalText = params.bahtText(grandTotal);
+
+  const MIN_ROWS = 10;
+  const rowCount = Math.max(MIN_ROWS, params.items.length);
+  const rowHeightPx = rowCount > 14 ? 24 : rowCount > 11 ? 27 : 31;
+
+  const itemRowsHtml = Array.from({ length: rowCount }, (_, idx) => {
+    const item = params.items[idx];
+    if (!item) {
+      return `
+        <tr style="height:${rowHeightPx}px;">
+          <td style="border:1px solid #000000;padding:3px 10px;">&nbsp;</td>
+          <td style="border:1px solid #000000;padding:3px 8px;text-align:right;">&nbsp;</td>
+          <td style="border:1px solid #000000;padding:3px 6px;text-align:center;">&nbsp;</td>
+        </tr>`;
+    }
+    const parts = splitBahtSatang(item.amount);
+    return `
+      <tr style="height:${rowHeightPx}px;">
+        <td style="border:1px solid #000000;padding:3px 10px;text-align:left;color:#000000;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+          ${escapeHtml(item.description)}
+        </td>
+        <td style="border:1px solid #000000;padding:3px 8px;text-align:right;color:#000000;font-size:13.5px;font-variant-numeric:tabular-nums;white-space:nowrap;">
+          ${escapeHtml(parts.baht)}
+        </td>
+        <td style="border:1px solid #000000;padding:3px 6px;text-align:center;color:#000000;font-size:13.5px;font-variant-numeric:tabular-nums;white-space:nowrap;">
+          ${escapeHtml(parts.satang)}
+        </td>
+      </tr>`;
+  }).join('');
+
+  const sigCell = (label: string) => `
+    <td style="border:1px solid #000000;padding:12px 12px 8px 12px;vertical-align:bottom;height:72px;width:33.333%;">
+      <div style="display:flex;align-items:flex-end;gap:4px;font-size:13.5px;font-weight:700;color:#000000;margin-bottom:10px;">
+        <span style="white-space:nowrap;">${label}</span>
+        <span style="flex:1;border-bottom:1.25px dotted #000000;margin-bottom:3px;"></span>
+      </div>
+      <div style="text-align:center;font-size:12.5px;color:#000000;letter-spacing:0.5px;">
+        ............../............../..............
+      </div>
+    </td>`;
+
+  return `
+    <div style="width:100%;font-family:'Sarabun','Prompt',sans-serif;color:#000000;background:#FFFFFF;">
+      <div style="text-align:right;font-size:12px;font-weight:700;color:#000000;margin-bottom:4px;letter-spacing:0.2px;">
+        AC.01_041202
+      </div>
+
+      <div style="border:1.5px solid #000000;">
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
+          <colgroup>
+            <col style="width:74%;" />
+            <col style="width:20%;" />
+            <col style="width:6%;" />
+          </colgroup>
+          <tbody>
+            <!-- Row 1: บริษัท / ใบสำคัญ / [ ] รับ / [✓] จ่าย -->
+            <tr>
+              <td colspan="3" style="border-bottom:1px solid #000000;padding:7px 12px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                  <div style="display:flex;align-items:baseline;gap:8px;min-width:0;flex:1;">
+                    <span style="font-size:14.5px;font-weight:700;white-space:nowrap;">บริษัท :</span>
+                    <span style="font-size:15px;font-weight:700;color:#000000;">${escapeHtml(companyName)}</span>
+                  </div>
+
+                  <div style="display:flex;align-items:center;gap:28px;flex-shrink:0;padding-right:48px;">
+                    <span style="font-size:18px;font-weight:700;letter-spacing:0.3px;">ใบสำคัญ</span>
+
+                    <div style="display:flex;flex-direction:column;gap:4px;">
+                      <div style="display:flex;align-items:center;gap:10px;">
+                        <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:18px;border:1.25px solid #000000;background:#FFFFFF;"></span>
+                        <span style="font-size:14px;font-weight:700;">รับ</span>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:10px;">
+                        <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:18px;border:1.25px solid #000000;background:#FFFFFF;font-size:15px;font-weight:800;line-height:1;">&#10003;</span>
+                        <span style="font-size:14px;font-weight:700;">จ่าย</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </td>
+            </tr>
+
+            <!-- Row 2: สำหรับ : | เลขที่................ -->
+            <tr style="height:34px;">
+              <td style="border-right:1px solid #000000;border-bottom:1px solid #000000;padding:5px 12px;font-size:14px;font-weight:700;">
+                <span>สำหรับ :</span>
+                ${forText ? `<span style="font-weight:600;margin-left:8px;">${escapeHtml(forText)}</span>` : ''}
+              </td>
+              <td colspan="2" style="border-bottom:1px solid #000000;padding:5px 10px;font-size:14px;font-weight:700;">
+                <div style="display:flex;align-items:flex-end;gap:6px;">
+                  <span style="white-space:nowrap;">เลขที่</span>
+                  <span style="flex:1;border-bottom:1.25px dotted #000000;text-align:center;font-weight:600;min-height:18px;line-height:16px;">${escapeHtml(voucherNo)}</span>
+                </div>
+              </td>
+            </tr>
+
+            <!-- Row 3: การเงิน | วันที่................ -->
+            <tr style="height:34px;">
+              <td style="border-right:1px solid #000000;border-bottom:1px solid #000000;padding:5px 12px;text-align:center;font-size:15px;font-weight:700;">
+                การเงิน
+              </td>
+              <td colspan="2" style="border-bottom:1px solid #000000;padding:5px 10px;font-size:14px;font-weight:700;">
+                <div style="display:flex;align-items:flex-end;gap:6px;">
+                  <span style="white-space:nowrap;">วันที่</span>
+                  <span style="flex:1;border-bottom:1.25px dotted #000000;text-align:center;font-weight:700;min-height:18px;line-height:16px;font-variant-numeric:tabular-nums;">${escapeHtml(printDateText)}</span>
+                </div>
+              </td>
+            </tr>
+
+            <!-- Row 4: รายการ | จำนวนเงิน -->
+            <tr style="height:34px;">
+              <td style="border-right:1px solid #000000;border-bottom:1px solid #000000;padding:5px 12px;text-align:center;font-size:15px;font-weight:700;">
+                รายการ
+              </td>
+              <td colspan="2" style="border-bottom:1px solid #000000;padding:5px 10px;text-align:center;font-size:15px;font-weight:700;">
+                จำนวนเงิน
+              </td>
+            </tr>
+
+            <!-- Item Rows (min 10 rows) -->
+            ${itemRowsHtml}
+
+            <!-- Total Row: รวมเงิน (ข้อความภาษาไทย) | ยอดรวมบาท | สตางค์ -->
+            <tr style="height:36px;">
+              <td style="border:1px solid #000000;padding:5px 10px;font-size:14px;font-weight:700;">
+                <div style="display:flex;align-items:flex-end;gap:4px;">
+                  <span style="white-space:nowrap;">รวมเงิน (</span>
+                  <span style="flex:1;border-bottom:1.25px dotted #000000;text-align:center;font-weight:700;padding:0 6px;line-height:18px;">${escapeHtml(thaiTotalText)}</span>
+                  <span style="white-space:nowrap;">)</span>
+                </div>
+              </td>
+              <td style="border:1px solid #000000;padding:5px 8px;text-align:right;font-size:14.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">
+                ${escapeHtml(totalParts.baht)}
+              </td>
+              <td style="border:1px solid #000000;padding:5px 6px;text-align:center;font-size:14.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">
+                ${escapeHtml(totalParts.satang)}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- Bottom 2x3 Signature Grid -->
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:-1px;">
+          <tbody>
+            <tr>
+              ${sigCell('ผู้เตรียมเอกสาร')}
+              ${sigCell('ผู้ตรวจจ่าย')}
+              ${sigCell('ผู้รับเงิน')}
+            </tr>
+            <tr>
+              ${sigCell('ผู้ตรวจสอบ')}
+              ${sigCell('ผู้จ่ายเงิน')}
+              ${sigCell('ผู้อนุมัติ')}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+export async function printCoverSummaryVoucher(
+  params: CoverSummaryVoucherParams
+): Promise<void> {
+  const html = `<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <title>ใบสำคัญจ่าย สรุปปะหน้า (AC.01_041202)</title>
+  ${FONT_LINK_TAG}
+  <style>
+    @page {
+      size: A4 landscape;
+      margin: 12mm 14mm;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      font-family: 'Sarabun', 'Prompt', -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #000000;
+      background: #FFFFFF;
+    }
+    tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+  </style>
+</head>
+<body>
+  ${buildCoverSummaryVoucherInnerHtml(params)}
+</body>
+</html>`;
+  await printHtmlInHiddenIframe(html);
+}
+
+export async function exportCoverSummaryVoucherPdf(
+  params: CoverSummaryVoucherParams
+): Promise<void> {
+  if (document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+
+  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+    import('html2canvas'),
+    import('jspdf'),
+  ]);
+
+  const CANVAS_WIDTH_PX = 1040;
+  const host = document.createElement('div');
+  host.style.position = 'fixed';
+  host.style.left = '-100000px';
+  host.style.top = '0';
+  host.style.width = `${CANVAS_WIDTH_PX}px`;
+  host.style.padding = '28px 34px';
+  host.style.backgroundColor = '#FFFFFF';
+  host.style.color = '#000000';
+  host.style.fontFamily = "'Sarabun', 'Prompt', sans-serif";
+  host.style.boxSizing = 'border-box';
+  host.innerHTML = buildCoverSummaryVoucherInnerHtml(params);
+
+  document.body.appendChild(host);
+  try {
+    const canvas = await html2canvas(host, {
+      scale: 2,
+      backgroundColor: '#FFFFFF',
+      useCORS: true,
+      logging: false,
+    });
+
+    const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const pageWidthMm = pdf.internal.pageSize.getWidth(); // 297mm
+    const pageHeightMm = pdf.internal.pageSize.getHeight(); // 210mm
+    const marginX = 10;
+    const marginY = 10;
+    const availW = pageWidthMm - marginX * 2;
+    const availH = pageHeightMm - marginY * 2;
+
+    const imgW = availW;
+    const imgH = (canvas.height * imgW) / canvas.width;
+    const imgData = canvas.toDataURL('image/png');
+
+    if (imgH <= availH) {
+      pdf.addImage(imgData, 'PNG', marginX, marginY, imgW, imgH);
+    } else {
+      // Scale proportionally to fit single A4 landscape page cleanly
+      const scale = availH / imgH;
+      const fittedW = imgW * scale;
+      const fittedH = availH;
+      const offsetX = (pageWidthMm - fittedW) / 2;
+      pdf.addImage(imgData, 'PNG', offsetX, marginY, fittedW, fittedH);
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    pdf.save(`ใบสำคัญจ่าย_สรุปปะหน้า_${today}.pdf`);
+  } finally {
+    if (host.parentNode) {
+      host.parentNode.removeChild(host);
+    }
+  }
+}
+

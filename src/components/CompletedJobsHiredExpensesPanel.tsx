@@ -18,12 +18,16 @@ import {
   fetchOnlineDeliveryFromSheet,
   getOnlineDeliveryCache,
 } from '../services/onlineDeliverySheet';
-import { exportCompletedJobsHiredExpensesToExcel } from '../services/excelExport';
 import {
+  CoverSummaryVoucherItem,
   exportCompletedJobsHiredDocumentPdf,
+  exportCoverSummaryVoucherPdf,
   findFleetVehicleBankInfo,
   findMatchingFleetVehicle,
+  formatThaiCurrentDate,
   printCompletedJobsHiredDocument,
+  printCoverSummaryVoucher,
+  splitBahtSatang,
 } from '../services/hiredVehicleDocumentExport';
 import {
   fetchHiredRateConfigFromSheet,
@@ -40,8 +44,6 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
-  ExternalLink,
-  FileSpreadsheet,
   FileText,
   Filter,
   Loader2,
@@ -67,7 +69,6 @@ const DEFAULT_RATE_CONFIG: CompletedJobsRateConfig = {
 
 const WHT_OPTIONS: CompletedJobWhtPercent[] = [0, 1, 3];
 
-type PeriodFilterMode = 'all' | 'today' | 'this_week' | 'this_month' | 'custom';
 type CheckedFilterMode = 'all' | 'checked' | 'unchecked';
 type DeliveryStatusFilterMode = 'all' | 'completed' | 'postponed' | 'cancelled';
 type FleetTypeFilterMode = 'all' | VehicleOwnershipType;
@@ -99,40 +100,6 @@ function formatMoney(n: number): string {
 
 function formatInt(n: number): string {
   return n.toLocaleString('th-TH');
-}
-
-function getTodayBangkokIso(): string {
-  try {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Bangkok',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(new Date());
-    const pick = (t: string) => parts.find((p) => p.type === t)?.value || '';
-    const y = pick('year');
-    const m = pick('month').padStart(2, '0');
-    const d = pick('day').padStart(2, '0');
-    if (y && m && d) return `${y}-${m}-${d}`;
-  } catch {
-    // fallback
-  }
-  return new Date().toISOString().slice(0, 10);
-}
-
-function getWeekRangeIso(todayIso: string): { start: string; end: string } {
-  const [y, m, d] = todayIso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  const day = dt.getUTCDay();
-  const diffToMon = day === 0 ? -6 : 1 - day;
-  const mon = new Date(dt);
-  mon.setUTCDate(dt.getUTCDate() + diffToMon);
-  const sun = new Date(mon);
-  sun.setUTCDate(mon.getUTCDate() + 6);
-  return {
-    start: mon.toISOString().slice(0, 10),
-    end: sun.toISOString().slice(0, 10),
-  };
 }
 
 function isRecordChecked(checkedStatus?: string): boolean {
@@ -335,9 +302,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
   // Rate & WHT Config (synced with Google Sheets HiredRateConfig + localStorage cache)
   const [rateConfig, setRateConfig] = useState<CompletedJobsRateConfig>(() => loadRateConfig());
-  const [globalRateDraft, setGlobalRateDraft] = useState<string>(() =>
-    String(loadRateConfig().globalRatePerPack)
-  );
   const [isSavingRateConfig, setIsSavingRateConfig] = useState<boolean>(false);
   const [rateConfigDbMeta, setRateConfigDbMeta] = useState<{
     syncedFromDb: boolean;
@@ -351,12 +315,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   // Filter States
   const [deliveryStatusFilter, setDeliveryStatusFilter] = useState<DeliveryStatusFilterMode>('all');
   const [checkedFilter, setCheckedFilter] = useState<CheckedFilterMode>('all');
-  const [periodMode, setPeriodMode] = useState<PeriodFilterMode>('all');
-  const [customStartDate, setCustomStartDate] = useState<string>(() => {
-    const today = getTodayBangkokIso();
-    return `${today.slice(0, 7)}-01`;
-  });
-  const [customEndDate, setCustomEndDate] = useState<string>(() => getTodayBangkokIso());
+  const [customStartDate, setCustomStartDate] = useState<string>('');
+  const [customEndDate, setCustomEndDate] = useState<string>('');
   const [selectedDriverKey, setSelectedDriverKey] = useState<string>('all');
   const [selectedDistrict, setSelectedDistrict] = useState<string>('all');
   const [fleetTypeFilter, setFleetTypeFilter] = useState<FleetTypeFilterMode>('all');
@@ -370,13 +330,18 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   const [editingRowRateValue, setEditingRowRateValue] = useState<string>('');
   const [pageSize, setPageSize] = useState<number>(50);
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const [isExporting, setIsExporting] = useState<boolean>(false);
 
   // Print / PDF Modal State: null = closed, 'all' = full filtered report, or driverSummary for per-driver voucher
   const [printTarget, setPrintTarget] = useState<'all' | CompletedJobDriverSummary | null>(null);
   const [docOutputMode, setDocOutputMode] = useState<'print' | 'pdf'>('print');
   const [isProcessingDoc, setIsProcessingDoc] = useState<boolean>(false);
-  const [isDocMenuOpen, setIsDocMenuOpen] = useState<boolean>(false);
+
+  // Cover Summary Voucher Modal State (พิมพ์สรุปปะหน้า — AC.01_041202)
+  const [isCoverVoucherModalOpen, setIsCoverVoucherModalOpen] = useState<boolean>(false);
+  const [coverVoucherOutputMode, setCoverVoucherOutputMode] = useState<'print' | 'pdf'>('print');
+  const [isProcessingCoverVoucher, setIsProcessingCoverVoucher] = useState<boolean>(false);
+  const [coverVoucherForText, setCoverVoucherForText] = useState<string>('วงเงินทดลอง ( นิวตั้น )');
+  const [coverVoucherNo, setCoverVoucherNo] = useState<string>('');
 
   // Modal Draft State
   const [draftGlobalRate, setDraftGlobalRate] = useState<string>('0');
@@ -404,7 +369,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       if (res.exists && res.config) {
         rateConfigRef.current = res.config;
         setRateConfig(res.config);
-        setGlobalRateDraft(String(res.config.globalRatePerPack));
         saveRateConfig(res.config);
         setRateConfigDbMeta({
           syncedFromDb: true,
@@ -581,9 +545,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
   // Filter & calculate all 14 columns
   const calculatedRows = useMemo<CompletedJobExpenseRow[]>(() => {
-    const todayIso = getTodayBangkokIso();
-    const weekRange = getWeekRangeIso(todayIso);
-    const currentMonthPrefix = todayIso.slice(0, 7);
     const q = searchQuery.trim().toLowerCase();
 
     const filtered: OnlineDeliveryRecord[] = [];
@@ -599,15 +560,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       if (checkedFilter === 'checked' && !checked) continue;
       if (checkedFilter === 'unchecked' && checked) continue;
 
-      // 2. Date period filter
+      // 3. Date range filter (ช่วงวันที่เลือก)
       const dateInfo = resolveDeliveredDateInfo(r);
-      if (periodMode === 'today') {
-        if (dateInfo.iso !== todayIso) continue;
-      } else if (periodMode === 'this_week') {
-        if (!dateInfo.iso || dateInfo.iso < weekRange.start || dateInfo.iso > weekRange.end) continue;
-      } else if (periodMode === 'this_month') {
-        if (!dateInfo.iso || !dateInfo.iso.startsWith(currentMonthPrefix)) continue;
-      } else if (periodMode === 'custom') {
+      if (customStartDate || customEndDate) {
         if (!dateInfo.iso) continue;
         if (customStartDate && dateInfo.iso < customStartDate) continue;
         if (customEndDate && dateInfo.iso > customEndDate) continue;
@@ -727,7 +682,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     deliveryStatusFilter,
     checkedFilter,
     fleetTypeFilter,
-    periodMode,
     customStartDate,
     customEndDate,
     selectedDriverKey,
@@ -743,7 +697,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     deliveryStatusFilter,
     checkedFilter,
     fleetTypeFilter,
-    periodMode,
     customStartDate,
     customEndDate,
     selectedDriverKey,
@@ -857,15 +810,11 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
   // Period label for Excel / Print
   const activePeriodLabel = useMemo(() => {
-    if (periodMode === 'today') return `วันนี้ (${getTodayBangkokIso()})`;
-    if (periodMode === 'this_week') {
-      const r = getWeekRangeIso(getTodayBangkokIso());
-      return `สัปดาห์นี้ (${r.start} ถึง ${r.end})`;
-    }
-    if (periodMode === 'this_month') return `เดือนนี้ (${getTodayBangkokIso().slice(0, 7)})`;
-    if (periodMode === 'custom') return `${customStartDate || '...'} ถึง ${customEndDate || '...'}`;
+    if (customStartDate && customEndDate) return `${customStartDate} ถึง ${customEndDate}`;
+    if (customStartDate) return `ตั้งแต่ ${customStartDate}`;
+    if (customEndDate) return `ถึง ${customEndDate}`;
     return 'ทั้งหมด';
-  }, [periodMode, customStartDate, customEndDate]);
+  }, [customStartDate, customEndDate]);
 
   const checkedFilterLabel =
     checkedFilter === 'checked' ? 'เช็คแล้ว' : checkedFilter === 'unchecked' ? 'ยังไม่เช็ค' : 'ทั้งหมด';
@@ -894,7 +843,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     deliveryStatusFilter !== 'all' ||
     checkedFilter !== 'all' ||
     fleetTypeFilter !== 'all' ||
-    periodMode !== 'all' ||
+    Boolean(customStartDate || customEndDate) ||
     selectedDriverKey !== 'all' ||
     selectedDistrict !== 'all' ||
     searchQuery.trim() !== '';
@@ -984,29 +933,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     },
     [dbSpreadsheetId, persistRateConfigToDb]
   );
-
-  // Quick Global Rate commit
-  const handleGlobalRateChange = (rawVal: string) => {
-    if (!canEdit) return;
-    setGlobalRateDraft(rawVal);
-    if (rawVal.trim() === '') {
-      const next = updateRateConfig((prev) => ({ ...prev, globalRatePerPack: 0 }));
-      scheduleRateConfigDbSync(next, 750);
-      return;
-    }
-    const parsed = Number(rawVal);
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      const next = updateRateConfig((prev) => ({ ...prev, globalRatePerPack: parsed }));
-      scheduleRateConfigDbSync(next, 750);
-    }
-  };
-
-  // Quick WHT toggle
-  const handleSelectGlobalWht = (pct: CompletedJobWhtPercent) => {
-    if (!canEdit) return;
-    const next = updateRateConfig((prev) => ({ ...prev, globalWhtPercent: pct }));
-    scheduleRateConfigDbSync(next, 350);
-  };
 
   // Inline Row Rate Edit handlers
   const handleStartRowEdit = (row: CompletedJobExpenseRow) => {
@@ -1136,39 +1062,17 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       driverRates: nextDriverRates,
       driverWht: nextDriverWht,
     }));
-    setGlobalRateDraft(String(safeGlobal));
 
     await persistRateConfigToDb(nextConfig, { showSuccessToast: true });
     setIsRateModalOpen(false);
-  };
-
-  const handleExportExcel = async () => {
-    if (calculatedRows.length === 0) {
-      onShowToast?.('ไม่มีข้อมูลสำหรับส่งออกตามเงื่อนไขที่เลือก', 'info');
-      return;
-    }
-    setIsExporting(true);
-    try {
-      await exportCompletedJobsHiredExpensesToExcel(calculatedRows, driverSummaries, {
-        periodLabel: activePeriodLabel,
-        checkedFilterLabel: combinedDocStatusLabel,
-      });
-      onShowToast?.(
-        `ส่งออกไฟล์ Excel (${calculatedRows.length.toLocaleString()} รายการ · 14 คอลัมน์) สำเร็จ`,
-        'success'
-      );
-    } catch (err: any) {
-      onShowToast?.(err?.message || 'เกิดข้อผิดพลาดในการส่งออกไฟล์ Excel', 'error');
-    } finally {
-      setIsExporting(false);
-    }
   };
 
   const handleResetFilters = () => {
     setDeliveryStatusFilter('all');
     setCheckedFilter('all');
     setFleetTypeFilter('all');
-    setPeriodMode('all');
+    setCustomStartDate('');
+    setCustomEndDate('');
     setSelectedDriverKey('all');
     setSelectedDistrict('all');
     setSearchQuery('');
@@ -1183,18 +1087,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         a.driverPlate.toLowerCase().includes(q)
     );
   }, [allAssignees, modalDriverSearch]);
-
-  const syncedTimeLabel = useMemo(() => {
-    if (!dataset?.fetchedAt) return '';
-    try {
-      return new Date(dataset.fetchedAt).toLocaleTimeString('th-TH', {
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch {
-      return '';
-    }
-  }, [dataset?.fetchedAt]);
 
   // Rows & summary for Print Modal
   const printRows = useMemo(() => {
@@ -1296,7 +1188,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       }
 
       setIsProcessingDoc(true);
-      setIsDocMenuOpen(false);
       try {
         if (mode === 'print') {
           await printCompletedJobsHiredDocument(params);
@@ -1322,47 +1213,98 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     [printTarget, buildDocParams, onShowToast]
   );
 
+  // Build items & totals for Cover Summary Voucher (ใบสำคัญ จ่าย — AC.01_041202)
+  const coverVoucherData = useMemo(() => {
+    const items: CoverSummaryVoucherItem[] = driverSummaries.map((d) => {
+      const dateEntries: Array<{ iso: string; display: string }> = [];
+      const seenDisplay = new Set<string>();
+      for (const row of d.rows) {
+        const display = String(row.deliveredDateDisplay || '').trim();
+        if (!display || display === '-') continue;
+        if (!seenDisplay.has(display)) {
+          seenDisplay.add(display);
+          dateEntries.push({
+            iso: String(row.deliveredDateIso || '').trim() || display,
+            display,
+          });
+        }
+      }
+      dateEntries.sort((a, b) => a.iso.localeCompare(b.iso));
+
+      let dateLabel = '-';
+      if (dateEntries.length === 1) {
+        dateLabel = dateEntries[0].display;
+      } else if (dateEntries.length === 2) {
+        dateLabel = `${dateEntries[0].display}, ${dateEntries[1].display}`;
+      } else if (dateEntries.length >= 3) {
+        dateLabel = `${dateEntries[0].display} - ${dateEntries[dateEntries.length - 1].display}`;
+      }
+
+      return {
+        description: `${d.assigneeName} (${dateLabel})`,
+        amount: round2(d.netPayable),
+      };
+    });
+
+    const grandTotal = round2(items.reduce((sum, it) => round2(sum + it.amount), 0));
+    const printDateText = formatThaiCurrentDate();
+    return {
+      companyName: 'บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด',
+      items,
+      grandTotal,
+      printDateText,
+      thaiTotalText: bahtText(grandTotal),
+    };
+  }, [driverSummaries, bahtText]);
+
+  const handleExecuteCoverVoucher = useCallback(
+    async (mode: 'print' | 'pdf') => {
+      if (coverVoucherData.items.length === 0) {
+        onShowToast?.('ไม่มีรายการผู้รับงานสำหรับพิมพ์สรุปปะหน้า', 'info');
+        return;
+      }
+      setIsProcessingCoverVoucher(true);
+      try {
+        const payload = {
+          companyName: coverVoucherData.companyName,
+          forText: coverVoucherForText.trim(),
+          voucherNo: coverVoucherNo.trim(),
+          printDateText: formatThaiCurrentDate(),
+          items: coverVoucherData.items,
+          grandTotal: coverVoucherData.grandTotal,
+          bahtText,
+        };
+        if (mode === 'print') {
+          await printCoverSummaryVoucher(payload);
+        } else {
+          await exportCoverSummaryVoucherPdf(payload);
+          onShowToast?.('ส่งออกไฟล์ PDF ใบสรุปปะหน้าเรียบร้อยแล้ว', 'success');
+        }
+      } catch (err: any) {
+        onShowToast?.(
+          err?.message ||
+            (mode === 'print'
+              ? 'ไม่สามารถเปิดหน้าต่างสั่งพิมพ์ใบสรุปปะหน้าได้'
+              : 'เกิดข้อผิดพลาดในการสร้างไฟล์ PDF ใบสรุปปะหน้า'),
+          'error'
+        );
+      } finally {
+        setIsProcessingCoverVoucher(false);
+      }
+    },
+    [coverVoucherData, coverVoucherForText, coverVoucherNo, bahtText, onShowToast]
+  );
+
   return (
     <div className="space-y-4">
       {/* 1. Header Action Bar (Single-Elevation Obsidian/Crisp Card) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 lg:p-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight">
-                คำนวณค่าใช้จ่ายรถจ้างจาก Completed_Jobs
-              </h2>
-              <span className="text-xs font-medium text-slate-500">
-                ชีท Completed_Jobs · {completedRecords.length.toLocaleString()} รายการทั้งหมด
-                {syncedTimeLabel ? ` · อัปเดต ${syncedTimeLabel} น.` : ''}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 mt-1 text-xs text-slate-500 flex-wrap">
-              <span>แหล่งข้อมูล Google Sheets:</span>
-              <a
-                href={`https://docs.google.com/spreadsheets/d/${targetSpreadsheetId}/edit`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-mono text-blue-600 hover:text-blue-700 hover:underline inline-flex items-center gap-1"
-              >
-                <span>{targetSpreadsheetId.slice(0, 12)}...{targetSpreadsheetId.slice(-6)}</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-              <span>· คำนวณครบ 14 คอลัมน์</span>
-            </div>
-          </div>
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+          <h2 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight min-w-0 truncate">
+            คำนวณค่าใช้จ่ายรถจ้างจาก Completed_Jobs
+          </h2>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => void loadData(true)}
-              disabled={isRefreshing || isLoading}
-              className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span>รีเฟรชข้อมูล</span>
-            </button>
-
+          <div className="flex items-center gap-2 shrink-0">
             {canEdit && (
               <button
                 type="button"
@@ -1379,85 +1321,14 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
               </button>
             )}
 
-            {/* Print / Export PDF Menu */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setIsDocMenuOpen((prev) => !prev)}
-                disabled={calculatedRows.length === 0 || isProcessingDoc}
-                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
-              >
-                {isProcessingDoc ? (
-                  <Loader2 className="w-3.5 h-3.5 text-blue-600 animate-spin" />
-                ) : (
-                  <Printer className="w-3.5 h-3.5 text-slate-500" />
-                )}
-                <span>พิมพ์ / ส่งออก PDF</span>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-              </button>
-
-              {isDocMenuOpen && (
-                <>
-                  <div
-                    className="fixed inset-0 z-30"
-                    onClick={() => setIsDocMenuOpen(false)}
-                  />
-                  <div className="absolute right-0 mt-1.5 w-60 bg-white rounded-xl border border-slate-200 shadow-lg py-1.5 z-40">
-                    <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      เลือกรูปแบบการออกเอกสาร
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleExecuteDocAction('print', 'all')}
-                      className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
-                    >
-                      <Printer className="w-4 h-4 text-blue-600 shrink-0" />
-                      <div>
-                        <div className="text-slate-900">สั่งพิมพ์เอกสารทันที</div>
-                        <div className="text-[10px] font-normal text-slate-500">
-                          พิมพ์ออกเครื่องพิมพ์ (A4 แนวนอน)
-                        </div>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleExecuteDocAction('pdf', 'all')}
-                      className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
-                    >
-                      <FileText className="w-4 h-4 text-rose-600 shrink-0" />
-                      <div>
-                        <div className="text-slate-900">ส่งออกเป็นไฟล์ PDF</div>
-                        <div className="text-[10px] font-normal text-slate-500">
-                          ดาวน์โหลดไฟล์ .pdf ครบ 14 คอลัมน์
-                        </div>
-                      </div>
-                    </button>
-                    <div className="my-1 border-t border-slate-100" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsDocMenuOpen(false);
-                        setDocOutputMode('print');
-                        setPrintTarget('all');
-                      }}
-                      className="w-full px-3 py-2 text-left text-xs font-medium text-slate-600 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
-                    >
-                      <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>เปิดดูตัวอย่างเอกสารก่อนพิมพ์ / PDF</span>
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-
             <button
               type="button"
-              onClick={() => void handleExportExcel()}
-              disabled={isExporting || calculatedRows.length === 0}
-              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              onClick={() => void loadData(true)}
+              disabled={isRefreshing || isLoading}
+              className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>{isExporting ? 'กำลังส่งออก...' : 'ส่งออก Excel (14 คอลัมน์)'}</span>
+              <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>รีเฟรชข้อมูล</span>
             </button>
           </div>
         </div>
@@ -1468,7 +1339,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
               <span>
-                ยังไม่ได้กำหนด <strong>ค่าขนส่งต่อแพ็คกลาง</strong> (ปัจจุบัน ฿0.00/แพ็ค) — กรอกเรทกลางในแถบด้านล่างหรือกดตั้งค่าเรทรายผู้รับงานเพื่อคำนวณยอดจ่ายทันที
+                ยังไม่ได้กำหนด <strong>ค่าขนส่งต่อแพ็คกลาง</strong> (ปัจจุบัน ฿0.00/แพ็ค) — กดปุ่มตั้งค่าเรทรายผู้รับงานเพื่อกำหนดเรทกลางหรือเรทรายคนและคำนวณยอดจ่ายทันที
               </span>
             </div>
             <button
@@ -1577,186 +1448,102 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
       {/* 4. Filter & Quick Rate/WHT Control Bar */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3.5">
-        {/* Row 1: Delivery Status Filter + Checked Filter + Period Filter */}
-        <div className="flex flex-col gap-3 pb-3.5 border-b border-slate-100">
-          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-            {/* Delivery Status & Checked Status Segmented Controls */}
-            <div className="flex items-center gap-x-4 gap-y-2.5 flex-wrap">
-              {/* Delivery Status Filter (จัดส่งสำเร็จ / เลื่อนส่ง / ยกเลิก) */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-semibold text-slate-500 inline-flex items-center gap-1">
-                  <Filter className="w-3.5 h-3.5" />
-                  สถานะจัดส่ง:
-                </span>
-                <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl flex-wrap">
-                  {(
-                    [
-                      {
-                        id: 'all',
-                        label: `ทั้งหมด (${formatInt(deliveryStatusCounts.total)})`,
-                        activeClass: 'bg-slate-900 text-white',
-                      },
-                      {
-                        id: 'completed',
-                        label: `จัดส่งสำเร็จ (${formatInt(deliveryStatusCounts.completed)})`,
-                        activeClass: 'bg-emerald-700 text-white',
-                      },
-                      {
-                        id: 'postponed',
-                        label: `เลื่อนส่ง (${formatInt(deliveryStatusCounts.postponed)})`,
-                        activeClass: 'bg-amber-600 text-white',
-                      },
-                      {
-                        id: 'cancelled',
-                        label: `ยกเลิก (${formatInt(deliveryStatusCounts.cancelled)})`,
-                        activeClass: 'bg-rose-600 text-white',
-                      },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setDeliveryStatusFilter(item.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                        deliveryStatusFilter === item.id
-                          ? item.activeClass
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Checked Status Segmented Control */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-semibold text-slate-500">
-                  สถานะเช็ค:
-                </span>
-                <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl">
-                  {(
-                    [
-                      { id: 'all', label: `ทั้งหมด (${formatInt(checkedCounts.total)})` },
-                      { id: 'checked', label: `เช็คแล้ว (${formatInt(checkedCounts.checked)})` },
-                      { id: 'unchecked', label: `ยังไม่เช็ค (${formatInt(checkedCounts.unchecked)})` },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setCheckedFilter(item.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                        checkedFilter === item.id
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Fleet Ownership Type Segmented Control (รถบริษัท / รถร่วม / รถเงินสด) */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-semibold text-slate-500">
-                  ประเภทกองรถ:
-                </span>
-                <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl flex-wrap">
-                  {(
-                    [
-                      {
-                        id: 'all',
-                        label: `ทั้งหมด (${formatInt(fleetTypeCounts.total)})`,
-                        activeClass: 'bg-slate-900 text-white',
-                      },
-                      {
-                        id: 'company',
-                        label: `รถบริษัท (${formatInt(fleetTypeCounts.company)})`,
-                        activeClass: 'bg-blue-700 text-white',
-                      },
-                      {
-                        id: 'hired',
-                        label: `รถร่วม (${formatInt(fleetTypeCounts.hired)})`,
-                        activeClass: 'bg-violet-700 text-white',
-                      },
-                      {
-                        id: 'cash',
-                        label: `รถเงินสด (${formatInt(fleetTypeCounts.cash)})`,
-                        activeClass: 'bg-emerald-700 text-white',
-                      },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setFleetTypeFilter(item.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                        fleetTypeFilter === item.id
-                          ? item.activeClass
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-          {/* Date Period Presets */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl flex-wrap">
-              {(
-                [
-                  { id: 'all', label: 'ทั้งหมด' },
-                  { id: 'today', label: 'วันนี้' },
-                  { id: 'this_week', label: 'สัปดาห์นี้' },
-                  { id: 'this_month', label: 'เดือนนี้' },
-                  { id: 'custom', label: 'ช่วงวันที่' },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setPeriodMode(p.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    periodMode === p.id
-                      ? 'bg-white text-blue-700 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-
-            {periodMode === 'custom' && (
-              <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs">
-                <input
-                  type="date"
-                  value={customStartDate}
-                  onChange={(e) => setCustomStartDate(e.target.value)}
-                  className="bg-transparent font-medium text-slate-700 focus:outline-none"
-                />
-                <span className="text-slate-400">ถึง</span>
-                <input
-                  type="date"
-                  value={customEndDate}
-                  onChange={(e) => setCustomEndDate(e.target.value)}
-                  className="bg-transparent font-medium text-slate-700 focus:outline-none"
-                />
-              </div>
-            )}
+        {/* Row 1: Dropdown Filters (สถานะจัดส่ง · สถานะเช็ค · ประเภทกองรถ) + ช่วงวันที่เลือก */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-3 items-end pb-3.5 border-b border-slate-100">
+          {/* Delivery Status Dropdown */}
+          <div className="xl:col-span-2">
+            <label className="flex items-center gap-1 text-[11px] font-semibold text-slate-500 mb-1">
+              <Filter className="w-3 h-3 text-slate-400" />
+              <span>สถานะจัดส่ง</span>
+            </label>
+            <select
+              value={deliveryStatusFilter}
+              onChange={(e) => setDeliveryStatusFilter(e.target.value as DeliveryStatusFilterMode)}
+              className="w-full h-9 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl px-3 text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
+            >
+              <option value="all">ทั้งหมด ({formatInt(deliveryStatusCounts.total)})</option>
+              <option value="completed">จัดส่งสำเร็จ ({formatInt(deliveryStatusCounts.completed)})</option>
+              <option value="postponed">เลื่อนส่ง ({formatInt(deliveryStatusCounts.postponed)})</option>
+              <option value="cancelled">ยกเลิก ({formatInt(deliveryStatusCounts.cancelled)})</option>
+            </select>
           </div>
+
+          {/* Checked Status Dropdown */}
+          <div className="xl:col-span-2">
+            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+              สถานะเช็ค
+            </label>
+            <select
+              value={checkedFilter}
+              onChange={(e) => setCheckedFilter(e.target.value as CheckedFilterMode)}
+              className="w-full h-9 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl px-3 text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
+            >
+              <option value="all">ทั้งหมด ({formatInt(checkedCounts.total)})</option>
+              <option value="checked">เช็คแล้ว ({formatInt(checkedCounts.checked)})</option>
+              <option value="unchecked">ยังไม่เช็ค ({formatInt(checkedCounts.unchecked)})</option>
+            </select>
+          </div>
+
+          {/* Fleet Ownership Type Dropdown */}
+          <div className="xl:col-span-3">
+            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+              ประเภทกองรถ
+            </label>
+            <select
+              value={fleetTypeFilter}
+              onChange={(e) => setFleetTypeFilter(e.target.value as FleetTypeFilterMode)}
+              className="w-full h-9 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl px-3 text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
+            >
+              <option value="all">ทั้งหมด ({formatInt(fleetTypeCounts.total)})</option>
+              <option value="company">รถบริษัท ({formatInt(fleetTypeCounts.company)})</option>
+              <option value="hired">รถร่วม ({formatInt(fleetTypeCounts.hired)})</option>
+              <option value="cash">รถเงินสด ({formatInt(fleetTypeCounts.cash)})</option>
+            </select>
+          </div>
+
+          {/* Date Range Picker Only (ช่วงวันที่เลือก) */}
+          <div className="sm:col-span-2 xl:col-span-5">
+            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+              ช่วงวันที่เลือก
+            </label>
+            <div className="flex items-center gap-2 h-9 bg-slate-50 border border-slate-200 rounded-xl px-3 text-xs">
+              <input
+                type="date"
+                value={customStartDate}
+                onChange={(e) => setCustomStartDate(e.target.value)}
+                aria-label="วันที่เริ่มต้น"
+                className="flex-1 min-w-0 bg-transparent font-medium text-slate-700 focus:outline-none"
+              />
+              <span className="text-slate-400 shrink-0">ถึง</span>
+              <input
+                type="date"
+                value={customEndDate}
+                onChange={(e) => setCustomEndDate(e.target.value)}
+                aria-label="วันที่สิ้นสุด"
+                className="flex-1 min-w-0 bg-transparent font-medium text-slate-700 focus:outline-none"
+              />
+              {(customStartDate || customEndDate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomStartDate('');
+                    setCustomEndDate('');
+                  }}
+                  className="text-slate-400 hover:text-slate-600 cursor-pointer shrink-0"
+                  title="ล้างช่วงวันที่"
+                  aria-label="ล้างช่วงวันที่"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
-        {/* Row 2: Dropdowns + Search + Quick Global Rate & WHT Controls */}
+        {/* Row 2: Assignee, District & Search */}
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3 items-end">
           {/* Assignee Filter */}
-          <div className="xl:col-span-3">
+          <div className="xl:col-span-4">
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">
               ชื่อผู้รับงาน ({allAssignees.length} ราย)
             </label>
@@ -1777,7 +1564,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
           </div>
 
           {/* District Filter */}
-          <div className="xl:col-span-2">
+          <div className="xl:col-span-3">
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">
               เขต / พื้นที่
             </label>
@@ -1796,7 +1583,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
           </div>
 
           {/* Search */}
-          <div className="xl:col-span-3">
+          <div className="md:col-span-2 xl:col-span-5">
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">
               ค้นหาคำสั่งซื้อ / ลูกค้า / สถานที่
             </label>
@@ -1819,54 +1606,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
-            </div>
-          </div>
-
-          {/* Quick Global Rate per Pack */}
-          <div className="xl:col-span-2">
-            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              เรทกลาง (บาท / แพ็ค)
-            </label>
-            <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">
-                ฿
-              </span>
-              <input
-                type="number"
-                min="0"
-                step="0.5"
-                disabled={!canEdit}
-                value={globalRateDraft}
-                onChange={(e) => handleGlobalRateChange(e.target.value)}
-                onBlur={() => setGlobalRateDraft(String(rateConfig.globalRatePerPack))}
-                className="w-full h-9 pl-7 pr-3 text-xs font-bold text-right tabular-nums bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:outline-none focus:border-blue-500 disabled:opacity-60"
-              />
-            </div>
-          </div>
-
-          {/* Quick WHT Segmented Switcher (0% | 1% | 3%) */}
-          <div className="xl:col-span-2">
-            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              หัก ณ ที่จ่าย (ค่ากลาง)
-            </label>
-            <div className="grid grid-cols-3 p-0.5 bg-slate-100 rounded-xl h-9 items-center">
-              {WHT_OPTIONS.map((pct) => (
-                <button
-                  key={pct}
-                  type="button"
-                  disabled={!canEdit}
-                  onClick={() => handleSelectGlobalWht(pct)}
-                  className={`h-8 rounded-lg text-xs font-bold tabular-nums transition-colors cursor-pointer disabled:cursor-not-allowed ${
-                    rateConfig.globalWhtPercent === pct
-                      ? pct === 0
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'bg-amber-600 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {pct}%
-                </button>
-              ))}
             </div>
           </div>
         </div>
@@ -1910,26 +1649,48 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       {/* 5. Collapsible Per-Driver Payout Summary */}
       {!isLoading && driverSummaries.length > 0 && (
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setShowDriverSummary((prev) => !prev)}
-            className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-slate-50/70 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2">
-              <Users className="w-4 h-4 text-slate-600" />
+          <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowDriverSummary((prev) => !prev)}
+              className="flex items-center gap-2 text-left min-w-0 flex-1 py-0.5 hover:opacity-80 transition-opacity cursor-pointer"
+            >
+              <Users className="w-4 h-4 text-slate-600 shrink-0" />
               <span className="text-sm font-bold text-slate-900">
                 สรุปยอดจ่ายรายผู้รับงาน ({driverSummaries.length} ราย)
               </span>
-              <span className="text-xs text-slate-500 hidden sm:inline">
+              <span className="text-xs text-slate-500 hidden sm:inline truncate">
                 · คลิกชื่อเพื่อกรองตาราง หรือกดพิมพ์ใบสรุปจ่ายรายคน
               </span>
+            </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setCoverVoucherOutputMode('print');
+                  setIsCoverVoucherModalOpen(true);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>พิมพ์สรุปปะหน้า</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowDriverSummary((prev) => !prev)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                aria-label={showDriverSummary ? 'ซ่อนตารางสรุป' : 'แสดงตารางสรุป'}
+              >
+                {showDriverSummary ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+              </button>
             </div>
-            {showDriverSummary ? (
-              <ChevronUp className="w-4 h-4 text-slate-400" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-slate-400" />
-            )}
-          </button>
+          </div>
 
           {showDriverSummary && (
             <div className="border-t border-slate-200 overflow-x-auto">
@@ -2095,25 +1856,41 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
           </div>
         ) : (
           <>
-            {/* Desktop 14-Column Ledger Table */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-xs border-collapse min-w-[1320px]">
+            {/* Desktop 14-Column Ledger Table (Fits Screen Width Cleanly) */}
+            <div className="hidden md:block">
+              <table className="w-full table-fixed text-[11px] border-collapse">
+                <colgroup>
+                  <col style={{ width: '3.5%' }} />
+                  <col style={{ width: '7.5%' }} />
+                  <col style={{ width: '10.5%' }} />
+                  <col style={{ width: '9.5%' }} />
+                  <col style={{ width: '12.5%' }} />
+                  <col style={{ width: '8.5%' }} />
+                  <col style={{ width: '5.0%' }} />
+                  <col style={{ width: '5.0%' }} />
+                  <col style={{ width: '5.0%' }} />
+                  <col style={{ width: '5.5%' }} />
+                  <col style={{ width: '6.5%' }} />
+                  <col style={{ width: '7.0%' }} />
+                  <col style={{ width: '6.5%' }} />
+                  <col style={{ width: '7.5%' }} />
+                </colgroup>
                 <thead>
-                  <tr className="bg-slate-900 text-slate-100 text-[11px] tracking-wide">
-                    <th className="py-2.5 px-2.5 text-center font-semibold w-12">ลำดับ</th>
-                    <th className="py-2.5 px-2.5 text-left font-semibold whitespace-nowrap">วันที่จัดส่ง</th>
-                    <th className="py-2.5 px-2.5 text-left font-semibold whitespace-nowrap">ชื่อผู้รับงาน</th>
-                    <th className="py-2.5 px-2.5 text-left font-semibold whitespace-nowrap">หมายเลขคำสั่งซื้อ</th>
-                    <th className="py-2.5 px-2.5 text-left font-semibold whitespace-nowrap">ชื่อลูกค้า</th>
-                    <th className="py-2.5 px-2.5 text-left font-semibold min-w-[180px]">สถานที่</th>
-                    <th className="py-2.5 px-2.5 text-right font-semibold whitespace-nowrap">ขนาดน้ำ 350ML</th>
-                    <th className="py-2.5 px-2.5 text-right font-semibold whitespace-nowrap">ขนาดน้ำ 600ml</th>
-                    <th className="py-2.5 px-2.5 text-right font-semibold whitespace-nowrap">ขนาดน้ำ 1500 ml</th>
-                    <th className="py-2.5 px-2.5 text-right font-semibold whitespace-nowrap">รวมแพ็ค</th>
-                    <th className="py-2.5 px-2.5 text-right font-semibold whitespace-nowrap">ค่าขนส่งต่อแพ็ค</th>
-                    <th className="py-2.5 px-2.5 text-right font-semibold whitespace-nowrap">รวมค่าขนส่ง</th>
-                    <th className="py-2.5 px-2.5 text-right font-semibold whitespace-nowrap">หัก ณ ที่จ่าย</th>
-                    <th className="py-2.5 px-2.5 text-right font-semibold whitespace-nowrap">คงเหลือยอดจ่าย</th>
+                  <tr className="bg-slate-900 text-slate-100 text-[10px] leading-tight tracking-tight">
+                    <th className="py-2 px-1 text-center font-semibold">ลำดับ</th>
+                    <th className="py-2 px-1.5 text-left font-semibold">วันที่จัดส่ง</th>
+                    <th className="py-2 px-1.5 text-left font-semibold">ชื่อผู้รับงาน</th>
+                    <th className="py-2 px-1.5 text-left font-semibold">หมายเลขคำสั่งซื้อ</th>
+                    <th className="py-2 px-1.5 text-left font-semibold">ชื่อลูกค้า</th>
+                    <th className="py-2 px-1.5 text-left font-semibold">สถานที่</th>
+                    <th className="py-2 px-1 text-right font-semibold">350ML</th>
+                    <th className="py-2 px-1 text-right font-semibold">600ml</th>
+                    <th className="py-2 px-1 text-right font-semibold">1500ml</th>
+                    <th className="py-2 px-1 text-right font-semibold">รวมแพ็ค</th>
+                    <th className="py-2 px-1 text-right font-semibold">ค่าขนส่ง/แพ็ค</th>
+                    <th className="py-2 px-1.5 text-right font-semibold">รวมค่าขนส่ง</th>
+                    <th className="py-2 px-1.5 text-right font-semibold">หัก ณ ที่จ่าย</th>
+                    <th className="py-2 px-1.5 text-right font-semibold">คงเหลือยอดจ่าย</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -2132,42 +1909,42 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         className={`${rowTintClass} transition-colors align-middle`}
                       >
                         {/* 1. ลำดับ */}
-                        <td className="py-2 px-2.5 text-center tabular-nums text-slate-500">
+                        <td className="py-2 px-1 text-center tabular-nums text-slate-500">
                           {row.seq}
                         </td>
 
                         {/* 2. วันที่จัดส่ง */}
-                        <td className="py-2 px-2.5 text-left whitespace-nowrap">
-                          <div className="font-medium text-slate-800 tabular-nums">
+                        <td className="py-2 px-1.5 text-left">
+                          <div className="font-medium text-slate-800 tabular-nums truncate" title={row.deliveredDateDisplay}>
                             {row.deliveredDateDisplay}
                           </div>
                           {row.deliveredTimeOnly && (
-                            <div className="text-[10px] text-slate-400 tabular-nums">
+                            <div className="text-[10px] text-slate-400 tabular-nums truncate">
                               {row.deliveredTimeOnly}
                             </div>
                           )}
                         </td>
 
                         {/* 3. ชื่อผู้รับงาน */}
-                        <td className="py-2 px-2.5 text-left">
-                          <div className="font-semibold text-slate-900 truncate max-w-[150px]" title={row.assigneeName}>
+                        <td className="py-2 px-1.5 text-left">
+                          <div className="font-semibold text-slate-900 truncate" title={row.assigneeName}>
                             {row.assigneeName}
                           </div>
                           {row.driverPlate && row.driverPlate !== row.assigneeName && (
-                            <div className="text-[10px] text-slate-400 truncate max-w-[150px]">
+                            <div className="text-[10px] text-slate-400 truncate" title={row.driverPlate}>
                               {row.driverPlate}
                             </div>
                           )}
                         </td>
 
                         {/* 4. หมายเลขคำสั่งซื้อ */}
-                        <td className="py-2 px-2.5 text-left whitespace-nowrap">
-                          <div className="font-mono text-[11px] text-slate-700">
+                        <td className="py-2 px-1.5 text-left">
+                          <div className="font-mono text-[10px] text-slate-700 truncate" title={row.orderNumber}>
                             {row.orderNumber}
                           </div>
                           {rowDeliveryStatus === 'postponed' && (
                             <div
-                              className="text-[10px] font-semibold text-amber-700"
+                              className="text-[10px] font-semibold text-amber-700 truncate"
                               title={row.record.status || 'เลื่อนส่ง'}
                             >
                               {row.record.status || 'เลื่อนส่ง'}
@@ -2175,7 +1952,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                           )}
                           {rowDeliveryStatus === 'cancelled' && (
                             <div
-                              className="text-[10px] font-semibold text-rose-700"
+                              className="text-[10px] font-semibold text-rose-700 truncate"
                               title={row.record.status || 'ยกเลิก'}
                             >
                               {row.record.status || 'ยกเลิก'}
@@ -2184,8 +1961,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         </td>
 
                         {/* 5. ชื่อลูกค้า */}
-                        <td className="py-2 px-2.5 text-left">
-                          <div className="flex items-center gap-1.5 max-w-[170px]">
+                        <td className="py-2 px-1.5 text-left">
+                          <div className="flex items-center gap-1 min-w-0">
                             <span
                               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                                 row.isChecked ? 'bg-emerald-500' : 'bg-amber-400'
@@ -2199,9 +1976,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         </td>
 
                         {/* 6. สถานที่ */}
-                        <td className="py-2 px-2.5 text-left">
+                        <td className="py-2 px-1.5 text-left">
                           <div
-                            className="text-slate-600 truncate max-w-[220px]"
+                            className="text-slate-600 truncate"
                             title={row.locationText}
                           >
                             {row.locationText}
@@ -2209,27 +1986,27 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         </td>
 
                         {/* 7. ขนาดน้ำ 350ML */}
-                        <td className="py-2 px-2.5 text-right tabular-nums text-slate-700">
+                        <td className="py-2 px-1 text-right tabular-nums text-slate-700">
                           {row.qty350ml > 0 ? formatInt(row.qty350ml) : <span className="text-slate-300">0</span>}
                         </td>
 
                         {/* 8. ขนาดน้ำ 600ml */}
-                        <td className="py-2 px-2.5 text-right tabular-nums text-slate-700">
+                        <td className="py-2 px-1 text-right tabular-nums text-slate-700">
                           {row.qty600ml > 0 ? formatInt(row.qty600ml) : <span className="text-slate-300">0</span>}
                         </td>
 
                         {/* 9. ขนาดน้ำ 1500 ml */}
-                        <td className="py-2 px-2.5 text-right tabular-nums text-slate-700">
+                        <td className="py-2 px-1 text-right tabular-nums text-slate-700">
                           {row.qty1500ml > 0 ? formatInt(row.qty1500ml) : <span className="text-slate-300">0</span>}
                         </td>
 
                         {/* 10. รวมแพ็ค */}
-                        <td className="py-2 px-2.5 text-right tabular-nums font-bold text-slate-900">
+                        <td className="py-2 px-1 text-right tabular-nums font-bold text-slate-900">
                           {formatInt(row.totalPacks)}
                         </td>
 
                         {/* 11. ค่าขนส่งต่อแพ็ค (Inline Editable) */}
-                        <td className="py-2 px-2.5 text-right tabular-nums whitespace-nowrap">
+                        <td className="py-2 px-1 text-right tabular-nums">
                           {isEditingThis ? (
                             <input
                               type="number"
@@ -2243,10 +2020,10 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                                 if (e.key === 'Enter') handleCommitRowEdit(row);
                                 if (e.key === 'Escape') setEditingRowUid(null);
                               }}
-                              className="w-20 h-7 px-2 text-right text-xs font-bold tabular-nums border border-blue-500 rounded-lg bg-white text-slate-900 focus:outline-none"
+                              className="w-full max-w-[60px] h-6 px-1.5 text-right text-[11px] font-bold tabular-nums border border-blue-500 rounded-md bg-white text-slate-900 focus:outline-none"
                             />
                           ) : (
-                            <div className="inline-flex items-center justify-end gap-1">
+                            <div className="inline-flex items-center justify-end gap-0.5 max-w-full">
                               {canEdit ? (
                                 <button
                                   type="button"
@@ -2258,7 +2035,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                                       ? 'ใช้เรทประจำผู้รับงาน (คลิกเพื่อปรับเฉพาะแถว)'
                                       : 'ใช้เรทกลาง (คลิกเพื่อปรับเฉพาะแถว)'
                                   }
-                                  className={`px-2 py-0.5 rounded-md border text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                                  className={`px-1.5 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums transition-colors cursor-pointer truncate ${
                                     row.rateSource === 'row'
                                       ? 'border-blue-300 bg-blue-50 text-blue-700'
                                       : row.rateSource === 'driver'
@@ -2279,9 +2056,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                                   type="button"
                                   onClick={() => handleResetRowOverride(row.record.uid)}
                                   title="คืนค่ากลับเป็นเรทมาตรฐาน"
-                                  className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer"
+                                  className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer shrink-0"
                                 >
-                                  <RotateCcw className="w-3 h-3" />
+                                  <RotateCcw className="w-2.5 h-2.5" />
                                 </button>
                               )}
                             </div>
@@ -2289,12 +2066,12 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         </td>
 
                         {/* 12. รวมค่าขนส่ง */}
-                        <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-slate-900">
+                        <td className="py-2 px-1.5 text-right tabular-nums font-semibold text-slate-900 truncate" title={formatMoney(row.totalFreight)}>
                           {formatMoney(row.totalFreight)}
                         </td>
 
                         {/* 13. หัก ณ ที่จ่าย */}
-                        <td className="py-2 px-2.5 text-right tabular-nums">
+                        <td className="py-2 px-1.5 text-right tabular-nums truncate">
                           <span
                             className={row.whtAmount > 0 ? 'text-amber-700 font-medium' : 'text-slate-400'}
                             title={`หัก ณ ที่จ่าย ${row.whtPercent}%`}
@@ -2304,7 +2081,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         </td>
 
                         {/* 14. คงเหลือยอดจ่าย */}
-                        <td className="py-2 px-2.5 text-right tabular-nums font-bold text-emerald-700">
+                        <td className="py-2 px-1.5 text-right tabular-nums font-bold text-emerald-700 truncate" title={formatMoney(row.netPayable)}>
                           {formatMoney(row.netPayable)}
                         </td>
                       </tr>
@@ -2312,20 +2089,20 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   })}
                 </tbody>
                 <tfoot>
-                  <tr className="bg-slate-100 border-t-2 border-slate-300 text-slate-900 font-bold">
-                    <td colSpan={6} className="py-3 px-3 text-right text-xs">
+                  <tr className="bg-slate-100 border-t-2 border-slate-300 text-slate-900 font-bold text-[11px]">
+                    <td colSpan={6} className="py-2.5 px-2 text-right">
                       รวมทั้งสิ้น ({formatInt(totals.jobCount)} รายการตามตัวกรอง)
                     </td>
-                    <td className="py-3 px-2.5 text-right tabular-nums">{formatInt(totals.qty350ml)}</td>
-                    <td className="py-3 px-2.5 text-right tabular-nums">{formatInt(totals.qty600ml)}</td>
-                    <td className="py-3 px-2.5 text-right tabular-nums">{formatInt(totals.qty1500ml)}</td>
-                    <td className="py-3 px-2.5 text-right tabular-nums">{formatInt(totals.totalPacks)}</td>
-                    <td className="py-3 px-2.5 text-right text-slate-400">-</td>
-                    <td className="py-3 px-2.5 text-right tabular-nums">{formatMoney(totals.totalFreight)}</td>
-                    <td className="py-3 px-2.5 text-right tabular-nums text-amber-700">
+                    <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.qty350ml)}</td>
+                    <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.qty600ml)}</td>
+                    <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.qty1500ml)}</td>
+                    <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.totalPacks)}</td>
+                    <td className="py-2.5 px-1 text-right text-slate-400">-</td>
+                    <td className="py-2.5 px-1.5 text-right tabular-nums truncate">{formatMoney(totals.totalFreight)}</td>
+                    <td className="py-2.5 px-1.5 text-right tabular-nums text-amber-700 truncate">
                       {formatMoney(totals.whtAmount)}
                     </td>
-                    <td className="py-3 px-2.5 text-right tabular-nums text-emerald-700">
+                    <td className="py-2.5 px-1.5 text-right tabular-nums text-emerald-700 truncate">
                       {formatMoney(totals.netPayable)}
                     </td>
                   </tr>
@@ -3005,6 +2782,278 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   <p className="text-[11px] text-slate-500">
                     {printTarget !== 'all' ? `(${printTarget.assigneeName})` : 'วันที่ ....... / ....... / .......'}
                   </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 9. Cover Summary Voucher Preview / Print / PDF Modal (AC.01_041202) */}
+      {isCoverVoucherModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 print:static print:bg-white print:p-0">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:border-0 print:shadow-none print:rounded-none">
+            {/* Modal Header */}
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 print:hidden">
+              <div className="flex items-center gap-2 min-w-0">
+                <Printer className="w-4 h-4 text-blue-600 shrink-0" />
+                <span className="text-sm font-bold text-slate-900 truncate">
+                  พิมพ์สรุปปะหน้า — ใบสำคัญจ่าย (AC.01_041202)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCoverVoucherModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Output Method & Optional Fields Toolbar */}
+            <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="inline-flex items-center p-1 bg-slate-200/80 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setCoverVoucherOutputMode('print')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      coverVoucherOutputMode === 'print'
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>สั่งพิมพ์เอกสาร</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCoverVoucherOutputMode('pdf')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      coverVoucherOutputMode === 'pdf'
+                        ? 'bg-rose-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>ส่งออกเป็นไฟล์ PDF</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={coverVoucherForText}
+                    onChange={(e) => setCoverVoucherForText(e.target.value)}
+                    placeholder="สำหรับ (ไม่บังคับ)..."
+                    className="h-8 w-44 px-2.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+                  />
+                  <input
+                    type="text"
+                    value={coverVoucherNo}
+                    onChange={(e) => setCoverVoucherNo(e.target.value)}
+                    placeholder="เลขที่ (ไม่บังคับ)..."
+                    className="h-8 w-36 px-2.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isProcessingCoverVoucher || coverVoucherData.items.length === 0}
+                onClick={() => void handleExecuteCoverVoucher(coverVoucherOutputMode)}
+                className={`px-4 py-2 rounded-xl text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shrink-0 ${
+                  coverVoucherOutputMode === 'print'
+                    ? 'bg-blue-600 hover:bg-blue-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                {isProcessingCoverVoucher ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>
+                      {coverVoucherOutputMode === 'print'
+                        ? 'กำลังเตรียมพิมพ์...'
+                        : 'กำลังสร้างไฟล์ PDF...'}
+                    </span>
+                  </>
+                ) : coverVoucherOutputMode === 'print' ? (
+                  <>
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>สั่งพิมพ์สรุปปะหน้า</span>
+                  </>
+                ) : (
+                  <>
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>ดาวน์โหลดไฟล์ PDF</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Live AC.01_041202 Preview Sheet */}
+            <div className="p-6 overflow-y-auto bg-slate-100/70">
+              <div className="bg-white border border-slate-300 shadow-sm p-6 mx-auto max-w-[920px] text-black">
+                <div className="text-right text-xs font-bold text-black mb-1 tracking-wide">
+                  AC.01_041202
+                </div>
+
+                <div className="border-[1.5px] border-black">
+                  <table className="w-full border-collapse table-fixed">
+                    <colgroup>
+                      <col style={{ width: '74%' }} />
+                      <col style={{ width: '20%' }} />
+                      <col style={{ width: '6%' }} />
+                    </colgroup>
+                    <tbody>
+                      {/* Row 1: บริษัท / ใบสำคัญ / [ ] รับ / [✓] จ่าย */}
+                      <tr>
+                        <td colSpan={3} className="border-b border-black px-3 py-2">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-baseline gap-2 min-w-0 flex-1">
+                              <span className="text-sm font-bold whitespace-nowrap">บริษัท :</span>
+                              <span className="text-sm font-bold text-black truncate">
+                                {coverVoucherData.companyName}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-6 shrink-0 pr-8">
+                              <span className="text-lg font-bold tracking-wide">ใบสำคัญ</span>
+
+                              <div className="flex flex-col gap-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="inline-flex items-center justify-center w-6 h-4 border border-black bg-white" />
+                                  <span className="text-xs font-bold">รับ</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="inline-flex items-center justify-center w-6 h-4 border border-black bg-white text-sm font-extrabold leading-none">
+                                    ✓
+                                  </span>
+                                  <span className="text-xs font-bold">จ่าย</span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {/* Row 2: สำหรับ : | เลขที่ */}
+                      <tr className="h-8">
+                        <td className="border-r border-b border-black px-3 py-1 text-xs font-bold">
+                          <span>สำหรับ :</span>
+                          {coverVoucherForText.trim() && (
+                            <span className="font-semibold ml-2">{coverVoucherForText.trim()}</span>
+                          )}
+                        </td>
+                        <td colSpan={2} className="border-b border-black px-2.5 py-1 text-xs font-bold">
+                          <div className="flex items-end gap-1.5">
+                            <span className="whitespace-nowrap">เลขที่</span>
+                            <span className="flex-1 border-b border-dotted border-black text-center font-semibold min-h-[16px] leading-4">
+                              {coverVoucherNo.trim()}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {/* Row 3: การเงิน | วันที่ */}
+                      <tr className="h-8">
+                        <td className="border-r border-b border-black px-3 py-1 text-center text-sm font-bold">
+                          การเงิน
+                        </td>
+                        <td colSpan={2} className="border-b border-black px-2.5 py-1 text-xs font-bold">
+                          <div className="flex items-end gap-1.5">
+                            <span className="whitespace-nowrap">วันที่</span>
+                            <span className="flex-1 border-b border-dotted border-black text-center font-bold tabular-nums min-h-[16px] leading-4">
+                              {coverVoucherData.printDateText}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {/* Row 4: รายการ | จำนวนเงิน */}
+                      <tr className="h-8">
+                        <td className="border-r border-b border-black px-3 py-1 text-center text-sm font-bold">
+                          รายการ
+                        </td>
+                        <td colSpan={2} className="border-b border-black px-2.5 py-1 text-center text-sm font-bold">
+                          จำนวนเงิน
+                        </td>
+                      </tr>
+
+                      {/* Item Rows (min 10 rows) */}
+                      {Array.from(
+                        { length: Math.max(10, coverVoucherData.items.length) },
+                        (_, idx) => {
+                          const item = coverVoucherData.items[idx];
+                          const parts = item ? splitBahtSatang(item.amount) : null;
+                          return (
+                            <tr key={idx} className="h-7">
+                              <td className="border border-black px-2.5 py-0.5 text-xs text-black truncate">
+                                {item ? item.description : '\u00A0'}
+                              </td>
+                              <td className="border border-black px-2 py-0.5 text-right text-xs tabular-nums text-black">
+                                {parts ? parts.baht : '\u00A0'}
+                              </td>
+                              <td className="border border-black px-1.5 py-0.5 text-center text-xs tabular-nums text-black">
+                                {parts ? parts.satang : '\u00A0'}
+                              </td>
+                            </tr>
+                          );
+                        }
+                      )}
+
+                      {/* Total Row: รวมเงิน (ข้อความภาษาไทย) | Baht | Satang */}
+                      {(() => {
+                        const totalParts = splitBahtSatang(coverVoucherData.grandTotal);
+                        return (
+                          <tr className="h-9">
+                            <td className="border border-black px-2.5 py-1 text-xs font-bold">
+                              <div className="flex items-end gap-1">
+                                <span className="whitespace-nowrap">รวมเงิน (</span>
+                                <span className="flex-1 border-b border-dotted border-black text-center font-bold px-1.5 leading-4">
+                                  {coverVoucherData.thaiTotalText}
+                                </span>
+                                <span className="whitespace-nowrap">)</span>
+                              </div>
+                            </td>
+                            <td className="border border-black px-2 py-1 text-right text-xs font-bold tabular-nums">
+                              {totalParts.baht}
+                            </td>
+                            <td className="border border-black px-1.5 py-1 text-center text-xs font-bold tabular-nums">
+                              {totalParts.satang}
+                            </td>
+                          </tr>
+                        );
+                      })()}
+                    </tbody>
+                  </table>
+
+                  {/* Bottom 2x3 Signature Grid */}
+                  <table className="w-full border-collapse table-fixed -mt-px">
+                    <tbody>
+                      {[
+                        ['ผู้เตรียมเอกสาร', 'ผู้ตรวจจ่าย', 'ผู้รับเงิน'],
+                        ['ผู้ตรวจสอบ', 'ผู้จ่ายเงิน', 'ผู้อนุมัติ'],
+                      ].map((rowLabels, rIdx) => (
+                        <tr key={rIdx}>
+                          {rowLabels.map((label) => (
+                            <td
+                              key={label}
+                              className="border border-black px-3 pt-5 pb-2 align-bottom h-[68px] w-1/3"
+                            >
+                              <div className="flex items-end gap-1 text-xs font-bold text-black mb-2">
+                                <span className="whitespace-nowrap">{label}</span>
+                                <span className="flex-1 border-b border-dotted border-black mb-0.5" />
+                              </div>
+                              <div className="text-center text-[11px] text-black tracking-wide">
+                                ............../............../..............
+                              </div>
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
