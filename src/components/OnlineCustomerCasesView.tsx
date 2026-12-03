@@ -198,10 +198,11 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Active tab & filters
+  // Active tab & filters (default date filter to today)
+  const todayIso = useMemo(() => getTodayBangkokIso(), []);
   const [activeSubTab, setActiveSubTab] = useState<OnlineCustomerCaseTabType>('daily');
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
+  const [startDate, setStartDate] = useState<string>(() => getTodayBangkokIso());
+  const [endDate, setEndDate] = useState<string>(() => getTodayBangkokIso());
   const [platformFilter, setPlatformFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -393,20 +394,31 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     });
   }, [cases, activeSubTab, matchesCommonFilters, statusFilter]);
 
-  const hasActiveFilters = Boolean(
-    startDate ||
-      endDate ||
-      platformFilter !== 'all' ||
+  const isTodayOnlyFilter = startDate === todayIso && endDate === todayIso;
+  const isAllDatesFilter = !startDate && !endDate;
+  const hasSecondaryFilters = Boolean(
+    platformFilter !== 'all' ||
       (activeSubTab === 'pending_fix' && statusFilter !== 'all') ||
       searchQuery.trim()
   );
+  const hasActiveFilters = Boolean(hasSecondaryFilters || !isTodayOnlyFilter);
 
   const handleResetFilters = () => {
-    setStartDate('');
-    setEndDate('');
+    setStartDate(todayIso);
+    setEndDate(todayIso);
     setPlatformFilter('all');
     setStatusFilter('all');
     setSearchQuery('');
+  };
+
+  const handleShowTodayOnly = () => {
+    setStartDate(todayIso);
+    setEndDate(todayIso);
+  };
+
+  const handleShowAllDates = () => {
+    setStartDate('');
+    setEndDate('');
   };
 
   // Preview next auto case number for Quick-Add Bar & Edit Modal
@@ -463,6 +475,10 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
 
     // 1. Update UI + local cache immediately (< 50ms)
     commitCases((prev) => sortCasesDesc([created, ...prev]));
+
+    // Ensure the active date filter window includes the newly created case so it is visible immediately
+    if (startDate && cleanDate < startDate) setStartDate(cleanDate);
+    if (endDate && cleanDate > endDate) setEndDate(cleanDate);
 
     // 2. Keep quickDate, quickPlatform, quickStatus; clear only orderNumber & note, refocus
     setQuickOrderNumber('');
@@ -890,62 +906,228 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         </div>
       )}
 
-      {/* 3. Main Workspace Card (Segmented Tabs + Filter Toolbar + Data Table) */}
+      {/* 3. Main Workspace Card (Tabs + Prominent Quick-Add + Filter Toolbar + Data Table) */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        {/* Top Tab Switcher + Filter Toolbar */}
-        <div className="p-4 border-b border-slate-200 space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            {/* Segmented Tab Control */}
-            <div
-              role="tablist"
-              aria-label="ประเภทเคสลูกค้า"
-              className="inline-flex items-center p-1 bg-slate-100 rounded-xl w-full sm:w-auto"
+        {/* Top Tab Switcher Bar */}
+        <div className="px-4 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {/* Segmented Tab Control */}
+          <div
+            role="tablist"
+            aria-label="ประเภทเคสลูกค้า"
+            className="inline-flex items-center p-1 bg-slate-100 rounded-xl w-full sm:w-auto"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === 'daily'}
+              onClick={() => setActiveSubTab('daily')}
+              className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                activeSubTab === 'daily'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeSubTab === 'daily'}
-                onClick={() => setActiveSubTab('daily')}
-                className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                  activeSubTab === 'daily'
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                ปัญหารายวัน ({tabCounts.daily.toLocaleString('th-TH')})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeSubTab === 'pending_fix'}
-                onClick={() => setActiveSubTab('pending_fix')}
-                className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                  activeSubTab === 'pending_fix'
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                ปัญหาที่ต้องแก้ ({tabCounts.pendingFix.toLocaleString('th-TH')})
-              </button>
-            </div>
-
-            <div className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
-              แสดง <strong className="text-slate-900">{filteredCases.length.toLocaleString('th-TH')}</strong> รายการ
-              {hasActiveFilters && (
-                <>
-                  {' '}จากทั้งหมด{' '}
-                  {(activeSubTab === 'daily' ? tabCounts.daily : tabCounts.pendingFix).toLocaleString('th-TH')} รายการ
-                </>
-              )}
-            </div>
+              ปัญหารายวัน ({tabCounts.daily.toLocaleString('th-TH')})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === 'pending_fix'}
+              onClick={() => setActiveSubTab('pending_fix')}
+              className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                activeSubTab === 'pending_fix'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              ปัญหาที่ต้องแก้ ({tabCounts.pendingFix.toLocaleString('th-TH')})
+            </button>
           </div>
 
-          {/* Filter Row */}
+          <div className="text-xs text-slate-500 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span>
+              แสดง <strong className="text-slate-900">{filteredCases.length.toLocaleString('th-TH')}</strong> รายการ
+            </span>
+            {startDate && endDate && startDate === endDate && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-slate-700 font-medium">
+                  วันที่ {formatThaiWorkDate(startDate)}
+                  {isTodayOnlyFilter ? ' (วันนี้)' : ''}
+                </span>
+              </>
+            )}
+            {isAllDatesFilter && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>ทุกวัน</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Prominent Instant Quick-Add Zone (Primary Entry Area) */}
+        {canEdit && (
+          <form
+            onSubmit={handleQuickAddSubmit}
+            className={`px-4 py-4 lg:px-5 border-b space-y-3 ${
+              activeSubTab === 'daily'
+                ? 'bg-blue-50/70 border-blue-200'
+                : 'bg-amber-50/60 border-amber-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0 ${
+                    activeSubTab === 'daily' ? 'bg-blue-600' : 'bg-amber-600'
+                  }`}
+                >
+                  <Plus className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <h2 className="text-sm font-bold text-slate-900">
+                      เพิ่มเคสด่วน ({activeSubTab === 'daily' ? 'ปัญหารายวัน' : 'ปัญหาที่ต้องแก้'})
+                    </h2>
+                    <span aria-hidden="true" className="text-slate-300">
+                      ·
+                    </span>
+                    <span className="text-xs text-slate-600">
+                      เลขที่เคสถัดไป{' '}
+                      <strong
+                        className={`font-mono font-bold tabular-nums px-1.5 py-0.5 rounded-md bg-white border ${
+                          activeSubTab === 'daily'
+                            ? 'text-blue-700 border-blue-200'
+                            : 'text-amber-800 border-amber-200'
+                        }`}
+                      >
+                        {nextQuickCaseNumber}
+                      </strong>
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    กรอกเลขคำสั่งซื้อหรือโน๊ตแล้วกด <strong className="text-slate-800">Enter</strong> เพื่อบันทึกทันที (จำวันที่และแพลตฟอร์มล่าสุดให้อัตโนมัติ)
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:items-end gap-2.5">
+              {/* Date */}
+              <div className="lg:w-[142px] shrink-0">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  วันที่
+                </label>
+                <input
+                  type="date"
+                  aria-label="วันที่บันทึกเคส"
+                  value={quickDate}
+                  onChange={(e) => setQuickDate(e.target.value)}
+                  className="w-full h-10 px-2.5 text-xs font-medium bg-white border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15"
+                />
+              </div>
+
+              {/* Platform */}
+              <div className="lg:w-[126px] shrink-0">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  แพลตฟอร์ม
+                </label>
+                <select
+                  aria-label="แพลตฟอร์ม"
+                  value={quickPlatform}
+                  onChange={(e) => setQuickPlatform(e.target.value as OnlineCustomerCasePlatform)}
+                  className="w-full h-10 px-2.5 text-xs font-semibold bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15 cursor-pointer"
+                >
+                  {CASE_PLATFORMS.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Order Number */}
+              <div className="lg:w-[196px] shrink-0">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  เลขคำสั่งซื้อ
+                </label>
+                <input
+                  ref={quickOrderInputRef}
+                  type="text"
+                  aria-label="เลขคำสั่งซื้อ"
+                  value={quickOrderNumber}
+                  onChange={(e) => setQuickOrderNumber(e.target.value)}
+                  placeholder="เช่น 251202ABCD1234"
+                  className="w-full h-10 px-3 text-xs font-mono bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15"
+                />
+              </div>
+
+              {/* Note */}
+              <div className="sm:col-span-2 lg:flex-1 min-w-0">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  โน๊ต / รายละเอียดปัญหา
+                </label>
+                <input
+                  type="text"
+                  aria-label="โน๊ต"
+                  value={quickNote}
+                  onChange={(e) => setQuickNote(e.target.value)}
+                  placeholder="พิมพ์รายละเอียดปัญหา แล้วกด Enter เพื่อบันทึก..."
+                  className="w-full h-10 px-3 text-xs bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/15"
+                />
+              </div>
+
+              {/* Status (Tab 2 only) */}
+              {activeSubTab === 'pending_fix' && (
+                <div className="lg:w-[150px] shrink-0">
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    สถานะการดำเนินการ
+                  </label>
+                  <select
+                    aria-label="สถานะการดำเนินการ"
+                    value={quickStatus}
+                    onChange={(e) => setQuickStatus(e.target.value as OnlineCustomerCaseStatus)}
+                    className={`w-full h-10 px-2.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer focus:outline-none ${getStatusSelectClass(
+                      quickStatus
+                    )}`}
+                  >
+                    {CASE_STATUSES.map((st) => (
+                      <option key={st} value={st} className="bg-white text-slate-900">
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Primary Submit Button */}
+              <div className="sm:col-span-2 lg:w-auto shrink-0">
+                <button
+                  type="submit"
+                  className={`w-full lg:w-auto h-10 px-5 rounded-xl text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-xs ${
+                    activeSubTab === 'daily'
+                      ? 'bg-blue-600 hover:bg-blue-700'
+                      : 'bg-amber-600 hover:bg-amber-700'
+                  }`}
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>บันทึกเคส</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {/* Filter Toolbar (Defaults to Today's Date) */}
+        <div className="px-4 py-3 border-b border-slate-200 bg-white">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
-            {/* Date Range */}
-            <div className="lg:col-span-3 flex items-center gap-1.5">
-              <div className="flex-1 min-w-0">
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">ตั้งแต่วันที่</label>
+            {/* Date Range + Quick Today / All Toggle */}
+            <div className="sm:col-span-2 lg:col-span-5 flex flex-wrap sm:flex-nowrap items-end gap-1.5">
+              <div className="flex-1 min-w-[118px]">
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  ตั้งแต่วันที่
+                </label>
                 <input
                   type="date"
                   value={startDate}
@@ -954,14 +1136,40 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 />
               </div>
               <span className="text-slate-400 text-xs pb-2 shrink-0">-</span>
-              <div className="flex-1 min-w-0">
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">ถึงวันที่</label>
+              <div className="flex-1 min-w-[118px]">
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  ถึงวันที่
+                </label>
                 <input
                   type="date"
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
                   className="w-full h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-700 tabular-nums focus:outline-none focus:border-blue-500"
                 />
+              </div>
+              <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl h-9 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleShowTodayOnly}
+                  className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    isTodayOnlyFilter
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  วันนี้
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShowAllDates}
+                  className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    isAllDatesFilter
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  ทั้งหมด
+                </button>
               </div>
             </div>
 
@@ -1004,7 +1212,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
             )}
 
             {/* Search Input */}
-            <div className={activeSubTab === 'pending_fix' ? 'lg:col-span-4' : 'lg:col-span-6'}>
+            <div className={activeSubTab === 'pending_fix' ? 'lg:col-span-2' : 'lg:col-span-4'}>
               <label className="block text-[11px] font-medium text-slate-500 mb-1">ค้นหา</label>
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1012,7 +1220,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="ค้นหาเลขที่เคส, เลขคำสั่งซื้อ, โน๊ต..."
+                  placeholder="เลขเคส, เลขคำสั่งซื้อ, โน๊ต..."
                   className="w-full h-9 pl-8 pr-8 text-xs bg-white border border-slate-200 rounded-xl text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
                 />
                 {searchQuery && (
@@ -1035,109 +1243,14 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 onClick={handleResetFilters}
                 disabled={!hasActiveFilters}
                 className="w-full lg:w-auto h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
-                title="ล้างตัวกรองทั้งหมด"
+                title="รีเซ็ตตัวกรองกลับเป็นวันนี้"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span className="lg:hidden">ล้างตัวกรอง</span>
+                <span className="lg:hidden">รีเซ็ตตัวกรอง</span>
               </button>
             </div>
           </div>
         </div>
-
-        {/* Instant Quick-Add Bar (Zero-Wait Entry with Sticky Date & Platform) */}
-        {canEdit && (
-          <form
-            onSubmit={handleQuickAddSubmit}
-            className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 space-y-2"
-          >
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600">
-                <span className="font-semibold text-slate-800">
-                  เพิ่มเคสด่วน ({activeSubTab === 'daily' ? 'ปัญหารายวัน' : 'ปัญหาที่ต้องแก้'})
-                </span>
-                <span aria-hidden="true" className="text-slate-300">
-                  ·
-                </span>
-                <span className="text-slate-500">
-                  เลขที่เคสถัดไป{' '}
-                  <strong className="font-mono font-semibold text-slate-800 tabular-nums">
-                    {nextQuickCaseNumber}
-                  </strong>
-                </span>
-              </div>
-              <span className="hidden sm:inline text-slate-400 whitespace-nowrap">
-                กด Enter เพื่อบันทึกและคีย์เคสถัดไปทันที
-              </span>
-            </div>
-
-            <div className="flex flex-col lg:flex-row lg:items-center gap-2">
-              <input
-                type="date"
-                aria-label="วันที่บันทึกเคส"
-                value={quickDate}
-                onChange={(e) => setQuickDate(e.target.value)}
-                className="w-full lg:w-[138px] shrink-0 h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 tabular-nums focus:outline-none focus:border-blue-500"
-              />
-
-              <select
-                aria-label="แพลตฟอร์ม"
-                value={quickPlatform}
-                onChange={(e) => setQuickPlatform(e.target.value as OnlineCustomerCasePlatform)}
-                className="w-full lg:w-[116px] shrink-0 h-9 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
-              >
-                {CASE_PLATFORMS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
-
-              <input
-                ref={quickOrderInputRef}
-                type="text"
-                aria-label="เลขคำสั่งซื้อ"
-                value={quickOrderNumber}
-                onChange={(e) => setQuickOrderNumber(e.target.value)}
-                placeholder="เลขคำสั่งซื้อ..."
-                className="w-full lg:w-[190px] shrink-0 h-9 px-3 text-xs font-mono bg-white border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
-              />
-
-              <input
-                type="text"
-                aria-label="โน๊ต"
-                value={quickNote}
-                onChange={(e) => setQuickNote(e.target.value)}
-                placeholder="โน๊ต / รายละเอียดปัญหา... (กด Enter เพื่อบันทึก)"
-                className="w-full lg:flex-1 min-w-0 h-9 px-3 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
-              />
-
-              {activeSubTab === 'pending_fix' && (
-                <select
-                  aria-label="สถานะการดำเนินการ"
-                  value={quickStatus}
-                  onChange={(e) => setQuickStatus(e.target.value as OnlineCustomerCaseStatus)}
-                  className={`w-full lg:w-[148px] shrink-0 h-9 px-2.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer focus:outline-none ${getStatusSelectClass(
-                    quickStatus
-                  )}`}
-                >
-                  {CASE_STATUSES.map((st) => (
-                    <option key={st} value={st} className="bg-white text-slate-900">
-                      {st}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <button
-                type="submit"
-                className="h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>บันทึก</span>
-              </button>
-            </div>
-          </form>
-        )}
 
         {/* High-Density Data Table */}
         <div className="overflow-x-auto">
@@ -1188,42 +1301,57 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 <tr>
                   <td
                     colSpan={activeSubTab === 'pending_fix' ? 7 : 6}
-                    className="py-14 px-6 text-center"
+                    className="py-12 px-6 text-center"
                   >
                     <p className="text-sm font-semibold text-slate-800">
-                      {hasActiveFilters
+                      {hasSecondaryFilters
                         ? 'ไม่พบรายการเคสที่ตรงกับเงื่อนไขการค้นหา'
+                        : isTodayOnlyFilter
+                        ? `ยังไม่มีบันทึกเคสของวันนี้ (${formatThaiWorkDate(todayIso)})`
                         : activeSubTab === 'daily'
-                        ? 'ยังไม่มีบันทึกเคสปัญหารายวัน'
-                        : 'ยังไม่มีรายการในแท็บปัญหาที่ต้องแก้'}
+                        ? 'ไม่พบรายการเคสปัญหารายวันในช่วงวันที่ที่เลือก'
+                        : 'ไม่พบรายการปัญหาที่ต้องแก้ในช่วงวันที่ที่เลือก'}
                     </p>
                     <p className="text-xs text-slate-500 mt-1">
-                      {hasActiveFilters
+                      {hasSecondaryFilters
                         ? 'ลองปรับช่วงวันที่ แพลตฟอร์ม หรือคำค้นหาใหม่'
                         : activeSubTab === 'daily'
-                        ? 'กรอกข้อมูลในแถบเพิ่มเคสด่วนด้านบนแล้วกด Enter ได้ทันที'
-                        : 'กรอกเคสในแถบด้านบนโดยตรง หรือกดส่งต่อเคสจากแท็บ "ปัญหารายวัน" ได้ทันที'}
+                        ? 'กรอกข้อมูลในช่องเพิ่มเคสด่วนด้านบนแล้วกด Enter ได้ทันที'
+                        : 'กรอกเคสในช่องเพิ่มเคสด่วนด้านบน หรือกดส่งต่อเคสจากแท็บ "ปัญหารายวัน" ได้ทันที'}
                     </p>
-                    <div className="mt-4 flex items-center justify-center gap-2">
-                      {hasActiveFilters ? (
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={focusQuickAddInput}
+                          className={`px-4 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                            activeSubTab === 'daily'
+                              ? 'bg-blue-600 hover:bg-blue-700'
+                              : 'bg-amber-600 hover:bg-amber-700'
+                          }`}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>เริ่มกรอกเคสใหม่</span>
+                        </button>
+                      )}
+                      {!isAllDatesFilter &&
+                        (activeSubTab === 'daily' ? tabCounts.daily : tabCounts.pendingFix) > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleShowAllDates}
+                            className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                          >
+                            ดูเคสทั้งหมดทุกวัน ({(activeSubTab === 'daily' ? tabCounts.daily : tabCounts.pendingFix).toLocaleString('th-TH')})
+                          </button>
+                        )}
+                      {hasSecondaryFilters && (
                         <button
                           type="button"
                           onClick={handleResetFilters}
                           className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                         >
-                          ล้างตัวกรองทั้งหมด
+                          ล้างตัวกรอง
                         </button>
-                      ) : (
-                        canEdit && (
-                          <button
-                            type="button"
-                            onClick={focusQuickAddInput}
-                            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>เริ่มกรอกเคสแรก</span>
-                          </button>
-                        )
                       )}
                     </div>
                   </td>
