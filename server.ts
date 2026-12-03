@@ -2013,6 +2013,16 @@ async function startServer() {
     return m ? Math.round(parseFloat(m[1])) : 0;
   };
 
+  // Runtime Google Maps browser API key config (supports Cloud Run runtime-injected secrets in built SPAs)
+  app.get('/api/maps/config', (req, res) => {
+    const apiKey = getServerMapsApiKey();
+    return res.json({
+      success: Boolean(apiKey),
+      configured: Boolean(apiKey),
+      apiKey,
+    });
+  });
+
   // Batch Geocoding API proxy (REST, Thailand-biased)
   app.post('/api/maps/geocode', async (req, res) => {
     try {
@@ -2066,7 +2076,129 @@ async function startServer() {
           };
         }
 
+        const saveAndReturn = (
+          lat: number,
+          lng: number,
+          formattedAddress: string,
+          placeId?: string,
+          locationType?: string
+        ): GeocodeSingleResult => {
+          const entry = {
+            lat,
+            lng,
+            formattedAddress: formattedAddress || queryText,
+            placeId,
+            locationType,
+            cachedAt: Date.now(),
+          };
+          if (geocodeCache.size >= GEOCODE_CACHE_MAX) {
+            const oldest = geocodeCache.keys().next().value;
+            if (oldest) geocodeCache.delete(oldest);
+          }
+          geocodeCache.set(cacheKey, entry);
+          return {
+            ok: true,
+            lat: entry.lat,
+            lng: entry.lng,
+            formattedAddress: entry.formattedAddress,
+            placeId: entry.placeId,
+            locationType: entry.locationType,
+          };
+        };
+
+        // 1. Primary: Geocoding API v4 (modern REST endpoint)
         // Docs: https://developers.google.com/maps/documentation/geocoding/overview?utm_campaign=gmp_mcp_codeassist_v1_aistudio
+        try {
+          const v4Url = new URL(
+            `https://geocode.googleapis.com/v4/geocode/address/${encodeURIComponent(queryText)}`
+          );
+          v4Url.searchParams.set('regionCode', 'TH');
+          v4Url.searchParams.set('languageCode', 'th');
+
+          const v4Res = await fetch(v4Url.toString(), {
+            method: 'GET',
+            headers: {
+              'X-Goog-Api-Key': apiKey,
+              'X-Goog-FieldMask': 'results.placeId,results.location,results.formattedAddress,results.granularity',
+              'X-Goog-Maps-Solution-ID': MAPS_SOLUTION_ID,
+            },
+            signal: AbortSignal.timeout(10000),
+          });
+
+          if (v4Res.status === 429) {
+            return { ok: false, quotaExceeded: true, error: 'Google Maps Geocoding quota exceeded' };
+          }
+          if (v4Res.ok) {
+            const v4Data = (await v4Res.json()) as any;
+            const first = v4Data?.results?.[0];
+            const lat = Number(first?.location?.latitude);
+            const lng = Number(first?.location?.longitude);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+              return saveAndReturn(
+                lat,
+                lng,
+                String(first.formattedAddress || queryText),
+                first.placeId ? String(first.placeId) : undefined,
+                first.granularity ? String(first.granularity) : undefined
+              );
+            }
+          }
+        } catch {
+          // Fall through to Places API (New)
+        }
+
+        // 2. Fallback: Places API (New) Text Search (supported on Maps Demo Key & modern projects)
+        // Docs: https://developers.google.com/maps/documentation/places/web-service/text-search?utm_campaign=gmp_mcp_codeassist_v1_aistudio
+        try {
+          const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Goog-Api-Key': apiKey,
+              'X-Goog-FieldMask': 'places.id,places.location,places.formattedAddress,places.types',
+              'X-Goog-Maps-Solution-ID': MAPS_SOLUTION_ID,
+            },
+            body: JSON.stringify({
+              textQuery: queryText,
+              regionCode: 'TH',
+              languageCode: 'th',
+              maxResultCount: 1,
+            }),
+            signal: AbortSignal.timeout(10000),
+          });
+
+          if (placesRes.status === 429) {
+            return { ok: false, quotaExceeded: true, error: 'Google Maps Places quota exceeded' };
+          }
+          if (placesRes.ok) {
+            const pData = (await placesRes.json()) as any;
+            const first = pData?.places?.[0];
+            const lat = Number(first?.location?.latitude);
+            const lng = Number(first?.location?.longitude);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+              const types: string[] = Array.isArray(first?.types) ? first.types : [];
+              const isApprox = types.some((t) =>
+                ['postal_code', 'locality', 'administrative_area_level_1', 'administrative_area_level_2'].includes(t)
+              );
+              return saveAndReturn(
+                lat,
+                lng,
+                String(first.formattedAddress || queryText),
+                first.id ? String(first.id) : undefined,
+                isApprox ? 'APPROXIMATE' : 'ROOFTOP'
+              );
+            }
+          } else {
+            const pErr = await placesRes.json().catch(() => ({}));
+            if ((pErr as any)?.error?.status === 'RESOURCE_EXHAUSTED') {
+              return { ok: false, quotaExceeded: true, error: 'Google Maps Places quota exceeded' };
+            }
+          }
+        } catch {
+          // Fall through to classic Geocoding REST
+        }
+
+        // 3. Final fallback: Geocoding REST endpoint (for projects with classic Geocoding enabled)
         const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
         url.searchParams.set('address', queryText);
         url.searchParams.set('region', 'th');
@@ -2078,7 +2210,7 @@ async function startServer() {
           headers: {
             'X-Goog-Maps-Solution-ID': MAPS_SOLUTION_ID,
           },
-          signal: AbortSignal.timeout(12000),
+          signal: AbortSignal.timeout(10000),
         });
 
         if (gRes.status === 429) {
@@ -2101,28 +2233,13 @@ async function startServer() {
           return { ok: false, error: 'INVALID_LOCATION' };
         }
 
-        const entry = {
+        return saveAndReturn(
           lat,
           lng,
-          formattedAddress: String(first.formatted_address || queryText),
-          placeId: first.place_id ? String(first.place_id) : undefined,
-          locationType: first?.geometry?.location_type ? String(first.geometry.location_type) : undefined,
-          cachedAt: Date.now(),
-        };
-        if (geocodeCache.size >= GEOCODE_CACHE_MAX) {
-          const oldest = geocodeCache.keys().next().value;
-          if (oldest) geocodeCache.delete(oldest);
-        }
-        geocodeCache.set(cacheKey, entry);
-
-        return {
-          ok: true,
-          lat: entry.lat,
-          lng: entry.lng,
-          formattedAddress: entry.formattedAddress,
-          placeId: entry.placeId,
-          locationType: entry.locationType,
-        };
+          String(first.formatted_address || queryText),
+          first.place_id ? String(first.place_id) : undefined,
+          first?.geometry?.location_type ? String(first.geometry.location_type) : undefined
+        );
       };
 
       // Process in controlled chunks of 5 to avoid bursts

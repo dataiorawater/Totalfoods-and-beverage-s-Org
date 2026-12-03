@@ -36,7 +36,7 @@ import { PlannedTruckTrip, OnlineGroupedOrder } from '../utils/onlineOrderCsv';
 // ============================================================================
 // CONSTANTS & TYPES
 // ============================================================================
-const MAPS_API_KEY = String((import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+const BUILD_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 const MAPS_ATTRIBUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
 const DEPOT_STORAGE_KEY = 'iora_online_depot_config_v1';
 const GEOCODE_CACHE_STORAGE_KEY = 'iora_online_geocode_cache_v1';
@@ -481,6 +481,36 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   initialSelectedTripId,
   onClearInitialSelection,
 }) => {
+  // Resolve Google Maps browser API key from Vite env OR runtime server /api/maps/config fallback
+  const [mapsApiKey, setMapsApiKey] = useState<string>(BUILD_MAPS_API_KEY);
+  const [isLoadingMapsKey, setIsLoadingMapsKey] = useState<boolean>(() => !BUILD_MAPS_API_KEY);
+
+  useEffect(() => {
+    if (BUILD_MAPS_API_KEY) {
+      setMapsApiKey(BUILD_MAPS_API_KEY);
+      setIsLoadingMapsKey(false);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingMapsKey(true);
+    fetch('/api/maps/config')
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        const runtimeKey = String(data?.apiKey || '').trim();
+        if (runtimeKey) setMapsApiKey(runtimeKey);
+      })
+      .catch(() => {
+        // ignore network error; fallback UI will show if still empty
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingMapsKey(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const [mapMode, setMapMode] = useState<'single' | 'all'>(() =>
     initialSelectedTripId ? 'single' : truckTrips.length > 0 ? 'single' : 'all'
   );
@@ -1011,7 +1041,16 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     );
   }
 
-  if (!MAPS_API_KEY) {
+  if (isLoadingMapsKey) {
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
+        <Loader2 className="w-7 h-7 text-blue-600 animate-spin mx-auto" />
+        <p className="text-xs font-semibold text-slate-600">กำลังเชื่อมต่อ Google Maps...</p>
+      </div>
+    );
+  }
+
+  if (!mapsApiKey) {
     return (
       <div className="bg-white rounded-2xl border border-amber-200 p-6 text-center space-y-2">
         <AlertTriangle className="w-8 h-8 text-amber-500 mx-auto" />
@@ -1345,7 +1384,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
 
           <div className="w-full h-[520px] lg:h-[620px] relative">
             <APIProvider
-              apiKey={MAPS_API_KEY}
+              apiKey={mapsApiKey}
               language="th"
               region="TH"
               libraries={['marker', 'geometry']}
