@@ -3748,6 +3748,8 @@ export const parseOnlineCustomerCases = (values: any[]): OnlineCustomerCase[] =>
   });
 };
 
+const readyOnlineCustomerCasesSpreadsheets = new Set<string>();
+
 /**
  * Fetches OnlineCustomerCases from the main spreadsheet.
  * Never auto-creates the tab on read.
@@ -3759,6 +3761,9 @@ export const fetchOnlineCustomerCasesFromSheet = async (
   try {
     const res = await gasRequest(spreadsheetId, 'getData', ONLINE_CUSTOMER_CASES_TAB_NAME);
     const values = res?.values || [];
+    if (Array.isArray(values) && values.length > 0) {
+      readyOnlineCustomerCasesSpreadsheets.add(spreadsheetId);
+    }
     if (!Array.isArray(values) || values.length <= 1) return [];
     return parseOnlineCustomerCases(values);
   } catch {
@@ -3793,8 +3798,10 @@ async function ensureOnlineCustomerCasesTabReady(spreadsheetId: string): Promise
         ONLINE_CUSTOMER_CASES_HEADERS
       );
     }
+    readyOnlineCustomerCasesSpreadsheets.add(spreadsheetId);
     return [ONLINE_CUSTOMER_CASES_HEADERS];
   }
+  readyOnlineCustomerCasesSpreadsheets.add(spreadsheetId);
   return existingRows;
 }
 
@@ -3803,8 +3810,33 @@ export const appendOnlineCustomerCaseToSheet = async (
   item: OnlineCustomerCase
 ): Promise<void> => {
   if (!spreadsheetId) return;
-  await ensureOnlineCustomerCasesTabReady(spreadsheetId);
   const serialized = serializeOnlineCustomerCaseRow(item);
+
+  if (readyOnlineCustomerCasesSpreadsheets.has(spreadsheetId)) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        ONLINE_CUSTOMER_CASES_TAB_NAME,
+        undefined,
+        serialized
+      );
+      return;
+    } catch {
+      readyOnlineCustomerCasesSpreadsheets.delete(spreadsheetId);
+      await ensureOnlineCustomerCasesTabReady(spreadsheetId);
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        ONLINE_CUSTOMER_CASES_TAB_NAME,
+        undefined,
+        serialized
+      );
+      return;
+    }
+  }
+
+  await ensureOnlineCustomerCasesTabReady(spreadsheetId);
   await gasRequest(spreadsheetId, 'appendRow', ONLINE_CUSTOMER_CASES_TAB_NAME, undefined, serialized);
 };
 

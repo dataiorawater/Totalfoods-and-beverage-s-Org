@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   OnlineCustomerCase,
   OnlineCustomerCasePlatform,
@@ -193,6 +193,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
 
   // Data state
   const [cases, setCases] = useState<OnlineCustomerCase[]>(() => loadCachedCases());
+  const casesRef = useRef<OnlineCustomerCase[]>(cases);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -205,12 +206,73 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
+  // Quick-Add Bar state (remembers date, platform, and Tab 2 status across saves)
+  const [quickDate, setQuickDate] = useState<string>(() => getTodayBangkokIso());
+  const [quickPlatform, setQuickPlatform] = useState<OnlineCustomerCasePlatform>('Shopee');
+  const [quickOrderNumber, setQuickOrderNumber] = useState<string>('');
+  const [quickNote, setQuickNote] = useState<string>('');
+  const [quickStatus, setQuickStatus] = useState<OnlineCustomerCaseStatus>('กำลังแก้ไข');
+  const quickOrderInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Background FIFO sync queue & per-row sync state
+  type RowSyncState = 'syncing' | 'failed';
+  const [syncStateById, setSyncStateById] = useState<Record<string, RowSyncState>>({});
+  const syncStateByIdRef = useRef<Record<string, RowSyncState>>({});
+  const syncPendingCountRef = useRef<Record<string, number>>({});
+  const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  const setRowSyncState = useCallback((id: string, state: RowSyncState | null) => {
+    const next = { ...syncStateByIdRef.current };
+    if (state === null) {
+      delete next[id];
+    } else {
+      next[id] = state;
+    }
+    syncStateByIdRef.current = next;
+    setSyncStateById(next);
+  }, []);
+
+  const beginRowSync = useCallback(
+    (id: string) => {
+      syncPendingCountRef.current[id] = (syncPendingCountRef.current[id] || 0) + 1;
+      setRowSyncState(id, 'syncing');
+    },
+    [setRowSyncState]
+  );
+
+  const endRowSync = useCallback(
+    (id: string, failed = false) => {
+      const remaining = Math.max(0, (syncPendingCountRef.current[id] || 1) - 1);
+      if (remaining > 0) {
+        syncPendingCountRef.current[id] = remaining;
+        setRowSyncState(id, 'syncing');
+      } else {
+        delete syncPendingCountRef.current[id];
+        setRowSyncState(id, failed ? 'failed' : null);
+      }
+    },
+    [setRowSyncState]
+  );
+
+  const enqueueSync = useCallback((task: () => Promise<void>) => {
+    const next = syncQueueRef.current.then(task, task);
+    syncQueueRef.current = next.catch(() => {});
+    return next;
+  }, []);
+
+  const commitCases = useCallback((updater: (prev: OnlineCustomerCase[]) => OnlineCustomerCase[]) => {
+    const next = updater(casesRef.current);
+    casesRef.current = next;
+    setCases(next);
+    saveCachedCases(next);
+    return next;
+  }, []);
+
   // Inline states
-  const [updatingStatusIds, setUpdatingStatusIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
 
-  // Create / Edit Modal state
+  // Edit Modal state
   const [isFormModalOpen, setIsFormModalOpen] = useState<boolean>(false);
   const [editingCase, setEditingCase] = useState<OnlineCustomerCase | null>(null);
   const [formTabType, setFormTabType] = useState<OnlineCustomerCaseTabType>('daily');
@@ -219,19 +281,16 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   const [formOrderNumber, setFormOrderNumber] = useState<string>('');
   const [formNote, setFormNote] = useState<string>('');
   const [formStatus, setFormStatus] = useState<OnlineCustomerCaseStatus>('กำลังแก้ไข');
-  const [isSavingForm, setIsSavingForm] = useState<boolean>(false);
 
   // Move Case Modal state (Daily -> Pending Fix or Pending Fix -> Daily)
   const [movingCase, setMovingCase] = useState<OnlineCustomerCase | null>(null);
   const [moveTargetStatus, setMoveTargetStatus] = useState<OnlineCustomerCaseStatus>('กำลังแก้ไข');
   const [moveExtraNote, setMoveExtraNote] = useState<string>('');
-  const [isMoving, setIsMoving] = useState<boolean>(false);
 
   // Delete Confirmation Modal state
   const [deletingCase, setDeletingCase] = useState<OnlineCustomerCase | null>(null);
-  const [isDeleting, setIsDeleting] = useState<boolean>(false);
 
-  // Load cases from Google Sheets
+  // Load cases from Google Sheets (preserves any local unsynced/failed rows)
   const loadCases = useCallback(
     async (forceRefresh = false) => {
       if (!dbSpreadsheetId) {
@@ -245,7 +304,18 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
 
       try {
         const fetched = await fetchOnlineCustomerCasesFromSheet(dbSpreadsheetId);
-        const sorted = sortCasesDesc(fetched);
+        const pendingMap = syncStateByIdRef.current;
+        const mergedMap = new Map<string, OnlineCustomerCase>();
+        for (const row of fetched) {
+          mergedMap.set(row.id, row);
+        }
+        for (const localRow of casesRef.current) {
+          if (pendingMap[localRow.id]) {
+            mergedMap.set(localRow.id, localRow);
+          }
+        }
+        const sorted = sortCasesDesc(Array.from(mergedMap.values()));
+        casesRef.current = sorted;
         setCases(sorted);
         saveCachedCases(sorted);
         if (forceRefresh) {
@@ -339,23 +409,103 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     setSearchQuery('');
   };
 
-  // Preview next auto case number in create modal
+  // Preview next auto case number for Quick-Add Bar & Edit Modal
+  const nextQuickCaseNumber = useMemo(
+    () => generateNextCaseNumber(cases, quickDate),
+    [cases, quickDate]
+  );
+
   const previewCaseNumber = useMemo(() => {
     if (editingCase) return editingCase.caseNumber;
     return generateNextCaseNumber(cases, formDate);
   }, [editingCase, cases, formDate]);
 
-  // Open Create Modal
-  const handleOpenCreateModal = (tabOverride?: OnlineCustomerCaseTabType) => {
-    const targetTab = tabOverride || activeSubTab;
-    setEditingCase(null);
-    setFormTabType(targetTab);
-    setFormDate(getTodayBangkokIso());
-    setFormPlatform('Shopee');
-    setFormOrderNumber('');
-    setFormNote('');
-    setFormStatus('กำลังแก้ไข');
-    setIsFormModalOpen(true);
+  // Focus Quick-Add Order input
+  const focusQuickAddInput = useCallback(() => {
+    requestAnimationFrame(() => {
+      quickOrderInputRef.current?.focus();
+    });
+  }, []);
+
+  // Instant Quick-Add Submit (Zero-wait Optimistic UI + FIFO Background Sync)
+  const handleQuickAddSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canEdit) return;
+
+    const cleanDate = normalizeWorkDateIso(quickDate) || getTodayBangkokIso();
+    const cleanOrder = quickOrderNumber.trim();
+    const cleanNote = quickNote.trim();
+
+    if (!cleanOrder && !cleanNote) {
+      onShowToast?.('error', 'กรุณากรอกข้อมูล', 'กรุณาระบุเลขคำสั่งซื้อหรือโน๊ตอย่างน้อย 1 ช่อง');
+      focusQuickAddInput();
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorName = currentUser?.name || 'เจ้าหน้าที่';
+    const nextCaseNumber = generateNextCaseNumber(casesRef.current, cleanDate);
+
+    const created: OnlineCustomerCase = {
+      id: createCaseRecordId(),
+      caseNumber: nextCaseNumber,
+      tabType: activeSubTab,
+      caseDate: cleanDate,
+      platform: quickPlatform,
+      orderNumber: cleanOrder,
+      note: cleanNote,
+      status: activeSubTab === 'pending_fix' ? quickStatus : '',
+      createdAt: nowIso,
+      createdBy: actorName,
+      updatedAt: nowIso,
+      updatedBy: actorName,
+    };
+
+    // 1. Update UI + local cache immediately (< 50ms)
+    commitCases((prev) => sortCasesDesc([created, ...prev]));
+
+    // 2. Keep quickDate, quickPlatform, quickStatus; clear only orderNumber & note, refocus
+    setQuickOrderNumber('');
+    setQuickNote('');
+    focusQuickAddInput();
+
+    // 3. Queue single-call Google Sheets append in background (FIFO order)
+    if (dbSpreadsheetId) {
+      beginRowSync(created.id);
+      void enqueueSync(async () => {
+        try {
+          await appendOnlineCustomerCaseToSheet(dbSpreadsheetId, created);
+          endRowSync(created.id, false);
+        } catch (err: any) {
+          endRowSync(created.id, true);
+          onShowToast?.(
+            'error',
+            `ซิงก์เคส ${created.caseNumber} ไม่สำเร็จ`,
+            err?.message || 'กดปุ่ม "ส่งใหม่" ที่รายการเพื่อส่งขึ้น Google Sheets อีกครั้ง'
+          );
+        }
+      });
+    }
+  };
+
+  // Retry failed background sync (uses update-or-append so it never creates duplicate rows)
+  const handleRetrySync = (item: OnlineCustomerCase) => {
+    if (!dbSpreadsheetId || syncStateByIdRef.current[item.id] === 'syncing') return;
+    beginRowSync(item.id);
+    void enqueueSync(async () => {
+      try {
+        await updateOnlineCustomerCaseInSheet(dbSpreadsheetId, item);
+        endRowSync(item.id, false);
+        onShowToast?.('success', 'ส่งข้อมูลสำเร็จ', `ซิงก์เคส ${item.caseNumber} ขึ้น Google Sheets แล้ว`);
+      } catch (err: any) {
+        endRowSync(item.id, true);
+        onShowToast?.(
+          'error',
+          `ซิงก์เคส ${item.caseNumber} ไม่สำเร็จ`,
+          err?.message || 'ไม่สามารถเชื่อมต่อ Google Sheets ได้ กรุณาลองใหม่อีกครั้ง'
+        );
+      }
+    });
   };
 
   // Open Edit Modal
@@ -370,10 +520,10 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     setIsFormModalOpen(true);
   };
 
-  // Save Create or Edit
-  const handleSubmitForm = async (e: React.FormEvent) => {
+  // Save Edit (Optimistic + FIFO background sync)
+  const handleSubmitForm = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit || isSavingForm) return;
+    if (!canEdit || !editingCase) return;
 
     const cleanDate = normalizeWorkDateIso(formDate) || getTodayBangkokIso();
     const cleanOrder = formOrderNumber.trim();
@@ -384,108 +534,50 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       return;
     }
 
-    setIsSavingForm(true);
     const nowIso = new Date().toISOString();
     const actorName = currentUser?.name || 'เจ้าหน้าที่';
+    const updated: OnlineCustomerCase = {
+      ...editingCase,
+      tabType: formTabType,
+      caseDate: cleanDate,
+      platform: formPlatform,
+      orderNumber: cleanOrder,
+      note: cleanNote,
+      status: formTabType === 'pending_fix' ? formStatus : '',
+      updatedAt: nowIso,
+      updatedBy: actorName,
+    };
 
-    try {
-      if (editingCase) {
-        const updated: OnlineCustomerCase = {
-          ...editingCase,
-          tabType: formTabType,
-          caseDate: cleanDate,
-          platform: formPlatform,
-          orderNumber: cleanOrder,
-          note: cleanNote,
-          status: formTabType === 'pending_fix' ? formStatus : '',
-          updatedAt: nowIso,
-          updatedBy: actorName,
-        };
+    commitCases((prev) => sortCasesDesc(prev.map((c) => (c.id === updated.id ? updated : c))));
+    setActiveSubTab(formTabType);
+    setIsFormModalOpen(false);
+    setEditingCase(null);
+    onShowToast?.('success', 'บันทึกการแก้ไขแล้ว', `อัปเดตเคส ${updated.caseNumber} เรียบร้อย`);
 
-        if (dbSpreadsheetId) {
+    if (dbSpreadsheetId) {
+      beginRowSync(updated.id);
+      void enqueueSync(async () => {
+        try {
           await updateOnlineCustomerCaseInSheet(dbSpreadsheetId, updated);
+          endRowSync(updated.id, false);
+        } catch (err: any) {
+          endRowSync(updated.id, true);
+          onShowToast?.(
+            'error',
+            `ซิงก์การแก้ไข ${updated.caseNumber} ไม่สำเร็จ`,
+            err?.message || 'กดปุ่ม "ส่งใหม่" ที่รายการเพื่อส่งขึ้น Google Sheets อีกครั้ง'
+          );
         }
-        setCases((prev) => {
-          const next = sortCasesDesc(prev.map((c) => (c.id === updated.id ? updated : c)));
-          saveCachedCases(next);
-          return next;
-        });
-        setActiveSubTab(formTabType);
-        setIsFormModalOpen(false);
-        setEditingCase(null);
-        onShowToast?.('success', 'บันทึกการแก้ไขแล้ว', `อัปเดตเคส ${updated.caseNumber} เรียบร้อย`);
-      } else {
-        // Re-check latest sequence from Google Sheets if connected to prevent collisions
-        let latestPool = cases;
-        if (dbSpreadsheetId) {
-          try {
-            const fresh = await fetchOnlineCustomerCasesFromSheet(dbSpreadsheetId);
-            if (fresh.length > 0) {
-              const mergedMap = new Map<string, OnlineCustomerCase>();
-              for (const c of cases) mergedMap.set(c.id, c);
-              for (const c of fresh) mergedMap.set(c.id, c);
-              latestPool = Array.from(mergedMap.values());
-            }
-          } catch {
-            // fallback to local pool
-          }
-        }
-
-        const nextCaseNumber = generateNextCaseNumber(latestPool, cleanDate);
-        const created: OnlineCustomerCase = {
-          id: createCaseRecordId(),
-          caseNumber: nextCaseNumber,
-          tabType: formTabType,
-          caseDate: cleanDate,
-          platform: formPlatform,
-          orderNumber: cleanOrder,
-          note: cleanNote,
-          status: formTabType === 'pending_fix' ? formStatus : '',
-          createdAt: nowIso,
-          createdBy: actorName,
-          updatedAt: nowIso,
-          updatedBy: actorName,
-        };
-
-        if (dbSpreadsheetId) {
-          await appendOnlineCustomerCaseToSheet(dbSpreadsheetId, created);
-        }
-
-        setCases((prev) => {
-          const mergedMap = new Map<string, OnlineCustomerCase>();
-          for (const c of latestPool) mergedMap.set(c.id, c);
-          for (const c of prev) mergedMap.set(c.id, c);
-          mergedMap.set(created.id, created);
-          const next = sortCasesDesc(Array.from(mergedMap.values()));
-          saveCachedCases(next);
-          return next;
-        });
-
-        setActiveSubTab(formTabType);
-        setIsFormModalOpen(false);
-        onShowToast?.(
-          'success',
-          'บันทึกเคสใหม่สำเร็จ',
-          `สร้างเลขที่เคส ${created.caseNumber} (${formTabType === 'daily' ? 'ปัญหารายวัน' : 'ปัญหาที่ต้องแก้'}) แล้ว`
-        );
-      }
-    } catch (err: any) {
-      onShowToast?.(
-        'error',
-        'บันทึกไม่สำเร็จ',
-        err?.message || 'ไม่สามารถบันทึกข้อมูลลง Google Sheets ได้'
-      );
-    } finally {
-      setIsSavingForm(false);
+      });
     }
   };
 
-  // Inline Status Update in Tab 2 (Optimistic + rollback)
-  const handleInlineStatusChange = async (
+  // Inline Status Update in Tab 2 (Optimistic + FIFO background sync + rollback on failure)
+  const handleInlineStatusChange = (
     item: OnlineCustomerCase,
     nextStatus: OnlineCustomerCaseStatus
   ) => {
-    if (!canEdit || item.status === nextStatus || updatingStatusIds[item.id]) return;
+    if (!canEdit || item.status === nextStatus) return;
 
     const prevItem = item;
     const updated: OnlineCustomerCase = {
@@ -495,41 +587,29 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       updatedBy: currentUser?.name || 'เจ้าหน้าที่',
     };
 
-    setUpdatingStatusIds((prev) => ({ ...prev, [item.id]: true }));
-    setCases((prev) => {
-      const next = prev.map((c) => (c.id === item.id ? updated : c));
-      saveCachedCases(next);
-      return next;
-    });
+    commitCases((prev) => prev.map((c) => (c.id === item.id ? updated : c)));
 
-    try {
-      if (dbSpreadsheetId) {
-        await updateOnlineCustomerCaseInSheet(dbSpreadsheetId, updated);
-      }
-      onShowToast?.(
-        'success',
-        'อัปเดตสถานะแล้ว',
-        `${updated.caseNumber} → ${nextStatus}`
-      );
-    } catch (err: any) {
-      // Rollback on failure
-      setCases((prev) => {
-        const next = prev.map((c) => (c.id === item.id ? prevItem : c));
-        saveCachedCases(next);
-        return next;
-      });
-      onShowToast?.(
-        'error',
-        'เปลี่ยนสถานะไม่สำเร็จ',
-        err?.message || 'ไม่สามารถบันทึกสถานะลง Google Sheets ได้'
-      );
-    } finally {
-      setUpdatingStatusIds((prev) => {
-        const copy = { ...prev };
-        delete copy[item.id];
-        return copy;
-      });
+    if (!dbSpreadsheetId) {
+      onShowToast?.('success', 'อัปเดตสถานะแล้ว', `${updated.caseNumber} → ${nextStatus}`);
+      return;
     }
+
+    beginRowSync(item.id);
+    void enqueueSync(async () => {
+      try {
+        await updateOnlineCustomerCaseInSheet(dbSpreadsheetId, updated);
+        endRowSync(item.id, false);
+        onShowToast?.('success', 'อัปเดตสถานะแล้ว', `${updated.caseNumber} → ${nextStatus}`);
+      } catch (err: any) {
+        commitCases((prev) => prev.map((c) => (c.id === item.id ? prevItem : c)));
+        endRowSync(item.id, false);
+        onShowToast?.(
+          'error',
+          'เปลี่ยนสถานะไม่สำเร็จ',
+          err?.message || 'ไม่สามารถบันทึกสถานะลง Google Sheets ได้'
+        );
+      }
+    });
   };
 
   // Open Move Case Modal
@@ -539,11 +619,10 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     setMoveExtraNote('');
   };
 
-  // Confirm Move Case (Daily <-> Pending Fix)
-  const handleConfirmMoveCase = async () => {
-    if (!canEdit || !movingCase || isMoving) return;
+  // Confirm Move Case (Daily <-> Pending Fix, Optimistic + FIFO background sync)
+  const handleConfirmMoveCase = () => {
+    if (!canEdit || !movingCase) return;
 
-    setIsMoving(true);
     const targetTab: OnlineCustomerCaseTabType =
       movingCase.tabType === 'daily' ? 'pending_fix' : 'daily';
     const extra = moveExtraNote.trim();
@@ -562,53 +641,60 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       updatedBy: currentUser?.name || 'เจ้าหน้าที่',
     };
 
-    try {
-      if (dbSpreadsheetId) {
-        await updateOnlineCustomerCaseInSheet(dbSpreadsheetId, updated);
-      }
-      setCases((prev) => {
-        const next = sortCasesDesc(prev.map((c) => (c.id === updated.id ? updated : c)));
-        saveCachedCases(next);
-        return next;
+    commitCases((prev) => sortCasesDesc(prev.map((c) => (c.id === updated.id ? updated : c))));
+    setMovingCase(null);
+    setMoveExtraNote('');
+    setActiveSubTab(targetTab);
+    onShowToast?.(
+      'success',
+      targetTab === 'pending_fix' ? 'ส่งต่อไปแท็บปัญหาที่ต้องแก้แล้ว' : 'ย้ายกลับแท็บปัญหารายวันแล้ว',
+      `เคส ${updated.caseNumber} ย้ายเรียบร้อยโดยคงเลขที่เคสเดิม`
+    );
+
+    if (dbSpreadsheetId) {
+      beginRowSync(updated.id);
+      void enqueueSync(async () => {
+        try {
+          await updateOnlineCustomerCaseInSheet(dbSpreadsheetId, updated);
+          endRowSync(updated.id, false);
+        } catch (err: any) {
+          endRowSync(updated.id, true);
+          onShowToast?.(
+            'error',
+            `ซิงก์การย้ายเคส ${updated.caseNumber} ไม่สำเร็จ`,
+            err?.message || 'กดปุ่ม "ส่งใหม่" ที่รายการเพื่ออัปเดตขึ้น Google Sheets อีกครั้ง'
+          );
+        }
       });
-      setMovingCase(null);
-      setMoveExtraNote('');
-      setActiveSubTab(targetTab);
-      onShowToast?.(
-        'success',
-        targetTab === 'pending_fix' ? 'ส่งต่อไปแท็บปัญหาที่ต้องแก้แล้ว' : 'ย้ายกลับแท็บปัญหารายวันแล้ว',
-        `เคส ${updated.caseNumber} ย้ายเรียบร้อยโดยคงเลขที่เคสเดิม`
-      );
-    } catch (err: any) {
-      onShowToast?.(
-        'error',
-        'ย้ายเคสไม่สำเร็จ',
-        err?.message || 'ไม่สามารถอัปเดตข้อมูลบน Google Sheets ได้'
-      );
-    } finally {
-      setIsMoving(false);
     }
   };
 
-  // Confirm Delete Case
-  const handleConfirmDelete = async () => {
-    if (!canEdit || !deletingCase || isDeleting) return;
-    setIsDeleting(true);
-    try {
-      if (dbSpreadsheetId) {
-        await deleteOnlineCustomerCaseFromSheet(dbSpreadsheetId, deletingCase.id);
-      }
-      setCases((prev) => {
-        const next = prev.filter((c) => c.id !== deletingCase.id);
-        saveCachedCases(next);
-        return next;
+  // Confirm Delete Case (Optimistic + FIFO background sync + restore on failure)
+  const handleConfirmDelete = () => {
+    if (!canEdit || !deletingCase) return;
+    const targetCase = deletingCase;
+    commitCases((prev) => prev.filter((c) => c.id !== targetCase.id));
+    delete syncPendingCountRef.current[targetCase.id];
+    setRowSyncState(targetCase.id, null);
+    setDeletingCase(null);
+    onShowToast?.('success', 'ลบเคสสำเร็จ', `ลบเลขที่เคส ${targetCase.caseNumber} ออกจากระบบแล้ว`);
+
+    if (dbSpreadsheetId) {
+      void enqueueSync(async () => {
+        try {
+          await deleteOnlineCustomerCaseFromSheet(dbSpreadsheetId, targetCase.id);
+        } catch (err: any) {
+          commitCases((prev) => {
+            if (prev.some((c) => c.id === targetCase.id)) return prev;
+            return sortCasesDesc([targetCase, ...prev]);
+          });
+          onShowToast?.(
+            'error',
+            `ลบเคส ${targetCase.caseNumber} ไม่สำเร็จ`,
+            err?.message || 'ไม่สามารถลบข้อมูลจาก Google Sheets ได้ ระบบคืนค่ารายการให้แล้ว'
+          );
+        }
       });
-      onShowToast?.('success', 'ลบเคสสำเร็จ', `ลบเลขที่เคส ${deletingCase.caseNumber} ออกจากระบบแล้ว`);
-      setDeletingCase(null);
-    } catch (err: any) {
-      onShowToast?.('error', 'ลบเคสไม่สำเร็จ', err?.message || 'ไม่สามารถลบข้อมูลจาก Google Sheets ได้');
-    } finally {
-      setIsDeleting(false);
     }
   };
 
@@ -760,17 +846,6 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => handleOpenCreateModal(activeSubTab)}
-                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>บันทึกเคสใหม่</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => void handleExportExcel()}
@@ -969,12 +1044,107 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           </div>
         </div>
 
+        {/* Instant Quick-Add Bar (Zero-Wait Entry with Sticky Date & Platform) */}
+        {canEdit && (
+          <form
+            onSubmit={handleQuickAddSubmit}
+            className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600">
+                <span className="font-semibold text-slate-800">
+                  เพิ่มเคสด่วน ({activeSubTab === 'daily' ? 'ปัญหารายวัน' : 'ปัญหาที่ต้องแก้'})
+                </span>
+                <span aria-hidden="true" className="text-slate-300">
+                  ·
+                </span>
+                <span className="text-slate-500">
+                  เลขที่เคสถัดไป{' '}
+                  <strong className="font-mono font-semibold text-slate-800 tabular-nums">
+                    {nextQuickCaseNumber}
+                  </strong>
+                </span>
+              </div>
+              <span className="hidden sm:inline text-slate-400 whitespace-nowrap">
+                กด Enter เพื่อบันทึกและคีย์เคสถัดไปทันที
+              </span>
+            </div>
+
+            <div className="flex flex-col lg:flex-row lg:items-center gap-2">
+              <input
+                type="date"
+                aria-label="วันที่บันทึกเคส"
+                value={quickDate}
+                onChange={(e) => setQuickDate(e.target.value)}
+                className="w-full lg:w-[138px] shrink-0 h-9 px-2.5 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 tabular-nums focus:outline-none focus:border-blue-500"
+              />
+
+              <select
+                aria-label="แพลตฟอร์ม"
+                value={quickPlatform}
+                onChange={(e) => setQuickPlatform(e.target.value as OnlineCustomerCasePlatform)}
+                className="w-full lg:w-[116px] shrink-0 h-9 px-2.5 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+              >
+                {CASE_PLATFORMS.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+
+              <input
+                ref={quickOrderInputRef}
+                type="text"
+                aria-label="เลขคำสั่งซื้อ"
+                value={quickOrderNumber}
+                onChange={(e) => setQuickOrderNumber(e.target.value)}
+                placeholder="เลขคำสั่งซื้อ..."
+                className="w-full lg:w-[190px] shrink-0 h-9 px-3 text-xs font-mono bg-white border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+              />
+
+              <input
+                type="text"
+                aria-label="โน๊ต"
+                value={quickNote}
+                onChange={(e) => setQuickNote(e.target.value)}
+                placeholder="โน๊ต / รายละเอียดปัญหา... (กด Enter เพื่อบันทึก)"
+                className="w-full lg:flex-1 min-w-0 h-9 px-3 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+              />
+
+              {activeSubTab === 'pending_fix' && (
+                <select
+                  aria-label="สถานะการดำเนินการ"
+                  value={quickStatus}
+                  onChange={(e) => setQuickStatus(e.target.value as OnlineCustomerCaseStatus)}
+                  className={`w-full lg:w-[148px] shrink-0 h-9 px-2.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer focus:outline-none ${getStatusSelectClass(
+                    quickStatus
+                  )}`}
+                >
+                  {CASE_STATUSES.map((st) => (
+                    <option key={st} value={st} className="bg-white text-slate-900">
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="submit"
+                className="h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>บันทึก</span>
+              </button>
+            </div>
+          </form>
+        )}
+
         {/* High-Density Data Table */}
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
-                <th className="py-2.5 px-3 whitespace-nowrap w-[148px]">เลขที่เคส</th>
+                <th className="py-2.5 px-3 whitespace-nowrap w-[164px]">เลขที่เคส</th>
                 <th className="py-2.5 px-3 whitespace-nowrap w-[108px]">วันที่</th>
                 <th className="py-2.5 px-3 whitespace-nowrap w-[104px]">แพลตฟอร์ม</th>
                 <th className="py-2.5 px-3 whitespace-nowrap w-[190px]">เลขคำสั่งซื้อ</th>
@@ -1031,8 +1201,8 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                       {hasActiveFilters
                         ? 'ลองปรับช่วงวันที่ แพลตฟอร์ม หรือคำค้นหาใหม่'
                         : activeSubTab === 'daily'
-                        ? 'กดปุ่มด้านล่างเพื่อบันทึกเคสแรก ระบบจะรันเลขที่เคสให้อัตโนมัติ'
-                        : 'บันทึกเคสใหม่โดยตรง หรือกดส่งต่อเคสจากแท็บ "ปัญหารายวัน" ได้ทันที'}
+                        ? 'กรอกข้อมูลในแถบเพิ่มเคสด่วนด้านบนแล้วกด Enter ได้ทันที'
+                        : 'กรอกเคสในแถบด้านบนโดยตรง หรือกดส่งต่อเคสจากแท็บ "ปัญหารายวัน" ได้ทันที'}
                     </p>
                     <div className="mt-4 flex items-center justify-center gap-2">
                       {hasActiveFilters ? (
@@ -1047,15 +1217,11 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                         canEdit && (
                           <button
                             type="button"
-                            onClick={() => handleOpenCreateModal(activeSubTab)}
+                            onClick={focusQuickAddInput}
                             className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>
-                              {activeSubTab === 'daily'
-                                ? 'บันทึกปัญหารายวันแรก'
-                                : 'บันทึกปัญหาที่ต้องแก้แรก'}
-                            </span>
+                            <span>เริ่มกรอกเคสแรก</span>
                           </button>
                         )
                       )}
@@ -1064,18 +1230,37 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 </tr>
               ) : (
                 filteredCases.map((item) => {
-                  const isUpdatingStatus = Boolean(updatingStatusIds[item.id]);
+                  const rowSyncState = syncStateById[item.id];
+                  const isRowSyncing = rowSyncState === 'syncing';
+                  const isRowFailed = rowSyncState === 'failed';
                   const isCopied = copiedId === item.id;
                   return (
                     <tr
                       key={item.id}
                       className="hover:bg-slate-50/80 transition-colors align-middle"
                     >
-                      {/* 1. Case Number */}
+                      {/* 1. Case Number + Quiet Background Sync / Retry Indicator */}
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                          {item.caseNumber || '-'}
-                        </span>
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                            {item.caseNumber || '-'}
+                          </span>
+                          {isRowSyncing && (
+                            <span title="กำลังบันทึกขึ้น Google Sheets">
+                              <Loader2 className="w-3 h-3 animate-spin text-slate-400 shrink-0" />
+                            </span>
+                          )}
+                          {isRowFailed && (
+                            <button
+                              type="button"
+                              onClick={() => handleRetrySync(item)}
+                              className="px-1.5 py-0.5 rounded-md bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 text-[10.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                              title="ส่งขึ้น Google Sheets ไม่สำเร็จ คลิกเพื่อส่งใหม่"
+                            >
+                              ส่งใหม่
+                            </button>
+                          )}
+                        </div>
                       </td>
 
                       {/* 2. Date */}
@@ -1135,15 +1320,14 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                             <div className="relative inline-flex items-center w-full max-w-[164px]">
                               <select
                                 value={item.status || 'กำลังแก้ไข'}
-                                disabled={isUpdatingStatus}
                                 onChange={(e) =>
-                                  void handleInlineStatusChange(
+                                  handleInlineStatusChange(
                                     item,
                                     e.target.value as OnlineCustomerCaseStatus
                                   )
                                 }
                                 aria-label={`สถานะเคส ${item.caseNumber}`}
-                                className={`w-full h-8 px-2.5 pr-6 text-xs font-semibold rounded-lg border transition-colors cursor-pointer focus:outline-none disabled:opacity-60 ${getStatusSelectClass(
+                                className={`w-full h-8 px-2.5 pr-6 text-xs font-semibold rounded-lg border transition-colors cursor-pointer focus:outline-none ${getStatusSelectClass(
                                   item.status
                                 )}`}
                               >
@@ -1153,9 +1337,6 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                                   </option>
                                 ))}
                               </select>
-                              {isUpdatingStatus && (
-                                <Loader2 className="w-3 h-3 animate-spin text-slate-500 absolute right-2 pointer-events-none" />
-                              )}
                             </div>
                           ) : (
                             <span
@@ -1223,29 +1404,27 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         </div>
       </div>
 
-      {/* 4. Create / Edit Case Modal */}
-      {isFormModalOpen && (
+      {/* 4. Edit Case Modal */}
+      {isFormModalOpen && editingCase && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-bold text-slate-900">
-                  {editingCase ? 'แก้ไขบันทึกเคสลูกค้า' : 'บันทึกเคสลูกค้าใหม่'}
-                </h2>
+                <h2 className="text-sm font-bold text-slate-900">แก้ไขบันทึกเคสลูกค้า</h2>
                 <p className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
                   เลขที่เคส: <strong className="text-slate-800">{previewCaseNumber}</strong>
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => !isSavingForm && setIsFormModalOpen(false)}
+                onClick={() => setIsFormModalOpen(false)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleSubmitForm(e)} className="p-5 space-y-4">
+            <form onSubmit={handleSubmitForm} className="p-5 space-y-4">
               {/* Tab Category Toggle inside Form */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -1373,19 +1552,16 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  disabled={isSavingForm}
                   onClick={() => setIsFormModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingForm}
-                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  {isSavingForm && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{editingCase ? 'บันทึกการแก้ไข' : 'บันทึกเคส'}</span>
+                  <span>บันทึกการแก้ไข</span>
                 </button>
               </div>
             </form>
@@ -1405,7 +1581,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               </h2>
               <button
                 type="button"
-                onClick={() => !isMoving && setMovingCase(null)}
+                onClick={() => setMovingCase(null)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1466,19 +1642,16 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  disabled={isMoving}
                   onClick={() => setMovingCase(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="button"
-                  disabled={isMoving}
-                  onClick={() => void handleConfirmMoveCase()}
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  onClick={handleConfirmMoveCase}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  {isMoving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>
                     {movingCase.tabType === 'daily'
                       ? 'ยืนยันส่งต่อแก้ปัญหา'
@@ -1506,19 +1679,16 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  disabled={isDeleting}
                   onClick={() => setDeletingCase(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="button"
-                  disabled={isDeleting}
-                  onClick={() => void handleConfirmDelete()}
-                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  onClick={handleConfirmDelete}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  {isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>ลบเคสนี้</span>
                 </button>
               </div>
