@@ -2157,6 +2157,26 @@ export const parseFleetVehicles = (values: any[]): FleetVehicle[] => {
         row[38] !== undefined && row[38] !== '' && !isNaN(Number(row[38])) && Number(row[38]) > 0
           ? Number(row[38])
           : undefined,
+      assignedRoutes: row[39]
+        ? String(row[39])
+            .split(/\s*\|\s*|\n+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [],
+      assignedPostalCodes: row[40]
+        ? Array.from(
+            new Set(
+              (String(row[40]).replace(/^'+/, '').match(/\b[1-9]\d{4}\b/g) || [])
+            )
+          )
+        : [],
+      routeRole: (() => {
+        const rawRole = String(row[41] ?? '').trim().toLowerCase();
+        if (rawRole === 'backup' || rawRole.includes('เสริม') || rawRole.includes('สำรอง')) {
+          return 'backup' as const;
+        }
+        return 'primary' as const;
+      })(),
       syncedToSheets: true,
     });
   });
@@ -2203,6 +2223,11 @@ const serializeFleetVehicleRow = (v: FleetVehicle): any[] => [
   v.bankAccountNumber ? formatSheetsTextCell(v.bankAccountNumber) : '',
   v.maxStopsPerDay !== undefined && Number(v.maxStopsPerDay) > 0 ? Number(v.maxStopsPerDay) : '',
   v.maxPacksPerDay !== undefined && Number(v.maxPacksPerDay) > 0 ? Number(v.maxPacksPerDay) : '',
+  Array.isArray(v.assignedRoutes) && v.assignedRoutes.length > 0 ? v.assignedRoutes.join(' | ') : '',
+  Array.isArray(v.assignedPostalCodes) && v.assignedPostalCodes.length > 0
+    ? formatSheetsTextCell(v.assignedPostalCodes.join(', '))
+    : '',
+  v.routeRole === 'backup' ? 'รถเสริม' : 'รถประจำสาย',
 ];
 
 export const fetchFleetVehiclesFromSheet = async (spreadsheetId: string): Promise<FleetVehicle[]> => {
@@ -2238,7 +2263,7 @@ export const deleteFleetVehicleFromSheet = async (spreadsheetId: string, vehicle
   const all = await fetchFleetVehiclesFromSheet(spreadsheetId);
   const found = all.find((item) => item.id === vehicleId);
   if (found && found.sheetsRowIndex) {
-    const emptyRow = new Array(39).fill('');
+    const emptyRow = new Array(42).fill('');
     await gasRequest(spreadsheetId, 'updateRow', FLEET_VEHICLES_TAB_NAME, found.sheetsRowIndex, emptyRow);
   }
 };
@@ -2561,6 +2586,103 @@ export const updateOnlinePlanRowsInSheet = async (
 
   await updateRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, rowIndices, rowsData);
   return targetRows.length;
+};
+
+/**
+ * Rolls over deferred backlog rows to a target next working day (Mon-Sat):
+ * - Existing rows already in Sheets are updated in-place to planDate = targetDate,
+ *   assignedRoute = '', assignedDriver = '', deliveryStatus = 'carryover'.
+ * - Unsaved staged rows (from upload preview) are appended to targetDate with status 'carryover'
+ *   while deduplicating against rows already on targetDate.
+ */
+export const rolloverOnlineOrdersToDateInSheet = async (
+  spreadsheetId: string,
+  targetDate: string,
+  rows: OnlineOrderRawRow[]
+): Promise<{ movedExistingCount: number; appendedNewCount: number; skippedDuplicateCount: number }> => {
+  if (!targetDate || rows.length === 0) {
+    return { movedExistingCount: 0, appendedNewCount: 0, skippedDuplicateCount: 0 };
+  }
+
+  const existingAll = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
+  const existingTargetKeys = new Set<string>();
+  for (const ex of existingAll) {
+    if (ex.planDate === targetDate) {
+      existingTargetKeys.add(
+        buildOnlineRowDedupKey(
+          targetDate,
+          ex.orderNumber,
+          ex.sku,
+          ex.productName,
+          ex.recipientName,
+          ex.postalCode
+        )
+      );
+    }
+  }
+
+  const nowStr = new Date().toLocaleString('th-TH');
+  const updateIndices: number[] = [];
+  const updateData: any[][] = [];
+  const appendData: any[][] = [];
+  let skippedDuplicateCount = 0;
+
+  for (const row of rows) {
+    const carriedRow: OnlineOrderRawRow = {
+      ...row,
+      planDate: targetDate,
+      assignedRoute: '',
+      assignedDriver: '',
+      deliveryStatus: 'carryover',
+    };
+
+    if (typeof row.sheetsRowIndex === 'number' && row.sheetsRowIndex >= 2) {
+      updateIndices.push(row.sheetsRowIndex);
+      updateData.push(
+        buildOnlineDeliveryPlanRowValues(targetDate, carriedRow, '', '', nowStr)
+      );
+      existingTargetKeys.add(
+        buildOnlineRowDedupKey(
+          targetDate,
+          carriedRow.orderNumber,
+          carriedRow.sku,
+          carriedRow.productName,
+          carriedRow.recipientName,
+          carriedRow.postalCode
+        )
+      );
+    } else {
+      const dedupKey = buildOnlineRowDedupKey(
+        targetDate,
+        carriedRow.orderNumber,
+        carriedRow.sku,
+        carriedRow.productName,
+        carriedRow.recipientName,
+        carriedRow.postalCode
+      );
+      if (existingTargetKeys.has(dedupKey)) {
+        skippedDuplicateCount++;
+        continue;
+      }
+      existingTargetKeys.add(dedupKey);
+      appendData.push(
+        buildOnlineDeliveryPlanRowValues(targetDate, carriedRow, '', '', nowStr)
+      );
+    }
+  }
+
+  if (updateIndices.length > 0) {
+    await updateRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, updateIndices, updateData);
+  }
+  if (appendData.length > 0) {
+    await appendRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, appendData);
+  }
+
+  return {
+    movedExistingCount: updateIndices.length,
+    appendedNewCount: appendData.length,
+    skippedDuplicateCount,
+  };
 };
 
 export const fetchOnlinePostalRoutesFromSheet = async (

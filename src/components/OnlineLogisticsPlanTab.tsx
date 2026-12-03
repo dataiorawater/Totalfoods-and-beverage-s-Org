@@ -28,11 +28,17 @@ import {
   FileText,
   Clock,
   Trash2,
+  ArrowRightCircle,
+  History,
+  CornerUpLeft,
+  Navigation,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { OnlineRouteMapView } from './OnlineRouteMapView';
 import { FleetVehicle, Route, StaffUser } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
 import {
+  DEFAULT_ONLINE_TRUCK_ROUTES,
   DEFAULT_SKU_PACK_RULES,
   DEFAULT_VEHICLE_MAX_PACKS,
   DEFAULT_VEHICLE_MAX_STOPS,
@@ -45,20 +51,24 @@ import {
   SAMPLE_ONLINE_CSV_PATH,
   SkuPackRule,
   SlaPriorityLevel,
+  TripVehicleMatchReason,
   autoPlanOnlineTruckTrips,
   buildExportOnlinePlanCsv,
   buildOnlineRowDedupKey,
   enrichOnlineOrderRow,
   evaluateOrderSla,
+  getNextWorkingDayMonSat,
   getOnlineStatusLabelThai,
   groupOnlineOrdersByPostalCode,
   loadSkuPackRules,
+  mergeSavedAndUploadedOnlineRows,
   parseOnlineOrdersFromFileBuffer,
   saveSkuPackRules,
 } from '../utils/onlineOrderCsv';
 import {
   fetchOnlineDeliveryPlanFromSheet,
   fetchOnlinePostalRoutesFromSheet,
+  rolloverOnlineOrdersToDateInSheet,
   saveOnlineDeliveryPlanBatchToSheet,
   saveOnlinePostalRoutesBatchToSheet,
   updateOnlinePlanRowsInSheet,
@@ -73,13 +83,64 @@ interface OnlineLogisticsPlanTabProps {
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
-const DEFAULT_TRUCK_ROUTES = [
-  'สายออนไลน์ A (โซนตะวันออก / บางกะปิ-สวนหลวง)',
-  'สายออนไลน์ B (โซนเหนือ / สายไหม-บางเขน-จตุจักร)',
-  'สายออนไลน์ C (โซนกลาง / วังทองหลาง-ราชเทวี-ปทุมวัน)',
-  'สายออนไลน์ D (โซนใต้-ฝั่งธน / ภาษีเจริญ-ราษฎร์บูรณะ)',
-  'สายออนไลน์ E (สมุทรปราการ / บางพลี-เมือง-พระประแดง)',
-];
+const DEFAULT_TRUCK_ROUTES = DEFAULT_ONLINE_TRUCK_ROUTES;
+const DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY = 'iora_online_unavailable_vehicles_v1';
+const LOCAL_CARRYOVER_STORAGE_KEY = 'iora_online_local_carryover_rows_v1';
+
+function loadLocalCarryoverRows(): OnlineOrderRawRow[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CARRYOVER_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalCarryoverRows(rows: OnlineOrderRawRow[]): void {
+  try {
+    localStorage.setItem(LOCAL_CARRYOVER_STORAGE_KEY, JSON.stringify(rows));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadUnavailableVehiclesByDate(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const cleaned: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (Array.isArray(v)) {
+        cleaned[k] = v.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+      }
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+function getMatchReasonTextClasses(reason: TripVehicleMatchReason): string {
+  switch (reason) {
+    case 'postal_match':
+      return 'text-[#1D4ED8] font-bold';
+    case 'route_primary':
+      return 'text-[#16A34A] font-bold';
+    case 'route_backup':
+      return 'text-[#D97706] font-bold';
+    case 'manual':
+      return 'text-indigo-700 font-bold';
+    case 'unassigned':
+      return 'text-[#DC2626] font-bold';
+    case 'overflow_free':
+    default:
+      return 'text-slate-600 font-semibold';
+  }
+}
 
 function getTodayIsoLocal(): string {
   const now = new Date();
@@ -98,6 +159,14 @@ function formatThaiShortDate(isoDate: string): string {
   ];
   const mIdx = Math.max(0, Math.min(11, parseInt(mStr, 10) - 1));
   return `${parseInt(dStr, 10)} ${thaiMonths[mIdx]} ${parseInt(yStr, 10) + 543}`;
+}
+
+function getThaiWeekdayLabel(isoDate: string): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return '';
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  const names = ['วันอาทิตย์', 'วันจันทร์', 'วันอังคาร', 'วันพุธ', 'วันพฤหัสบดี', 'วันศุกร์', 'วันเสาร์'];
+  return names[dow] || '';
 }
 
 function getDefaultTruckAssignment(postalCode: string): string {
@@ -132,6 +201,10 @@ function getStatusSelectClasses(status: OnlineDeliveryStatus): string {
       return 'bg-blue-50 text-blue-700 border-blue-200';
     case 'cancelled':
       return 'bg-rose-50 text-rose-700 border-rose-200';
+    case 'deferred':
+      return 'bg-slate-100 text-slate-700 border-slate-300';
+    case 'carryover':
+      return 'bg-indigo-50 text-indigo-700 border-indigo-200';
     case 'pending':
     default:
       return 'bg-amber-50 text-amber-700 border-amber-200';
@@ -235,9 +308,23 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const [rememberRoutesOnSave, setRememberRoutesOnSave] = useState<boolean>(true);
 
   // View & filter state
-  const [viewMode, setViewMode] = useState<'by_truck' | 'by_postal' | 'held_excluded' | 'all_rows'>(
-    'by_truck'
+  const [viewMode, setViewMode] = useState<
+    'by_truck' | 'route_map' | 'by_postal' | 'backlog' | 'held_excluded' | 'all_rows'
+  >('by_truck');
+  const [focusedMapTripId, setFocusedMapTripId] = useState<string | null>(null);
+
+  // Backlog Rollover state (next working day Mon-Sat + local fallback store when Sheets offline)
+  const [rolloverTargetDate, setRolloverTargetDate] = useState<string>(() =>
+    getNextWorkingDayMonSat(getTodayIsoLocal())
   );
+  const [isRollingOver, setIsRollingOver] = useState<boolean>(false);
+  const [localCarryoverRows, setLocalCarryoverRows] = useState<OnlineOrderRawRow[]>(() =>
+    loadLocalCarryoverRows()
+  );
+
+  useEffect(() => {
+    setRolloverTargetDate(getNextWorkingDayMonSat(selectedPlanDate));
+  }, [selectedPlanDate]);
   const [selectedPostalCode, setSelectedPostalCode] = useState<string>('ALL');
   const [selectedTripId, setSelectedTripId] = useState<string>('ALL');
   const [platformFilter, setPlatformFilter] = useState<string>('ALL');
@@ -270,12 +357,71 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const [newMapNotes, setNewMapNotes] = useState<string>('');
   const [isSavingMappingModal, setIsSavingMappingModal] = useState<boolean>(false);
 
+  // Daily Fleet Availability selector (per selectedPlanDate, persisted in localStorage)
+  const [unavailableByDate, setUnavailableByDate] = useState<Record<string, string[]>>(() =>
+    loadUnavailableVehiclesByDate()
+  );
+  const [isFleetAvailabilityOpen, setIsFleetAvailabilityOpen] = useState<boolean>(false);
+
   const canUseSheets = Boolean(sheetsConnected && spreadsheetId);
 
   const activeFleetVehicles = useMemo(
     () => fleetVehicles.filter((v) => v.status !== 'inactive'),
     [fleetVehicles]
   );
+
+  const readyStatusFleetVehicles = useMemo(
+    () => fleetVehicles.filter((v) => v.status === 'active'),
+    [fleetVehicles]
+  );
+
+  const nonReadyFleetVehicles = useMemo(
+    () => fleetVehicles.filter((v) => v.status !== 'active'),
+    [fleetVehicles]
+  );
+
+  const todayUnavailableVehicleIds = useMemo(
+    () => unavailableByDate[selectedPlanDate] || [],
+    [unavailableByDate, selectedPlanDate]
+  );
+
+  const todayUnavailableSet = useMemo(
+    () => new Set(todayUnavailableVehicleIds),
+    [todayUnavailableVehicleIds]
+  );
+
+  const availableTodayCount = useMemo(
+    () => readyStatusFleetVehicles.filter((v) => !todayUnavailableSet.has(v.id)).length,
+    [readyStatusFleetVehicles, todayUnavailableSet]
+  );
+
+  const persistUnavailableMap = (next: Record<string, string[]>) => {
+    setUnavailableByDate(next);
+    try {
+      localStorage.setItem(DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleToggleVehicleAvailableToday = (vehicleId: string) => {
+    const current = unavailableByDate[selectedPlanDate] || [];
+    const exists = current.includes(vehicleId);
+    const updatedList = exists
+      ? current.filter((id) => id !== vehicleId)
+      : [...current, vehicleId];
+    persistUnavailableMap({
+      ...unavailableByDate,
+      [selectedPlanDate]: updatedList,
+    });
+  };
+
+  const handleSetAllVehiclesAvailableToday = (allAvailable: boolean) => {
+    persistUnavailableMap({
+      ...unavailableByDate,
+      [selectedPlanDate]: allAvailable ? [] : readyStatusFleetVehicles.map((v) => v.id),
+    });
+  };
 
   const postalMappingMap = useMemo(() => {
     const map = new Map<string, OnlinePostalRouteMapping>();
@@ -302,7 +448,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   const savedDatesSummary = useMemo(() => {
     const map = new Map<string, { date: string; orderSet: Set<string>; rowCount: number }>();
-    for (const r of sheetAllRows) {
+    const combinedSaved = canUseSheets ? sheetAllRows : localCarryoverRows;
+    for (const r of combinedSaved) {
       const d = r.planDate || 'ไม่ระบุวันที่';
       const entry = map.get(d) || { date: d, orderSet: new Set<string>(), rowCount: 0 };
       entry.orderSet.add(r.orderNumber);
@@ -312,20 +459,35 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return Array.from(map.values())
       .map((e) => ({ date: e.date, orderCount: e.orderSet.size, rowCount: e.rowCount }))
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [sheetAllRows]);
+  }, [sheetAllRows, localCarryoverRows, canUseSheets]);
 
   const savedRowsForSelectedDate = useMemo(() => {
-    return sheetAllRows
+    const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
+    return sourceRows
       .filter((r) => r.planDate === selectedPlanDate)
       .map((r) => enrichOnlineOrderRow(r, skuRules));
-  }, [sheetAllRows, selectedPlanDate, skuRules]);
+  }, [sheetAllRows, localCarryoverRows, canUseSheets, selectedPlanDate, skuRules]);
 
   const enrichedPendingRows = useMemo(() => {
     return pendingRows.map((r) => enrichOnlineOrderRow(r, skuRules));
   }, [pendingRows, skuRules]);
 
   const isPreviewingUpload = enrichedPendingRows.length > 0;
-  const activeRows = isPreviewingUpload ? enrichedPendingRows : savedRowsForSelectedDate;
+
+  // Live merge: when uploading a new BigSeller file on a date that already has carryover/saved orders,
+  // merge them immediately in preview (deduplicated + unmask-upgraded + missing-in-upload flagged)!
+  const mergedUploadResult = useMemo(
+    () =>
+      mergeSavedAndUploadedOnlineRows(
+        savedRowsForSelectedDate,
+        enrichedPendingRows,
+        selectedPlanDate,
+        skuRules
+      ),
+    [savedRowsForSelectedDate, enrichedPendingRows, selectedPlanDate, skuRules]
+  );
+
+  const activeRows = mergedUploadResult.mergedRows;
 
   // Deduplication & unmask-upgrade summary for pending BigSeller upload
   const pendingUploadStats = useMemo(() => {
@@ -651,13 +813,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [driverAssignments, postalMappingMap]
   );
 
-  // Auto-Planned Truck Trips (Zone + SLA P1->P2->P3 + Per-Vehicle 45 Stops / 450 Packs)
+  // Auto-Planned Truck Trips (Regular Route + Postal Match + Daily Fleet Availability + SLA P1->P2->P3 + Per-Vehicle 45/450)
   const plannedTrips: PlannedTruckTrip[] = useMemo(() => {
     return autoPlanOnlineTruckTrips({
       waterOrders: filteredGrouped.waterOrders,
       getZoneForPostalCode: getZoneForPostal,
       getDriverForPostalCode: getDriverForPostal,
-      fleetVehicles: activeFleetVehicles,
+      fleetVehicles,
+      unavailableVehicleIds: todayUnavailableVehicleIds,
       defaultMaxStops: DEFAULT_VEHICLE_MAX_STOPS,
       defaultMaxPacks: DEFAULT_VEHICLE_MAX_PACKS,
       orderTripOverrides,
@@ -668,7 +831,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     filteredGrouped.waterOrders,
     getZoneForPostal,
     getDriverForPostal,
-    activeFleetVehicles,
+    fleetVehicles,
+    todayUnavailableVehicleIds,
     orderTripOverrides,
     tripVehicleOverrides,
     tripLimitOverrides,
@@ -685,9 +849,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return map;
   }, [plannedTrips]);
 
-  // Top-level KPIs (strictly separated: water ready vs masked vs non-water)
+  // Top-level KPIs (strictly separated: water ready vs deferred backlog vs masked vs non-water)
   const datasetSummary = useMemo(() => {
-    const { waterOrders, maskedOrders, nonWaterOrders } = fullGroupedDataset;
+    const { waterOrders, deferredOrders, maskedOrders, nonWaterOrders } = fullGroupedDataset;
     const totalWaterStops = waterOrders.length;
     const totalWaterPacks = waterOrders.reduce((s, o) => s + o.totalPacks, 0);
     const totalWaterUnits = waterOrders.reduce((s, o) => s + o.totalQuantity, 0);
@@ -697,6 +861,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     let normalCount = 0;
     let taxInvoiceCount = 0;
     let officeHoursCount = 0;
+    let carryoverCount = 0;
+    let missingFromUploadCount = 0;
 
     for (const o of waterOrders) {
       if (o.sla.priority === 'critical') criticalCount++;
@@ -704,8 +870,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       else normalCount++;
       if (o.noteFlags.needsTaxInvoice) taxInvoiceCount++;
       if (o.noteFlags.weekdayOfficeHoursOnly) officeHoursCount++;
+      if (o.deliveryStatus === 'carryover') carryoverCount++;
+      if (o.missingFromLatestUpload) missingFromUploadCount++;
     }
 
+    const deferredOrderCount = deferredOrders.length;
+    const deferredPacks = deferredOrders.reduce((s, o) => s + o.totalPacks, 0);
+    const deferredCriticalCount = deferredOrders.filter((o) => o.sla.priority === 'critical').length;
+    const unassignedTripCount = plannedTrips.filter((t) => t.matchReason === 'unassigned').length;
     const maskedPacks = maskedOrders.reduce((s, o) => s + o.totalPacks, 0);
     const maskedCritical = maskedOrders.filter((o) => o.sla.priority === 'critical').length;
     const scientificNotationRows = activeRows.filter((r) => r.hasScientificOrderId).length;
@@ -721,6 +893,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       normalCount,
       taxInvoiceCount,
       officeHoursCount,
+      carryoverCount,
+      missingFromUploadCount,
+      deferredOrderCount,
+      deferredPacks,
+      deferredCriticalCount,
+      unassignedTripCount,
       maskedOrderCount: maskedOrders.length,
       maskedPacks,
       maskedCritical,
@@ -761,15 +939,40 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return Array.from(map.values()).sort((a, b) => b.totalUnits - a.totalUnits);
   }, [activeRows]);
 
-  // Auto-Route action: resets manual overrides and snaps to clean zone + SLA + 45/450 bin-packed trips
+  // Auto-Route action: resets manual overrides and re-matches trucks by regular routes, postal codes, and today's available fleet
   const handleRunAutoRoute = () => {
     setOrderTripOverrides({});
+    setTripVehicleOverrides({});
+    setTripLimitOverrides({});
     setSelectedTripId('ALL');
     setViewMode('by_truck');
+
+    const freshTrips = autoPlanOnlineTruckTrips({
+      waterOrders: filteredGrouped.waterOrders,
+      getZoneForPostalCode: getZoneForPostal,
+      getDriverForPostalCode: getDriverForPostal,
+      fleetVehicles,
+      unavailableVehicleIds: todayUnavailableVehicleIds,
+      defaultMaxStops: DEFAULT_VEHICLE_MAX_STOPS,
+      defaultMaxPacks: DEFAULT_VEHICLE_MAX_PACKS,
+    });
+    const matchedRegularCount = freshTrips.filter(
+      (t) => t.matchReason === 'postal_match' || t.matchReason === 'route_primary'
+    ).length;
+    const backupCount = freshTrips.filter((t) => t.matchReason === 'route_backup').length;
+    const unassignedCount = freshTrips.filter((t) => t.matchReason === 'unassigned').length;
+
+    const matchDetails: string[] = [];
+    if (matchedRegularCount > 0) matchDetails.push(`ตรงสายประจำ ${matchedRegularCount} คัน`);
+    if (backupCount > 0) matchDetails.push(`รถเสริม ${backupCount} คัน`);
+    if (unassignedCount > 0) matchDetails.push(`รอจัดหารถเพิ่ม ${unassignedCount} คัน`);
+
     onShowToast?.(
       'success',
-      'จัดแผนรถอัตโนมัติเรียบร้อย',
-      `จัด ${datasetSummary.totalWaterStops} จุด (${datasetSummary.totalWaterPacks.toLocaleString()} แพค) ลง ${plannedTrips.length} คัน ตามลำดับ SLA จ.–ส. และลิมิต 45 จุด / 450 แพคแล้ว`
+      'จัดรถตามสายวิ่งประจำเรียบร้อย',
+      `จัด ${datasetSummary.totalWaterStops} จุด (${datasetSummary.totalWaterPacks.toLocaleString()} แพค) ลง ${freshTrips.length} เที่ยว${
+        matchDetails.length > 0 ? ` · ${matchDetails.join(' / ')}` : ''
+      }`
     );
   };
 
@@ -829,9 +1032,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Move a single order to another trip (or create a brand-new trip)
+  // Move a single order to another trip (or create a brand-new trip / send to backlog)
   const handleMoveOrderToTrip = (order: OnlineGroupedOrder, targetTripId: string) => {
     if (!targetTripId) return;
+    if (targetTripId === '__DEFER_BACKLOG__') {
+      void handleDeferOrdersToBacklog([order], `ออเดอร์ ${order.orderNumber}`);
+      return;
+    }
     if (targetTripId === '__NEW_TRIP__') {
       const zone = getZoneForPostal(order.postalCode);
       const existingIds = new Set(plannedTrips.map((t) => t.tripId));
@@ -952,6 +1159,26 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         { skipMasked: skipMaskedOnSave, skipNonWater: skipNonWaterOnSave }
       );
 
+      // Also persist newly auto-routed truck & driver assignments for existing saved/carryover rows on selectedPlanDate
+      const existingRowsToRouteUpdate: OnlineOrderRawRow[] = [];
+      for (const row of savedRowsForSelectedDate) {
+        if (row.isMasked || row.isNonWater || row.deliveryStatus === 'deferred') continue;
+        const trip = orderToTripMap.get(row.orderGroupKey || row.orderNumber);
+        if (!trip) continue;
+        const nextRoute = trip.tripId;
+        const nextDriver = trip.driverName || trip.vehiclePlate || row.assignedDriver || '';
+        if (row.assignedRoute !== nextRoute || row.assignedDriver !== nextDriver) {
+          existingRowsToRouteUpdate.push({
+            ...row,
+            assignedRoute: nextRoute,
+            assignedDriver: nextDriver,
+          });
+        }
+      }
+      if (existingRowsToRouteUpdate.length > 0) {
+        await updateOnlinePlanRowsInSheet(spreadsheetId, existingRowsToRouteUpdate);
+      }
+
       let savedMappingCount = 0;
       if (rememberRoutesOnSave) {
         const uniqueZips: string[] = Array.from(
@@ -976,6 +1203,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
       const parts: string[] = [];
       if (result.addedCount > 0) parts.push(`เพิ่มใหม่ ${result.addedCount} แถว`);
+      if (existingRowsToRouteUpdate.length > 0) {
+        parts.push(`อัปเดตสายงานยกยอด ${existingRowsToRouteUpdate.length} แถว`);
+      }
       if (result.updatedUnmaskedCount > 0) {
         parts.push(`ปลดปกปิดที่อยู่ ${result.updatedUnmaskedCount} แถว`);
       }
@@ -1110,31 +1340,293 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Update delivery status for an order (uses collision-safe orderGroupKey)
-  const handleUpdateOrderDeliveryStatus = async (
-    order: OnlineGroupedOrder,
-    newStatus: OnlineDeliveryStatus
-  ) => {
-    const matchRow = (r: OnlineOrderRawRow) =>
-      (r.orderGroupKey || r.orderNumber) === order.orderGroupKey ||
-      (!order.hasScientificOrderId && r.orderNumber === order.orderNumber);
+  // Helper to match raw rows belonging to any grouped order in a list
+  const doesRowMatchOrders = useCallback(
+    (rawRow: OnlineOrderRawRow, orders: OnlineGroupedOrder[]): boolean => {
+      const enriched = enrichOnlineOrderRow(rawRow, skuRules);
+      const rowKey = enriched.orderGroupKey || enriched.orderNumber;
+      return orders.some(
+        (ord) =>
+          rowKey === ord.orderGroupKey ||
+          (!ord.hasScientificOrderId && enriched.orderNumber === ord.orderNumber)
+      );
+    },
+    [skuRules]
+  );
 
-    if (isPreviewingUpload) {
+  // Send 1 or more orders (or an entire unassigned/overflow trip) into Backlog (deferred)
+  const handleDeferOrdersToBacklog = async (
+    orders: OnlineGroupedOrder[],
+    contextLabel?: string
+  ) => {
+    if (orders.length === 0) return;
+
+    // Remove manual trip overrides for deferred orders
+    setOrderTripOverrides((prev) => {
+      const next = { ...prev };
+      for (const ord of orders) {
+        delete next[ord.orderGroupKey];
+      }
+      return next;
+    });
+
+    // Update staged upload rows if present
+    if (pendingRows.length > 0) {
       setPendingRows((prev) =>
-        prev.map((r) => (matchRow(r) ? { ...r, deliveryStatus: newStatus } : r))
+        prev.map((r) =>
+          doesRowMatchOrders(r, orders)
+            ? { ...r, deliveryStatus: 'deferred', assignedRoute: '', assignedDriver: '' }
+            : r
+        )
+      );
+    }
+
+    // Update local carryover rows if Sheets is not connected
+    if (!canUseSheets) {
+      const nextLocal = localCarryoverRows.map((r) =>
+        r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders)
+          ? { ...r, deliveryStatus: 'deferred' as OnlineDeliveryStatus, assignedRoute: '', assignedDriver: '' }
+          : r
+      );
+      setLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal);
+      onShowToast?.(
+        'info',
+        'ส่งเข้างานค้างเรียบร้อย',
+        `${contextLabel || `${orders.length} ออเดอร์`} ถูกย้ายไปแท็บ "งานค้าง / เลื่อนส่ง" เพื่อรอยกยอดไปวันถัดไปแล้ว`
       );
       return;
     }
 
-    if (!canUseSheets || !spreadsheetId) return;
+    // Update saved Google Sheets rows belonging to these orders on selectedPlanDate
+    const affectedSavedRows = savedRowsForSelectedDate
+      .filter((r) => doesRowMatchOrders(r, orders))
+      .map((r) => ({
+        ...r,
+        deliveryStatus: 'deferred' as OnlineDeliveryStatus,
+        assignedRoute: '',
+        assignedDriver: '',
+      }));
+
+    if (affectedSavedRows.length > 0 && spreadsheetId) {
+      setSheetAllRows((prev) =>
+        prev.map((r) =>
+          r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders)
+            ? { ...r, deliveryStatus: 'deferred', assignedRoute: '', assignedDriver: '' }
+            : r
+        )
+      );
+      setIsSyncingInline(true);
+      try {
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
+      } catch (err: any) {
+        onShowToast?.('error', 'อัปเดตงานค้างลง Sheets ไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+        await loadFromGoogleSheets(true);
+        setIsSyncingInline(false);
+        return;
+      } finally {
+        setIsSyncingInline(false);
+      }
+    }
+
+    onShowToast?.(
+      'success',
+      'ส่งเข้างานค้างเรียบร้อย',
+      `${contextLabel || `${orders.length} ออเดอร์`} ถูกย้ายไปแท็บ "งานค้าง / เลื่อนส่ง" แล้ว`
+    );
+  };
+
+  // Pull deferred order(s) back into today's active delivery routing
+  const handleRestoreOrdersFromBacklog = async (orders: OnlineGroupedOrder[]) => {
+    if (orders.length === 0) return;
+
+    if (pendingRows.length > 0) {
+      setPendingRows((prev) =>
+        prev.map((r) =>
+          doesRowMatchOrders(r, orders) ? { ...r, deliveryStatus: 'pending' } : r
+        )
+      );
+    }
+
+    if (!canUseSheets) {
+      const nextLocal = localCarryoverRows.map((r) =>
+        r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders)
+          ? { ...r, deliveryStatus: 'pending' as OnlineDeliveryStatus }
+          : r
+      );
+      setLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal);
+      onShowToast?.(
+        'info',
+        'ดึงกลับเข้าแผนวันนี้แล้ว',
+        `คืน ${orders.length} ออเดอร์กลับเข้าคิวจัดรถวันที่ ${formatThaiShortDate(selectedPlanDate)}`
+      );
+      return;
+    }
+
+    const affectedSavedRows = savedRowsForSelectedDate
+      .filter((r) => doesRowMatchOrders(r, orders))
+      .map((r) => ({ ...r, deliveryStatus: 'pending' as OnlineDeliveryStatus }));
+
+    if (affectedSavedRows.length > 0 && spreadsheetId) {
+      setSheetAllRows((prev) =>
+        prev.map((r) =>
+          r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders)
+            ? { ...r, deliveryStatus: 'pending' }
+            : r
+        )
+      );
+      setIsSyncingInline(true);
+      try {
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
+      } catch (err: any) {
+        onShowToast?.('error', 'ดึงกลับไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+        await loadFromGoogleSheets(true);
+        setIsSyncingInline(false);
+        return;
+      } finally {
+        setIsSyncingInline(false);
+      }
+    }
+
+    onShowToast?.(
+      'success',
+      'ดึงกลับเข้าแผนวันนี้แล้ว',
+      `คืน ${orders.length} ออเดอร์กลับเข้าคิวจัดรถวันที่ ${formatThaiShortDate(selectedPlanDate)}`
+    );
+  };
+
+  // Rollover deferred backlog orders to next working day (Mon-Sat) in Google Sheets or local storage
+  const handleRolloverBacklogToDate = async (
+    orders: OnlineGroupedOrder[],
+    targetDate: string
+  ) => {
+    if (orders.length === 0 || !targetDate) return;
+    if (targetDate === selectedPlanDate) {
+      onShowToast?.(
+        'error',
+        'กรุณาเลือกวันส่งรอบถัดไป',
+        'วันที่ปลายทางต้องไม่ซ้ำกับรอบวันที่กำลังดูอยู่'
+      );
+      return;
+    }
+
+    const matchingRows = activeRows.filter((r) => doesRowMatchOrders(r, orders));
+    if (matchingRows.length === 0) return;
+
+    setIsRollingOver(true);
+    try {
+      if (canUseSheets && spreadsheetId) {
+        const res = await rolloverOnlineOrdersToDateInSheet(spreadsheetId, targetDate, matchingRows);
+        // Remove any staged pending rows that just got rolled over to targetDate
+        if (pendingRows.length > 0) {
+          setPendingRows((prev) => prev.filter((r) => !doesRowMatchOrders(r, orders)));
+        }
+        await loadFromGoogleSheets(true);
+        const totalMoved = res.movedExistingCount + res.appendedNewCount;
+        onShowToast?.(
+          'success',
+          `ยกยอดไปวันที่ ${formatThaiShortDate(targetDate)} สำเร็จ`,
+          `ยกยอด ${orders.length} ออเดอร์ (${totalMoved} แถว) ไปรอรวมจัดรถกับไฟล์ BigSeller ของวัน${getThaiWeekdayLabel(
+            targetDate
+          )}แล้ว`
+        );
+      } else {
+        // Offline / sample CSV local persistence so rollover still works end-to-end
+        const existingTargetKeys = new Set<string>(
+          localCarryoverRows
+            .filter((r) => r.planDate === targetDate)
+            .map((r) =>
+              buildOnlineRowDedupKey(
+                targetDate,
+                r.orderNumber,
+                r.sku,
+                r.productName,
+                r.recipientName,
+                r.postalCode
+              )
+            )
+        );
+        const retainedLocal = localCarryoverRows.filter(
+          (r) => !(r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders))
+        );
+        const movedLocal: OnlineOrderRawRow[] = [];
+        for (const r of matchingRows) {
+          const dedupKey = buildOnlineRowDedupKey(
+            targetDate,
+            r.orderNumber,
+            r.sku,
+            r.productName,
+            r.recipientName,
+            r.postalCode
+          );
+          if (existingTargetKeys.has(dedupKey)) continue;
+          existingTargetKeys.add(dedupKey);
+          movedLocal.push({
+            ...r,
+            planDate: targetDate,
+            assignedRoute: '',
+            assignedDriver: '',
+            deliveryStatus: 'carryover',
+            source: 'local_carryover',
+          });
+        }
+        const nextLocal = [...retainedLocal, ...movedLocal];
+        setLocalCarryoverRows(nextLocal);
+        saveLocalCarryoverRows(nextLocal);
+        if (pendingRows.length > 0) {
+          setPendingRows((prev) => prev.filter((r) => !doesRowMatchOrders(r, orders)));
+        }
+        onShowToast?.(
+          'success',
+          `ยกยอดไปวันที่ ${formatThaiShortDate(targetDate)} แล้ว`,
+          `ยกยอด ${orders.length} ออเดอร์ไปเก็บไว้ในรอบวันที่ ${formatThaiShortDate(
+            targetDate
+          )} — เมื่อสลับไปวันนั้นแล้วอัปโหลดไฟล์ใหม่ ระบบจะนำมารวมจัดรถให้อัตโนมัติ`
+        );
+      }
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'ยกยอดงานค้างไม่สำเร็จ',
+        err?.message || 'เกิดข้อผิดพลาดขณะย้ายวันจัดส่ง'
+      );
+    } finally {
+      setIsRollingOver(false);
+    }
+  };
+
+  // Update delivery status for an order (uses collision-safe orderGroupKey; works across merged saved + uploaded rows)
+  const handleUpdateOrderDeliveryStatus = async (
+    order: OnlineGroupedOrder,
+    newStatus: OnlineDeliveryStatus
+  ) => {
+    const matchRow = (r: OnlineOrderRawRow) => doesRowMatchOrders(r, [order]);
+
+    if (pendingRows.length > 0) {
+      setPendingRows((prev) =>
+        prev.map((r) => (matchRow(r) ? { ...r, deliveryStatus: newStatus } : r))
+      );
+    }
+
+    if (!canUseSheets) {
+      const nextLocal = localCarryoverRows.map((r) =>
+        r.planDate === selectedPlanDate && matchRow(r) ? { ...r, deliveryStatus: newStatus } : r
+      );
+      setLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal);
+      return;
+    }
 
     const affectedRows = savedRowsForSelectedDate
       .filter(matchRow)
       .map((r) => ({ ...r, deliveryStatus: newStatus }));
 
+    if (affectedRows.length === 0 || !spreadsheetId) return;
+
     setSheetAllRows((prev) =>
       prev.map((r) =>
-        r.planDate === selectedPlanDate && matchRow(enrichOnlineOrderRow(r, skuRules))
+        r.planDate === selectedPlanDate && matchRow(r)
           ? { ...r, deliveryStatus: newStatus }
           : r
       )
@@ -1429,10 +1921,30 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 type="button"
                 onClick={handleRunAutoRoute}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                title="จัดเรียงงานตาม SLA 3–7 วันทำการ และแตกคันอัตโนมัติตามลิมิตจุด/แพค"
+                title="จัดเรียงงานตาม SLA 3–7 วันทำการ จับคู่รถตามสายวิ่งประจำ และแตกคันอัตโนมัติตามลิมิตจุด/แพค"
               >
                 <Wand2 className="w-3.5 h-3.5" />
                 <span>จัดรถอัตโนมัติ</span>
+              </button>
+            )}
+
+            {fleetVehicles.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsFleetAvailabilityOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                  isFleetAvailabilityOpen
+                    ? 'bg-blue-50 text-[#1D4ED8] border-blue-300'
+                    : availableTodayCount < readyStatusFleetVehicles.length
+                    ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100/70'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+                title="ติ๊กเลือกรถที่พร้อมออกวิ่งในรอบวันที่เลือก (ข้ามรถที่คนขับลาหรือติดงานอื่น)"
+              >
+                <Truck className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                <span>
+                  รถที่วิ่งวันนี้ ({availableTodayCount}/{readyStatusFleetVehicles.length})
+                </span>
               </button>
             )}
 
@@ -1481,6 +1993,127 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             )}
           </div>
         </div>
+
+        {/* Daily Fleet Availability Picker Panel (per selectedPlanDate) */}
+        {isFleetAvailabilityOpen && fleetVehicles.length > 0 && (
+          <div className="pt-3 border-t border-slate-200 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-slate-900">
+                  เลือกรถที่ออกวิ่งรอบวันที่ {formatThaiShortDate(selectedPlanDate)} · พร้อมวิ่ง{' '}
+                  <span className="font-mono text-[#1D4ED8] tabular-nums">
+                    {availableTodayCount}/{readyStatusFleetVehicles.length}
+                  </span>{' '}
+                  คัน
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  เอาเครื่องหมายถูกออกหากคนขับลาหยุดหรือรถติดงานอื่น — ระบบจะสลับไปใช้รถเสริมหรือรถประจำสายถัดไปให้อัตโนมัติ
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleSetAllVehiclesAvailableToday(true)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  เลือกทุกคัน
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetAllVehiclesAvailableToday(false)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  ไม่เลือกทั้งหมด
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsFleetAvailabilityOpen(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  aria-label="ปิดหน้าต่างเลือกรถวันนี้"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {readyStatusFleetVehicles.length === 0 ? (
+              <div className="text-xs text-slate-500 py-2">
+                ไม่พบรถที่สถานะ &ldquo;พร้อมใช้งาน&rdquo; ในเมนูจัดการรถ
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+                {readyStatusFleetVehicles.map((v) => {
+                  const isChecked = !todayUnavailableSet.has(v.id);
+                  const hasRoutes = v.assignedRoutes && v.assignedRoutes.length > 0;
+                  const hasZips = v.assignedPostalCodes && v.assignedPostalCodes.length > 0;
+                  return (
+                    <label
+                      key={v.id}
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border transition-colors cursor-pointer select-none ${
+                        isChecked
+                          ? 'bg-white border-slate-200 hover:border-blue-300'
+                          : 'bg-slate-50 border-slate-200/70 opacity-60'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => handleToggleVehicleAvailableToday(v.id)}
+                        className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-blue-500 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900 truncate">
+                            {v.plateNumber}
+                            {v.driverName ? ` · ${v.driverName}` : ''}
+                          </span>
+                          <span
+                            className={`text-[11px] whitespace-nowrap shrink-0 ${
+                              v.routeRole === 'backup'
+                                ? 'font-bold text-amber-700'
+                                : 'font-semibold text-[#1D4ED8]'
+                            }`}
+                          >
+                            {v.routeRole === 'backup' ? 'รถเสริม' : 'ประจำสาย'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          {hasRoutes
+                            ? v.assignedRoutes!.join(', ')
+                            : 'ยังไม่กำหนดสายประจำ (รับงานทั่วไป)'}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 mt-0.5 tabular-nums flex items-center gap-1.5 flex-wrap">
+                          <span>
+                            ลิมิต {v.maxStopsPerDay ?? 45} จุด / {v.maxPacksPerDay ?? 450} แพค
+                          </span>
+                          {hasZips && (
+                            <span className="text-[#1D4ED8]">
+                              · ปณ. {v.assignedPostalCodes!.join(', ')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            {nonReadyFleetVehicles.length > 0 && (
+              <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-100">
+                ข้ามอัตโนมัติ (กำลังซ่อม / พักใช้งาน {nonReadyFleetVehicles.length} คัน):{' '}
+                {nonReadyFleetVehicles
+                  .map(
+                    (v) =>
+                      `${v.plateNumber}${
+                        v.status === 'maintenance' ? ' (กำลังซ่อม)' : ' (พักใช้งาน)'
+                      }`
+                  )
+                  .join(' · ')}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Saved Dates Quick Switcher */}
         {savedDatesSummary.length > 0 && (
@@ -1536,6 +2169,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     <strong className="font-mono text-[#1D4ED8]">{pendingUploadStats.willSaveCount}</strong>{' '}
                     แถว
                   </span>
+                  {mergedUploadResult.existingCarryoverRowCount > 0 && (
+                    <span className="text-indigo-700 font-semibold">
+                      · รวมงานยกยอดเดิม{' '}
+                      <strong className="font-mono">
+                        {mergedUploadResult.existingCarryoverRowCount}
+                      </strong>{' '}
+                      แถวแล้ว
+                    </span>
+                  )}
                   {pendingUploadStats.unmaskUpgradeCount > 0 && (
                     <span className="text-emerald-700 font-semibold">
                       · อัปเดตปลดปกปิด (**** → มีที่อยู่แล้ว){' '}
@@ -1544,7 +2186,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   )}
                   {pendingUploadStats.duplicateCount > 0 && (
                     <span className="text-slate-500">
-                      · ข้ามซ้ำ <strong className="font-mono">{pendingUploadStats.duplicateCount}</strong>
+                      · ตัดซ้ำอัตโนมัติ <strong className="font-mono">{pendingUploadStats.duplicateCount}</strong>
                     </span>
                   )}
                   {pendingUploadStats.newMasked > 0 && (
@@ -1631,6 +2273,25 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 />
                 <span>จำการจับคู่รหัสไปรษณีย์ → สายรถ สำหรับวันถัดไป</span>
               </label>
+            </div>
+          </div>
+        )}
+
+        {/* Missing-In-Latest-Upload Alert Banner for Carryover/Saved Orders */}
+        {isPreviewingUpload && mergedUploadResult.missingFromUploadOrderCount > 0 && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+            <div className="leading-relaxed">
+              <span className="font-bold">
+                พบออเดอร์ยกยอด/บันทึกไว้ล่วงหน้าจำนวน{' '}
+                <span className="font-mono tabular-nums">
+                  {mergedUploadResult.missingFromUploadOrderCount}
+                </span>{' '}
+                รายการ ที่ไม่ปรากฏในไฟล์ BigSeller วันนี้
+              </span>{' '}
+              (ลูกค้าอาจยกเลิกคำสั่งซื้อหรือจัดส่งไปแล้ว) — ระบบติดป้าย{' '}
+              <strong className="text-[#D97706]">&ldquo;ไม่พบในไฟล์วันนี้ (เช็กสถานะ)&rdquo;</strong>{' '}
+              ไว้ให้ตรวจสอบก่อนปล่อยรถ สามารถเปลี่ยนสถานะเป็น &ldquo;ยกเลิก&rdquo; ได้ทันทีในตารางด้านล่าง
             </div>
           </div>
         )}
@@ -1778,12 +2439,28 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   <span className="text-xs font-semibold text-[#16A34A]">· อยู่ในเกณฑ์ทุกคัน</span>
                 )}
               </div>
-              <div className="mt-1 text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
+              <div className="mt-1 text-[11px] text-slate-500 flex items-center gap-x-2 gap-y-0.5 flex-wrap">
+                {datasetSummary.carryoverCount > 0 && (
+                  <span className="text-indigo-700 font-semibold">
+                    รวมยกยอด {datasetSummary.carryoverCount} จุด
+                  </span>
+                )}
+                {datasetSummary.deferredOrderCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('backlog')}
+                    className="text-[#D97706] font-bold hover:underline cursor-pointer"
+                  >
+                    {datasetSummary.carryoverCount > 0 ? '· ' : ''}
+                    งานค้าง {datasetSummary.deferredOrderCount} จุด
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSlaFilter(slaFilter === 'tax_invoice' ? 'ALL' : 'tax_invoice')}
                   className="text-blue-700 font-semibold hover:underline cursor-pointer"
                 >
+                  {datasetSummary.carryoverCount > 0 || datasetSummary.deferredOrderCount > 0 ? '· ' : ''}
                   ขอใบกำกับภาษี {datasetSummary.taxInvoiceCount} ออเดอร์
                 </button>
                 {datasetSummary.officeHoursCount > 0 && (
@@ -1840,6 +2517,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setViewMode('route_map')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    viewMode === 'route_map'
+                      ? 'bg-white text-[#1D4ED8] shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Navigation className="w-3.5 h-3.5" />
+                  <span>แผนที่เส้นทาง ({plannedTrips.length} คัน)</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setViewMode('by_postal')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     viewMode === 'by_postal'
@@ -1851,6 +2540,20 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   <span>
                     แยกตามรหัส ปณ. ({filteredGrouped.postalGroups.filter((g) => !g.isMasked).length})
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('backlog')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                    viewMode === 'backlog'
+                      ? 'bg-white text-[#1D4ED8] shadow-2xs'
+                      : datasetSummary.deferredOrderCount > 0
+                      ? 'text-amber-800 hover:text-amber-950'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>งานค้าง / เลื่อนส่ง ({datasetSummary.deferredOrderCount})</span>
                 </button>
                 <button
                   type="button"
@@ -1936,8 +2639,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   >
                     <option value="ALL">ทุกสถานะ</option>
                     <option value="pending">รอจัดส่ง</option>
+                    <option value="carryover">ยกยอดจากวันก่อน</option>
                     <option value="delivering">กำลังจัดส่ง</option>
                     <option value="completed">จัดส่งสำเร็จ</option>
+                    <option value="deferred">งานค้าง (เลื่อนส่ง)</option>
                     <option value="cancelled">ยกเลิก</option>
                   </select>
                 )}
@@ -2043,6 +2748,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <h3 className="text-sm font-bold text-slate-900">{trip.tripId}</h3>
+                                  <span
+                                    className={`text-xs ${getMatchReasonTextClasses(trip.matchReason)}`}
+                                  >
+                                    · {trip.matchLabel}
+                                  </span>
+                                  {trip.vehiclePlate && (
+                                    <span className="text-xs font-semibold text-slate-700">
+                                      · {trip.vehiclePlate}
+                                      {trip.driverName ? ` (${trip.driverName})` : ''}
+                                    </span>
+                                  )}
                                   {trip.criticalCount > 0 && (
                                     <span className="text-xs font-bold text-[#DC2626] tabular-nums">
                                       · ด่วนวิกฤต {trip.criticalCount}
@@ -2074,16 +2790,31 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 value={trip.vehicleId}
                                 onChange={(e) => handleChangeTripVehicle(trip.tripId, e.target.value)}
                                 aria-label="เลือกรถจัดส่ง"
-                                className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-blue-500 max-w-[230px] cursor-pointer"
+                                className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-blue-500 max-w-[270px] cursor-pointer"
                               >
                                 <option value="">เลือกรถจากกองรถ (ค่าเริ่มต้น 45/450)</option>
-                                {activeFleetVehicles.map((v) => (
-                                  <option key={v.id} value={v.id}>
-                                    {v.plateNumber}
-                                    {v.driverName ? ` · ${v.driverName}` : ''} (
-                                    {v.maxStopsPerDay ?? 45} จุด / {v.maxPacksPerDay ?? 450} แพค)
-                                  </option>
-                                ))}
+                                {activeFleetVehicles.map((v) => {
+                                  const roleTag =
+                                    v.routeRole === 'backup'
+                                      ? '[เสริม]'
+                                      : v.assignedRoutes && v.assignedRoutes.length > 0
+                                      ? `[${v.assignedRoutes[0].split('(')[0].trim()}]`
+                                      : '';
+                                  const availTag =
+                                    v.status === 'maintenance'
+                                      ? ' (กำลังซ่อม)'
+                                      : todayUnavailableSet.has(v.id)
+                                      ? ' (หยุดวันนี้)'
+                                      : '';
+                                  return (
+                                    <option key={v.id} value={v.id}>
+                                      {v.plateNumber}
+                                      {v.driverName ? ` · ${v.driverName}` : ''}
+                                      {roleTag ? ` ${roleTag}` : ''} ({v.maxStopsPerDay ?? 45}/
+                                      {v.maxPacksPerDay ?? 450}){availTag}
+                                    </option>
+                                  );
+                                })}
                               </select>
 
                               {/* Editable Daily Stop & Pack Limits for this specific trip */}
@@ -2138,8 +2869,45 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
                               <button
                                 type="button"
+                                onClick={() =>
+                                  void handleDeferOrdersToBacklog(
+                                    trip.orders,
+                                    `ทั้งคัน ${trip.tripId} (${trip.stopCount} จุด)`
+                                  )
+                                }
+                                disabled={isSyncingInline}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                                  trip.matchReason === 'unassigned'
+                                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 font-bold'
+                                    : 'bg-white hover:bg-amber-50 text-slate-600 hover:text-amber-800 border-slate-200 font-semibold'
+                                }`}
+                                title="ย้ายออเดอร์ทั้งคันนี้ไปแท็บงานค้าง เพื่อยกยอดไปจัดเส้นทางใหม่วันถัดไป"
+                              >
+                                <ArrowRightCircle className="w-3.5 h-3.5" />
+                                <span>
+                                  {trip.matchReason === 'unassigned'
+                                    ? 'ส่งเข้างานค้าง / เลื่อนไปพรุ่งนี้'
+                                    : 'เลื่อนทั้งคัน'}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFocusedMapTripId(trip.tripId);
+                                  setViewMode('route_map');
+                                }}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                title="เปิดดูแผนที่ลำดับการวิ่งงานของคันนี้"
+                              >
+                                <Navigation className="w-3.5 h-3.5" />
+                                <span>ดูแผนที่เส้นทาง</span>
+                              </button>
+
+                              <button
+                                type="button"
                                 onClick={() => openPrintForTrip(trip)}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                               >
                                 <Printer className="w-3.5 h-3.5" />
                                 <span>ใบเบิก &amp; ใบจัดส่ง</span>
@@ -2260,11 +3028,24 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                       <div className="font-mono font-semibold text-slate-900 text-[11px]">
                                         {ord.orderNumber}
                                       </div>
-                                      <div className="text-[11px] text-slate-500 mt-0.5">
-                                        {ord.platform}
+                                      <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1">
+                                        <span>{ord.platform}</span>
+                                        {ord.deliveryStatus === 'carryover' && (
+                                          <span className="text-indigo-700 font-semibold">
+                                            · ยกยอดจากวันก่อน
+                                          </span>
+                                        )}
+                                        {ord.missingFromLatestUpload && (
+                                          <span
+                                            className="text-[#D97706] font-bold"
+                                            title="ออเดอร์นี้ไม่ปรากฏในไฟล์ BigSeller ที่อัปโหลดล่าสุด — กรุณาตรวจสอบว่าลูกค้ายกเลิกหรือจัดส่งไปแล้วหรือไม่"
+                                          >
+                                            · ไม่พบในไฟล์วันนี้ (เช็กสถานะ)
+                                          </span>
+                                        )}
                                         {ord.hasScientificOrderId && (
                                           <span
-                                            className="text-amber-700 font-semibold ml-1"
+                                            className="text-amber-700 font-semibold"
                                             title="เลขออเดอร์ถูกย่อจาก CSV Excel — แนะนำ Export .xlsx จาก BigSeller"
                                           >
                                             · เลขย่อ E+
@@ -2371,6 +3152,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                           </option>
                                         ))}
                                         <option value="__NEW_TRIP__">+ แยกคันใหม่</option>
+                                        <option value="__DEFER_BACKLOG__">
+                                          → ส่งเข้างานค้าง (เลื่อนส่ง)
+                                        </option>
                                       </select>
                                     </td>
                                     <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
@@ -2388,8 +3172,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         )}`}
                                       >
                                         <option value="pending">รอจัดส่ง</option>
+                                        <option value="carryover">ยกยอดจากวันก่อน</option>
                                         <option value="delivering">กำลังจัดส่ง</option>
                                         <option value="completed">จัดส่งสำเร็จ</option>
+                                        <option value="deferred">งานค้าง (เลื่อนส่ง)</option>
                                         <option value="cancelled">ยกเลิก</option>
                                       </select>
                                     </td>
@@ -2405,6 +3191,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {/* ========================================================================
+              4A-2. VIEW MODE: INTERACTIVE TRUCK ROUTE SEQUENCE MAP (GOOGLE MAPS)
+             ======================================================================== */}
+          {viewMode === 'route_map' && (
+            <OnlineRouteMapView
+              planDate={selectedPlanDate}
+              truckTrips={plannedTrips}
+              initialSelectedTripId={focusedMapTripId}
+              onClearInitialSelection={() => setFocusedMapTripId(null)}
+            />
           )}
 
           {/* ========================================================================
@@ -2694,8 +3492,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     )}`}
                                   >
                                     <option value="pending">รอจัดส่ง</option>
+                                    <option value="carryover">ยกยอดจากวันก่อน</option>
                                     <option value="delivering">กำลังจัดส่ง</option>
                                     <option value="completed">จัดส่งสำเร็จ</option>
+                                    <option value="deferred">งานค้าง (เลื่อนส่ง)</option>
                                     <option value="cancelled">ยกเลิก</option>
                                   </select>
                                 </td>
@@ -2707,6 +3507,221 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {/* ========================================================================
+              4B-2. VIEW MODE: DEFERRED BACKLOG & NEXT-WORKING-DAY ROLLOVER (MON-SAT)
+             ======================================================================== */}
+          {viewMode === 'backlog' && (
+            <div className="space-y-4">
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+                <div className="px-4 py-4 border-b border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        ถาดงานค้าง / เลื่อนส่งรอบถัดไป ({fullGroupedDataset.deferredOrders.length}{' '}
+                        จุด · {datasetSummary.deferredPacks.toLocaleString()} แพค)
+                      </h3>
+                      {datasetSummary.deferredCriticalCount > 0 && (
+                        <span className="text-xs font-bold text-[#DC2626] tabular-nums">
+                          · มีด่วนวิกฤต {datasetSummary.deferredCriticalCount} จุด (ระวังเกิน 7 วันทำการ)
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      รายการในถาดนี้จะถูกแยกออกจากใบเบิกสินค้าและแผนออกรถวันนี้ — เมื่อกด{' '}
+                      <strong>&ldquo;ยกยอดไปวันถัดไป&rdquo;</strong> ระบบจะย้ายวันส่งไปรอไว้ในรอบวันนั้น
+                      และเมื่ออัปโหลดไฟล์ BigSeller วันพรุ่งนี้ ระบบจะนำมารวมจัดรถพร้อมตัดรายการซ้ำให้อัตโนมัติ
+                    </p>
+                  </div>
+
+                  {fullGroupedDataset.deferredOrders.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs">
+                        <Calendar className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                        <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                          ยกยอดไปวันที่:
+                        </span>
+                        <input
+                          type="date"
+                          value={rolloverTargetDate}
+                          onChange={(e) =>
+                            setRolloverTargetDate(
+                              e.target.value || getNextWorkingDayMonSat(selectedPlanDate)
+                            )
+                          }
+                          className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer tabular-nums"
+                        />
+                        <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                          ({getThaiWeekdayLabel(rolloverTargetDate)})
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleRolloverBacklogToDate(
+                            fullGroupedDataset.deferredOrders,
+                            rolloverTargetDate
+                          )
+                        }
+                        disabled={isRollingOver}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {isRollingOver ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ArrowRightCircle className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          ยกยอดทั้งหมดไป {formatThaiShortDate(rolloverTargetDate)} (
+                          {fullGroupedDataset.deferredOrders.length})
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleRestoreOrdersFromBacklog(fullGroupedDataset.deferredOrders)
+                        }
+                        disabled={isRollingOver || isSyncingInline}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <CornerUpLeft className="w-3.5 h-3.5" />
+                        <span>ดึงทั้งหมดกลับวันนี้</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {datasetSummary.deferredCriticalCount > 0 && (
+                  <div className="px-4 py-2.5 bg-rose-50/80 border-b border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-[#DC2626] shrink-0" />
+                    <span>
+                      <strong>แจ้งเตือน SLA:</strong> มีออเดอร์ด่วนวิกฤต (5–7+ วันทำการ) อยู่ในงานค้าง{' '}
+                      <strong className="font-mono tabular-nums">
+                        {datasetSummary.deferredCriticalCount}
+                      </strong>{' '}
+                      จุด แนะนำให้พิจารณาดึงกลับจัดรถเสริม/รถเงินสดวันนี้เพื่อไม่ให้เกินกำหนดจัดส่ง
+                    </span>
+                  </div>
+                )}
+
+                {fullGroupedDataset.deferredOrders.length === 0 ? (
+                  <div className="p-10 text-center space-y-2">
+                    <div className="text-sm font-bold text-slate-800">
+                      ยังไม่มีงานค้าง / เลื่อนส่งในรอบวันที่ {formatThaiShortDate(selectedPlanDate)}
+                    </div>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                      หากมีคันรถที่ขึ้นสถานะ &ldquo;รอจัดหารถเพิ่ม&rdquo; หรือออเดอร์ที่ต้องการเลื่อนไปส่งวันถัดไป
+                      สามารถกดปุ่ม &ldquo;ส่งเข้างานค้าง / เลื่อนไปพรุ่งนี้&rdquo; ที่หัวการ์ดคันรถ หรือเลือกจากช่อง &ldquo;ย้ายคัน&rdquo; ของแต่ละออเดอร์ได้ทันที
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 bg-slate-50/50">
+                          <th className="py-2.5 pl-4 pr-2 w-9">#</th>
+                          <th className="py-2.5 px-2 whitespace-nowrap">ความด่วน SLA (จ.–ส.)</th>
+                          <th className="py-2.5 px-2 whitespace-nowrap">ปณ. / สาย</th>
+                          <th className="py-2.5 px-2 whitespace-nowrap">คำสั่งซื้อ / แพลตฟอร์ม</th>
+                          <th className="py-2.5 px-2">ผู้รับ / ที่อยู่</th>
+                          <th className="py-2.5 px-2">สินค้า (SKU)</th>
+                          <th className="py-2.5 px-2 text-right whitespace-nowrap">แพคจริง</th>
+                          <th className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">จัดการ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {fullGroupedDataset.deferredOrders.map((ord, idx) => (
+                          <tr key={ord.orderGroupKey} className="hover:bg-slate-50/70 align-top">
+                            <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                              {idx + 1}
+                            </td>
+                            <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
+                              <div
+                                className={`text-[11px] ${getSlaTextClasses(ord.sla.priority)}`}
+                                title={ord.sla.detailLabel}
+                              >
+                                {ord.sla.shortLabel}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                                สั่ง {ord.orderTime || '-'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2 whitespace-nowrap">
+                              <div className="font-mono font-bold text-[#1D4ED8]">
+                                {ord.isMasked ? '****' : ord.postalCode}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                                {getZoneForPostal(ord.postalCode)}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2 whitespace-nowrap">
+                              <div className="font-mono font-semibold text-slate-900 text-[11px]">
+                                {ord.orderNumber}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">{ord.platform}</div>
+                            </td>
+                            <td className="py-2.5 px-2 max-w-[260px]">
+                              <div className="font-semibold text-slate-800">
+                                {ord.recipientName || '-'}
+                              </div>
+                              <div className="text-slate-600 text-[11px] leading-snug line-clamp-2 mt-0.5">
+                                {ord.address || '-'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2 min-w-[180px]">
+                              {ord.items
+                                .filter((it) => !it.isNonWater)
+                                .map((it, i) => (
+                                  <div key={i} className="leading-snug">
+                                    <span className="font-mono text-[11px] font-semibold text-slate-600 mr-1">
+                                      [{it.sku || '-'}]
+                                    </span>
+                                    <span className="text-slate-800">{it.productName}</span>
+                                    <span className="ml-1 font-mono text-[11px] font-bold text-slate-700 tabular-nums">
+                                      ×{it.quantity} ชุด
+                                    </span>
+                                  </div>
+                                ))}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-bold text-[#1D4ED8]">{ord.totalPacks} แพค</div>
+                              <div className="text-[10px] text-slate-400">
+                                {ord.totalQuantity} ชุด
+                              </div>
+                            </td>
+                            <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRestoreOrdersFromBacklog([ord])}
+                                  disabled={isRollingOver || isSyncingInline}
+                                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                >
+                                  ดึงกลับวันนี้
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleRolloverBacklogToDate([ord], rolloverTargetDate)
+                                  }
+                                  disabled={isRollingOver}
+                                  className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[11px] font-bold cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                >
+                                  ยกยอดไปวันถัดไป
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
           )}

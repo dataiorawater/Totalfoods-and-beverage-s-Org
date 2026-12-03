@@ -1967,6 +1967,441 @@ async function startServer() {
     }
   });
 
+  // ============================================================================
+  // GOOGLE MAPS PLATFORM SERVER-SIDE PROXY (Geocoding API + Routes API v2)
+  // Avoids client CORS issues (CF1) and protects API key & demo quota via LRU cache.
+  // ============================================================================
+  const MAPS_SOLUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
+  const GEOCODE_CACHE_MAX = 2000;
+  const GEOCODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h (strictly within 30-day Maps ToS limit)
+  const geocodeCache = new Map<
+    string,
+    {
+      lat: number;
+      lng: number;
+      formattedAddress: string;
+      placeId?: string;
+      locationType?: string;
+      approximate?: boolean;
+      cachedAt: number;
+    }
+  >();
+
+  const ROUTE_CACHE_MAX = 250;
+  const ROUTE_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+  const routeCache = new Map<string, { payload: Record<string, any>; cachedAt: number }>();
+
+  const getServerMapsApiKey = (): string =>
+    (process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '').trim();
+
+  const isValidLatLng = (pt: any): pt is { lat: number; lng: number } =>
+    Boolean(
+      pt &&
+        typeof pt.lat === 'number' &&
+        typeof pt.lng === 'number' &&
+        Number.isFinite(pt.lat) &&
+        Number.isFinite(pt.lng) &&
+        pt.lat >= -90 &&
+        pt.lat <= 90 &&
+        pt.lng >= -180 &&
+        pt.lng <= 180
+    );
+
+  const parseRoutesDurationSeconds = (raw: unknown): number => {
+    if (typeof raw === 'number' && Number.isFinite(raw)) return Math.round(raw);
+    const m = String(raw || '').match(/(\d+(?:\.\d+)?)s/);
+    return m ? Math.round(parseFloat(m[1])) : 0;
+  };
+
+  // Batch Geocoding API proxy (REST, Thailand-biased)
+  app.post('/api/maps/geocode', async (req, res) => {
+    try {
+      const apiKey = getServerMapsApiKey();
+      if (!apiKey) {
+        return res.status(503).json({
+          success: false,
+          error: 'ยังไม่ได้ตั้งค่า Google Maps API Key (VITE_GOOGLE_MAPS_API_KEY)',
+        });
+      }
+
+      const rawItems = Array.isArray(req.body?.addresses) ? req.body.addresses : [];
+      if (rawItems.length === 0) {
+        return res.json({ success: true, results: {} });
+      }
+
+      const items: Array<{ key: string; address: string; postalCode?: string }> = rawItems
+        .slice(0, 50)
+        .map((it: any) => ({
+          key: String(it?.key || '').trim(),
+          address: String(it?.address || '').trim().slice(0, 400),
+          postalCode: String(it?.postalCode || '').trim().slice(0, 20),
+        }))
+        .filter((it: { key: string; address: string }) => it.key && it.address);
+
+      const results: Record<string, any> = {};
+      let quotaExceeded = false;
+
+      type GeocodeSingleResult = {
+        ok: boolean;
+        lat?: number;
+        lng?: number;
+        formattedAddress?: string;
+        placeId?: string;
+        locationType?: string;
+        quotaExceeded?: boolean;
+        error?: string;
+      };
+
+      const geocodeSingle = async (queryText: string): Promise<GeocodeSingleResult> => {
+        const cacheKey = queryText.toLowerCase().replace(/\s+/g, ' ').trim();
+        const cached = geocodeCache.get(cacheKey);
+        if (cached && Date.now() - cached.cachedAt < GEOCODE_CACHE_TTL_MS) {
+          return {
+            ok: true,
+            lat: cached.lat,
+            lng: cached.lng,
+            formattedAddress: cached.formattedAddress,
+            placeId: cached.placeId,
+            locationType: cached.locationType,
+          };
+        }
+
+        // Docs: https://developers.google.com/maps/documentation/geocoding/overview?utm_campaign=gmp_mcp_codeassist_v1_aistudio
+        const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+        url.searchParams.set('address', queryText);
+        url.searchParams.set('region', 'th');
+        url.searchParams.set('language', 'th');
+        url.searchParams.set('key', apiKey);
+
+        const gRes = await fetch(url.toString(), {
+          method: 'GET',
+          headers: {
+            'X-Goog-Maps-Solution-ID': MAPS_SOLUTION_ID,
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+
+        if (gRes.status === 429) {
+          return { ok: false, quotaExceeded: true, error: 'Google Maps Geocoding quota exceeded' };
+        }
+
+        const data = (await gRes.json()) as any;
+        const status = String(data?.status || '');
+        if (status === 'OVER_QUERY_LIMIT' || status === 'OVER_DAILY_LIMIT' || data?.error?.status === 'RESOURCE_EXHAUSTED') {
+          return { ok: false, quotaExceeded: true, error: 'Google Maps Geocoding quota exceeded' };
+        }
+        if (status !== 'OK' || !Array.isArray(data?.results) || data.results.length === 0) {
+          return { ok: false, error: status || 'ZERO_RESULTS' };
+        }
+
+        const first = data.results[0];
+        const lat = Number(first?.geometry?.location?.lat);
+        const lng = Number(first?.geometry?.location?.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+          return { ok: false, error: 'INVALID_LOCATION' };
+        }
+
+        const entry = {
+          lat,
+          lng,
+          formattedAddress: String(first.formatted_address || queryText),
+          placeId: first.place_id ? String(first.place_id) : undefined,
+          locationType: first?.geometry?.location_type ? String(first.geometry.location_type) : undefined,
+          cachedAt: Date.now(),
+        };
+        if (geocodeCache.size >= GEOCODE_CACHE_MAX) {
+          const oldest = geocodeCache.keys().next().value;
+          if (oldest) geocodeCache.delete(oldest);
+        }
+        geocodeCache.set(cacheKey, entry);
+
+        return {
+          ok: true,
+          lat: entry.lat,
+          lng: entry.lng,
+          formattedAddress: entry.formattedAddress,
+          placeId: entry.placeId,
+          locationType: entry.locationType,
+        };
+      };
+
+      // Process in controlled chunks of 5 to avoid bursts
+      for (let i = 0; i < items.length; i += 5) {
+        if (quotaExceeded) break;
+        const chunk = items.slice(i, i + 5);
+        await Promise.all(
+          chunk.map(async (item) => {
+            const primary = await geocodeSingle(item.address);
+            if (primary.ok && typeof primary.lat === 'number' && typeof primary.lng === 'number') {
+              const isApprox =
+                primary.locationType === 'APPROXIMATE' || item.address.includes('****');
+              results[item.key] = {
+                found: true,
+                lat: primary.lat,
+                lng: primary.lng,
+                formattedAddress: primary.formattedAddress,
+                placeId: primary.placeId,
+                locationType: primary.locationType,
+                approximate: isApprox,
+              };
+              return;
+            }
+            if (primary.quotaExceeded) {
+              quotaExceeded = true;
+              return;
+            }
+            // Fallback to postal code in Thailand if full address failed
+            if (item.postalCode && /^\d{5}$/.test(item.postalCode)) {
+              const fallback = await geocodeSingle(`${item.postalCode} Thailand`);
+              if (fallback.ok && typeof fallback.lat === 'number' && typeof fallback.lng === 'number') {
+                results[item.key] = {
+                  found: true,
+                  lat: fallback.lat,
+                  lng: fallback.lng,
+                  formattedAddress: fallback.formattedAddress,
+                  placeId: fallback.placeId,
+                  locationType: fallback.locationType || 'APPROXIMATE',
+                  approximate: true,
+                };
+                return;
+              }
+              if (fallback.quotaExceeded) {
+                quotaExceeded = true;
+                return;
+              }
+            }
+            results[item.key] = { found: false, error: primary.error || 'ZERO_RESULTS' };
+          })
+        );
+      }
+
+      if (quotaExceeded) {
+        return res.status(429).json({
+          success: false,
+          quotaExceeded: true,
+          results,
+          error: 'Google Maps Platform quota exceeded',
+        });
+      }
+
+      return res.json({ success: true, results });
+    } catch (err: any) {
+      console.error('/api/maps/geocode error:', err);
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'เกิดข้อผิดพลาดในการแปลงพิกัดที่อยู่',
+      });
+    }
+  });
+
+  // Routes API v2 computeRoutes proxy (supports round-trip + optimizeWaypointOrder + >25 stops chunking)
+  // Docs: https://developers.google.com/maps/documentation/routes/compute_route_directions?utm_campaign=gmp_mcp_codeassist_v1_aistudio
+  app.post('/api/maps/compute-route', async (req, res) => {
+    try {
+      const apiKey = getServerMapsApiKey();
+      if (!apiKey) {
+        return res.status(503).json({
+          success: false,
+          error: 'ยังไม่ได้ตั้งค่า Google Maps API Key (VITE_GOOGLE_MAPS_API_KEY)',
+        });
+      }
+
+      const { origin, destination, intermediates = [], optimizeWaypointOrder = false } = req.body || {};
+      if (!isValidLatLng(origin) || !isValidLatLng(destination)) {
+        return res.status(400).json({
+          success: false,
+          error: 'พิกัดจุดเริ่มต้นหรือปลายทางไม่ถูกต้อง',
+        });
+      }
+
+      const validIntermediates: Array<{ lat: number; lng: number }> = Array.isArray(intermediates)
+        ? intermediates.filter(isValidLatLng).slice(0, 60)
+        : [];
+      const wantOptimize = Boolean(optimizeWaypointOrder) && validIntermediates.length >= 2 && validIntermediates.length <= 25;
+
+      const cacheSig = JSON.stringify({
+        o: [Number(origin.lat.toFixed(5)), Number(origin.lng.toFixed(5))],
+        d: [Number(destination.lat.toFixed(5)), Number(destination.lng.toFixed(5))],
+        i: validIntermediates.map((p) => [Number(p.lat.toFixed(5)), Number(p.lng.toFixed(5))]),
+        opt: wantOptimize,
+      });
+
+      const cachedRoute = routeCache.get(cacheSig);
+      if (cachedRoute && Date.now() - cachedRoute.cachedAt < ROUTE_CACHE_TTL_MS) {
+        return res.json({ ...cachedRoute.payload, cached: true });
+      }
+
+      const callComputeRoutesSegment = async (
+        segOrigin: { lat: number; lng: number },
+        segDest: { lat: number; lng: number },
+        segIntermediates: Array<{ lat: number; lng: number }>,
+        segOptimize: boolean
+      ) => {
+        const body: Record<string, any> = {
+          origin: {
+            location: { latLng: { latitude: segOrigin.lat, longitude: segOrigin.lng } },
+          },
+          destination: {
+            location: { latLng: { latitude: segDest.lat, longitude: segDest.lng } },
+          },
+          travelMode: 'DRIVE',
+          routingPreference: 'TRAFFIC_AWARE',
+          languageCode: 'th-TH',
+          units: 'METRIC',
+        };
+        if (segIntermediates.length > 0) {
+          body.intermediates = segIntermediates.map((pt) => ({
+            location: { latLng: { latitude: pt.lat, longitude: pt.lng } },
+          }));
+        }
+        if (segOptimize) {
+          body.optimizeWaypointOrder = true;
+        }
+
+        const fieldMaskParts = [
+          'routes.duration',
+          'routes.distanceMeters',
+          'routes.polyline.encodedPolyline',
+          'routes.legs.distanceMeters',
+          'routes.legs.duration',
+        ];
+        if (segOptimize) {
+          fieldMaskParts.push('routes.optimizedIntermediateWaypointIndex');
+        }
+
+        const apiRes = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': apiKey,
+            'X-Goog-Maps-Solution-ID': MAPS_SOLUTION_ID,
+            'X-Goog-FieldMask': fieldMaskParts.join(','),
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(20000),
+        });
+
+        const text = await apiRes.text();
+        let json: any = {};
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = {};
+        }
+
+        if (
+          apiRes.status === 429 ||
+          json?.error?.status === 'RESOURCE_EXHAUSTED' ||
+          String(json?.error?.message || '').toUpperCase().includes('QUOTA')
+        ) {
+          return { ok: false as const, quotaExceeded: true, status: 429, error: 'Google Maps Routes quota exceeded' };
+        }
+        if (!apiRes.ok) {
+          return {
+            ok: false as const,
+            quotaExceeded: false,
+            status: apiRes.status,
+            error: json?.error?.message || `Routes API error (${apiRes.status})`,
+          };
+        }
+        const route = json?.routes?.[0];
+        if (!route) {
+          return {
+            ok: false as const,
+            quotaExceeded: false,
+            status: 200,
+            error: 'ไม่พบเส้นทางขับรถที่เชื่อมถึงจุดแวะเหล่านี้ได้',
+          };
+        }
+
+        return {
+          ok: true as const,
+          distanceMeters: Number(route.distanceMeters || 0),
+          durationSeconds: parseRoutesDurationSeconds(route.duration),
+          encodedPolyline: String(route?.polyline?.encodedPolyline || ''),
+          legs: Array.isArray(route.legs)
+            ? route.legs.map((leg: any) => ({
+                distanceMeters: Number(leg?.distanceMeters || 0),
+                durationSeconds: parseRoutesDurationSeconds(leg?.duration),
+              }))
+            : [],
+          optimizedIntermediateWaypointIndex: Array.isArray(route.optimizedIntermediateWaypointIndex)
+            ? route.optimizedIntermediateWaypointIndex.map((idx: any) => Number(idx))
+            : undefined,
+        };
+      };
+
+      // Split into <=25 intermediate chunks if a truck ever has >25 stops
+      const MAX_INTERMEDIATES = 25;
+      const encodedPolylines: string[] = [];
+      const allLegs: Array<{ distanceMeters: number; durationSeconds: number }> = [];
+      let totalDistanceMeters = 0;
+      let totalDurationSeconds = 0;
+      let optimizedIndices: number[] | undefined = undefined;
+
+      if (validIntermediates.length <= MAX_INTERMEDIATES) {
+        const segRes = await callComputeRoutesSegment(origin, destination, validIntermediates, wantOptimize);
+        if (!segRes.ok) {
+          return res.status(segRes.quotaExceeded ? 429 : 200).json({
+            success: false,
+            quotaExceeded: segRes.quotaExceeded,
+            error: segRes.error,
+          });
+        }
+        totalDistanceMeters = segRes.distanceMeters;
+        totalDurationSeconds = segRes.durationSeconds;
+        if (segRes.encodedPolyline) encodedPolylines.push(segRes.encodedPolyline);
+        allLegs.push(...segRes.legs);
+        optimizedIndices = segRes.optimizedIntermediateWaypointIndex;
+      } else {
+        // Chain segments cleanly when >25 stops
+        let cursorOrigin = origin;
+        for (let idx = 0; idx < validIntermediates.length; idx += MAX_INTERMEDIATES) {
+          const isLast = idx + MAX_INTERMEDIATES >= validIntermediates.length;
+          const slice = validIntermediates.slice(idx, idx + MAX_INTERMEDIATES);
+          const segDest = isLast ? destination : slice[slice.length - 1];
+          const segInter = isLast ? slice : slice.slice(0, -1);
+          const segRes = await callComputeRoutesSegment(cursorOrigin, segDest, segInter, false);
+          if (!segRes.ok) {
+            return res.status(segRes.quotaExceeded ? 429 : 200).json({
+              success: false,
+              quotaExceeded: segRes.quotaExceeded,
+              error: segRes.error,
+            });
+          }
+          totalDistanceMeters += segRes.distanceMeters;
+          totalDurationSeconds += segRes.durationSeconds;
+          if (segRes.encodedPolyline) encodedPolylines.push(segRes.encodedPolyline);
+          allLegs.push(...segRes.legs);
+          cursorOrigin = segDest;
+        }
+      }
+
+      const payload = {
+        success: true,
+        distanceMeters: totalDistanceMeters,
+        durationSeconds: totalDurationSeconds,
+        encodedPolylines,
+        legs: allLegs,
+        ...(optimizedIndices ? { optimizedIntermediateWaypointIndex: optimizedIndices } : {}),
+      };
+
+      if (routeCache.size >= ROUTE_CACHE_MAX) {
+        const oldest = routeCache.keys().next().value;
+        if (oldest) routeCache.delete(oldest);
+      }
+      routeCache.set(cacheSig, { payload, cachedAt: Date.now() });
+
+      return res.json(payload);
+    } catch (err: any) {
+      console.error('/api/maps/compute-route error:', err);
+      return res.status(500).json({
+        success: false,
+        error: err?.message || 'เกิดข้อผิดพลาดในการคำนวณเส้นทาง',
+      });
+    }
+  });
+
   // Ensure unmatched /api/* endpoints always return JSON instead of HTML
   app.use('/api', (req, res) => {
     res.status(404).json({

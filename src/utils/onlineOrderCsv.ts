@@ -2,10 +2,41 @@
 import { FleetVehicle } from '../types';
 import { normalizeThaiPhone } from './phoneUtils';
 
-export type OnlineDeliveryStatus = 'pending' | 'delivering' | 'completed' | 'cancelled';
+export type OnlineDeliveryStatus =
+  | 'pending'
+  | 'delivering'
+  | 'completed'
+  | 'cancelled'
+  | 'deferred'
+  | 'carryover';
 
 export const DEFAULT_VEHICLE_MAX_STOPS = 45;
 export const DEFAULT_VEHICLE_MAX_PACKS = 450;
+
+export const DEFAULT_ONLINE_TRUCK_ROUTES: string[] = [
+  'สายออนไลน์ A (โซนตะวันออก / บางกะปิ-สวนหลวง)',
+  'สายออนไลน์ B (โซนเหนือ / สายไหม-บางเขน-จตุจักร)',
+  'สายออนไลน์ C (โซนกลาง / วังทองหลาง-ราชเทวี-ปทุมวัน)',
+  'สายออนไลน์ D (โซนใต้-ฝั่งธน / ภาษีเจริญ-ราษฎร์บูรณะ)',
+  'สายออนไลน์ E (สมุทรปราการ / บางพลี-เมือง-พระประแดง)',
+];
+
+/**
+ * Extracts unique 5-digit Thai postal codes from a freeform string (e.g. "10240, 10250 10520").
+ */
+export function parsePostalCodesInput(raw?: string): string[] {
+  if (!raw) return [];
+  const matches = String(raw).match(/\b[1-9]\d{4}\b/g) || [];
+  return Array.from(new Set(matches));
+}
+
+export type TripVehicleMatchReason =
+  | 'postal_match'
+  | 'route_primary'
+  | 'route_backup'
+  | 'overflow_free'
+  | 'manual'
+  | 'unassigned';
 
 export const SKU_PACK_RULES_STORAGE_KEY = 'iora_online_sku_pack_rules_v1';
 
@@ -164,9 +195,10 @@ export interface OnlineOrderRawRow {
   assignedRoute?: string;
   assignedDriver?: string;
   deliveryStatus?: OnlineDeliveryStatus;
+  missingFromLatestUpload?: boolean;
   updatedAt?: string;
   sheetsRowIndex?: number;
-  source?: 'sheets' | 'upload' | 'sample';
+  source?: 'sheets' | 'upload' | 'sample' | 'local_carryover';
 }
 
 export interface OnlineOrderItem {
@@ -203,6 +235,7 @@ export interface OnlineGroupedOrder {
   assignedRoute?: string;
   assignedDriver?: string;
   deliveryStatus: OnlineDeliveryStatus;
+  missingFromLatestUpload: boolean;
   sheetsRowIndices: number[];
   isSavedToSheets: boolean;
 }
@@ -307,6 +340,30 @@ export function countBusinessDaysMonSat(orderDateIso: string, planDateIso: strin
     }
   }
   return businessDays;
+}
+
+/**
+ * Returns the next Mon-Sat working day (YYYY-MM-DD) after baseDateIso.
+ * Automatically skips Sunday (Saturday -> Monday).
+ */
+export function getNextWorkingDayMonSat(baseDateIso: string): string {
+  const parts = String(baseDateIso || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => isNaN(n))) {
+    const fallback = new Date();
+    fallback.setDate(fallback.getDate() + 1);
+    if (fallback.getDay() === 0) fallback.setDate(fallback.getDate() + 1);
+    return `${fallback.getFullYear()}-${String(fallback.getMonth() + 1).padStart(2, '0')}-${String(
+      fallback.getDate()
+    ).padStart(2, '0')}`;
+  }
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  dt.setUTCDate(dt.getUTCDate() + 1);
+  if (dt.getUTCDay() === 0) {
+    dt.setUTCDate(dt.getUTCDate() + 1);
+  }
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
+  ).padStart(2, '0')}`;
 }
 
 /**
@@ -430,6 +487,10 @@ export function getOnlineStatusLabelThai(status?: OnlineDeliveryStatus | string)
       return 'จัดส่งสำเร็จ';
     case 'cancelled':
       return 'ยกเลิก';
+    case 'deferred':
+      return 'งานค้าง (เลื่อนส่ง)';
+    case 'carryover':
+      return 'ยกยอดจากวันก่อน';
     case 'pending':
     default:
       return 'รอจัดส่ง';
@@ -441,7 +502,193 @@ export function parseOnlineStatusFromThai(raw?: string): OnlineDeliveryStatus {
   if (s === 'completed' || s.includes('สำเร็จ') || s.includes('เรียบร้อย')) return 'completed';
   if (s === 'delivering' || s === 'shipped' || s.includes('กำลังจัดส่ง')) return 'delivering';
   if (s === 'cancelled' || s.includes('ยกเลิก')) return 'cancelled';
+  if (s === 'deferred' || s.includes('งานค้าง') || s.includes('เลื่อนส่ง')) return 'deferred';
+  if (s === 'carryover' || s.includes('ยกยอด')) return 'carryover';
   return 'pending';
+}
+
+export interface MergedOnlineUploadResult {
+  mergedRows: OnlineOrderRawRow[];
+  existingCarryoverRowCount: number;
+  matchedExistingCount: number;
+  missingFromUploadRowCount: number;
+  missingFromUploadOrderCount: number;
+  unmaskUpgradeCount: number;
+  newUploadedRowCount: number;
+}
+
+/**
+ * Merges already-saved rows for a delivery date (including carryover backlog from previous day)
+ * with a newly uploaded BigSeller file so dispatchers can auto-route everything together immediately:
+ * - Deduplicates repeated order+SKU lines (prevents double-counting packs)
+ * - Auto-upgrades previously masked (****) saved rows when the new file has unmasked address/postalCode
+ * - Flags saved pending/carryover rows that do NOT appear in the newly uploaded In-Process file
+ */
+export function mergeSavedAndUploadedOnlineRows(
+  savedRowsForDate: OnlineOrderRawRow[],
+  uploadedRows: OnlineOrderRawRow[],
+  planDate: string,
+  skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
+): MergedOnlineUploadResult {
+  const enrichedSaved = savedRowsForDate.map((r) => enrichOnlineOrderRow(r, skuRules));
+  if (uploadedRows.length === 0) {
+    return {
+      mergedRows: enrichedSaved.map((r) => ({ ...r, missingFromLatestUpload: false })),
+      existingCarryoverRowCount: enrichedSaved.filter((r) => r.deliveryStatus === 'carryover').length,
+      matchedExistingCount: 0,
+      missingFromUploadRowCount: 0,
+      missingFromUploadOrderCount: 0,
+      unmaskUpgradeCount: 0,
+      newUploadedRowCount: 0,
+    };
+  }
+
+  const enrichedUploaded = uploadedRows.map((r) => enrichOnlineOrderRow(r, skuRules));
+
+  // Build quick lookup indices for uploaded rows
+  const uploadByDedupKey = new Map<string, OnlineOrderRawRow>();
+  const uploadByOrderSku = new Map<string, OnlineOrderRawRow>();
+  const uploadOrderNumbers = new Set<string>();
+
+  for (const up of enrichedUploaded) {
+    const cleanOrd = String(up.orderNumber || '').trim().toUpperCase();
+    const cleanSku = String(up.sku || '').trim().toUpperCase();
+    uploadOrderNumbers.add(cleanOrd);
+    const dedupKey = buildOnlineRowDedupKey(
+      planDate,
+      up.orderNumber,
+      up.sku,
+      up.productName,
+      up.recipientName,
+      up.postalCode
+    );
+    if (!uploadByDedupKey.has(dedupKey)) {
+      uploadByDedupKey.set(dedupKey, up);
+    }
+    const osKey = `${cleanOrd}|${cleanSku}`;
+    if (!uploadByOrderSku.has(osKey)) {
+      uploadByOrderSku.set(osKey, up);
+    }
+  }
+
+  const consumedUploadDedupKeys = new Set<string>();
+  const mergedRows: OnlineOrderRawRow[] = [];
+  const missingOrderSet = new Set<string>();
+  let existingCarryoverRowCount = 0;
+  let matchedExistingCount = 0;
+  let missingFromUploadRowCount = 0;
+  let unmaskUpgradeCount = 0;
+
+  for (const sv of enrichedSaved) {
+    if (sv.deliveryStatus === 'carryover') {
+      existingCarryoverRowCount++;
+    }
+    const cleanOrd = String(sv.orderNumber || '').trim().toUpperCase();
+    const cleanSku = String(sv.sku || '').trim().toUpperCase();
+    const svDedupKey = buildOnlineRowDedupKey(
+      planDate,
+      sv.orderNumber,
+      sv.sku,
+      sv.productName,
+      sv.recipientName,
+      sv.postalCode
+    );
+    const osKey = `${cleanOrd}|${cleanSku}`;
+
+    const directMatch = uploadByDedupKey.get(svDedupKey);
+    const orderSkuMatch = uploadByOrderSku.get(osKey);
+
+    if (directMatch) {
+      consumedUploadDedupKeys.add(svDedupKey);
+      matchedExistingCount++;
+      mergedRows.push({
+        ...sv,
+        // Upgrade phone/address/notes if upload has cleaner data
+        phone: sv.phone && !/^\*+$/.test(sv.phone) ? sv.phone : directMatch.phone,
+        address: sv.address && !/^\*+$/.test(sv.address) ? sv.address : directMatch.address,
+        missingFromLatestUpload: false,
+      });
+    } else if (sv.isMasked && orderSkuMatch && !orderSkuMatch.isMasked) {
+      const matchDedup = buildOnlineRowDedupKey(
+        planDate,
+        orderSkuMatch.orderNumber,
+        orderSkuMatch.sku,
+        orderSkuMatch.productName,
+        orderSkuMatch.recipientName,
+        orderSkuMatch.postalCode
+      );
+      consumedUploadDedupKeys.add(matchDedup);
+      unmaskUpgradeCount++;
+      matchedExistingCount++;
+      mergedRows.push(
+        enrichOnlineOrderRow(
+          {
+            ...sv,
+            recipientName: orderSkuMatch.recipientName || sv.recipientName,
+            phone: orderSkuMatch.phone || sv.phone,
+            rawPhone: orderSkuMatch.rawPhone || sv.rawPhone,
+            address: orderSkuMatch.address || sv.address,
+            city: orderSkuMatch.city || sv.city,
+            postalCode: orderSkuMatch.postalCode,
+            rawPostalCode: orderSkuMatch.rawPostalCode,
+            isMasked: false,
+            buyerNote: orderSkuMatch.buyerNote || sv.buyerNote,
+            sellerNote: orderSkuMatch.sellerNote || sv.sellerNote,
+            missingFromLatestUpload: false,
+          },
+          skuRules
+        )
+      );
+    } else {
+      // Saved row is NOT in the newly uploaded file.
+      // Only flag active waiting orders (carryover / pending); completed/delivering/cancelled won't be in In Process.
+      const isInProcessCheckable =
+        sv.deliveryStatus === 'carryover' || sv.deliveryStatus === 'pending';
+      const orderAppearsAtAll = uploadOrderNumbers.has(cleanOrd);
+      const isMissing = isInProcessCheckable && !orderAppearsAtAll;
+      if (isMissing) {
+        missingFromUploadRowCount++;
+        missingOrderSet.add(sv.orderGroupKey || sv.orderNumber);
+      }
+      mergedRows.push({
+        ...sv,
+        missingFromLatestUpload: isMissing,
+      });
+    }
+  }
+
+  let newUploadedRowCount = 0;
+  const seenAddedKeys = new Set<string>();
+  for (const up of enrichedUploaded) {
+    const dedupKey = buildOnlineRowDedupKey(
+      planDate,
+      up.orderNumber,
+      up.sku,
+      up.productName,
+      up.recipientName,
+      up.postalCode
+    );
+    if (consumedUploadDedupKeys.has(dedupKey) || seenAddedKeys.has(dedupKey)) {
+      continue;
+    }
+    seenAddedKeys.add(dedupKey);
+    newUploadedRowCount++;
+    mergedRows.push({
+      ...up,
+      planDate,
+      missingFromLatestUpload: false,
+    });
+  }
+
+  return {
+    mergedRows,
+    existingCarryoverRowCount,
+    matchedExistingCount,
+    missingFromUploadRowCount,
+    missingFromUploadOrderCount: missingOrderSet.size,
+    unmaskUpgradeCount,
+    newUploadedRowCount,
+  };
 }
 
 export interface PostalCodeRouteGroup {
@@ -468,6 +715,8 @@ export interface PlannedTruckTrip {
   vehicleId: string;
   vehiclePlate: string;
   driverName: string;
+  matchReason: TripVehicleMatchReason;
+  matchLabel: string;
   maxStops: number;
   maxPacks: number;
   orders: OnlineGroupedOrder[];
@@ -861,6 +1110,7 @@ export function groupOnlineOrdersByPostalCode(
 ): {
   groupedOrders: OnlineGroupedOrder[];
   waterOrders: OnlineGroupedOrder[];
+  deferredOrders: OnlineGroupedOrder[];
   nonWaterOrders: OnlineGroupedOrder[];
   maskedOrders: OnlineGroupedOrder[];
   postalGroups: PostalCodeRouteGroup[];
@@ -916,6 +1166,7 @@ export function groupOnlineOrdersByPostalCode(
         assignedRoute: row.assignedRoute,
         assignedDriver: row.assignedDriver,
         deliveryStatus: row.deliveryStatus || 'pending',
+        missingFromLatestUpload: Boolean(row.missingFromLatestUpload),
         sheetsRowIndices: row.sheetsRowIndex ? [row.sheetsRowIndex] : [],
         isSavedToSheets: Boolean(row.sheetsRowIndex),
       });
@@ -929,6 +1180,9 @@ export function groupOnlineOrdersByPostalCode(
       if (row.sheetsRowIndex) {
         existing.sheetsRowIndices.push(row.sheetsRowIndex);
         existing.isSavedToSheets = true;
+      }
+      if (row.missingFromLatestUpload) {
+        existing.missingFromLatestUpload = true;
       }
       if (row.deliveryStatus && existing.deliveryStatus === 'pending' && row.deliveryStatus !== 'pending') {
         existing.deliveryStatus = row.deliveryStatus;
@@ -955,18 +1209,29 @@ export function groupOnlineOrdersByPostalCode(
     const daysA = a.sla.businessDaysElapsed ?? -1;
     const daysB = b.sla.businessDaysElapsed ?? -1;
     if (daysB !== daysA) return daysB - daysA;
+    // Carryover orders from previous day get priority over same-SLA brand-new orders
+    const carryA = a.deliveryStatus === 'carryover' ? 0 : 1;
+    const carryB = b.deliveryStatus === 'carryover' ? 0 : 1;
+    if (carryA !== carryB) return carryA - carryB;
     if (a.postalCode !== b.postalCode) return a.postalCode.localeCompare(b.postalCode);
     return a.orderNumber.localeCompare(b.orderNumber);
   });
 
   const nonWaterOrders = allGroupedOrders.filter((o) => o.isNonWaterOnly);
-  const waterOrders = allGroupedOrders.filter((o) => !o.isNonWaterOnly && !o.isMasked);
-  const maskedOrders = allGroupedOrders.filter((o) => !o.isNonWaterOnly && o.isMasked);
+  const deferredOrders = allGroupedOrders.filter(
+    (o) => !o.isNonWaterOnly && o.deliveryStatus === 'deferred'
+  );
+  const waterOrders = allGroupedOrders.filter(
+    (o) => !o.isNonWaterOnly && !o.isMasked && o.deliveryStatus !== 'deferred'
+  );
+  const maskedOrders = allGroupedOrders.filter(
+    (o) => !o.isNonWaterOnly && o.isMasked && o.deliveryStatus !== 'deferred'
+  );
 
-  // 2. Group water orders (plus masked water orders) by Postal Code
+  // 2. Group active water orders (plus masked water orders) by Postal Code (excluding deferred backlog)
   const zipMap = new Map<string, OnlineGroupedOrder[]>();
   for (const ord of allGroupedOrders) {
-    if (ord.isNonWaterOnly) continue;
+    if (ord.isNonWaterOnly || ord.deliveryStatus === 'deferred') continue;
     const list = zipMap.get(ord.postalCode) || [];
     list.push(ord);
     zipMap.set(ord.postalCode, list);
@@ -1048,6 +1313,7 @@ export function groupOnlineOrdersByPostalCode(
   return {
     groupedOrders: allGroupedOrders.filter((o) => !o.isNonWaterOnly),
     waterOrders,
+    deferredOrders,
     nonWaterOrders,
     maskedOrders,
     postalGroups,
@@ -1056,16 +1322,23 @@ export function groupOnlineOrdersByPostalCode(
 
 /**
  * Auto-plans eligible water delivery orders into truck trips respecting:
- * 1. Geographic zone clustering (via saved postal route mappings or default zones)
- * 2. SLA urgency ordering (P1 Critical -> P2 Due Soon -> P3 Normal)
- * 3. Per-vehicle daily limits (default 45 stops / 450 packs, configurable per truck)
- * 4. Automatic truck splitting when either stops or packs hit the vehicle limit
+ * 1. Today's available active fleet (skips maintenance/inactive & daily unchecked vehicles)
+ * 2. Strict vehicle-to-route priority:
+ *    - Dedicated 5-digit postal code match (assignedPostalCodes)
+ *    - Regular route primary truck (assignedRoutes + routeRole !== 'backup')
+ *    - Regular route backup truck (assignedRoutes + routeRole === 'backup')
+ *    - Preferred driver / general backup truck
+ *    - Free overflow truck (avoiding stealing another active zone's primary truck)
+ *    - Unassigned placeholder if fleet capacity is exhausted
+ * 3. SLA urgency ordering (P1 Critical -> P2 Due Soon -> P3 Normal)
+ * 4. Per-vehicle daily limits (default 45 stops / 450 packs, applied BEFORE bin-packing)
  */
 export function autoPlanOnlineTruckTrips(params: {
   waterOrders: OnlineGroupedOrder[];
   getZoneForPostalCode: (postalCode: string) => string;
   getDriverForPostalCode?: (postalCode: string) => string;
   fleetVehicles: FleetVehicle[];
+  unavailableVehicleIds?: string[];
   defaultMaxStops?: number;
   defaultMaxPacks?: number;
   orderTripOverrides?: Record<string, string>;
@@ -1077,6 +1350,7 @@ export function autoPlanOnlineTruckTrips(params: {
     getZoneForPostalCode,
     getDriverForPostalCode,
     fleetVehicles,
+    unavailableVehicleIds = [],
     defaultMaxStops = DEFAULT_VEHICLE_MAX_STOPS,
     defaultMaxPacks = DEFAULT_VEHICLE_MAX_PACKS,
     orderTripOverrides = {},
@@ -1084,38 +1358,55 @@ export function autoPlanOnlineTruckTrips(params: {
     tripLimitOverrides = {},
   } = params;
 
-  const activeVehicles = fleetVehicles.filter((v) => v.status !== 'inactive');
+  const unavailableSet = new Set(unavailableVehicleIds);
+  const availableVehicles = fleetVehicles.filter(
+    (v) => v.status === 'active' && !unavailableSet.has(v.id)
+  );
 
-  const findVehicleByIdOrDriver = (vehicleId?: string, driverName?: string): FleetVehicle | undefined => {
-    if (vehicleId) {
-      const byId = fleetVehicles.find((v) => v.id === vehicleId);
-      if (byId) return byId;
-    }
-    if (driverName) {
-      const lower = driverName.trim().toLowerCase();
-      if (lower) {
-        return activeVehicles.find(
-          (v) => (v.driverName || '').trim().toLowerCase() === lower
-        );
-      }
-    }
-    return undefined;
+  // Vehicles explicitly pinned via manual trip override are reserved for those trips
+  const manuallyPinnedVehicleIds = new Set(
+    Object.values(tripVehicleOverrides).filter((id): id is string => Boolean(id))
+  );
+
+  const normalizeRouteKey = (name?: string): string =>
+    String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+  const vehicleMatchesZone = (vehicle: FleetVehicle, zone: string): boolean => {
+    const routes = vehicle.assignedRoutes || [];
+    if (routes.length === 0) return false;
+    const zNorm = normalizeRouteKey(zone);
+    if (!zNorm) return false;
+    return routes.some((r) => {
+      const rNorm = normalizeRouteKey(r);
+      if (!rNorm) return false;
+      return rNorm === zNorm || zNorm.includes(rNorm) || rNorm.includes(zNorm);
+    });
   };
 
-  // Group orders without manual trip overrides by their base zone
-  const zoneBuckets = new Map<string, OnlineGroupedOrder[]>();
+  const sortOrdersBySla = (list: OnlineGroupedOrder[]): OnlineGroupedOrder[] =>
+    [...list].sort((a, b) => {
+      if (a.sla.priorityRank !== b.sla.priorityRank) return a.sla.priorityRank - b.sla.priorityRank;
+      const dA = a.sla.businessDaysElapsed ?? -1;
+      const dB = b.sla.businessDaysElapsed ?? -1;
+      if (dB !== dA) return dB - dA;
+      const carryA = a.deliveryStatus === 'carryover' ? 0 : 1;
+      const carryB = b.deliveryStatus === 'carryover' ? 0 : 1;
+      if (carryA !== carryB) return carryA - carryB;
+      if (a.postalCode !== b.postalCode) return a.postalCode.localeCompare(b.postalCode);
+      return a.orderNumber.localeCompare(b.orderNumber);
+    });
+
+  // Separate manually moved orders first
+  const autoOrders: OnlineGroupedOrder[] = [];
   const manuallyMovedOrders: Array<{ tripId: string; order: OnlineGroupedOrder }> = [];
 
   for (const ord of waterOrders) {
     const manualTripId = orderTripOverrides[ord.orderGroupKey];
     if (manualTripId) {
       manuallyMovedOrders.push({ tripId: manualTripId, order: ord });
-      continue;
+    } else {
+      autoOrders.push(ord);
     }
-    const zone = getZoneForPostalCode(ord.postalCode);
-    const list = zoneBuckets.get(zone) || [];
-    list.push(ord);
-    zoneBuckets.set(zone, list);
   }
 
   interface RawTripBucket {
@@ -1125,6 +1416,8 @@ export function autoPlanOnlineTruckTrips(params: {
     vehicleId: string;
     vehiclePlate: string;
     driverName: string;
+    matchReason: TripVehicleMatchReason;
+    matchLabel: string;
     maxStops: number;
     maxPacks: number;
     orders: OnlineGroupedOrder[];
@@ -1132,31 +1425,103 @@ export function autoPlanOnlineTruckTrips(params: {
 
   const tripBuckets: RawTripBucket[] = [];
   const usedVehicleIds = new Set<string>();
+  const zoneTripCounters = new Map<string, number>();
 
-  const pickVehicleForTrip = (tripId: string, preferredDriver: string): {
-    vehicle?: FleetVehicle;
-    maxStops: number;
-    maxPacks: number;
-  } => {
+  const nextTripIndexForZone = (zone: string): number => {
+    const next = (zoneTripCounters.get(zone) || 0) + 1;
+    zoneTripCounters.set(zone, next);
+    return next;
+  };
+
+  // =========================================================================
+  // STEP 1: Dedicated Postal Code Vehicles (assignedPostalCodes)
+  // Pull matching orders up to each dedicated vehicle's capacity first;
+  // any overflow orders stay in the regular zone pool.
+  // =========================================================================
+  const claimedOrderKeys = new Set<string>();
+
+  const postalDedicatedVehicles = availableVehicles
+    .filter(
+      (v) =>
+        Array.isArray(v.assignedPostalCodes) &&
+        v.assignedPostalCodes.length > 0 &&
+        !manuallyPinnedVehicleIds.has(v.id)
+    )
+    .sort((a, b) => {
+      const roleA = a.routeRole === 'backup' ? 1 : 0;
+      const roleB = b.routeRole === 'backup' ? 1 : 0;
+      if (roleA !== roleB) return roleA - roleB;
+      return (a.assignedPostalCodes?.length || 0) - (b.assignedPostalCodes?.length || 0);
+    });
+
+  for (const veh of postalDedicatedVehicles) {
+    const zipSet = new Set(veh.assignedPostalCodes || []);
+    const candidates = sortOrdersBySla(
+      autoOrders.filter((ord) => !claimedOrderKeys.has(ord.orderGroupKey) && zipSet.has(ord.postalCode))
+    );
+    if (candidates.length === 0) continue;
+
+    const primaryZone = getZoneForPostalCode(candidates[0].postalCode);
+    const tripIdx = nextTripIndexForZone(primaryZone);
+    const tripId = `${primaryZone} · คันที่ ${tripIdx}`;
+
+    // Respect manual vehicle override on this tripId if dispatcher overrode it
     const overrideVehId = tripVehicleOverrides[tripId];
-    let vehicle = findVehicleByIdOrDriver(overrideVehId, preferredDriver);
-    if (!vehicle && !overrideVehId) {
-      vehicle = activeVehicles.find((v) => !usedVehicleIds.has(v.id));
-    }
-    if (vehicle) {
-      usedVehicleIds.add(vehicle.id);
-    }
+    const effectiveVehicle = overrideVehId
+      ? fleetVehicles.find((v) => v.id === overrideVehId) || veh
+      : veh;
+
     const limitOverride = tripLimitOverrides[tripId];
     const maxStops = Math.max(
       1,
-      limitOverride?.maxStops ?? vehicle?.maxStopsPerDay ?? defaultMaxStops
+      limitOverride?.maxStops ?? effectiveVehicle.maxStopsPerDay ?? defaultMaxStops
     );
     const maxPacks = Math.max(
       1,
-      limitOverride?.maxPacks ?? vehicle?.maxPacksPerDay ?? defaultMaxPacks
+      limitOverride?.maxPacks ?? effectiveVehicle.maxPacksPerDay ?? defaultMaxPacks
     );
-    return { vehicle, maxStops, maxPacks };
-  };
+
+    const packedOrders: OnlineGroupedOrder[] = [];
+    let currentPacks = 0;
+
+    for (const ord of candidates) {
+      const wouldExceedStops = packedOrders.length + 1 > maxStops;
+      const wouldExceedPacks = packedOrders.length > 0 && currentPacks + ord.totalPacks > maxPacks;
+      if (wouldExceedStops || wouldExceedPacks) break;
+      packedOrders.push(ord);
+      currentPacks += ord.totalPacks;
+      claimedOrderKeys.add(ord.orderGroupKey);
+    }
+
+    if (packedOrders.length > 0) {
+      usedVehicleIds.add(effectiveVehicle.id);
+      tripBuckets.push({
+        tripId,
+        baseZone: primaryZone,
+        tripIndex: tripIdx,
+        vehicleId: effectiveVehicle.id,
+        vehiclePlate: effectiveVehicle.plateNumber || '',
+        driverName: effectiveVehicle.driverName || '',
+        matchReason: overrideVehId ? 'manual' : 'postal_match',
+        matchLabel: overrideVehId ? 'เลือกเอง' : 'ตรงรหัส ปณ. ประจำ',
+        maxStops,
+        maxPacks,
+        orders: packedOrders,
+      });
+    }
+  }
+
+  // =========================================================================
+  // STEP 2: Group remaining orders by Base Zone
+  // =========================================================================
+  const zoneBuckets = new Map<string, OnlineGroupedOrder[]>();
+  for (const ord of autoOrders) {
+    if (claimedOrderKeys.has(ord.orderGroupKey)) continue;
+    const zone = getZoneForPostalCode(ord.postalCode);
+    const list = zoneBuckets.get(zone) || [];
+    list.push(ord);
+    zoneBuckets.set(zone, list);
+  }
 
   // Sort zones by most critical orders first, then total packs desc
   const sortedZones = Array.from(zoneBuckets.entries()).sort((a, b) => {
@@ -1168,28 +1533,146 @@ export function autoPlanOnlineTruckTrips(params: {
     return packsB - packsA;
   });
 
-  for (const [zone, orders] of sortedZones) {
-    // Sort orders inside zone: SLA Priority (P1 -> P2 -> P3), then businessDays desc, then postalCode asc
-    const sortedOrders = [...orders].sort((a, b) => {
-      if (a.sla.priorityRank !== b.sla.priorityRank) return a.sla.priorityRank - b.sla.priorityRank;
-      const dA = a.sla.businessDaysElapsed ?? -1;
-      const dB = b.sla.businessDaysElapsed ?? -1;
-      if (dB !== dA) return dB - dA;
-      if (a.postalCode !== b.postalCode) return a.postalCode.localeCompare(b.postalCode);
-      return a.orderNumber.localeCompare(b.orderNumber);
-    });
+  const remainingZoneNames = new Set(sortedZones.map(([z]) => z));
 
-    let tripIdx = 1;
+  const pickVehicleForZoneTrip = (
+    tripId: string,
+    zone: string,
+    preferredDriver: string
+  ): {
+    vehicle?: FleetVehicle;
+    matchReason: TripVehicleMatchReason;
+    matchLabel: string;
+    maxStops: number;
+    maxPacks: number;
+  } => {
+    const overrideVehId = tripVehicleOverrides[tripId];
+    let vehicle: FleetVehicle | undefined;
+    let matchReason: TripVehicleMatchReason = 'unassigned';
+    let matchLabel = 'รอจัดหารถเพิ่ม';
+
+    if (overrideVehId) {
+      vehicle = fleetVehicles.find((v) => v.id === overrideVehId);
+      if (vehicle) {
+        matchReason = 'manual';
+        matchLabel = 'เลือกเอง';
+      }
+    }
+
+    const isFree = (v: FleetVehicle) =>
+      !usedVehicleIds.has(v.id) &&
+      (!manuallyPinnedVehicleIds.has(v.id) || overrideVehId === v.id);
+
+    // Priority 1: Primary vehicle assigned to this regular route (specialists with fewer routes first)
+    if (!vehicle && !overrideVehId) {
+      const primaryMatches = availableVehicles
+        .filter((v) => isFree(v) && v.routeRole !== 'backup' && vehicleMatchesZone(v, zone))
+        .sort((a, b) => (a.assignedRoutes?.length || 99) - (b.assignedRoutes?.length || 99));
+      if (primaryMatches.length > 0) {
+        vehicle = primaryMatches[0];
+        matchReason = 'route_primary';
+        matchLabel = 'รถประจำสาย';
+      }
+    }
+
+    // Priority 2: Backup vehicle specifically assigned to help this route
+    if (!vehicle && !overrideVehId) {
+      const routeBackupMatches = availableVehicles
+        .filter((v) => isFree(v) && v.routeRole === 'backup' && vehicleMatchesZone(v, zone))
+        .sort((a, b) => (a.assignedRoutes?.length || 99) - (b.assignedRoutes?.length || 99));
+      if (routeBackupMatches.length > 0) {
+        vehicle = routeBackupMatches[0];
+        matchReason = 'route_backup';
+        matchLabel = 'รถเสริมประจำสาย';
+      }
+    }
+
+    // Priority 3: Preferred driver mapped on OnlinePostalRoutes
+    if (!vehicle && !overrideVehId && preferredDriver.trim()) {
+      const lowerDriver = preferredDriver.trim().toLowerCase();
+      const driverMatch = availableVehicles.find(
+        (v) => isFree(v) && (v.driverName || '').trim().toLowerCase() === lowerDriver
+      );
+      if (driverMatch) {
+        vehicle = driverMatch;
+        matchReason = driverMatch.routeRole === 'backup' ? 'route_backup' : 'route_primary';
+        matchLabel = driverMatch.routeRole === 'backup' ? 'รถเสริม (ตรงคนขับ)' : 'ตรงคนขับประจำสาย';
+      }
+    }
+
+    // Priority 4: General backup truck (routeRole === 'backup' with no specific route lock)
+    if (!vehicle && !overrideVehId) {
+      const generalBackup = availableVehicles.find(
+        (v) => isFree(v) && v.routeRole === 'backup' && !(v.assignedRoutes && v.assignedRoutes.length > 0)
+      );
+      if (generalBackup) {
+        vehicle = generalBackup;
+        matchReason = 'route_backup';
+        matchLabel = 'รถเสริมช่วยวิ่ง';
+      }
+    }
+
+    // Priority 5: Any remaining free active truck (prefer unassigned-route trucks & avoid stealing another pending zone's primary)
+    if (!vehicle && !overrideVehId) {
+      const freePool = availableVehicles.filter((v) => isFree(v));
+      if (freePool.length > 0) {
+        const scoredPool = [...freePool].sort((a, b) => {
+          const aNeededElsewhere = Array.from(remainingZoneNames).some(
+            (rz) => rz !== zone && vehicleMatchesZone(a, rz)
+          )
+            ? 1
+            : 0;
+          const bNeededElsewhere = Array.from(remainingZoneNames).some(
+            (rz) => rz !== zone && vehicleMatchesZone(b, rz)
+          )
+            ? 1
+            : 0;
+          if (aNeededElsewhere !== bNeededElsewhere) return aNeededElsewhere - bNeededElsewhere;
+          const aHasRoutes = (a.assignedRoutes?.length || 0) > 0 ? 1 : 0;
+          const bHasRoutes = (b.assignedRoutes?.length || 0) > 0 ? 1 : 0;
+          return aHasRoutes - bHasRoutes;
+        });
+        vehicle = scoredPool[0];
+        matchReason = 'overflow_free';
+        matchLabel = 'รถว่างรับงานล้น';
+      }
+    }
+
+    if (vehicle) {
+      usedVehicleIds.add(vehicle.id);
+    }
+
+    const limitOverride = tripLimitOverrides[tripId];
+    const maxStops = Math.max(
+      1,
+      limitOverride?.maxStops ?? vehicle?.maxStopsPerDay ?? defaultMaxStops
+    );
+    const maxPacks = Math.max(
+      1,
+      limitOverride?.maxPacks ?? vehicle?.maxPacksPerDay ?? defaultMaxPacks
+    );
+
+    return { vehicle, matchReason, matchLabel, maxStops, maxPacks };
+  };
+
+  for (const [zone, orders] of sortedZones) {
+    const sortedOrders = sortOrdersBySla(orders);
+
     let currentTrip: RawTripBucket | null = null;
     let currentPacks = 0;
 
     const startNewTrip = (sampleOrder: OnlineGroupedOrder): RawTripBucket => {
+      const tripIdx = nextTripIndexForZone(zone);
       const tripId = `${zone} · คันที่ ${tripIdx}`;
       const preferredDriver =
         sampleOrder.assignedDriver ||
         (getDriverForPostalCode ? getDriverForPostalCode(sampleOrder.postalCode) : '') ||
         '';
-      const { vehicle, maxStops, maxPacks } = pickVehicleForTrip(tripId, preferredDriver);
+      const { vehicle, matchReason, matchLabel, maxStops, maxPacks } = pickVehicleForZoneTrip(
+        tripId,
+        zone,
+        preferredDriver
+      );
       const bucket: RawTripBucket = {
         tripId,
         baseZone: zone,
@@ -1197,12 +1680,13 @@ export function autoPlanOnlineTruckTrips(params: {
         vehicleId: vehicle?.id || '',
         vehiclePlate: vehicle?.plateNumber || '',
         driverName: vehicle?.driverName || preferredDriver || '',
+        matchReason,
+        matchLabel,
         maxStops,
         maxPacks,
         orders: [],
       };
       tripBuckets.push(bucket);
-      tripIdx++;
       return bucket;
     };
 
@@ -1224,6 +1708,8 @@ export function autoPlanOnlineTruckTrips(params: {
       currentTrip.orders.push(ord);
       currentPacks += ord.totalPacks;
     }
+
+    remainingZoneNames.delete(zone);
   }
 
   // Place manually moved orders into their target trips (creating target trip if needed)
@@ -1234,7 +1720,11 @@ export function autoPlanOnlineTruckTrips(params: {
     let target = bucketById.get(tripId);
     if (!target) {
       const baseZone = tripId.split(' · คันที่ ')[0] || getZoneForPostalCode(order.postalCode);
-      const { vehicle, maxStops, maxPacks } = pickVehicleForTrip(tripId, order.assignedDriver || '');
+      const { vehicle, matchReason, matchLabel, maxStops, maxPacks } = pickVehicleForZoneTrip(
+        tripId,
+        baseZone,
+        order.assignedDriver || ''
+      );
       target = {
         tripId,
         baseZone,
@@ -1242,6 +1732,8 @@ export function autoPlanOnlineTruckTrips(params: {
         vehicleId: vehicle?.id || '',
         vehiclePlate: vehicle?.plateNumber || '',
         driverName: vehicle?.driverName || order.assignedDriver || '',
+        matchReason,
+        matchLabel,
         maxStops,
         maxPacks,
         orders: [],
@@ -1256,16 +1748,7 @@ export function autoPlanOnlineTruckTrips(params: {
   return tripBuckets
     .filter((b) => b.orders.length > 0)
     .map((b) => {
-      // Keep orders inside each trip sorted by SLA priority, then postal code
-      const ordered = [...b.orders].sort((a, bOrd) => {
-        if (a.sla.priorityRank !== bOrd.sla.priorityRank) {
-          return a.sla.priorityRank - bOrd.sla.priorityRank;
-        }
-        const dA = a.sla.businessDaysElapsed ?? -1;
-        const dB = bOrd.sla.businessDaysElapsed ?? -1;
-        if (dB !== dA) return dB - dA;
-        return a.postalCode.localeCompare(bOrd.postalCode);
-      });
+      const ordered = sortOrdersBySla(b.orders);
 
       const postalSet = new Set<string>();
       const districtSet = new Set<string>();
@@ -1317,6 +1800,8 @@ export function autoPlanOnlineTruckTrips(params: {
         vehicleId: b.vehicleId,
         vehiclePlate: b.vehiclePlate,
         driverName: b.driverName,
+        matchReason: b.matchReason,
+        matchLabel: b.matchLabel,
         maxStops: b.maxStops,
         maxPacks: b.maxPacks,
         orders: ordered,
@@ -1329,7 +1814,7 @@ export function autoPlanOnlineTruckTrips(params: {
         taxInvoiceCount,
         postalCodes: Array.from(postalSet).sort(),
         districts: Array.from(districtSet),
-        skuSummary: Array.from(skuMap.values()).sort((a, bSku) => bSku.packs - a.packs),
+        skuSummary: Array.from(skuMap.values()).sort((aSku, bSku) => bSku.packs - aSku.packs),
         stopsRatio: b.maxStops > 0 ? stopCount / b.maxStops : 0,
         packsRatio: b.maxPacks > 0 ? totalPacks / b.maxPacks : 0,
         isOverStops: stopCount > b.maxStops,

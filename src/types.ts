@@ -456,6 +456,8 @@ export type VehicleOwnershipType = 'company' | 'hired' | 'cash';
 
 export type FleetVehicleStatus = 'active' | 'maintenance' | 'inactive';
 
+export type VehicleRouteRole = 'primary' | 'backup';
+
 export interface FleetVehicle {
   id: string;
   plateNumber: string;            // ทะเบียนรถ เช่น 1ฒศ-8899
@@ -497,6 +499,9 @@ export interface FleetVehicle {
   depositNotes?: string;          // หมายเหตุเฉพาะเรื่องเงินประกัน
   maxStopsPerDay?: number;        // ลิมิตจุดส่งสูงสุดต่อวัน (ค่าเริ่มต้น 45 จุด)
   maxPacksPerDay?: number;        // ลิมิตจำนวนแพคสูงสุดต่อวัน (ค่าเริ่มต้น 450 แพค)
+  assignedRoutes?: string[];      // สายวิ่งประจำของรถคันนี้ (เลือกได้หลายสาย)
+  assignedPostalCodes?: string[]; // รหัสไปรษณีย์ประจำเฉพาะเขต (5 หลัก)
+  routeRole?: VehicleRouteRole;   // 'primary' (รถประจำสาย) | 'backup' (รถเสริม/ช่วยวิ่ง)
   syncedToSheets?: boolean;
   sheetsRowIndex?: number;
 }

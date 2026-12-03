@@ -4,9 +4,15 @@ import {
   FleetVehicle,
   VehicleOwnershipType,
   FleetVehicleStatus,
+  VehicleRouteRole,
   VehicleMaintenanceRecord,
   StaffUser,
+  Route,
 } from '../types';
+import {
+  DEFAULT_ONLINE_TRUCK_ROUTES,
+  parsePostalCodesInput,
+} from '../utils/onlineOrderCsv';
 import {
   evaluateExpiryStatus,
   getVehicleComplianceAlerts,
@@ -55,6 +61,7 @@ import {
   Landmark,
   Copy,
   Image as ImageIcon,
+  MapPin,
 } from 'lucide-react';
 
 interface FleetManagementViewProps {
@@ -62,6 +69,7 @@ interface FleetManagementViewProps {
   maintenanceRecords: VehicleMaintenanceRecord[];
   currentUser: StaffUser;
   staffList: StaffUser[];
+  routes?: Route[];
   onSaveVehicle: (vehicle: FleetVehicle) => Promise<void> | void;
   onUpdateVehicle: (vehicle: FleetVehicle) => Promise<void> | void;
   onDeleteVehicle: (vehicleId: string) => Promise<void> | void;
@@ -197,6 +205,9 @@ function createEmptyVehicleForm(): Partial<FleetVehicle> {
     currentMileage: 0,
     maxStopsPerDay: 45,
     maxPacksPerDay: 450,
+    assignedRoutes: [],
+    assignedPostalCodes: [],
+    routeRole: 'primary',
     taxExpiryDate: '',
     taxCost: 0,
     prbCompany: '',
@@ -218,6 +229,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
   maintenanceRecords,
   currentUser,
   staffList,
+  routes = [],
   onSaveVehicle,
   onUpdateVehicle,
   onDeleteVehicle,
@@ -239,6 +251,8 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingVehicle, setEditingVehicle] = useState<FleetVehicle | null>(null);
   const [formData, setFormData] = useState<Partial<FleetVehicle>>(createEmptyVehicleForm());
+  const [postalCodesText, setPostalCodesText] = useState('');
+  const [customRouteInput, setCustomRouteInput] = useState('');
   const [formError, setFormError] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
@@ -349,6 +363,9 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
           v.prbCompany,
           v.insurancePolicyNumber,
           v.prbPolicyNumber,
+          ...(v.assignedRoutes || []),
+          ...(v.assignedPostalCodes || []),
+          v.routeRole === 'backup' ? 'รถเสริม ช่วยวิ่ง' : 'รถประจำสาย',
         ]
           .filter(Boolean)
           .join(' ')
@@ -366,10 +383,58 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
       .map((s) => ({ name: s.name, phone: s.phone || '' }));
   }, [staffList]);
 
+  // Combined regular route choices (canonical online routes + system routes + any custom routes on vehicles)
+  const availableRouteOptions = useMemo(() => {
+    const systemNames = routes
+      .map((r) => r.name?.trim())
+      .filter((name): name is string => Boolean(name));
+    const vehicleRouteNames = vehicles.flatMap((v) => v.assignedRoutes || []);
+    const formRouteNames = formData.assignedRoutes || [];
+    return Array.from(
+      new Set([
+        ...DEFAULT_ONLINE_TRUCK_ROUTES,
+        ...systemNames,
+        ...vehicleRouteNames,
+        ...formRouteNames,
+      ])
+    );
+  }, [routes, vehicles, formData.assignedRoutes]);
+
+  const parsedFormPostalCodes = useMemo(
+    () => parsePostalCodesInput(postalCodesText),
+    [postalCodesText]
+  );
+
+  const toggleAssignedRoute = (routeName: string) => {
+    const clean = routeName.trim();
+    if (!clean) return;
+    setFormData((prev) => {
+      const current = Array.isArray(prev.assignedRoutes) ? prev.assignedRoutes : [];
+      const exists = current.includes(clean);
+      return {
+        ...prev,
+        assignedRoutes: exists ? current.filter((r) => r !== clean) : [...current, clean],
+      };
+    });
+  };
+
+  const handleAddCustomRoute = () => {
+    const clean = customRouteInput.trim();
+    if (!clean) return;
+    setFormData((prev) => {
+      const current = Array.isArray(prev.assignedRoutes) ? prev.assignedRoutes : [];
+      if (current.includes(clean)) return prev;
+      return { ...prev, assignedRoutes: [...current, clean] };
+    });
+    setCustomRouteInput('');
+  };
+
   // Open Create Modal
   const handleOpenCreate = () => {
     setEditingVehicle(null);
     setFormData(createEmptyVehicleForm());
+    setPostalCodesText('');
+    setCustomRouteInput('');
     setFormError('');
     setIsFormOpen(true);
   };
@@ -381,8 +446,15 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
       ...vehicle,
       maxStopsPerDay: vehicle.maxStopsPerDay ?? 45,
       maxPacksPerDay: vehicle.maxPacksPerDay ?? 450,
+      assignedRoutes: Array.isArray(vehicle.assignedRoutes) ? [...vehicle.assignedRoutes] : [],
+      assignedPostalCodes: Array.isArray(vehicle.assignedPostalCodes)
+        ? [...vehicle.assignedPostalCodes]
+        : [],
+      routeRole: vehicle.routeRole === 'backup' ? 'backup' : 'primary',
       photoUrls: Array.isArray(vehicle.photoUrls) ? [...vehicle.photoUrls] : [],
     });
+    setPostalCodesText((vehicle.assignedPostalCodes || []).join(', '));
+    setCustomRouteInput('');
     setFormError('');
     setIsFormOpen(true);
   };
@@ -535,6 +607,11 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
         currentMileage: Number(formData.currentMileage) || 0,
         maxStopsPerDay: Math.max(1, Number(formData.maxStopsPerDay) || 45),
         maxPacksPerDay: Math.max(1, Number(formData.maxPacksPerDay) || 450),
+        assignedRoutes: Array.isArray(formData.assignedRoutes)
+          ? formData.assignedRoutes.map((r) => r.trim()).filter(Boolean)
+          : [],
+        assignedPostalCodes: parsePostalCodesInput(postalCodesText),
+        routeRole: (formData.routeRole === 'backup' ? 'backup' : 'primary') as VehicleRouteRole,
         taxExpiryDate: String(formData.taxExpiryDate || '').trim(),
         taxCost: Number(formData.taxCost) || 0,
         prbCompany: String(formData.prbCompany || '').trim(),
@@ -657,6 +734,9 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
           'เลขไมล์ล่าสุด (กม.)': getEffectiveMileage(v),
           'ลิมิตจุดส่ง/วัน (จุด)': v.maxStopsPerDay ?? 45,
           'ลิมิตบรรทุก/วัน (แพค)': v.maxPacksPerDay ?? 450,
+          'ประเภทการวิ่ง': v.routeRole === 'backup' ? 'รถเสริม' : 'รถประจำสาย',
+          'สายวิ่งประจำ': (v.assignedRoutes || []).join(' | '),
+          'รหัสไปรษณีย์ประจำ': (v.assignedPostalCodes || []).join(', '),
           'วันหมดอายุภาษี': v.taxExpiryDate || '',
           'สถานะภาษี': taxEval.label,
           'ค่าต่อภาษี (บาท)': v.taxCost || 0,
@@ -1096,6 +1176,39 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                         <div className="text-[11px] text-slate-600 mt-0.5 font-mono tabular-nums">
                           ลิมิต {v.maxStopsPerDay ?? 45} จุด · {v.maxPacksPerDay ?? 450} แพค/วัน
                         </div>
+                        {((v.assignedRoutes && v.assignedRoutes.length > 0) ||
+                          (v.assignedPostalCodes && v.assignedPostalCodes.length > 0) ||
+                          v.routeRole === 'backup') && (
+                          <div className="text-[11px] text-slate-600 mt-0.5 leading-snug max-w-[260px]">
+                            <span
+                              className={
+                                v.routeRole === 'backup'
+                                  ? 'font-semibold text-amber-700'
+                                  : 'font-semibold text-[#1D4ED8]'
+                              }
+                            >
+                              {v.routeRole === 'backup' ? 'รถเสริม' : 'ประจำสาย'}
+                            </span>
+                            {v.assignedRoutes && v.assignedRoutes.length > 0 && (
+                              <span className="text-slate-600">
+                                {' '}
+                                · {v.assignedRoutes.slice(0, 2).join(', ')}
+                                {v.assignedRoutes.length > 2
+                                  ? ` (+${v.assignedRoutes.length - 2})`
+                                  : ''}
+                              </span>
+                            )}
+                            {v.assignedPostalCodes && v.assignedPostalCodes.length > 0 && (
+                              <span className="font-mono text-slate-500">
+                                {' '}
+                                · ปณ. {v.assignedPostalCodes.slice(0, 3).join(', ')}
+                                {v.assignedPostalCodes.length > 3
+                                  ? ` +${v.assignedPostalCodes.length - 3}`
+                                  : ''}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 align-top tabular-nums">
@@ -1251,6 +1364,33 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                         {v.maxStopsPerDay ?? 45} จุด · {v.maxPacksPerDay ?? 450} แพค
                       </span>
                     </div>
+                    {((v.assignedRoutes && v.assignedRoutes.length > 0) ||
+                      (v.assignedPostalCodes && v.assignedPostalCodes.length > 0) ||
+                      v.routeRole === 'backup') && (
+                      <div className="flex items-start gap-1.5 text-[11px] text-slate-600 min-w-0">
+                        <MapPin className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0 mt-0.5" />
+                        <div className="min-w-0 leading-snug">
+                          <span
+                            className={
+                              v.routeRole === 'backup'
+                                ? 'font-semibold text-amber-700'
+                                : 'font-semibold text-[#1D4ED8]'
+                            }
+                          >
+                            {v.routeRole === 'backup' ? 'รถเสริม' : 'รถประจำสาย'}
+                          </span>
+                          {v.assignedRoutes && v.assignedRoutes.length > 0 && (
+                            <span> · {v.assignedRoutes.join(', ')}</span>
+                          )}
+                          {v.assignedPostalCodes && v.assignedPostalCodes.length > 0 && (
+                            <span className="font-mono text-slate-500">
+                              {' '}
+                              · ปณ. {v.assignedPostalCodes.join(', ')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
                     {(v.bankName || v.bankAccountNumber) && (
                       <div className="flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0">
                         <Landmark className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -1677,6 +1817,114 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                       }
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-[#F1F5F9]/50 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none tabular-nums font-semibold"
                     />
+                  </div>
+                </div>
+
+                {/* Regular Route Assignment & Dedicated Postal Codes (Used by Auto-Route Planner) */}
+                <div className="pt-3 mt-1 border-t border-slate-100 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
+                      <MapPin className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                      <span>สายวิ่งประจำ &amp; รหัสไปรษณีย์ประจำ (สำหรับจัดรถอัตโนมัติ)</span>
+                    </div>
+                    <div className="inline-flex bg-[#F1F5F9] p-0.5 rounded-lg border border-slate-200 self-start sm:self-auto">
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, routeRole: 'primary' })}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                          (formData.routeRole || 'primary') === 'primary'
+                            ? 'bg-[#1D4ED8] text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        รถประจำสาย (หลัก)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, routeRole: 'backup' })}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                          formData.routeRole === 'backup'
+                            ? 'bg-amber-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        รถเสริม / ช่วยวิ่ง
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1.5">
+                      สายวิ่งประจำของรถคันนี้{' '}
+                      <span className="text-[11px] font-normal text-slate-500">
+                        (เลือกได้หลายสาย — เลือกแล้ว {(formData.assignedRoutes || []).length} สาย)
+                      </span>
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {availableRouteOptions.map((routeName) => {
+                        const isSelected = (formData.assignedRoutes || []).includes(routeName);
+                        return (
+                          <button
+                            key={routeName}
+                            type="button"
+                            onClick={() => toggleAssignedRoute(routeName)}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer text-left ${
+                              isSelected
+                                ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50/50'
+                            }`}
+                          >
+                            {isSelected ? '✓ ' : '+ '}
+                            {routeName}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-2 flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={customRouteInput}
+                        onChange={(e) => setCustomRouteInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCustomRoute();
+                          }
+                        }}
+                        placeholder="เพิ่มชื่อสายเพิ่มเติม เช่น สายออนไลน์ F (นนทบุรี) แล้วกดปุ่มเพิ่ม"
+                        className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-[#F1F5F9]/50 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddCustomRoute}
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        + เพิ่มสาย
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      รหัสไปรษณีย์ประจำเฉพาะเขต (ไม่บังคับ)
+                      <span className="ml-1.5 text-[11px] font-normal text-slate-500">
+                        ระบุ 5 หลักคั่นด้วยเครื่องหมายจุลภาค เช่น 10240, 10250 — ระบบจะจับคู่ออเดอร์ในรหัสนี้ให้รถคันนี้ก่อนเสมอ
+                      </span>
+                    </label>
+                    <input
+                      type="text"
+                      value={postalCodesText}
+                      onChange={(e) => setPostalCodesText(e.target.value)}
+                      placeholder="เช่น 10240, 10250, 10520"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-[#F1F5F9]/50 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none font-mono tabular-nums"
+                    />
+                    {parsedFormPostalCodes.length > 0 && (
+                      <div className="mt-1 text-[11px] text-[#1D4ED8] font-mono tabular-nums">
+                        รหัส ปณ. ที่ระบบอ่านได้ ({parsedFormPostalCodes.length} รหัส):{' '}
+                        {parsedFormPostalCodes.join(', ')}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2215,6 +2463,38 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                       {(STATUS_META[detailVehicle.status] || STATUS_META.active).label}
                     </span>
                   </div>
+                </div>
+              </div>
+
+              {/* Regular Route & Postal Assignment Info */}
+              <div className="p-3.5 rounded-xl bg-[#F8FAFC] border border-slate-200/80 flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-white border border-slate-200 text-[#1D4ED8] flex items-center justify-center shrink-0">
+                  <MapPin className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="text-[10px] font-semibold text-slate-500 flex items-center gap-1.5">
+                    <span>สายวิ่งประจำสำหรับจัดรถอัตโนมัติ</span>
+                    <span>·</span>
+                    <span
+                      className={
+                        detailVehicle.routeRole === 'backup'
+                          ? 'text-amber-700 font-bold'
+                          : 'text-[#1D4ED8] font-bold'
+                      }
+                    >
+                      {detailVehicle.routeRole === 'backup' ? 'รถเสริม / ช่วยวิ่ง' : 'รถประจำสาย (หลัก)'}
+                    </span>
+                  </div>
+                  <div className="font-semibold text-[#0F172A] text-xs leading-snug">
+                    {detailVehicle.assignedRoutes && detailVehicle.assignedRoutes.length > 0
+                      ? detailVehicle.assignedRoutes.join(' · ')
+                      : 'ยังไม่ระบุสายวิ่งประจำ (ใช้รับงานทั่วไปหรือรับงานล้น)'}
+                  </div>
+                  {detailVehicle.assignedPostalCodes && detailVehicle.assignedPostalCodes.length > 0 && (
+                    <div className="text-[11px] font-mono text-slate-600 tabular-nums">
+                      รหัสไปรษณีย์ประจำเฉพาะเขต: {detailVehicle.assignedPostalCodes.join(', ')}
+                    </div>
+                  )}
                 </div>
               </div>
 
