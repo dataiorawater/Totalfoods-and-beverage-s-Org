@@ -195,6 +195,8 @@ function createEmptyVehicleForm(): Partial<FleetVehicle> {
     bankName: '',
     bankAccountNumber: '',
     currentMileage: 0,
+    maxStopsPerDay: 45,
+    maxPacksPerDay: 450,
     taxExpiryDate: '',
     taxCost: 0,
     prbCompany: '',
@@ -377,6 +379,8 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
     setEditingVehicle(vehicle);
     setFormData({
       ...vehicle,
+      maxStopsPerDay: vehicle.maxStopsPerDay ?? 45,
+      maxPacksPerDay: vehicle.maxPacksPerDay ?? 450,
       photoUrls: Array.isArray(vehicle.photoUrls) ? [...vehicle.photoUrls] : [],
     });
     setFormError('');
@@ -529,6 +533,8 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
         bankName: String(formData.bankName || '').trim(),
         bankAccountNumber: String(formData.bankAccountNumber || '').trim(),
         currentMileage: Number(formData.currentMileage) || 0,
+        maxStopsPerDay: Math.max(1, Number(formData.maxStopsPerDay) || 45),
+        maxPacksPerDay: Math.max(1, Number(formData.maxPacksPerDay) || 450),
         taxExpiryDate: String(formData.taxExpiryDate || '').trim(),
         taxCost: Number(formData.taxCost) || 0,
         prbCompany: String(formData.prbCompany || '').trim(),
@@ -649,6 +655,8 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
           'ชื่อธนาคาร': v.bankName || '',
           'หมายเลขบัญชีธนาคาร': v.bankAccountNumber || '',
           'เลขไมล์ล่าสุด (กม.)': getEffectiveMileage(v),
+          'ลิมิตจุดส่ง/วัน (จุด)': v.maxStopsPerDay ?? 45,
+          'ลิมิตบรรทุก/วัน (แพค)': v.maxPacksPerDay ?? 450,
           'วันหมดอายุภาษี': v.taxExpiryDate || '',
           'สถานะภาษี': taxEval.label,
           'ค่าต่อภาษี (บาท)': v.taxCost || 0,
@@ -1085,6 +1093,9 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                             .filter(Boolean)
                             .join(' · ')}
                         </div>
+                        <div className="text-[11px] text-slate-600 mt-0.5 font-mono tabular-nums">
+                          ลิมิต {v.maxStopsPerDay ?? 45} จุด · {v.maxPacksPerDay ?? 450} แพค/วัน
+                        </div>
                       </td>
 
                       <td className="py-3.5 px-4 align-top tabular-nums">
@@ -1233,6 +1244,12 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                         <Gauge className="w-3.5 h-3.5 text-slate-400" />
                         <span className="font-semibold text-[#111827]">{effMileage.toLocaleString()} กม.</span>
                       </div>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>ลิมิตจัดส่งต่อวัน</span>
+                      <span className="font-mono font-semibold text-slate-800">
+                        {v.maxStopsPerDay ?? 45} จุด · {v.maxPacksPerDay ?? 450} แพค
+                      </span>
                     </div>
                     {(v.bankName || v.bankAccountNumber) && (
                       <div className="flex items-center gap-1.5 text-[11px] text-slate-500 min-w-0">
@@ -1613,6 +1630,52 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                       }
                       placeholder="เช่น 123-4-56789-0"
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-[#F1F5F9]/50 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none tabular-nums font-medium"
+                    />
+                  </div>
+                </div>
+
+                {/* Daily Delivery Capacity Limits (Used in Auto-Routing & Online Logistics Planner) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      ลิมิตจุดส่งสูงสุด / วัน (จุด)
+                      <span className="ml-1.5 text-[11px] font-normal text-slate-500">
+                        ค่าเริ่มต้น 45 จุด
+                      </span>
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      value={formData.maxStopsPerDay ?? 45}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          maxStopsPerDay: Math.max(1, Number(e.target.value) || 45),
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-[#F1F5F9]/50 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none tabular-nums font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      ลิมิตบรรทุกสูงสุด / วัน (แพค)
+                      <span className="ml-1.5 text-[11px] font-normal text-slate-500">
+                        ค่าเริ่มต้น 450 แพค
+                      </span>
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={5000}
+                      value={formData.maxPacksPerDay ?? 450}
+                      onChange={(e) =>
+                        setFormData({
+                          ...formData,
+                          maxPacksPerDay: Math.max(1, Number(e.target.value) || 450),
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-[#F1F5F9]/50 focus:bg-[#FFFFFF] focus:border-[#1D4ED8] focus:outline-none tabular-nums font-semibold"
                     />
                   </div>
                 </div>
@@ -2135,11 +2198,14 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                   </div>
                 </div>
 
-                <div className="p-3 rounded-xl bg-[#F1F5F9] border border-slate-200/80">
-                  <div className="text-[10px] font-semibold text-slate-500">สถานะปัจจุบัน</div>
-                  <div className="mt-1 inline-flex items-center gap-1.5 font-bold">
+                <div className="p-3 rounded-xl bg-[#F1F5F9] border border-slate-200/80 tabular-nums">
+                  <div className="text-[10px] font-semibold text-slate-500">ลิมิตจัดส่ง / วัน</div>
+                  <div className="font-bold text-[#0F172A] mt-0.5">
+                    {detailVehicle.maxStopsPerDay ?? 45} จุด · {detailVehicle.maxPacksPerDay ?? 450} แพค
+                  </div>
+                  <div className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-semibold">
                     <span
-                      className={`w-2 h-2 rounded-full ${
+                      className={`w-1.5 h-1.5 rounded-full ${
                         (STATUS_META[detailVehicle.status] || STATUS_META.active).dotClass
                       }`}
                     />

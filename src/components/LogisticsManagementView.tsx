@@ -453,6 +453,7 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
         <OnlineLogisticsPlanTab
           routes={routes}
           staffList={staffList}
+          fleetVehicles={fleetVehicles}
           spreadsheetId={spreadsheetId}
           sheetsConnected={sheetsConnected}
           onShowToast={onShowToast}

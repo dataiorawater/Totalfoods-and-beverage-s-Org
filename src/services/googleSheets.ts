@@ -2149,6 +2149,14 @@ export const parseFleetVehicles = (values: any[]): FleetVehicle[] => {
       depositNotes: row[34] ? String(row[34]).trim() : undefined,
       bankName: row[35] ? String(row[35]).trim() : '',
       bankAccountNumber: row[36] ? String(row[36]).replace(/^'+/, '').trim() : '',
+      maxStopsPerDay:
+        row[37] !== undefined && row[37] !== '' && !isNaN(Number(row[37])) && Number(row[37]) > 0
+          ? Number(row[37])
+          : undefined,
+      maxPacksPerDay:
+        row[38] !== undefined && row[38] !== '' && !isNaN(Number(row[38])) && Number(row[38]) > 0
+          ? Number(row[38])
+          : undefined,
       syncedToSheets: true,
     });
   });
@@ -2193,6 +2201,8 @@ const serializeFleetVehicleRow = (v: FleetVehicle): any[] => [
   v.depositEnabled && v.depositNotes ? v.depositNotes : '',
   v.bankName || '',
   v.bankAccountNumber ? formatSheetsTextCell(v.bankAccountNumber) : '',
+  v.maxStopsPerDay !== undefined && Number(v.maxStopsPerDay) > 0 ? Number(v.maxStopsPerDay) : '',
+  v.maxPacksPerDay !== undefined && Number(v.maxPacksPerDay) > 0 ? Number(v.maxPacksPerDay) : '',
 ];
 
 export const fetchFleetVehiclesFromSheet = async (spreadsheetId: string): Promise<FleetVehicle[]> => {
@@ -2228,7 +2238,7 @@ export const deleteFleetVehicleFromSheet = async (spreadsheetId: string, vehicle
   const all = await fetchFleetVehiclesFromSheet(spreadsheetId);
   const found = all.find((item) => item.id === vehicleId);
   if (found && found.sheetsRowIndex) {
-    const emptyRow = new Array(37).fill('');
+    const emptyRow = new Array(39).fill('');
     await gasRequest(spreadsheetId, 'updateRow', FLEET_VEHICLES_TAB_NAME, found.sheetsRowIndex, emptyRow);
   }
 };
@@ -2406,8 +2416,10 @@ const updateRowsChunked = async (
 
 export interface SaveOnlinePlanResult {
   addedCount: number;
+  updatedUnmaskedCount: number;
   skippedDuplicateCount: number;
   skippedMaskedCount: number;
+  skippedNonWaterCount: number;
 }
 
 export const saveOnlineDeliveryPlanBatchToSheet = async (
@@ -2416,54 +2428,110 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
   rows: OnlineOrderRawRow[],
   routeAssignments: Record<string, string>,
   driverAssignments: Record<string, string>,
-  options: { skipMasked?: boolean } = {}
+  options: { skipMasked?: boolean; skipNonWater?: boolean } = {}
 ): Promise<SaveOnlinePlanResult> => {
-  // Read existing rows to prevent duplicates on same delivery date
+  // Read existing rows to prevent duplicates on same delivery date and auto-upgrade previously masked orders
   const existingRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
   const existingKeySet = new Set<string>();
+  const existingMaskedByOrderSku = new Map<string, OnlineOrderRawRow>();
+
   for (const ex of existingRows) {
     existingKeySet.add(
-      buildOnlineRowDedupKey(ex.planDate || '', ex.orderNumber, ex.sku, ex.productName)
+      buildOnlineRowDedupKey(
+        ex.planDate || '',
+        ex.orderNumber,
+        ex.sku,
+        ex.productName,
+        ex.recipientName,
+        ex.postalCode
+      )
     );
+    if (ex.planDate === planDate && ex.isMasked && ex.sheetsRowIndex) {
+      const mKey = `${String(ex.orderNumber).trim().toUpperCase()}|${String(ex.sku).trim().toUpperCase()}`;
+      existingMaskedByOrderSku.set(mKey, ex);
+    }
   }
 
   const nowStr = new Date().toLocaleString('th-TH');
   const toAppend: any[][] = [];
+  const toUpdateIndices: number[] = [];
+  const toUpdateData: any[][] = [];
   let skippedDuplicateCount = 0;
   let skippedMaskedCount = 0;
+  let skippedNonWaterCount = 0;
 
   for (const row of rows) {
+    if (options.skipNonWater && row.isNonWater) {
+      skippedNonWaterCount++;
+      continue;
+    }
     if (options.skipMasked && row.isMasked) {
       skippedMaskedCount++;
       continue;
     }
 
-    const dedupKey = buildOnlineRowDedupKey(planDate, row.orderNumber, row.sku, row.productName);
+    const assignedRoute =
+      row.assignedRoute ||
+      routeAssignments[row.postalCode] ||
+      (row.isMasked ? 'รอตรวจสอบรหัสไปรษณีย์' : `สายรหัส ${row.postalCode}`);
+    const assignedDriver = row.assignedDriver || driverAssignments[row.postalCode] || '';
+
+    // If this order was previously stored as MASKED (****) on the same planDate and is now unmasked, update it in-place!
+    if (!row.isMasked) {
+      const mKey = `${String(row.orderNumber).trim().toUpperCase()}|${String(row.sku).trim().toUpperCase()}`;
+      const existingMasked = existingMaskedByOrderSku.get(mKey);
+      if (existingMasked && existingMasked.sheetsRowIndex) {
+        toUpdateIndices.push(existingMasked.sheetsRowIndex);
+        toUpdateData.push(
+          buildOnlineDeliveryPlanRowValues(planDate, row, assignedRoute, assignedDriver, nowStr)
+        );
+        existingMaskedByOrderSku.delete(mKey);
+        existingKeySet.add(
+          buildOnlineRowDedupKey(
+            planDate,
+            row.orderNumber,
+            row.sku,
+            row.productName,
+            row.recipientName,
+            row.postalCode
+          )
+        );
+        continue;
+      }
+    }
+
+    const dedupKey = buildOnlineRowDedupKey(
+      planDate,
+      row.orderNumber,
+      row.sku,
+      row.productName,
+      row.recipientName,
+      row.postalCode
+    );
     if (existingKeySet.has(dedupKey)) {
       skippedDuplicateCount++;
       continue;
     }
     existingKeySet.add(dedupKey);
 
-    const assignedRoute =
-      routeAssignments[row.postalCode] ||
-      row.assignedRoute ||
-      (row.isMasked ? 'รอตรวจสอบรหัสไปรษณีย์' : `สายรหัส ${row.postalCode}`);
-    const assignedDriver = driverAssignments[row.postalCode] ?? row.assignedDriver ?? '';
-
     toAppend.push(
       buildOnlineDeliveryPlanRowValues(planDate, row, assignedRoute, assignedDriver, nowStr)
     );
   }
 
+  if (toUpdateIndices.length > 0) {
+    await updateRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, toUpdateIndices, toUpdateData);
+  }
   if (toAppend.length > 0) {
     await appendRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, toAppend);
   }
 
   return {
     addedCount: toAppend.length,
+    updatedUnmaskedCount: toUpdateIndices.length,
     skippedDuplicateCount,
     skippedMaskedCount,
+    skippedNonWaterCount,
   };
 };
 

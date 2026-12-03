@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   Upload,
-  FileSpreadsheet,
   Search,
   MapPin,
   Phone,
@@ -10,8 +9,6 @@ import {
   Package,
   Truck,
   AlertTriangle,
-  EyeOff,
-  Eye,
   X,
   RotateCcw,
   ExternalLink,
@@ -21,26 +18,43 @@ import {
   Calendar,
   CloudUpload,
   RefreshCw,
-  CheckCircle2,
   BookmarkCheck,
   Plus,
   Loader2,
-  Database,
+  SlidersHorizontal,
+  Split,
+  Wand2,
+  Ban,
+  FileText,
+  Clock,
+  Trash2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
-import { Route, StaffUser } from '../types';
+import { FleetVehicle, Route, StaffUser } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
 import {
+  DEFAULT_SKU_PACK_RULES,
+  DEFAULT_VEHICLE_MAX_PACKS,
+  DEFAULT_VEHICLE_MAX_STOPS,
   OnlineDeliveryStatus,
+  OnlineGroupedOrder,
   OnlineOrderRawRow,
   OnlinePostalRouteMapping,
+  PlannedTruckTrip,
   PostalCodeRouteGroup,
   SAMPLE_ONLINE_CSV_PATH,
-  buildOnlineRowDedupKey,
-  parseOnlineOrdersFromFileBuffer,
-  groupOnlineOrdersByPostalCode,
+  SkuPackRule,
+  SlaPriorityLevel,
+  autoPlanOnlineTruckTrips,
   buildExportOnlinePlanCsv,
+  buildOnlineRowDedupKey,
+  enrichOnlineOrderRow,
+  evaluateOrderSla,
   getOnlineStatusLabelThai,
+  groupOnlineOrdersByPostalCode,
+  loadSkuPackRules,
+  parseOnlineOrdersFromFileBuffer,
+  saveSkuPackRules,
 } from '../utils/onlineOrderCsv';
 import {
   fetchOnlineDeliveryPlanFromSheet,
@@ -53,6 +67,7 @@ import {
 interface OnlineLogisticsPlanTabProps {
   routes: Route[];
   staffList: StaffUser[];
+  fleetVehicles?: FleetVehicle[];
   spreadsheetId?: string;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
@@ -109,7 +124,7 @@ function getDefaultTruckAssignment(postalCode: string): string {
   return `สายรหัส ${postalCode}`;
 }
 
-function getStatusBadgeClasses(status: OnlineDeliveryStatus): string {
+function getStatusSelectClasses(status: OnlineDeliveryStatus): string {
   switch (status) {
     case 'completed':
       return 'bg-emerald-50 text-emerald-700 border-emerald-200';
@@ -123,19 +138,82 @@ function getStatusBadgeClasses(status: OnlineDeliveryStatus): string {
   }
 }
 
+function getSlaTextClasses(priority: SlaPriorityLevel): string {
+  switch (priority) {
+    case 'critical':
+      return 'text-[#DC2626] font-bold';
+    case 'due_soon':
+      return 'text-[#D97706] font-bold';
+    case 'normal':
+      return 'text-[#16A34A] font-semibold';
+    default:
+      return 'text-slate-400 font-medium';
+  }
+}
+
+function getCapacityBarStyle(ratio: number): {
+  barClass: string;
+  textClass: string;
+  statusWord: string;
+} {
+  if (ratio > 1) {
+    return {
+      barClass: 'bg-[#DC2626]',
+      textClass: 'text-[#DC2626] font-bold',
+      statusWord: 'เกินลิมิต',
+    };
+  }
+  if (ratio >= 0.85) {
+    return {
+      barClass: 'bg-[#D97706]',
+      textClass: 'text-[#D97706] font-bold',
+      statusWord: 'ใกล้เต็ม',
+    };
+  }
+  return {
+    barClass: 'bg-[#16A34A]',
+    textClass: 'text-[#16A34A] font-semibold',
+    statusWord: 'ปกติ',
+  };
+}
+
+interface PrintableDispatchSheet {
+  title: string;
+  subtitle: string;
+  vehiclePlate?: string;
+  driverName?: string;
+  maxStops?: number;
+  maxPacks?: number;
+  stopCount: number;
+  totalPacks: number;
+  totalUnits: number;
+  taxInvoiceCount: number;
+  skuSummary: Array<{ sku: string; productName: string; units: number; packs: number }>;
+  orders: OnlineGroupedOrder[];
+}
+
 export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   routes,
   staffList,
+  fleetVehicles = [],
   spreadsheetId,
   sheetsConnected,
   onShowToast,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Selected delivery plan date (YYYY-MM-DD)
+  // Delivery plan date (YYYY-MM-DD) — drives Mon-Sat SLA calculation
   const [selectedPlanDate, setSelectedPlanDate] = useState<string>(getTodayIsoLocal);
 
-  // Data stored in Google Sheets (all dates) + Postal-code mapping rules
+  // SKU pack multiplier & non-water exclusion rules
+  const [skuRules, setSkuRules] = useState<SkuPackRule[]>(() => loadSkuPackRules());
+  const [isSkuModalOpen, setIsSkuModalOpen] = useState<boolean>(false);
+  const [newSkuPrefix, setNewSkuPrefix] = useState<string>('');
+  const [newSkuPacks, setNewSkuPacks] = useState<number>(10);
+  const [newSkuNonWater, setNewSkuNonWater] = useState<boolean>(false);
+  const [newSkuLabel, setNewSkuLabel] = useState<string>('');
+
+  // Data stored in Google Sheets + Postal-code route mapping rules
   const [sheetAllRows, setSheetAllRows] = useState<OnlineOrderRawRow[]>([]);
   const [postalMappings, setPostalMappings] = useState<OnlinePostalRouteMapping[]>([]);
   const [isLoadingSheets, setIsLoadingSheets] = useState<boolean>(false);
@@ -143,7 +221,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const [isSyncingInline, setIsSyncingInline] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
 
-  // Pending uploaded CSV rows (not yet saved to Google Sheets)
+  // Pending uploaded BigSeller file rows (staged preview before saving to Sheets)
   const [pendingRows, setPendingRows] = useState<OnlineOrderRawRow[]>([]);
   const [pendingFileName, setPendingFileName] = useState<string>('');
   const [detectedEncoding, setDetectedEncoding] = useState<string>('');
@@ -151,25 +229,37 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
-  // Save options for pending CSV upload
+  // Save options for staged upload
   const [skipMaskedOnSave, setSkipMaskedOnSave] = useState<boolean>(true);
+  const [skipNonWaterOnSave, setSkipNonWaterOnSave] = useState<boolean>(true);
   const [rememberRoutesOnSave, setRememberRoutesOnSave] = useState<boolean>(true);
 
   // View & filter state
-  const [viewMode, setViewMode] = useState<'by_postal' | 'by_truck' | 'all_rows'>('by_postal');
+  const [viewMode, setViewMode] = useState<'by_truck' | 'by_postal' | 'held_excluded' | 'all_rows'>(
+    'by_truck'
+  );
   const [selectedPostalCode, setSelectedPostalCode] = useState<string>('ALL');
-  const [selectedTruckRoute, setSelectedTruckRoute] = useState<string>('ALL');
+  const [selectedTripId, setSelectedTripId] = useState<string>('ALL');
   const [platformFilter, setPlatformFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [hideMasked, setHideMasked] = useState<boolean>(false);
+  const [slaFilter, setSlaFilter] = useState<'ALL' | 'critical' | 'due_soon' | 'normal' | 'tax_invoice'>(
+    'ALL'
+  );
   const [searchTerm, setSearchTerm] = useState<string>('');
 
-  // Active route & driver assignment maps (keyed by postalCode)
+  // Postal -> Base Route & Driver maps
   const [routeAssignments, setRouteAssignments] = useState<Record<string, string>>({});
   const [driverAssignments, setDriverAssignments] = useState<Record<string, string>>({});
 
-  // Print preview modal
-  const [printGroup, setPrintGroup] = useState<PostalCodeRouteGroup | null>(null);
+  // Daily Trip Planner overrides (per-order trip reassignment, per-trip fleet vehicle, per-trip daily limits)
+  const [orderTripOverrides, setOrderTripOverrides] = useState<Record<string, string>>({});
+  const [tripVehicleOverrides, setTripVehicleOverrides] = useState<Record<string, string>>({});
+  const [tripLimitOverrides, setTripLimitOverrides] = useState<
+    Record<string, { maxStops?: number; maxPacks?: number }>
+  >({});
+
+  // Printable dispatch & warehouse pick-list modal
+  const [printSheet, setPrintSheet] = useState<PrintableDispatchSheet | null>(null);
 
   // Postal Route Mapping Manager modal
   const [isMappingModalOpen, setIsMappingModalOpen] = useState<boolean>(false);
@@ -182,7 +272,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   const canUseSheets = Boolean(sheetsConnected && spreadsheetId);
 
-  // Lookup map from saved OnlinePostalRoutes sheet
+  const activeFleetVehicles = useMemo(
+    () => fleetVehicles.filter((v) => v.status !== 'inactive'),
+    [fleetVehicles]
+  );
+
   const postalMappingMap = useMemo(() => {
     const map = new Map<string, OnlinePostalRouteMapping>();
     for (const m of postalMappings) {
@@ -191,7 +285,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return map;
   }, [postalMappings]);
 
-  // Route options combining default online truck routes + system routes + any custom routes saved in Sheets
   const availableRouteOptions = useMemo(() => {
     const systemNames = routes
       .map((r) => r.name?.trim())
@@ -207,7 +300,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [staffList]
   );
 
-  // Available dates stored in Google Sheets (sorted newest first)
   const savedDatesSummary = useMemo(() => {
     const map = new Map<string, { date: string; orderSet: Set<string>; rowCount: number }>();
     for (const r of sheetAllRows) {
@@ -222,55 +314,113 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [sheetAllRows]);
 
-  // Rows saved in Google Sheets for the currently selected delivery date
   const savedRowsForSelectedDate = useMemo(() => {
-    return sheetAllRows.filter((r) => r.planDate === selectedPlanDate);
-  }, [sheetAllRows, selectedPlanDate]);
+    return sheetAllRows
+      .filter((r) => r.planDate === selectedPlanDate)
+      .map((r) => enrichOnlineOrderRow(r, skuRules));
+  }, [sheetAllRows, selectedPlanDate, skuRules]);
 
-  // Deduplication summary when there is a pending CSV upload
+  const enrichedPendingRows = useMemo(() => {
+    return pendingRows.map((r) => enrichOnlineOrderRow(r, skuRules));
+  }, [pendingRows, skuRules]);
+
+  const isPreviewingUpload = enrichedPendingRows.length > 0;
+  const activeRows = isPreviewingUpload ? enrichedPendingRows : savedRowsForSelectedDate;
+
+  // Deduplication & unmask-upgrade summary for pending BigSeller upload
   const pendingUploadStats = useMemo(() => {
-    if (pendingRows.length === 0) {
-      return { total: 0, newValid: 0, newMasked: 0, duplicateCount: 0, willSaveCount: 0 };
+    if (enrichedPendingRows.length === 0) {
+      return {
+        total: 0,
+        newValid: 0,
+        unmaskUpgradeCount: 0,
+        newMasked: 0,
+        newNonWater: 0,
+        duplicateCount: 0,
+        willSaveCount: 0,
+      };
     }
+
     const existingKeys = new Set<string>();
+    const existingMaskedKeys = new Set<string>();
     for (const r of savedRowsForSelectedDate) {
       existingKeys.add(
-        buildOnlineRowDedupKey(selectedPlanDate, r.orderNumber, r.sku, r.productName)
+        buildOnlineRowDedupKey(
+          selectedPlanDate,
+          r.orderNumber,
+          r.sku,
+          r.productName,
+          r.recipientName,
+          r.postalCode
+        )
       );
+      if (r.isMasked) {
+        existingMaskedKeys.add(
+          `${String(r.orderNumber).trim().toUpperCase()}|${String(r.sku).trim().toUpperCase()}`
+        );
+      }
     }
+
     const seenUploadKeys = new Set<string>();
     let newValid = 0;
+    let unmaskUpgradeCount = 0;
     let newMasked = 0;
+    let newNonWater = 0;
     let duplicateCount = 0;
 
-    for (const r of pendingRows) {
-      const key = buildOnlineRowDedupKey(selectedPlanDate, r.orderNumber, r.sku, r.productName);
+    for (const r of enrichedPendingRows) {
+      if (r.isNonWater) {
+        newNonWater++;
+        if (skipNonWaterOnSave) continue;
+      }
+      if (r.isMasked) {
+        newMasked++;
+        if (skipMaskedOnSave) continue;
+      }
+
+      if (!r.isMasked) {
+        const mKey = `${String(r.orderNumber).trim().toUpperCase()}|${String(r.sku).trim().toUpperCase()}`;
+        if (existingMaskedKeys.has(mKey)) {
+          unmaskUpgradeCount++;
+          existingMaskedKeys.delete(mKey);
+          continue;
+        }
+      }
+
+      const key = buildOnlineRowDedupKey(
+        selectedPlanDate,
+        r.orderNumber,
+        r.sku,
+        r.productName,
+        r.recipientName,
+        r.postalCode
+      );
       if (existingKeys.has(key) || seenUploadKeys.has(key)) {
         duplicateCount++;
         continue;
       }
       seenUploadKeys.add(key);
-      if (r.isMasked) newMasked++;
-      else newValid++;
+      newValid++;
     }
 
-    const willSaveCount = skipMaskedOnSave ? newValid : newValid + newMasked;
     return {
-      total: pendingRows.length,
+      total: enrichedPendingRows.length,
       newValid,
+      unmaskUpgradeCount,
       newMasked,
+      newNonWater,
       duplicateCount,
-      willSaveCount,
+      willSaveCount: newValid + unmaskUpgradeCount,
     };
-  }, [pendingRows, savedRowsForSelectedDate, selectedPlanDate, skipMaskedOnSave]);
+  }, [
+    enrichedPendingRows,
+    savedRowsForSelectedDate,
+    selectedPlanDate,
+    skipMaskedOnSave,
+    skipNonWaterOnSave,
+  ]);
 
-  // Active rows displayed on screen:
-  // If the user has an unsaved CSV upload staged, show it (merged preview with saved rows for the date, or staged rows directly).
-  // Actually showing staged rows clearly when pendingRows.length > 0, or savedRowsForSelectedDate when no pending upload, is clearest!
-  const isPreviewingUpload = pendingRows.length > 0;
-  const activeRows = isPreviewingUpload ? pendingRows : savedRowsForSelectedDate;
-
-  // Fetch OnlineDeliveryPlan & OnlinePostalRoutes from Google Sheets
+  // Load saved OnlineDeliveryPlan & OnlinePostalRoutes from Google Sheets
   const loadFromGoogleSheets = useCallback(
     async (silent = false) => {
       if (!spreadsheetId) return;
@@ -287,7 +437,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })
         );
       } catch (err: any) {
-        const msg = err?.details || err?.message || 'ไม่สามารถดึงข้อมูลแผนจัดส่งออนไลน์จาก Google Sheets ได้';
+        const msg =
+          err?.details || err?.message || 'ไม่สามารถดึงข้อมูลแผนจัดส่งออนไลน์จาก Google Sheets ได้';
         setUploadError(msg);
         if (!silent) {
           onShowToast?.('error', 'ดึงข้อมูลไม่สำเร็จ', msg);
@@ -299,14 +450,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [spreadsheetId, onShowToast]
   );
 
-  // Initial load from Google Sheets
   useEffect(() => {
     if (canUseSheets) {
       loadFromGoogleSheets(true);
     }
   }, [canUseSheets, loadFromGoogleSheets]);
 
-  // Sync routeAssignments & driverAssignments whenever activeRows or postalMappings change
+  // Sync base routeAssignments & driverAssignments whenever activeRows or postalMappings change
   useEffect(() => {
     const nextRoutes: Record<string, string> = {};
     const nextDrivers: Record<string, string> = {};
@@ -316,7 +466,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (!nextRoutes[zip]) {
         const savedMapping = postalMappingMap.get(zip);
         if (r.source === 'sheets' && r.assignedRoute) {
-          nextRoutes[zip] = r.assignedRoute;
+          // Strip " · คันที่ N" suffix if it was previously saved from auto-plan
+          nextRoutes[zip] = r.assignedRoute.split(' · คันที่ ')[0];
         } else if (savedMapping?.routeName) {
           nextRoutes[zip] = savedMapping.routeName;
         } else {
@@ -339,17 +490,21 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     setDriverAssignments(nextDrivers);
   }, [activeRows, postalMappingMap]);
 
-  // Process uploaded CSV / Excel ArrayBuffer
+  // Process uploaded BigSeller CSV / Excel ArrayBuffer
   const processArrayBuffer = async (
     buffer: ArrayBuffer,
     sourceFileName: string,
     sourceType: 'upload' | 'sample' = 'upload'
   ) => {
     setUploadError(null);
-    const { rows, formatLabel } = await parseOnlineOrdersFromFileBuffer(buffer, sourceFileName);
+    const { rows, formatLabel } = await parseOnlineOrdersFromFileBuffer(
+      buffer,
+      sourceFileName,
+      skuRules
+    );
 
     if (rows.length === 0) {
-      setUploadError('ไม่พบข้อมูลออเดอร์ในไฟล์ กรุณาตรวจสอบรูปแบบไฟล์ CSV หรือ Excel อีกครั้ง');
+      setUploadError('ไม่พบข้อมูลออเดอร์ในไฟล์ กรุณาตรวจสอบรูปแบบไฟล์ BigSeller (.xlsx / .csv) อีกครั้ง');
       return;
     }
 
@@ -369,7 +524,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     setPendingFileName(sourceFileName);
     setDetectedEncoding(formatLabel);
     setSelectedPostalCode('ALL');
-    setSelectedTruckRoute('ALL');
+    setSelectedTripId('ALL');
+    setOrderTripOverrides({});
+    setViewMode('by_truck');
   };
 
   const handleFileChange = async (file?: File | null) => {
@@ -380,15 +537,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       !lowerName.endsWith('.xlsx') &&
       !lowerName.endsWith('.xls')
     ) {
-      setUploadError('รองรับเฉพาะไฟล์นามสกุล .csv, .xlsx และ .xls เท่านั้น');
+      setUploadError('รองรับเฉพาะไฟล์นามสกุล .xlsx, .xls และ .csv เท่านั้น');
       return;
     }
     setIsLoadingFile(true);
     try {
       const buffer = await file.arrayBuffer();
-      processArrayBuffer(buffer, file.name, 'upload');
+      await processArrayBuffer(buffer, file.name, 'upload');
     } catch (err: any) {
-      setUploadError(err?.message || 'เกิดข้อผิดพลาดระหว่างอ่านไฟล์ CSV / Excel');
+      setUploadError(err?.message || 'เกิดข้อผิดพลาดระหว่างอ่านไฟล์ Excel / CSV');
     } finally {
       setIsLoadingFile(false);
     }
@@ -399,9 +556,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     setUploadError(null);
     try {
       const response = await fetch(SAMPLE_ONLINE_CSV_PATH);
-      if (!response.ok) throw new Error('ไม่สามารถโหลดไฟล์ตัวอย่างได้');
+      if (!response.ok) throw new Error('ไม่สามารถโหลดไฟล์ตัวอย่าง BigSeller ได้');
       const buffer = await response.arrayBuffer();
-      processArrayBuffer(buffer, 'Order-SKU-inprocess20260715090107415.csv (ไฟล์ตัวอย่าง)', 'sample');
+      await processArrayBuffer(
+        buffer,
+        'Order-SKU-inprocess20260715090107415.csv (ไฟล์ BigSeller จริง)',
+        'sample'
+      );
     } catch (err: any) {
       setUploadError(err?.message || 'ไม่สามารถโหลดไฟล์ตัวอย่างได้');
     } finally {
@@ -409,7 +570,352 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Save pending uploaded CSV to Google Sheets (OnlineDeliveryPlan + OnlinePostalRoutes)
+  // Grouping & SLA Evaluation for full active dataset (for KPIs and holding trays)
+  const fullGroupedDataset = useMemo(
+    () =>
+      groupOnlineOrdersByPostalCode(activeRows, {
+        planDateIso: selectedPlanDate,
+        skuRules,
+      }),
+    [activeRows, selectedPlanDate, skuRules]
+  );
+
+  // Filtered rows for interactive tables/views
+  const baseFilteredRows = useMemo(() => {
+    return activeRows.filter((row) => {
+      if (platformFilter !== 'ALL' && row.platform !== platformFilter) return false;
+      if (statusFilter !== 'ALL' && (row.deliveryStatus || 'pending') !== statusFilter) return false;
+      if (searchTerm.trim()) {
+        const q = searchTerm.trim().toLowerCase();
+        const hit =
+          row.orderNumber.toLowerCase().includes(q) ||
+          row.recipientName.toLowerCase().includes(q) ||
+          row.phone.toLowerCase().includes(q) ||
+          row.address.toLowerCase().includes(q) ||
+          row.city.toLowerCase().includes(q) ||
+          row.postalCode.toLowerCase().includes(q) ||
+          row.sku.toLowerCase().includes(q) ||
+          row.productName.toLowerCase().includes(q) ||
+          row.buyerNote.toLowerCase().includes(q) ||
+          row.sellerNote.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [activeRows, platformFilter, statusFilter, searchTerm]);
+
+  const filteredGrouped = useMemo(() => {
+    const grouped = groupOnlineOrdersByPostalCode(baseFilteredRows, {
+      planDateIso: selectedPlanDate,
+      skuRules,
+    });
+    if (slaFilter === 'ALL') return grouped;
+
+    const matchesSlaFilter = (ord: OnlineGroupedOrder) => {
+      if (slaFilter === 'tax_invoice') return ord.noteFlags.needsTaxInvoice;
+      return ord.sla.priority === slaFilter;
+    };
+
+    const waterOrders = grouped.waterOrders.filter(matchesSlaFilter);
+    const maskedOrders = grouped.maskedOrders.filter(matchesSlaFilter);
+    const groupedOrders = grouped.groupedOrders.filter(matchesSlaFilter);
+    const postalGroups = grouped.postalGroups
+      .map((pg) => {
+        const filteredOrders = pg.orders.filter(matchesSlaFilter);
+        return {
+          ...pg,
+          orders: filteredOrders,
+          totalQuantity: filteredOrders.reduce((s, o) => s + o.totalQuantity, 0),
+          totalPacks: filteredOrders.reduce((s, o) => s + o.totalPacks, 0),
+        };
+      })
+      .filter((pg) => pg.orders.length > 0);
+
+    return {
+      ...grouped,
+      groupedOrders,
+      waterOrders,
+      maskedOrders,
+      postalGroups,
+    };
+  }, [baseFilteredRows, selectedPlanDate, skuRules, slaFilter]);
+
+  const getZoneForPostal = useCallback(
+    (zip: string) =>
+      routeAssignments[zip] || postalMappingMap.get(zip)?.routeName || getDefaultTruckAssignment(zip),
+    [routeAssignments, postalMappingMap]
+  );
+
+  const getDriverForPostal = useCallback(
+    (zip: string) => driverAssignments[zip] || postalMappingMap.get(zip)?.driverName || '',
+    [driverAssignments, postalMappingMap]
+  );
+
+  // Auto-Planned Truck Trips (Zone + SLA P1->P2->P3 + Per-Vehicle 45 Stops / 450 Packs)
+  const plannedTrips: PlannedTruckTrip[] = useMemo(() => {
+    return autoPlanOnlineTruckTrips({
+      waterOrders: filteredGrouped.waterOrders,
+      getZoneForPostalCode: getZoneForPostal,
+      getDriverForPostalCode: getDriverForPostal,
+      fleetVehicles: activeFleetVehicles,
+      defaultMaxStops: DEFAULT_VEHICLE_MAX_STOPS,
+      defaultMaxPacks: DEFAULT_VEHICLE_MAX_PACKS,
+      orderTripOverrides,
+      tripVehicleOverrides,
+      tripLimitOverrides,
+    });
+  }, [
+    filteredGrouped.waterOrders,
+    getZoneForPostal,
+    getDriverForPostal,
+    activeFleetVehicles,
+    orderTripOverrides,
+    tripVehicleOverrides,
+    tripLimitOverrides,
+  ]);
+
+  // Map orderGroupKey -> planned trip (used when saving auto-planned trip assignments to Google Sheets!)
+  const orderToTripMap = useMemo(() => {
+    const map = new Map<string, PlannedTruckTrip>();
+    for (const trip of plannedTrips) {
+      for (const ord of trip.orders) {
+        map.set(ord.orderGroupKey, trip);
+      }
+    }
+    return map;
+  }, [plannedTrips]);
+
+  // Top-level KPIs (strictly separated: water ready vs masked vs non-water)
+  const datasetSummary = useMemo(() => {
+    const { waterOrders, maskedOrders, nonWaterOrders } = fullGroupedDataset;
+    const totalWaterStops = waterOrders.length;
+    const totalWaterPacks = waterOrders.reduce((s, o) => s + o.totalPacks, 0);
+    const totalWaterUnits = waterOrders.reduce((s, o) => s + o.totalQuantity, 0);
+
+    let criticalCount = 0;
+    let dueSoonCount = 0;
+    let normalCount = 0;
+    let taxInvoiceCount = 0;
+    let officeHoursCount = 0;
+
+    for (const o of waterOrders) {
+      if (o.sla.priority === 'critical') criticalCount++;
+      else if (o.sla.priority === 'due_soon') dueSoonCount++;
+      else normalCount++;
+      if (o.noteFlags.needsTaxInvoice) taxInvoiceCount++;
+      if (o.noteFlags.weekdayOfficeHoursOnly) officeHoursCount++;
+    }
+
+    const maskedPacks = maskedOrders.reduce((s, o) => s + o.totalPacks, 0);
+    const maskedCritical = maskedOrders.filter((o) => o.sla.priority === 'critical').length;
+    const scientificNotationRows = activeRows.filter((r) => r.hasScientificOrderId).length;
+    const overloadedTrips = plannedTrips.filter((t) => t.isOverStops || t.isOverPacks).length;
+
+    return {
+      totalRows: activeRows.length,
+      totalWaterStops,
+      totalWaterPacks,
+      totalWaterUnits,
+      criticalCount,
+      dueSoonCount,
+      normalCount,
+      taxInvoiceCount,
+      officeHoursCount,
+      maskedOrderCount: maskedOrders.length,
+      maskedPacks,
+      maskedCritical,
+      nonWaterOrderCount: nonWaterOrders.length,
+      scientificNotationRows,
+      tripCount: plannedTrips.length,
+      overloadedTrips,
+    };
+  }, [fullGroupedDataset, activeRows, plannedTrips]);
+
+  const platformsList = useMemo(() => {
+    const set = new Set<string>();
+    activeRows.forEach((r) => set.add(r.platform));
+    return Array.from(set).sort();
+  }, [activeRows]);
+
+  // Detected SKUs in current active rows (helpful inside SKU Rule Settings Modal)
+  const detectedSkusInDataset = useMemo(() => {
+    const map = new Map<
+      string,
+      { sku: string; productName: string; packsPerUnit: number; isNonWater: boolean; totalUnits: number }
+    >();
+    for (const r of activeRows) {
+      const k = (r.sku || r.productName || 'UNKNOWN').toUpperCase();
+      const prev = map.get(k);
+      if (prev) {
+        prev.totalUnits += r.quantity;
+      } else {
+        map.set(k, {
+          sku: r.sku || '-',
+          productName: r.productName,
+          packsPerUnit: r.packsPerUnit ?? 1,
+          isNonWater: Boolean(r.isNonWater),
+          totalUnits: r.quantity,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.totalUnits - a.totalUnits);
+  }, [activeRows]);
+
+  // Auto-Route action: resets manual overrides and snaps to clean zone + SLA + 45/450 bin-packed trips
+  const handleRunAutoRoute = () => {
+    setOrderTripOverrides({});
+    setSelectedTripId('ALL');
+    setViewMode('by_truck');
+    onShowToast?.(
+      'success',
+      'จัดแผนรถอัตโนมัติเรียบร้อย',
+      `จัด ${datasetSummary.totalWaterStops} จุด (${datasetSummary.totalWaterPacks.toLocaleString()} แพค) ลง ${plannedTrips.length} คัน ตามลำดับ SLA จ.–ส. และลิมิต 45 จุด / 450 แพคแล้ว`
+    );
+  };
+
+  // Split an overloaded truck trip automatically into overflow trip
+  const handleSplitOverloadedTrip = (trip: PlannedTruckTrip) => {
+    const nextOverrides: Record<string, string> = { ...orderTripOverrides };
+    let stopsAcc = 0;
+    let packsAcc = 0;
+    let splitIdx = trip.tripIndex + 1;
+
+    // Find an unused trip index for this zone
+    const existingIds = new Set(plannedTrips.map((t) => t.tripId));
+    while (existingIds.has(`${trip.baseZone} · คันที่ ${splitIdx}`)) {
+      splitIdx++;
+    }
+
+    let overflowTripId = `${trip.baseZone} · คันที่ ${splitIdx}`;
+    let overflowStops = 0;
+    let overflowPacks = 0;
+    let movedCount = 0;
+
+    for (const ord of trip.orders) {
+      const fitsPrimary =
+        stopsAcc + 1 <= trip.maxStops &&
+        (stopsAcc === 0 || packsAcc + ord.totalPacks <= trip.maxPacks);
+
+      if (fitsPrimary) {
+        stopsAcc++;
+        packsAcc += ord.totalPacks;
+      } else {
+        if (
+          overflowStops > 0 &&
+          (overflowStops + 1 > trip.maxStops || overflowPacks + ord.totalPacks > trip.maxPacks)
+        ) {
+          splitIdx++;
+          while (existingIds.has(`${trip.baseZone} · คันที่ ${splitIdx}`)) {
+            splitIdx++;
+          }
+          overflowTripId = `${trip.baseZone} · คันที่ ${splitIdx}`;
+          overflowStops = 0;
+          overflowPacks = 0;
+        }
+        nextOverrides[ord.orderGroupKey] = overflowTripId;
+        overflowStops++;
+        overflowPacks += ord.totalPacks;
+        movedCount++;
+      }
+    }
+
+    setOrderTripOverrides(nextOverrides);
+    if (movedCount > 0) {
+      onShowToast?.(
+        'success',
+        'แตกคันอัตโนมัติสำเร็จ',
+        `ย้าย ${movedCount} จุดที่เกินลิมิตจาก ${trip.tripId} ไปยัง ${overflowTripId} แล้ว`
+      );
+    }
+  };
+
+  // Move a single order to another trip (or create a brand-new trip)
+  const handleMoveOrderToTrip = (order: OnlineGroupedOrder, targetTripId: string) => {
+    if (!targetTripId) return;
+    if (targetTripId === '__NEW_TRIP__') {
+      const zone = getZoneForPostal(order.postalCode);
+      const existingIds = new Set(plannedTrips.map((t) => t.tripId));
+      let idx = 1;
+      while (existingIds.has(`${zone} · คันที่ ${idx}`)) {
+        idx++;
+      }
+      const freshTripId = `${zone} · คันที่ ${idx}`;
+      setOrderTripOverrides((prev) => ({ ...prev, [order.orderGroupKey]: freshTripId }));
+      onShowToast?.('info', 'สร้างคันใหม่แล้ว', `ย้ายออเดอร์ ${order.orderNumber} ไปยัง ${freshTripId}`);
+      return;
+    }
+    setOrderTripOverrides((prev) => ({ ...prev, [order.orderGroupKey]: targetTripId }));
+  };
+
+  // Change assigned FleetVehicle on a trip (automatically applies that vehicle's per-vehicle stop/pack limits!)
+  const handleChangeTripVehicle = (tripId: string, vehicleId: string) => {
+    setTripVehicleOverrides((prev) => ({ ...prev, [tripId]: vehicleId }));
+    const veh = fleetVehicles.find((v) => v.id === vehicleId);
+    if (veh) {
+      setTripLimitOverrides((prev) => ({
+        ...prev,
+        [tripId]: {
+          maxStops: veh.maxStopsPerDay ?? DEFAULT_VEHICLE_MAX_STOPS,
+          maxPacks: veh.maxPacksPerDay ?? DEFAULT_VEHICLE_MAX_PACKS,
+        },
+      }));
+    }
+  };
+
+  // Inline daily limit override for a trip
+  const handleChangeTripLimit = (tripId: string, field: 'maxStops' | 'maxPacks', value: number) => {
+    const safeVal = Math.max(1, value || (field === 'maxStops' ? DEFAULT_VEHICLE_MAX_STOPS : DEFAULT_VEHICLE_MAX_PACKS));
+    setTripLimitOverrides((prev) => ({
+      ...prev,
+      [tripId]: {
+        ...prev[tripId],
+        [field]: safeVal,
+      },
+    }));
+  };
+
+  // Sync currently planned truck trips (route + driver) directly onto Google Sheets for saved rows
+  const handleSyncPlannedTripsToSheets = async () => {
+    if (!canUseSheets || !spreadsheetId || isPreviewingUpload) return;
+    const rowsToUpdate: OnlineOrderRawRow[] = [];
+
+    for (const row of savedRowsForSelectedDate) {
+      if (row.isMasked || row.isNonWater) continue;
+      const trip = orderToTripMap.get(row.orderGroupKey || row.orderNumber);
+      if (!trip) continue;
+      const nextRoute = trip.tripId;
+      const nextDriver = trip.driverName || trip.vehiclePlate || row.assignedDriver || '';
+      if (row.assignedRoute !== nextRoute || row.assignedDriver !== nextDriver) {
+        rowsToUpdate.push({
+          ...row,
+          assignedRoute: nextRoute,
+          assignedDriver: nextDriver,
+        });
+      }
+    }
+
+    if (rowsToUpdate.length === 0) {
+      onShowToast?.('info', 'ข้อมูลเป็นปัจจุบันแล้ว', 'แผนสายรถและคนขับใน Google Sheets ตรงกับหน้าจอแล้ว');
+      return;
+    }
+
+    setIsSyncingInline(true);
+    try {
+      await updateOnlinePlanRowsInSheet(spreadsheetId, rowsToUpdate);
+      await loadFromGoogleSheets(true);
+      onShowToast?.(
+        'success',
+        'บันทึกแผนจัดรถลง Google Sheets แล้ว',
+        `อัปเดตแผนจัดรถและคนขับจำนวน ${rowsToUpdate.length} แถวเรียบร้อย`
+      );
+    } catch (err: any) {
+      onShowToast?.('error', 'บันทึกแผนรถไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+    } finally {
+      setIsSyncingInline(false);
+    }
+  };
+
+  // Save staged BigSeller upload to Google Sheets (applying planned trip assignments + auto-unmasking!)
   const handleSavePendingToSheets = async () => {
     if (!canUseSheets || !spreadsheetId) {
       onShowToast?.(
@@ -419,57 +925,71 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
       return;
     }
-    if (pendingRows.length === 0) return;
+    if (enrichedPendingRows.length === 0) return;
 
     setIsSavingToSheets(true);
     setUploadError(null);
     try {
+      // Attach planned trip route & vehicle driver to each water row before saving
+      const rowsPrepared = enrichedPendingRows.map((row) => {
+        const trip = orderToTripMap.get(row.orderGroupKey || row.orderNumber);
+        if (trip) {
+          return {
+            ...row,
+            assignedRoute: trip.tripId,
+            assignedDriver: trip.driverName || trip.vehiclePlate || driverAssignments[row.postalCode] || '',
+          };
+        }
+        return row;
+      });
+
       const result = await saveOnlineDeliveryPlanBatchToSheet(
         spreadsheetId,
         selectedPlanDate,
-        pendingRows,
+        rowsPrepared,
         routeAssignments,
         driverAssignments,
-        { skipMasked: skipMaskedOnSave }
+        { skipMasked: skipMaskedOnSave, skipNonWater: skipNonWaterOnSave }
       );
 
-      // Save postal-code -> route & driver mappings so tomorrow auto-routes!
       let savedMappingCount = 0;
       if (rememberRoutesOnSave) {
         const uniqueZips: string[] = Array.from(
-          new Set<string>(pendingRows.filter((r) => !r.isMasked).map((r) => r.postalCode))
+          new Set<string>(
+            enrichedPendingRows
+              .filter((r) => !r.isMasked && !r.isNonWater)
+              .map((r) => r.postalCode)
+          )
         );
         const mappingPayload = uniqueZips.map((zip) => ({
           postalCode: zip,
           routeName: routeAssignments[zip] || getDefaultTruckAssignment(zip),
           driverName: driverAssignments[zip] || '',
         }));
-        savedMappingCount = await saveOnlinePostalRoutesBatchToSheet(
-          spreadsheetId,
-          mappingPayload
-        );
+        savedMappingCount = await saveOnlinePostalRoutesBatchToSheet(spreadsheetId, mappingPayload);
       }
 
-      // Clear staged upload & reload fresh saved records from Google Sheets
       setPendingRows([]);
       setPendingFileName('');
+      setOrderTripOverrides({});
       await loadFromGoogleSheets(true);
 
-      const parts = [`เพิ่มใหม่ ${result.addedCount} แถว`];
-      if (result.skippedDuplicateCount > 0) {
-        parts.push(`ข้ามรายการซ้ำ ${result.skippedDuplicateCount} แถว`);
+      const parts: string[] = [];
+      if (result.addedCount > 0) parts.push(`เพิ่มใหม่ ${result.addedCount} แถว`);
+      if (result.updatedUnmaskedCount > 0) {
+        parts.push(`ปลดปกปิดที่อยู่ ${result.updatedUnmaskedCount} แถว`);
       }
-      if (result.skippedMaskedCount > 0) {
-        parts.push(`ข้ามรายการปกปิด (****) ${result.skippedMaskedCount} แถว`);
+      if (result.skippedDuplicateCount > 0) parts.push(`ข้ามซ้ำ ${result.skippedDuplicateCount} แถว`);
+      if (result.skippedMaskedCount > 0) parts.push(`ข้ามปกปิด (****) ${result.skippedMaskedCount} แถว`);
+      if (result.skippedNonWaterCount > 0) {
+        parts.push(`แยกไม่ใช่น้ำดื่ม ${result.skippedNonWaterCount} แถว`);
       }
-      if (savedMappingCount > 0) {
-        parts.push(`อัปเดตสายรหัสไปรษณีย์ ${savedMappingCount} รหัส`);
-      }
+      if (savedMappingCount > 0) parts.push(`จำสาย ปณ. ${savedMappingCount} รหัส`);
 
       onShowToast?.(
         'success',
         `บันทึกลง Google Sheets สำเร็จ (${formatThaiShortDate(selectedPlanDate)})`,
-        parts.join(' · ')
+        parts.join(' · ') || 'อัปเดตข้อมูลเรียบร้อย'
       );
     } catch (err: any) {
       const msg = err?.details || err?.message || 'เกิดข้อผิดพลาดขณะบันทึกลง Google Sheets';
@@ -480,7 +1000,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Update route assignment for a postal code (live-syncs to Google Sheets if viewing saved rows)
+  // Update postal-code base route assignment
   const handleChangePostalRoute = async (postalCode: string, newRoute: string) => {
     setRouteAssignments((prev) => ({ ...prev, [postalCode]: newRoute }));
 
@@ -491,14 +1011,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return;
     }
 
-    // Live-sync saved rows & postal route mapping to Google Sheets
     if (!canUseSheets || !spreadsheetId) return;
 
     const affectedRows = savedRowsForSelectedDate
       .filter((r) => r.postalCode === postalCode)
       .map((r) => ({ ...r, assignedRoute: newRoute }));
 
-    // Optimistic update
     setSheetAllRows((prev) =>
       prev.map((r) =>
         r.planDate === selectedPlanDate && r.postalCode === postalCode
@@ -521,7 +1039,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             ])
           : Promise.resolve(0),
       ]);
-      // Refresh postal mappings cache
       if (postalCode !== 'MASKED') {
         const freshMappings = await fetchOnlinePostalRoutesFromSheet(spreadsheetId);
         setPostalMappings(freshMappings);
@@ -529,7 +1046,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onShowToast?.(
         'success',
         'อัปเดตสายจัดส่งแล้ว',
-        `รหัส ${postalCode} → ${newRoute} (จำค่าสายนี้ไว้สำหรับวันถัดไปแล้ว)`
+        `รหัส ${postalCode} → ${newRoute} (จำค่าไว้สำหรับวันถัดไปแล้ว)`
       );
     } catch (err: any) {
       onShowToast?.('error', 'ซิงค์สายจัดส่งไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
@@ -538,7 +1055,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Update driver assignment for a postal code (live-syncs to Google Sheets if viewing saved rows)
+  // Update postal-code driver assignment
   const handleChangePostalDriver = async (postalCode: string, newDriver: string) => {
     setDriverAssignments((prev) => ({ ...prev, [postalCode]: newDriver }));
 
@@ -593,14 +1110,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Update delivery status for an order (all SKU rows sharing orderNumber on selectedPlanDate)
+  // Update delivery status for an order (uses collision-safe orderGroupKey)
   const handleUpdateOrderDeliveryStatus = async (
-    orderNumber: string,
+    order: OnlineGroupedOrder,
     newStatus: OnlineDeliveryStatus
   ) => {
+    const matchRow = (r: OnlineOrderRawRow) =>
+      (r.orderGroupKey || r.orderNumber) === order.orderGroupKey ||
+      (!order.hasScientificOrderId && r.orderNumber === order.orderNumber);
+
     if (isPreviewingUpload) {
       setPendingRows((prev) =>
-        prev.map((r) => (r.orderNumber === orderNumber ? { ...r, deliveryStatus: newStatus } : r))
+        prev.map((r) => (matchRow(r) ? { ...r, deliveryStatus: newStatus } : r))
       );
       return;
     }
@@ -608,13 +1129,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (!canUseSheets || !spreadsheetId) return;
 
     const affectedRows = savedRowsForSelectedDate
-      .filter((r) => r.orderNumber === orderNumber)
+      .filter(matchRow)
       .map((r) => ({ ...r, deliveryStatus: newStatus }));
 
-    // Optimistic update
     setSheetAllRows((prev) =>
       prev.map((r) =>
-        r.planDate === selectedPlanDate && r.orderNumber === orderNumber
+        r.planDate === selectedPlanDate && matchRow(enrichOnlineOrderRow(r, skuRules))
           ? { ...r, deliveryStatus: newStatus }
           : r
       )
@@ -626,7 +1146,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onShowToast?.(
         'success',
         'อัปเดตสถานะจัดส่งแล้ว',
-        `ออเดอร์ ${orderNumber} → ${getOnlineStatusLabelThai(newStatus)}`
+        `ออเดอร์ ${order.orderNumber} → ${getOnlineStatusLabelThai(newStatus)}`
       );
     } catch (err: any) {
       onShowToast?.('error', 'อัปเดตสถานะไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
@@ -636,7 +1156,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Add or update a rule in the Postal Route Mapping Modal
+  // Postal Route Mapping Modal submit
   const handleAddOrUpdateMappingRule = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanZip = newMapZip.replace(/\D/g, '').slice(0, 5);
@@ -667,11 +1187,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       setPostalMappings(fresh);
       setNewMapZip('');
       setNewMapNotes('');
-      onShowToast?.(
-        'success',
-        'บันทึกสายรหัสไปรษณีย์แล้ว',
-        `รหัส ${cleanZip} → ${newMapRoute.trim()}`
-      );
+      onShowToast?.('success', 'บันทึกสายรหัสไปรษณีย์แล้ว', `รหัส ${cleanZip} → ${newMapRoute.trim()}`);
     } catch (err: any) {
       onShowToast?.('error', 'บันทึกไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
     } finally {
@@ -679,131 +1195,99 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Apply platform, status, masked, and search filters before grouping
-  const baseFilteredRows = useMemo(() => {
-    return activeRows.filter((row) => {
-      if (hideMasked && row.isMasked) return false;
-      if (platformFilter !== 'ALL' && row.platform !== platformFilter) return false;
-      if (statusFilter !== 'ALL' && (row.deliveryStatus || 'pending') !== statusFilter) return false;
-      if (searchTerm.trim()) {
-        const q = searchTerm.trim().toLowerCase();
-        const hit =
-          row.orderNumber.toLowerCase().includes(q) ||
-          row.recipientName.toLowerCase().includes(q) ||
-          row.phone.toLowerCase().includes(q) ||
-          row.address.toLowerCase().includes(q) ||
-          row.city.toLowerCase().includes(q) ||
-          row.postalCode.toLowerCase().includes(q) ||
-          row.sku.toLowerCase().includes(q) ||
-          row.productName.toLowerCase().includes(q) ||
-          row.buyerNote.toLowerCase().includes(q);
-        if (!hit) return false;
-      }
-      return true;
-    });
-  }, [activeRows, hideMasked, platformFilter, statusFilter, searchTerm]);
-
-  const { groupedOrders, postalGroups } = useMemo(
-    () => groupOnlineOrdersByPostalCode(baseFilteredRows),
-    [baseFilteredRows]
-  );
-
-  // Dataset KPIs for currently displayed rows
-  const datasetSummary = useMemo(() => {
-    const { groupedOrders: allOrders, postalGroups: allGroups } =
-      groupOnlineOrdersByPostalCode(activeRows);
-    const validPostalGroups = allGroups.filter((g) => !g.isMasked);
-    const maskedGroup = allGroups.find((g) => g.isMasked);
-    const totalUnits = activeRows.reduce((sum, r) => sum + r.quantity, 0);
-    const platformCounts: Record<string, number> = {};
-    let completedCount = 0;
-    allOrders.forEach((o) => {
-      platformCounts[o.platform] = (platformCounts[o.platform] || 0) + 1;
-      if (o.deliveryStatus === 'completed') completedCount++;
-    });
-    return {
-      totalRows: activeRows.length,
-      totalOrders: allOrders.length,
-      totalUnits,
-      completedCount,
-      validPostalCount: validPostalGroups.length,
-      validOrderCount: allOrders.length - (maskedGroup?.orders.length || 0),
-      maskedOrderCount: maskedGroup?.orders.length || 0,
-      platformCounts,
-    };
-  }, [activeRows]);
-
-  // Truck-route grouped summary
-  const truckRouteGroups = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        routeName: string;
-        postalCodes: string[];
-        districts: string[];
-        orders: typeof groupedOrders;
-        totalQuantity: number;
-        skuMap: Map<string, { sku: string; productName: string; quantity: number }>;
-        isMaskedOnly: boolean;
-      }
-    >();
-
-    for (const pg of postalGroups) {
-      const assigned =
-        routeAssignments[pg.postalCode] || getDefaultTruckAssignment(pg.postalCode);
-      const entry = map.get(assigned) || {
-        routeName: assigned,
-        postalCodes: [],
-        districts: [],
-        orders: [],
-        totalQuantity: 0,
-        skuMap: new Map(),
-        isMaskedOnly: pg.isMasked,
-      };
-
-      if (!pg.isMasked) entry.isMaskedOnly = false;
-      if (!entry.postalCodes.includes(pg.postalCode)) entry.postalCodes.push(pg.postalCode);
-      pg.districts.forEach((d) => {
-        if (!entry.districts.includes(d)) entry.districts.push(d);
-      });
-      entry.orders.push(...pg.orders);
-      entry.totalQuantity += pg.totalQuantity;
-      pg.skuSummary.forEach((s) => {
-        const key = s.sku || s.productName;
-        const prev = entry.skuMap.get(key);
-        if (prev) prev.quantity += s.quantity;
-        else entry.skuMap.set(key, { ...s });
-      });
-
-      map.set(assigned, entry);
+  // SKU Pack Multiplier Rule handlers
+  const handleAddSkuRule = (e: React.FormEvent) => {
+    e.preventDefault();
+    const prefix = newSkuPrefix.trim().toUpperCase();
+    if (!prefix) {
+      onShowToast?.('error', 'กรุณาระบุรหัส SKU', 'เช่น IORA005, IORA013 หรือ SUNFOOD');
+      return;
     }
+    const nextRule: SkuPackRule = {
+      skuPrefix: prefix,
+      packsPerUnit: newSkuNonWater ? 0 : Math.max(1, Number(newSkuPacks) || 1),
+      isNonWater: newSkuNonWater,
+      label:
+        newSkuLabel.trim() ||
+        (newSkuNonWater ? 'สินค้าไม่ใช่น้ำดื่ม (แยกจัดส่ง)' : `×${Math.max(1, Number(newSkuPacks) || 1)} แพค/ชุด`),
+    };
+    const next = [
+      ...skuRules.filter((r) => r.skuPrefix.toUpperCase() !== prefix),
+      nextRule,
+    ];
+    setSkuRules(next);
+    saveSkuPackRules(next);
+    setNewSkuPrefix('');
+    setNewSkuLabel('');
+    setNewSkuPacks(10);
+    setNewSkuNonWater(false);
+    onShowToast?.('success', 'บันทึกกฎตัวคูณแพคแล้ว', `${prefix}: ${nextRule.label}`);
+  };
 
-    return Array.from(map.values())
-      .map((e) => ({
-        ...e,
-        skuSummary: Array.from(e.skuMap.values()).sort((a, b) => b.quantity - a.quantity),
-      }))
-      .sort((a, b) => {
-        if (a.isMaskedOnly !== b.isMaskedOnly) return a.isMaskedOnly ? 1 : -1;
-        return b.orders.length - a.orders.length;
-      });
-  }, [postalGroups, routeAssignments]);
+  const handleDeleteSkuRule = (prefix: string) => {
+    const next = skuRules.filter((r) => r.skuPrefix !== prefix);
+    setSkuRules(next);
+    saveSkuPackRules(next);
+  };
 
-  const platformsList = useMemo(() => {
-    const set = new Set<string>();
-    activeRows.forEach((r) => set.add(r.platform));
-    return Array.from(set).sort();
-  }, [activeRows]);
+  const handleResetSkuRules = () => {
+    setSkuRules([...DEFAULT_SKU_PACK_RULES]);
+    saveSkuPackRules([...DEFAULT_SKU_PACK_RULES]);
+    onShowToast?.('info', 'รีเซ็ตค่าเริ่มต้นแล้ว', 'กลับมาใช้ค่าตัวคูณแพคมาตรฐาน IORA / SUNFOOD');
+  };
+
+  // Print helper for Planned Truck Trip
+  const openPrintForTrip = (trip: PlannedTruckTrip) => {
+    setPrintSheet({
+      title: `ใบเบิกสินค้าขึ้นรถ & ใบจัดส่ง — ${trip.tripId}`,
+      subtitle: `รหัสไปรษณีย์: ${trip.postalCodes.join(', ')}${
+        trip.districts.length > 0 ? ` (${trip.districts.slice(0, 5).join(', ')})` : ''
+      }`,
+      vehiclePlate: trip.vehiclePlate,
+      driverName: trip.driverName,
+      maxStops: trip.maxStops,
+      maxPacks: trip.maxPacks,
+      stopCount: trip.stopCount,
+      totalPacks: trip.totalPacks,
+      totalUnits: trip.totalUnits,
+      taxInvoiceCount: trip.taxInvoiceCount,
+      skuSummary: trip.skuSummary,
+      orders: trip.orders,
+    });
+  };
+
+  // Print helper for Postal Code Group
+  const openPrintForPostalGroup = (group: PostalCodeRouteGroup) => {
+    setPrintSheet({
+      title: `ใบจัดส่งออนไลน์ — สายรหัส ${group.isMasked ? '****' : group.postalCode}`,
+      subtitle: `${getZoneForPostal(group.postalCode)}${
+        group.districts.length > 0 ? ` (${group.districts.join(', ')})` : ''
+      }`,
+      driverName: getDriverForPostal(group.postalCode),
+      stopCount: group.orders.length,
+      totalPacks: group.totalPacks,
+      totalUnits: group.totalQuantity,
+      taxInvoiceCount: group.taxInvoiceCount,
+      skuSummary: group.skuSummary.map((s) => ({
+        sku: s.sku,
+        productName: s.productName,
+        units: s.quantity,
+        packs: s.packs,
+      })),
+      orders: group.orders,
+    });
+  };
 
   const visiblePostalGroups = useMemo(() => {
-    if (selectedPostalCode === 'ALL') return postalGroups;
-    return postalGroups.filter((g) => g.postalCode === selectedPostalCode);
-  }, [postalGroups, selectedPostalCode]);
+    const nonMasked = filteredGrouped.postalGroups.filter((g) => !g.isMasked);
+    if (selectedPostalCode === 'ALL') return nonMasked;
+    return nonMasked.filter((g) => g.postalCode === selectedPostalCode);
+  }, [filteredGrouped.postalGroups, selectedPostalCode]);
 
-  const visibleTruckGroups = useMemo(() => {
-    if (selectedTruckRoute === 'ALL') return truckRouteGroups;
-    return truckRouteGroups.filter((g) => g.routeName === selectedTruckRoute);
-  }, [truckRouteGroups, selectedTruckRoute]);
+  const visibleTrips = useMemo(() => {
+    if (selectedTripId === 'ALL') return plannedTrips;
+    return plannedTrips.filter((t) => t.tripId === selectedTripId);
+  }, [plannedTrips, selectedTripId]);
 
   const visibleRawRows = useMemo(() => {
     if (selectedPostalCode === 'ALL') return baseFilteredRows;
@@ -826,11 +1310,21 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   const handleExportCsv = () => {
     if (activeRows.length === 0) return;
-    const csvContent = buildExportOnlinePlanCsv(
-      activeRows,
-      routeAssignments,
-      driverAssignments
-    );
+    const rowsWithTrips = activeRows.map((row) => {
+      const trip = orderToTripMap.get(row.orderGroupKey || row.orderNumber);
+      if (trip) {
+        return {
+          ...row,
+          assignedRoute: trip.tripId,
+          assignedDriver: trip.driverName || trip.vehiclePlate || row.assignedDriver || '',
+        };
+      }
+      return row;
+    });
+    const csvContent = buildExportOnlinePlanCsv(rowsWithTrips, routeAssignments, driverAssignments, {
+      planDateIso: selectedPlanDate,
+      skuRules,
+    });
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -844,7 +1338,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* 1. Production Control Bar: Date Picker + Google Sheets Sync + Upload CSV */}
+      {/* 1. Control Bar: Date Picker + BigSeller Import + Auto-Route + SKU Rules + Postal Mapping */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -872,39 +1366,29 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           }}
         />
 
-        {/* Top Row: Title + Date Selector + Primary Actions */}
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-              <BrandLogo brand="google-sheets" className="w-5 h-5" />
+            <div className="w-10 h-10 rounded-xl bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
+              <Truck className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
-                  แผนงานจัดส่งออนไลน์ (Google Sheets)
+                  แผนจัดส่งออนไลน์ (BigSeller Auto-Route)
                 </h2>
-                {canUseSheets ? (
-                  <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
-                    <BrandLogo brand="google-sheets" className="w-3 h-3 text-[#34A853] shrink-0" />
-                    <span>เชื่อมชีต OnlineDeliveryPlan</span>
-                  </span>
-                ) : (
-                  <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
-                    ยังไม่เชื่อมต่อ Google Sheets
-                  </span>
-                )}
+                <span className="text-xs text-slate-500">
+                  {canUseSheets ? '· เชื่อมชีต OnlineDeliveryPlan' : '· โหมดออฟไลน์ในเครื่อง'}
+                </span>
                 {isSyncingInline && (
-                  <span className="text-[11px] font-medium text-blue-600 inline-flex items-center gap-1">
+                  <span className="text-xs font-medium text-blue-600 inline-flex items-center gap-1">
                     <Loader2 className="w-3 h-3 animate-spin" />
                     <span>กำลังซิงค์...</span>
                   </span>
                 )}
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                อัปโหลดไฟล์ Excel (.xlsx, .xls) หรือ CSV ประจำวัน แยกสายส่งอัตโนมัติตามรหัสไปรษณีย์ และบันทึกลง Google Sheets
-                {lastSyncedAt && (
-                  <span className="ml-2 text-slate-400">· ซิงค์ล่าสุด {lastSyncedAt} น.</span>
-                )}
+                นำเข้าไฟล์ BigSeller (.xlsx / .csv) คำนวณแพคจริงตาม SKU · เรียงความด่วน SLA 3–7 วันทำการ (จ.–ส.) · แตกคันอัตโนมัติตามลิมิตรถรายคัน
+                {lastSyncedAt && <span className="ml-1.5 text-slate-400">· ซิงค์ล่าสุด {lastSyncedAt} น.</span>}
               </p>
             </div>
           </div>
@@ -924,9 +1408,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   setSelectedPlanDate(nextDate);
                   setPendingRows((prev) => prev.map((r) => ({ ...r, planDate: nextDate })));
                   setSelectedPostalCode('ALL');
-                  setSelectedTruckRoute('ALL');
+                  setSelectedTripId('ALL');
                 }}
-                className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer"
+                className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer tabular-nums"
               />
             </div>
 
@@ -934,19 +1418,40 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isLoadingFile || isSavingToSheets}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>อัปโหลด Excel / CSV</span>
+              <span>อัปโหลด BigSeller (.xlsx/.csv)</span>
+            </button>
+
+            {datasetSummary.totalWaterStops > 0 && (
+              <button
+                type="button"
+                onClick={handleRunAutoRoute}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title="จัดเรียงงานตาม SLA 3–7 วันทำการ และแตกคันอัตโนมัติตามลิมิตจุด/แพค"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>จัดรถอัตโนมัติ</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsSkuModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
+              <span>ตัวคูณแพค SKU ({skuRules.length})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsMappingModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <BookmarkCheck className="w-3.5 h-3.5 text-blue-600" />
-              <span>ตารางสายรหัสไปรษณีย์ ({postalMappings.length})</span>
+              <span>สาย ปณ. ({postalMappings.length})</span>
             </button>
 
             {canUseSheets && (
@@ -954,10 +1459,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 type="button"
                 onClick={() => loadFromGoogleSheets(false)}
                 disabled={isLoadingSheets}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                 title="ดึงข้อมูลล่าสุดจาก Google Sheets"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingSheets ? 'animate-spin text-blue-600' : ''}`} />
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${isLoadingSheets ? 'animate-spin text-blue-600' : ''}`}
+                />
                 <span className="hidden sm:inline">รีเฟรช</span>
               </button>
             )}
@@ -966,7 +1473,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               <button
                 type="button"
                 onClick={handleExportCsv}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">ส่งออก CSV</span>
@@ -975,7 +1482,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           </div>
         </div>
 
-        {/* Saved Dates Quick Switcher Strip (dates already stored in Google Sheets) */}
+        {/* Saved Dates Quick Switcher */}
         {savedDatesSummary.length > 0 && (
           <div className="pt-3 border-t border-slate-100 flex items-center gap-2 overflow-x-auto no-scrollbar">
             <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
@@ -990,22 +1497,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   onClick={() => {
                     setSelectedPlanDate(d.date);
                     setSelectedPostalCode('ALL');
-                    setSelectedTruckRoute('ALL');
+                    setSelectedTripId('ALL');
+                    setOrderTripOverrides({});
                   }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isSelected
-                      ? 'bg-blue-600 text-white border-blue-600'
+                      ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50/50'
                   }`}
                 >
                   <span>{formatThaiShortDate(d.date)}</span>
-                  <span
-                    className={`font-mono tabular-nums text-[10px] px-1 rounded ${
-                      isSelected ? 'bg-blue-500 text-white' : 'bg-white text-slate-600'
-                    }`}
-                  >
-                    {d.orderCount}
-                  </span>
+                  <span className="font-mono tabular-nums text-[10px] opacity-80">({d.orderCount})</span>
                 </button>
               );
             })}
@@ -1014,33 +1516,47 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
         {/* Pending Upload Review & Save to Google Sheets Bar */}
         {isPreviewingUpload && (
-          <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 sm:p-4 space-y-3">
+          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 sm:p-4 space-y-3">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="space-y-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-900">
-                    <CloudUpload className="w-4 h-4 text-blue-600 shrink-0" />
-                    <span>เตรียมบันทึกลง Google Sheets รอบวันที่ {formatThaiShortDate(selectedPlanDate)}</span>
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-950">
+                    <CloudUpload className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                    <span>
+                      ไฟล์พร้อมบันทึกลง Google Sheets รอบวันที่ {formatThaiShortDate(selectedPlanDate)}
+                    </span>
                   </span>
                   <span className="text-[11px] font-mono text-slate-600 truncate max-w-xs">
-                    ({pendingFileName} · {detectedEncoding})
+                    {pendingFileName} · {detectedEncoding}
                   </span>
                 </div>
-                <div className="text-xs text-slate-700 flex items-center gap-x-3 gap-y-1 flex-wrap">
+                <div className="text-xs text-slate-700 flex items-center gap-x-2.5 gap-y-1 flex-wrap tabular-nums">
                   <span>
-                    พร้อมเพิ่มใหม่:{' '}
-                    <strong className="font-mono text-blue-800">{pendingUploadStats.willSaveCount}</strong> แถว
+                    พร้อมบันทึก:{' '}
+                    <strong className="font-mono text-[#1D4ED8]">{pendingUploadStats.willSaveCount}</strong>{' '}
+                    แถว
                   </span>
+                  {pendingUploadStats.unmaskUpgradeCount > 0 && (
+                    <span className="text-emerald-700 font-semibold">
+                      · อัปเดตปลดปกปิด (**** → มีที่อยู่แล้ว){' '}
+                      <strong className="font-mono">{pendingUploadStats.unmaskUpgradeCount}</strong> แถว
+                    </span>
+                  )}
                   {pendingUploadStats.duplicateCount > 0 && (
-                    <span className="text-slate-600">
-                      · ข้ามรายการซ้ำอัตโนมัติ:{' '}
-                      <strong className="font-mono">{pendingUploadStats.duplicateCount}</strong> แถว
+                    <span className="text-slate-500">
+                      · ข้ามซ้ำ <strong className="font-mono">{pendingUploadStats.duplicateCount}</strong>
                     </span>
                   )}
                   {pendingUploadStats.newMasked > 0 && (
                     <span className="text-amber-700">
-                      · รายการปกปิด (****):{' '}
+                      · รอเปิดที่อยู่ (****){' '}
                       <strong className="font-mono">{pendingUploadStats.newMasked}</strong> แถว
+                    </span>
+                  )}
+                  {pendingUploadStats.newNonWater > 0 && (
+                    <span className="text-slate-600">
+                      · ไม่ใช่น้ำดื่ม{' '}
+                      <strong className="font-mono">{pendingUploadStats.newNonWater}</strong> แถว
                     </span>
                   )}
                 </div>
@@ -1050,13 +1566,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 <button
                   type="button"
                   onClick={handleSavePendingToSheets}
-                  disabled={isSavingToSheets || !canUseSheets || pendingUploadStats.willSaveCount === 0}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                  disabled={
+                    isSavingToSheets || !canUseSheets || pendingUploadStats.willSaveCount === 0
+                  }
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                 >
                   {isSavingToSheets ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>กำลังบันทึกลง Sheets...</span>
+                      <span>กำลังบันทึก...</span>
                     </>
                   ) : (
                     <>
@@ -1071,10 +1589,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     setPendingRows([]);
                     setPendingFileName('');
                     setSelectedPostalCode('ALL');
-                    setSelectedTruckRoute('ALL');
+                    setSelectedTripId('ALL');
+                    setOrderTripOverrides({});
                   }}
                   disabled={isSavingToSheets}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <X className="w-3.5 h-3.5" />
                   <span>ยกเลิกไฟล์นี้</span>
@@ -1082,7 +1601,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               </div>
             </div>
 
-            {/* Save Checkboxes */}
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-2 border-t border-blue-200/70 text-xs text-slate-700">
               <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                 <input
@@ -1091,7 +1609,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   onChange={(e) => setSkipMaskedOnSave(e.target.checked)}
                   className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                 />
-                <span>ข้ามรายการที่ปกปิดข้อมูลผู้รับ/รหัสไปรษณีย์ (****)</span>
+                <span>ข้ามรายการปกปิดที่อยู่ (****) รออัปโหลดใหม่เมื่อเปิดที่อยู่</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={skipNonWaterOnSave}
+                  onChange={(e) => setSkipNonWaterOnSave(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+                <span>แยกสินค้าไม่ใช่น้ำดื่มออก (เช่น SUNFOOD)</span>
               </label>
 
               <label className="inline-flex items-center gap-2 cursor-pointer select-none">
@@ -1101,8 +1629,23 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   onChange={(e) => setRememberRoutesOnSave(e.target.checked)}
                   className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                 />
-                <span>จำการจับคู่รหัสไปรษณีย์ → สายรถ ลงชีต OnlinePostalRoutes เพื่อใช้อัตโนมัติวันถัดไป</span>
+                <span>จำการจับคู่รหัสไปรษณีย์ → สายรถ สำหรับวันถัดไป</span>
               </label>
+            </div>
+          </div>
+        )}
+
+        {/* Scientific Notation Warning Banner (shown only when real E+ corruption is detected) */}
+        {datasetSummary.scientificNotationRows > 0 && (
+          <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-900 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="leading-relaxed">
+              <span className="font-bold">
+                พบเลขออเดอร์แบบตัวเลขย่อ (E+) จำนวน {datasetSummary.scientificNotationRows} แถว
+              </span>{' '}
+              (มักเกิดจากการเปิดเซฟ CSV ผ่าน Excel ในออเดอร์ Lazada / TikTok / LINE) —
+              ระบบป้องกันการรวมผิดลูกค้าด้วยคีย์ผสม <em>เลขออเดอร์ + ชื่อผู้รับ + รหัสไปรษณีย์</em>{' '}
+              ให้แล้ว แนะนำให้ Export จาก BigSeller เป็นไฟล์ <strong>.xlsx</strong> โดยตรงเพื่อให้เลขคำสั่งซื้อและเบอร์โทรครบทุกหลัก
             </div>
           </div>
         )}
@@ -1115,172 +1658,238 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         )}
       </div>
 
-      {/* Empty State or Loading State */}
-      {isLoadingSheets && activeRows.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
-          <Loader2 className="w-7 h-7 animate-spin text-blue-600 mx-auto" />
-          <div className="text-sm font-semibold text-slate-700">
-            กำลังดึงข้อมูลแผนงานจัดส่งออนไลน์จาก Google Sheets...
-          </div>
-        </div>
-      ) : activeRows.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-3">
-          <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 mx-auto flex items-center justify-center">
+      {/* Empty State when no data on selected date and no staged upload */}
+      {activeRows.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-12 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
             <Upload className="w-6 h-6" />
           </div>
-          <div className="text-sm font-bold text-slate-900">
-            ยังไม่มีข้อมูลแผนจัดส่งออนไลน์สำหรับวันที่ {formatThaiShortDate(selectedPlanDate)}
+          <div className="max-w-lg mx-auto space-y-1.5">
+            <h3 className="text-base font-bold text-slate-900">
+              ยังไม่มีข้อมูลแผนจัดส่งออนไลน์สำหรับวันที่ {formatThaiShortDate(selectedPlanDate)}
+            </h3>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              อัปโหลดไฟล์ที่ Export จาก BigSeller (.xlsx หรือ .csv) ระบบจะแปลงหน่วยแพคจริงจาก SKU,
+              แยกสินค้าไม่ใช่น้ำดื่มและออเดอร์ปิดบังที่อยู่ (****), คำนวณลำดับความด่วน SLA 3–7 วันทำการ (จ.–ส.),
+              และจัดสายรถตามลิมิต 45 จุด / 450 แพคให้อัตโนมัติ
+            </p>
           </div>
-          <p className="text-xs text-slate-500 max-w-md mx-auto">
-            ลากไฟล์ Excel (.xlsx, .xls) หรือ CSV มาวางบนหน้านี้ หรือกดปุ่มด้านล่างเพื่อนำเข้าออเดอร์ประจำวัน
-            ระบบจะแยกสายตามรหัสไปรษณีย์และพร้อมบันทึกลง Google Sheets ทันที
-          </p>
-          <div className="pt-2 flex items-center justify-center gap-2 flex-wrap">
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+              disabled={isLoadingFile}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
             >
-              <Upload className="w-3.5 h-3.5" />
-              <span>เลือกไฟล์ Excel / CSV เพื่ออัปโหลด</span>
+              <Upload className="w-4 h-4" />
+              <span>เลือกไฟล์ BigSeller (.xlsx / .csv)</span>
             </button>
             <button
               type="button"
               onClick={handleLoadSampleCsv}
               disabled={isLoadingFile}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>ทดสอบด้วยไฟล์ตัวอย่าง</span>
+              {isLoadingFile ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <BrandLogo brand="google-sheets" className="w-4 h-4" />
+              )}
+              <span>ทดลองโหลดไฟล์ BigSeller ตัวอย่าง</span>
             </button>
           </div>
         </div>
       ) : (
         <>
-          {/* 2. KPI Summary Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 bg-white rounded-2xl border border-slate-200 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 overflow-hidden">
+          {/* 2. 4-Column Single-Elevation KPI Strip */}
+          <div className="bg-white rounded-2xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 tabular-nums">
+            <div className="p-4">
+              <div className="text-xs font-medium text-slate-500">น้ำดื่มพร้อมจัดรถ (ไม่รวม ****)</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="text-2xl font-bold font-mono text-slate-900">
+                  {datasetSummary.totalWaterStops}
+                </span>
+                <span className="text-xs text-slate-500">จุดส่ง</span>
+                <span className="text-slate-300">·</span>
+                <span className="text-xl font-bold font-mono text-[#1D4ED8]">
+                  {datasetSummary.totalWaterPacks.toLocaleString()}
+                </span>
+                <span className="text-xs text-slate-500">แพค</span>
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">
+                รวม {datasetSummary.totalWaterUnits.toLocaleString()} ชุดตามใบสั่งซื้อ
+              </div>
+            </div>
+
             <div className="p-4">
               <div className="text-xs font-medium text-slate-500">
-                {isPreviewingUpload ? 'คำสั่งซื้อในไฟล์ที่อัปโหลด' : 'คำสั่งซื้อที่บันทึกแล้ว'}
+                ความเร่งด่วน SLA (3–7 วันทำการ จ.–ส.)
+              </div>
+              <div className="mt-1.5 flex items-center flex-wrap gap-x-2.5 gap-y-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSlaFilter(slaFilter === 'critical' ? 'ALL' : 'critical')}
+                  className={`cursor-pointer hover:underline ${
+                    slaFilter === 'critical' ? 'underline' : ''
+                  } text-[#DC2626] font-bold`}
+                >
+                  ด่วนวิกฤต {datasetSummary.criticalCount}
+                </button>
+                <span className="text-slate-300">·</span>
+                <button
+                  type="button"
+                  onClick={() => setSlaFilter(slaFilter === 'due_soon' ? 'ALL' : 'due_soon')}
+                  className={`cursor-pointer hover:underline ${
+                    slaFilter === 'due_soon' ? 'underline' : ''
+                  } text-[#D97706] font-bold`}
+                >
+                  ควรออกวันนี้ {datasetSummary.dueSoonCount}
+                </button>
+                <span className="text-slate-300">·</span>
+                <button
+                  type="button"
+                  onClick={() => setSlaFilter(slaFilter === 'normal' ? 'ALL' : 'normal')}
+                  className={`cursor-pointer hover:underline ${
+                    slaFilter === 'normal' ? 'underline' : ''
+                  } text-[#16A34A] font-semibold`}
+                >
+                  ปกติ {datasetSummary.normalCount}
+                </button>
+              </div>
+              <div className="mt-1.5 text-[11px] text-slate-500">
+                ด่วน 5–7+ วัน · ควรออก 3–4 วัน · ปกติ 0–2 วัน
+              </div>
+            </div>
+
+            <div className="p-4">
+              <div className="text-xs font-medium text-slate-500">
+                แผนจัดรถวันนี้ (ลิมิต 45 จุด / 450 แพค)
               </div>
               <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-slate-900 font-mono tabular-nums">
-                  {datasetSummary.totalOrders}
+                <span className="text-2xl font-bold font-mono text-slate-900">
+                  {datasetSummary.tripCount}
                 </span>
-                <span className="text-xs text-slate-500">ออเดอร์</span>
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500 font-mono tabular-nums">
-                {datasetSummary.totalRows} แถวรายการ · {datasetSummary.totalUnits} ชิ้น
-                {!isPreviewingUpload && datasetSummary.completedCount > 0 && (
-                  <span className="text-emerald-700 font-semibold">
-                    {' '}
-                    · ส่งแล้ว {datasetSummary.completedCount}
+                <span className="text-xs text-slate-500">คัน</span>
+                {datasetSummary.overloadedTrips > 0 ? (
+                  <span className="text-xs font-bold text-[#DC2626]">
+                    · เกินลิมิต {datasetSummary.overloadedTrips} คัน
                   </span>
+                ) : (
+                  <span className="text-xs font-semibold text-[#16A34A]">· อยู่ในเกณฑ์ทุกคัน</span>
+                )}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setSlaFilter(slaFilter === 'tax_invoice' ? 'ALL' : 'tax_invoice')}
+                  className="text-blue-700 font-semibold hover:underline cursor-pointer"
+                >
+                  ขอใบกำกับภาษี {datasetSummary.taxInvoiceCount} ออเดอร์
+                </button>
+                {datasetSummary.officeHoursCount > 0 && (
+                  <span>· ส่ง จ.–ศ./เวลาราชการ {datasetSummary.officeHoursCount}</span>
                 )}
               </div>
             </div>
 
             <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">สายส่งตามรหัสไปรษณีย์</div>
+              <div className="text-xs font-medium text-slate-500">รายการที่แยกออกอัตโนมัติ</div>
               <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-blue-700 font-mono tabular-nums">
-                  {datasetSummary.validPostalCount}
-                </span>
-                <span className="text-xs text-slate-500">รหัสไปรษณีย์</span>
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500 font-mono tabular-nums">
-                ครอบคลุม {datasetSummary.validOrderCount} ออเดอร์ที่มีที่อยู่ครบ
-              </div>
-            </div>
-
-            <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">รอข้อมูลรหัสไปรษณีย์ (****)</div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-amber-600 font-mono tabular-nums">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('held_excluded')}
+                  className="text-2xl font-bold font-mono text-amber-600 hover:underline cursor-pointer"
+                >
                   {datasetSummary.maskedOrderCount}
+                </button>
+                <span className="text-xs text-slate-500">รอเปิดที่อยู่ (****)</span>
+                <span className="text-slate-300">·</span>
+                <span className="text-sm font-bold font-mono text-slate-700">
+                  {datasetSummary.nonWaterOrderCount}
                 </span>
-                <span className="text-xs text-slate-500">ออเดอร์</span>
+                <span className="text-xs text-slate-500">ไม่ใช่น้ำดื่ม</span>
               </div>
               <div className="mt-1 text-[11px] text-slate-500">
-                {datasetSummary.maskedOrderCount > 0
-                  ? 'แพลตฟอร์มปกปิดข้อมูลผู้รับ'
-                  : 'ข้อมูลรหัสไปรษณีย์ครบทุกรายการ'}
-              </div>
-            </div>
-
-            <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">แยกตามแพลตฟอร์ม</div>
-              <div className="mt-1.5 flex items-center flex-wrap gap-x-2.5 gap-y-1 text-xs">
-                {(Object.entries(datasetSummary.platformCounts) as [string, number][])
-                  .sort((a, b) => b[1] - a[1])
-                  .map(([pf, count], idx) => (
-                    <span key={pf} className="inline-flex items-baseline gap-1">
-                      {idx > 0 && <span className="text-slate-300 mr-1.5">·</span>}
-                      <span className="font-semibold text-slate-700">{pf}</span>
-                      <span className="font-mono tabular-nums font-bold text-slate-900">
-                        {count}
-                      </span>
-                    </span>
-                  ))}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                จัดรวมเป็น {truckRouteGroups.filter((t) => !t.isMaskedOnly).length} สายรถจัดส่ง
+                รอเปิดที่อยู่สะสม {datasetSummary.maskedPacks.toLocaleString()} แพค
+                {datasetSummary.maskedCritical > 0 && (
+                  <span className="text-[#DC2626] font-semibold">
+                    {' '}
+                    · ด่วน {datasetSummary.maskedCritical}
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          {/* 3. Workspace Toolbar: View Switcher + Search + Filters */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 space-y-3">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          {/* 3. Workspace Toolbar: Segmented Views + Search & Filters */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4">
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
               {/* Segmented View Switcher */}
               <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto no-scrollbar">
-                <button
-                  type="button"
-                  onClick={() => setViewMode('by_postal')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    viewMode === 'by_postal'
-                      ? 'bg-white text-blue-700 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <MapPin className="w-3.5 h-3.5" />
-                  <span>แยกสายตามรหัสไปรษณีย์ ({postalGroups.length})</span>
-                </button>
                 <button
                   type="button"
                   onClick={() => setViewMode('by_truck')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     viewMode === 'by_truck'
-                      ? 'bg-white text-blue-700 shadow-2xs'
+                      ? 'bg-white text-[#1D4ED8] shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  <span>รวมตามสายรถจัดส่ง ({truckRouteGroups.length})</span>
+                  <span>จัดแผนรถส่ง ({plannedTrips.length} คัน)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('by_postal')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    viewMode === 'by_postal'
+                      ? 'bg-white text-[#1D4ED8] shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>
+                    แยกตามรหัส ปณ. ({filteredGrouped.postalGroups.filter((g) => !g.isMasked).length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('held_excluded')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    viewMode === 'held_excluded'
+                      ? 'bg-white text-[#1D4ED8] shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  <span>
+                    รอเปิดที่อยู่ / ไม่ใช่น้ำดื่ม (
+                    {datasetSummary.maskedOrderCount + datasetSummary.nonWaterOrderCount})
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setViewMode('all_rows')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     viewMode === 'all_rows'
-                      ? 'bg-white text-blue-700 shadow-2xs'
+                      ? 'bg-white text-[#1D4ED8] shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <TableIcon className="w-3.5 h-3.5" />
-                  <span>ตารางข้อมูลทั้งหมด ({baseFilteredRows.length})</span>
+                  <span>ตารางทั้งหมด ({baseFilteredRows.length})</span>
                 </button>
               </div>
 
-              {/* Search + Platform + Status + Masked Toggle */}
+              {/* Search + SLA + Platform + Status Filters */}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                <div className="relative flex-1 sm:w-56">
+                <div className="relative flex-1 sm:w-52">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="ค้นหาเลขคำสั่งซื้อ, รหัส ปณ., SKU..."
+                    placeholder="ค้นหาเลขออเดอร์, ผู้รับ, ปณ., SKU..."
                     className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                   />
                   {searchTerm && (
@@ -1295,9 +1904,21 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 </div>
 
                 <select
+                  value={slaFilter}
+                  onChange={(e) => setSlaFilter(e.target.value as any)}
+                  className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
+                >
+                  <option value="ALL">SLA: ทุกระดับ</option>
+                  <option value="critical">ด่วนวิกฤต (5–7+ วัน)</option>
+                  <option value="due_soon">ควรออกวันนี้ (3–4 วัน)</option>
+                  <option value="normal">ปกติ (0–2 วัน)</option>
+                  <option value="tax_invoice">เฉพาะขอใบกำกับภาษี</option>
+                </select>
+
+                <select
                   value={platformFilter}
                   onChange={(e) => setPlatformFilter(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
+                  className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
                 >
                   <option value="ALL">ทุกแพลตฟอร์ม</option>
                   {platformsList.map((pf) => (
@@ -1311,7 +1932,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   <select
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value)}
-                    className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
+                    className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
                   >
                     <option value="ALL">ทุกสถานะ</option>
                     <option value="pending">รอจัดส่ง</option>
@@ -1320,26 +1941,475 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     <option value="cancelled">ยกเลิก</option>
                   </select>
                 )}
-
-                {datasetSummary.maskedOrderCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setHideMasked((prev) => !prev)}
-                    className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
-                      hideMasked
-                        ? 'bg-blue-50 text-blue-700 border-blue-200'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {hideMasked ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                    <span>{hideMasked ? 'แสดง (****)' : 'ซ่อน (****)'}</span>
-                  </button>
-                )}
               </div>
             </div>
           </div>
 
-          {/* 4A. VIEW MODE 1: BY POSTAL CODE */}
+          {/* ========================================================================
+              4A. VIEW MODE 1 (DEFAULT): AUTO-ROUTED TRUCK TRIPS & DUAL CAPACITY LIMITS
+             ======================================================================== */}
+          {viewMode === 'by_truck' && (
+            <div className="space-y-4">
+              {/* Truck Selector Strip + Save Planned Trips to Sheets */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTripId('ALL')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      selectedTripId === 'ALL'
+                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    ทุกคัน ({plannedTrips.length})
+                  </button>
+                  {plannedTrips.map((trip) => {
+                    const isOver = trip.isOverStops || trip.isOverPacks;
+                    const isSelected = selectedTripId === trip.tripId;
+                    return (
+                      <button
+                        key={trip.tripId}
+                        type="button"
+                        onClick={() => setSelectedTripId(trip.tripId)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                          isSelected
+                            ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                            : isOver
+                            ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100/70'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {trip.tripId} · {trip.stopCount}/{trip.maxStops} จุด · {trip.totalPacks}/
+                        {trip.maxPacks} แพค
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {!isPreviewingUpload && canUseSheets && plannedTrips.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleSyncPlannedTripsToSheets}
+                    disabled={isSyncingInline}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {isSyncingInline ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CloudUpload className="w-3.5 h-3.5" />
+                    )}
+                    <span>บันทึกแผนรถชุดนี้ลง Sheets</span>
+                  </button>
+                )}
+              </div>
+
+              {visibleTrips.length === 0 ? (
+                <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
+                  <div className="text-sm font-bold text-slate-800">
+                    ไม่พบออเดอร์น้ำดื่มพร้อมจัดรถตามเงื่อนไขที่กรอง
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    ลองล้างตัวกรอง หรือตรวจสอบออเดอร์ที่ยังปิดบังที่อยู่ (****) ในแท็บ "รอเปิดที่อยู่ / ไม่ใช่น้ำดื่ม"
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {visibleTrips.map((trip) => {
+                    const stopBar = getCapacityBarStyle(trip.stopsRatio);
+                    const packBar = getCapacityBarStyle(trip.packsRatio);
+                    const isOver = trip.isOverStops || trip.isOverPacks;
+                    const stopPct = Math.round(trip.stopsRatio * 100);
+                    const packPct = Math.round(trip.packsRatio * 100);
+
+                    return (
+                      <div
+                        key={trip.tripId}
+                        className={`bg-white rounded-2xl border overflow-hidden ${
+                          isOver ? 'border-rose-300' : 'border-slate-200'
+                        }`}
+                      >
+                        {/* Truck Card Header */}
+                        <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70 space-y-3">
+                          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                            <div className="flex items-start gap-3 min-w-0">
+                              <div
+                                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                  isOver ? 'bg-rose-600 text-white' : 'bg-[#1D4ED8] text-white'
+                                }`}
+                              >
+                                <Truck className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <h3 className="text-sm font-bold text-slate-900">{trip.tripId}</h3>
+                                  {trip.criticalCount > 0 && (
+                                    <span className="text-xs font-bold text-[#DC2626] tabular-nums">
+                                      · ด่วนวิกฤต {trip.criticalCount}
+                                    </span>
+                                  )}
+                                  {trip.taxInvoiceCount > 0 && (
+                                    <span className="text-xs font-semibold text-blue-700 tabular-nums">
+                                      · ใบกำกับภาษี {trip.taxInvoiceCount}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span>
+                                    ปณ.:{' '}
+                                    <strong className="font-mono text-slate-700">
+                                      {trip.postalCodes.join(', ')}
+                                    </strong>
+                                  </span>
+                                  {trip.districts.length > 0 && (
+                                    <span>· {trip.districts.slice(0, 5).join(', ')}</span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Per-Trip Vehicle Selector, Daily Limit Overrides, Split & Print */}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <select
+                                value={trip.vehicleId}
+                                onChange={(e) => handleChangeTripVehicle(trip.tripId, e.target.value)}
+                                aria-label="เลือกรถจัดส่ง"
+                                className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-blue-500 max-w-[230px] cursor-pointer"
+                              >
+                                <option value="">เลือกรถจากกองรถ (ค่าเริ่มต้น 45/450)</option>
+                                {activeFleetVehicles.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.plateNumber}
+                                    {v.driverName ? ` · ${v.driverName}` : ''} (
+                                    {v.maxStopsPerDay ?? 45} จุด / {v.maxPacksPerDay ?? 450} แพค)
+                                  </option>
+                                ))}
+                              </select>
+
+                              {/* Editable Daily Stop & Pack Limits for this specific trip */}
+                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] tabular-nums">
+                                <span className="text-slate-500">ลิมิต:</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={300}
+                                  value={trip.maxStops}
+                                  onChange={(e) =>
+                                    handleChangeTripLimit(
+                                      trip.tripId,
+                                      'maxStops',
+                                      Number(e.target.value)
+                                    )
+                                  }
+                                  aria-label="ลิมิตจุดส่งต่อวัน"
+                                  className="w-11 text-center font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded px-1 py-0.5 focus:outline-none focus:border-blue-500"
+                                />
+                                <span className="text-slate-500">จุด</span>
+                                <span className="text-slate-300">/</span>
+                                <input
+                                  type="number"
+                                  min={10}
+                                  max={5000}
+                                  step={10}
+                                  value={trip.maxPacks}
+                                  onChange={(e) =>
+                                    handleChangeTripLimit(
+                                      trip.tripId,
+                                      'maxPacks',
+                                      Number(e.target.value)
+                                    )
+                                  }
+                                  aria-label="ลิมิตแพคต่อวัน"
+                                  className="w-14 text-center font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded px-1 py-0.5 focus:outline-none focus:border-blue-500"
+                                />
+                                <span className="text-slate-500">แพค</span>
+                              </div>
+
+                              {isOver && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSplitOverloadedTrip(trip)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  <Split className="w-3.5 h-3.5" />
+                                  <span>แตกคันอัตโนมัติ</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => openPrintForTrip(trip)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>ใบเบิก &amp; ใบจัดส่ง</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Dual Capacity Progress Bars: Stops (45) + Packs (450) */}
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1 tabular-nums">
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="text-slate-600 font-medium">ความจุจุดส่ง</span>
+                                <span className={stopBar.textClass}>
+                                  <span className="font-mono">
+                                    {trip.stopCount} / {trip.maxStops}
+                                  </span>{' '}
+                                  จุด ({stopPct}%) · {stopBar.statusWord}
+                                </span>
+                              </div>
+                              <div className="h-2 w-full bg-slate-200/80 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all ${stopBar.barClass}`}
+                                  style={{ width: `${Math.min(100, stopPct)}%` }}
+                                />
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="text-slate-600 font-medium">ความจุจำนวนแพคจริง</span>
+                                <span className={packBar.textClass}>
+                                  <span className="font-mono">
+                                    {trip.totalPacks.toLocaleString()} /{' '}
+                                    {trip.maxPacks.toLocaleString()}
+                                  </span>{' '}
+                                  แพค ({packPct}%) · {packBar.statusWord}
+                                </span>
+                              </div>
+                              <div className="h-2 w-full bg-slate-200/80 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all ${packBar.barClass}`}
+                                  style={{ width: `${Math.min(100, packPct)}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Warehouse SKU Load Summary */}
+                        <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs tabular-nums">
+                          <span className="font-semibold text-slate-700 inline-flex items-center gap-1.5">
+                            <Package className="w-3.5 h-3.5 text-slate-400" />
+                            <span>ยอดเบิกสินค้าขึ้นคันนี้:</span>
+                          </span>
+                          {trip.skuSummary.map((s) => (
+                            <span key={`${s.sku}-${s.productName}`} className="text-slate-600">
+                              <span className="font-mono text-[11px] font-semibold text-slate-700">
+                                {s.sku}
+                              </span>{' '}
+                              <strong className="font-mono text-[#1D4ED8]">
+                                {s.packs.toLocaleString()} แพค
+                              </strong>{' '}
+                              <span className="text-[11px] text-slate-400">({s.units} ชุด)</span>
+                            </span>
+                          ))}
+                        </div>
+
+                        {/* Orders Table inside Truck */}
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse">
+                            <thead>
+                              <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 bg-slate-50/40">
+                                <th className="py-2 pl-4 pr-2 w-9">#</th>
+                                <th className="py-2 px-2 whitespace-nowrap">ความด่วน SLA (จ.–ส.)</th>
+                                <th className="py-2 px-2 whitespace-nowrap">ปณ.</th>
+                                <th className="py-2 px-2 whitespace-nowrap">คำสั่งซื้อ / แพลตฟอร์ม</th>
+                                <th className="py-2 px-2">ผู้รับ / เบอร์โทร</th>
+                                <th className="py-2 px-2">ที่อยู่จัดส่ง &amp; หมายเหตุ</th>
+                                <th className="py-2 px-2">สินค้า (SKU)</th>
+                                <th className="py-2 px-2 text-right whitespace-nowrap">แพคจริง</th>
+                                <th className="py-2 px-2 whitespace-nowrap">ย้ายคัน</th>
+                                <th className="py-2 pl-2 pr-4 text-right whitespace-nowrap">สถานะ</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 text-xs">
+                              {trip.orders.map((ord, idx) => {
+                                const telHref = toTelHref(ord.phone);
+                                const mapsQuery =
+                                  !ord.isMasked && ord.address
+                                    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                                        `${ord.address} ${ord.postalCode}`
+                                      )}`
+                                    : '';
+
+                                return (
+                                  <tr
+                                    key={ord.orderGroupKey}
+                                    className="hover:bg-slate-50/70 align-top"
+                                  >
+                                    <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
+                                      <div
+                                        className={`text-[11px] ${getSlaTextClasses(ord.sla.priority)}`}
+                                        title={ord.sla.detailLabel}
+                                      >
+                                        {ord.sla.shortLabel}
+                                      </div>
+                                      <div className="text-[10px] font-mono text-slate-400 mt-0.5">
+                                        สั่ง {ord.orderTime || '-'}
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-2 font-mono font-bold text-[#1D4ED8] whitespace-nowrap">
+                                      {ord.postalCode}
+                                    </td>
+                                    <td className="py-2.5 px-2 whitespace-nowrap">
+                                      <div className="font-mono font-semibold text-slate-900 text-[11px]">
+                                        {ord.orderNumber}
+                                      </div>
+                                      <div className="text-[11px] text-slate-500 mt-0.5">
+                                        {ord.platform}
+                                        {ord.hasScientificOrderId && (
+                                          <span
+                                            className="text-amber-700 font-semibold ml-1"
+                                            title="เลขออเดอร์ถูกย่อจาก CSV Excel — แนะนำ Export .xlsx จาก BigSeller"
+                                          >
+                                            · เลขย่อ E+
+                                          </span>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-2 min-w-[135px]">
+                                      <div className="font-semibold text-slate-800">
+                                        {ord.recipientName || '-'}
+                                      </div>
+                                      {ord.phone &&
+                                      !/^\*+$/.test(ord.phone) &&
+                                      !/e\+/i.test(ord.phone) ? (
+                                        <a
+                                          href={telHref}
+                                          className="inline-flex items-center gap-1 text-[11px] font-mono text-blue-700 hover:underline mt-0.5"
+                                        >
+                                          <Phone className="w-3 h-3" />
+                                          <span>{ord.phone}</span>
+                                        </a>
+                                      ) : (
+                                        <span className="text-[11px] font-mono text-amber-700">
+                                          {ord.phone || '-'}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-2 max-w-[260px]">
+                                      <div className="text-slate-700 leading-snug line-clamp-2">
+                                        {ord.address || '-'}
+                                      </div>
+                                      <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 mt-1 text-[11px]">
+                                        {ord.city && !/^\*+$/.test(ord.city) && (
+                                          <span className="text-slate-500">
+                                            {ord.city.split('/')[0].trim()}
+                                          </span>
+                                        )}
+                                        {mapsQuery && (
+                                          <a
+                                            href={mapsQuery}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-0.5 font-semibold text-blue-600 hover:underline"
+                                          >
+                                            <span>แผนที่</span>
+                                            <ExternalLink className="w-2.5 h-2.5" />
+                                          </a>
+                                        )}
+                                        {ord.noteFlags.needsTaxInvoice && (
+                                          <span className="inline-flex items-center gap-0.5 font-bold text-[#1D4ED8]">
+                                            <FileText className="w-3 h-3" />
+                                            <span>ขอใบกำกับภาษี</span>
+                                          </span>
+                                        )}
+                                        {ord.noteFlags.weekdayOfficeHoursOnly && (
+                                          <span className="inline-flex items-center gap-0.5 font-semibold text-[#D97706]">
+                                            <Clock className="w-3 h-3" />
+                                            <span>ส่ง จ.–ศ./เวลาราชการ</span>
+                                          </span>
+                                        )}
+                                      </div>
+                                      {(ord.buyerNote || ord.sellerNote) && (
+                                        <div className="mt-1 text-[11px] text-amber-800 bg-amber-50/80 px-2 py-0.5 rounded-md">
+                                          หมายเหตุ:{' '}
+                                          {[ord.buyerNote, ord.sellerNote].filter(Boolean).join(' / ')}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-2 min-w-[190px]">
+                                      <div className="space-y-1">
+                                        {ord.items
+                                          .filter((it) => !it.isNonWater)
+                                          .map((it, i) => (
+                                            <div key={i} className="leading-snug">
+                                              <span className="font-mono text-[11px] font-semibold text-slate-600 mr-1">
+                                                [{it.sku || '-'}]
+                                              </span>
+                                              <span className="text-slate-800">{it.productName}</span>
+                                              <span className="ml-1 font-mono text-[11px] font-bold text-slate-700 tabular-nums">
+                                                ×{it.quantity} ชุด ({it.totalPacks} แพค)
+                                              </span>
+                                            </div>
+                                          ))}
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                      <div className="font-bold text-[#1D4ED8]">
+                                        {ord.totalPacks} แพค
+                                      </div>
+                                      <div className="text-[10px] text-slate-400">
+                                        {ord.totalQuantity} ชุด
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-2 whitespace-nowrap">
+                                      <select
+                                        value={trip.tripId}
+                                        onChange={(e) => handleMoveOrderToTrip(ord, e.target.value)}
+                                        aria-label={`ย้ายคัน ${ord.orderNumber}`}
+                                        className="px-2 py-1 text-[11px] bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-blue-500 max-w-[130px] cursor-pointer"
+                                      >
+                                        {plannedTrips.map((t) => (
+                                          <option key={t.tripId} value={t.tripId}>
+                                            {t.tripId}
+                                          </option>
+                                        ))}
+                                        <option value="__NEW_TRIP__">+ แยกคันใหม่</option>
+                                      </select>
+                                    </td>
+                                    <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+                                      <select
+                                        value={ord.deliveryStatus}
+                                        onChange={(e) =>
+                                          handleUpdateOrderDeliveryStatus(
+                                            ord,
+                                            e.target.value as OnlineDeliveryStatus
+                                          )
+                                        }
+                                        aria-label={`สถานะจัดส่ง ${ord.orderNumber}`}
+                                        className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer focus:outline-none ${getStatusSelectClasses(
+                                          ord.deliveryStatus
+                                        )}`}
+                                      >
+                                        <option value="pending">รอจัดส่ง</option>
+                                        <option value="delivering">กำลังจัดส่ง</option>
+                                        <option value="completed">จัดส่งสำเร็จ</option>
+                                        <option value="cancelled">ยกเลิก</option>
+                                      </select>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ========================================================================
+              4B. VIEW MODE 2: GROUPED BY POSTAL CODE
+             ======================================================================== */}
           {viewMode === 'by_postal' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
               {/* Left Directory: Postal Codes */}
@@ -1347,7 +2417,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800">รายการรหัสไปรษณีย์</span>
                   <span className="text-[11px] font-mono tabular-nums text-slate-500">
-                    {postalGroups.length} กลุ่ม
+                    {filteredGrouped.postalGroups.filter((g) => !g.isMasked).length} รหัส
                   </span>
                 </div>
 
@@ -1357,118 +2427,91 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     onClick={() => setSelectedPostalCode('ALL')}
                     className={`w-full px-4 py-2.5 text-left flex items-center justify-between transition-colors cursor-pointer ${
                       selectedPostalCode === 'ALL'
-                        ? 'bg-blue-50/90 text-blue-800 font-bold'
+                        ? 'bg-blue-50/90 text-[#1D4ED8] font-bold'
                         : 'hover:bg-slate-50 text-slate-700'
                     }`}
                   >
                     <span className="text-xs">แสดงทุกรหัสไปรษณีย์</span>
                     <span className="text-xs font-mono tabular-nums font-bold">
-                      {groupedOrders.length}
+                      {filteredGrouped.waterOrders.length} จุด
                     </span>
                   </button>
 
-                  {postalGroups.map((group) => {
-                    const isSelected = selectedPostalCode === group.postalCode;
-                    const assignedRoute =
-                      routeAssignments[group.postalCode] ||
-                      getDefaultTruckAssignment(group.postalCode);
-                    const hasSavedRule = postalMappingMap.has(group.postalCode);
+                  {filteredGrouped.postalGroups
+                    .filter((g) => !g.isMasked)
+                    .map((group) => {
+                      const isSelected = selectedPostalCode === group.postalCode;
+                      const assignedRoute = getZoneForPostal(group.postalCode);
 
-                    return (
-                      <button
-                        key={group.postalCode}
-                        type="button"
-                        onClick={() => setSelectedPostalCode(group.postalCode)}
-                        className={`w-full px-4 py-2.5 text-left transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'bg-blue-50/90 border-l-3 border-l-blue-600'
-                            : 'hover:bg-slate-50 border-l-3 border-l-transparent'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className={`text-sm font-bold font-mono tabular-nums ${
-                                group.isMasked
-                                  ? 'text-amber-600'
-                                  : isSelected
-                                  ? 'text-blue-700'
-                                  : 'text-slate-900'
-                              }`}
-                            >
-                              {group.isMasked ? '****' : group.postalCode}
-                            </span>
-                            {hasSavedRule && !group.isMasked && (
+                      return (
+                        <button
+                          key={group.postalCode}
+                          type="button"
+                          onClick={() => setSelectedPostalCode(group.postalCode)}
+                          className={`w-full px-4 py-2.5 text-left transition-colors cursor-pointer ${
+                            isSelected ? 'bg-blue-50/90' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
                               <span
-                                className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
-                                title="จำสายรถใน Google Sheets แล้ว"
-                              />
-                            )}
-                            {group.districts.length > 0 && (
-                              <span className="text-[11px] text-slate-500 truncate">
-                                {group.districts.slice(0, 2).join(', ')}
+                                className={`text-sm font-bold font-mono tabular-nums ${
+                                  isSelected ? 'text-[#1D4ED8]' : 'text-slate-900'
+                                }`}
+                              >
+                                {group.postalCode}
                               </span>
-                            )}
+                              {group.districts.length > 0 && (
+                                <span className="text-[11px] text-slate-500 truncate">
+                                  {group.districts.slice(0, 2).join(', ')}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-xs font-bold font-mono tabular-nums text-slate-800 shrink-0">
+                              {group.orders.length} จุด
+                            </span>
                           </div>
-                          <span className="text-xs font-bold font-mono tabular-nums text-slate-800 shrink-0">
-                            {group.orders.length}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                          <span className="truncate">{assignedRoute}</span>
-                          <span className="font-mono tabular-nums shrink-0">
-                            {group.totalQuantity} ชิ้น
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
+                          <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
+                            <span className="truncate">{assignedRoute}</span>
+                            <span className="font-mono font-semibold text-[#1D4ED8] shrink-0">
+                              {group.totalPacks} แพค
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
 
               {/* Right Content: Postal Code Route Cards */}
               <div className="lg:col-span-8 xl:col-span-9 space-y-4">
                 {visiblePostalGroups.map((group) => {
-                  const assignedRoute =
-                    routeAssignments[group.postalCode] ||
-                    getDefaultTruckAssignment(group.postalCode);
-                  const assignedDriver = driverAssignments[group.postalCode] || '';
-                  const completedInGroup = group.orders.filter(
-                    (o) => o.deliveryStatus === 'completed'
-                  ).length;
+                  const assignedRoute = getZoneForPostal(group.postalCode);
+                  const assignedDriver = getDriverForPostal(group.postalCode);
 
                   return (
                     <div
                       key={group.postalCode}
                       className="bg-white rounded-2xl border border-slate-200 overflow-hidden"
                     >
-                      {/* Group Header */}
                       <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
                         <div className="flex items-start gap-3 min-w-0">
-                          <div
-                            className={`px-2.5 py-1.5 rounded-xl font-mono font-extrabold text-sm tabular-nums shrink-0 ${
-                              group.isMasked
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-blue-600 text-white'
-                            }`}
-                          >
-                            {group.isMasked ? '****' : group.postalCode}
+                          <div className="px-2.5 py-1.5 rounded-xl font-mono font-extrabold text-sm tabular-nums shrink-0 bg-[#1D4ED8] text-white">
+                            {group.postalCode}
                           </div>
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap tabular-nums">
                               <h3 className="text-sm font-bold text-slate-900">
-                                {group.isMasked
-                                  ? 'รายการที่แพลตฟอร์มปกปิดรหัสไปรษณีย์'
-                                  : group.districts.length > 0
+                                {group.districts.length > 0
                                   ? group.districts.join(' · ')
                                   : group.suggestedZone}
                               </h3>
-                              <span className="text-xs font-mono tabular-nums font-semibold text-blue-700">
-                                {group.orders.length} ออเดอร์ · {group.totalQuantity} ชิ้น
+                              <span className="text-xs font-mono font-bold text-[#1D4ED8]">
+                                {group.orders.length} จุด · {group.totalPacks.toLocaleString()} แพค
                               </span>
-                              {!isPreviewingUpload && completedInGroup > 0 && (
-                                <span className="text-[11px] font-semibold text-emerald-700">
-                                  · ส่งแล้ว {completedInGroup}/{group.orders.length}
+                              {group.criticalCount > 0 && (
+                                <span className="text-xs font-bold text-[#DC2626]">
+                                  · ด่วนวิกฤต {group.criticalCount}
                                 </span>
                               )}
                             </div>
@@ -1484,7 +2527,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           </div>
                         </div>
 
-                        {/* Route & Driver Selectors + Print Button */}
                         <div className="flex flex-wrap items-center gap-2">
                           <select
                             value={assignedRoute}
@@ -1525,7 +2567,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
                           <button
                             type="button"
-                            onClick={() => setPrintGroup(group)}
+                            onClick={() => openPrintForPostalGroup(group)}
                             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer"
                           >
                             <Printer className="w-3.5 h-3.5" />
@@ -1534,297 +2576,66 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         </div>
                       </div>
 
-                      {/* SKU Picking Summary */}
-                      <div className="px-4 py-2.5 bg-white border-b border-slate-100 flex items-start gap-2 text-xs">
+                      <div className="px-4 py-2.5 bg-white border-b border-slate-100 flex items-start gap-2 text-xs tabular-nums">
                         <Package className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600">
-                          <span className="font-semibold text-slate-700">สรุปสินค้าขึ้นรถ:</span>
+                          <span className="font-semibold text-slate-700">สรุปสินค้า:</span>
                           {group.skuSummary.map((item) => (
                             <span
                               key={`${item.sku}-${item.productName}`}
                               className="inline-flex items-center gap-1"
                             >
-                              <span className="font-mono text-[11px] text-slate-500">
+                              <span className="font-mono text-[11px] text-slate-600">
                                 {item.sku}
                               </span>
-                              <span className="font-bold text-slate-900 font-mono tabular-nums">
-                                ×{item.quantity}
+                              <span className="font-bold text-[#1D4ED8] font-mono">
+                                {item.packs} แพค
                               </span>
+                              <span className="text-[11px] text-slate-400">({item.quantity} ชุด)</span>
                             </span>
                           ))}
                         </div>
                       </div>
 
-                      {/* Orders Table */}
                       <div className="overflow-x-auto">
                         <table className="w-full text-left border-collapse">
                           <thead>
                             <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 bg-slate-50/40">
-                              <th className="py-2 pl-4 pr-2 w-10">#</th>
-                              <th className="py-2 px-2">คำสั่งซื้อ / แพลตฟอร์ม</th>
-                              <th className="py-2 px-2">ผู้รับ & เบอร์โทร</th>
-                              <th className="py-2 px-2">ที่อยู่จัดส่ง</th>
-                              <th className="py-2 px-2">รายการสินค้า (SKU)</th>
-                              <th className="py-2 px-2 text-right">จำนวน</th>
-                              <th className="py-2 pl-2 pr-4 text-right">สถานะ</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100 text-xs">
-                            {group.orders.map((ord, idx) => {
-                              const telHref = toTelHref(ord.phone);
-                              const mapsQuery =
-                                !ord.isMasked && ord.address
-                                  ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                                      `${ord.address} ${ord.postalCode}`
-                                    )}`
-                                  : '';
-                              return (
-                                <tr
-                                  key={ord.orderNumber}
-                                  className="hover:bg-slate-50/70 align-top"
-                                >
-                                  <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-slate-400">
-                                    {idx + 1}
-                                  </td>
-                                  <td className="py-2.5 px-2 whitespace-nowrap">
-                                    <div className="font-mono font-bold text-slate-900 text-[11px]">
-                                      {ord.orderNumber}
-                                    </div>
-                                    <div className="text-[11px] text-slate-500 mt-0.5">
-                                      {ord.platform} · {ord.orderTime || '-'}
-                                    </div>
-                                  </td>
-                                  <td className="py-2.5 px-2 min-w-[140px]">
-                                    <div className="font-semibold text-slate-800">
-                                      {ord.recipientName || '-'}
-                                    </div>
-                                    {ord.phone && !/^\*+$/.test(ord.phone) ? (
-                                      <a
-                                        href={telHref}
-                                        className="inline-flex items-center gap-1 text-[11px] font-mono text-blue-700 hover:underline mt-0.5"
-                                      >
-                                        <Phone className="w-3 h-3" />
-                                        <span>{ord.phone}</span>
-                                      </a>
-                                    ) : (
-                                      <span className="text-[11px] font-mono text-slate-400">
-                                        {ord.phone || '-'}
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="py-2.5 px-2 max-w-xs">
-                                    <div className="text-slate-700 leading-snug line-clamp-2">
-                                      {ord.address || '-'}
-                                    </div>
-                                    <div className="flex items-center gap-2 mt-1">
-                                      {ord.city && !/^\*+$/.test(ord.city) && (
-                                        <span className="text-[11px] text-slate-500">
-                                          {ord.city.split('/')[0].trim()}
-                                        </span>
-                                      )}
-                                      {mapsQuery && (
-                                        <a
-                                          href={mapsQuery}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-blue-600 hover:underline"
-                                        >
-                                          <span>แผนที่</span>
-                                          <ExternalLink className="w-2.5 h-2.5" />
-                                        </a>
-                                      )}
-                                    </div>
-                                    {(ord.buyerNote || ord.sellerNote) && (
-                                      <div className="mt-1 text-[11px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md inline-block">
-                                        หมายเหตุ: {[ord.buyerNote, ord.sellerNote].filter(Boolean).join(' / ')}
-                                      </div>
-                                    )}
-                                  </td>
-                                  <td className="py-2.5 px-2 min-w-[200px]">
-                                    <div className="space-y-1">
-                                      {ord.items.map((it, i) => (
-                                        <div key={i} className="leading-snug">
-                                          <span className="font-mono text-[11px] font-semibold text-slate-600 mr-1.5">
-                                            [{it.sku || '-'}]
-                                          </span>
-                                          <span className="text-slate-800">{it.productName}</span>
-                                          {ord.items.length > 1 && (
-                                            <span className="ml-1 font-mono font-bold text-blue-700">
-                                              ×{it.quantity}
-                                            </span>
-                                          )}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </td>
-                                  <td className="py-2.5 px-2 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
-                                    {ord.totalQuantity}
-                                  </td>
-                                  <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
-                                    <select
-                                      value={ord.deliveryStatus}
-                                      onChange={(e) =>
-                                        handleUpdateOrderDeliveryStatus(
-                                          ord.orderNumber,
-                                          e.target.value as OnlineDeliveryStatus
-                                        )
-                                      }
-                                      aria-label={`สถานะจัดส่ง ${ord.orderNumber}`}
-                                      className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer focus:outline-none ${getStatusBadgeClasses(
-                                        ord.deliveryStatus
-                                      )}`}
-                                    >
-                                      <option value="pending">รอจัดส่ง</option>
-                                      <option value="delivering">กำลังจัดส่ง</option>
-                                      <option value="completed">จัดส่งสำเร็จ</option>
-                                      <option value="cancelled">ยกเลิก</option>
-                                    </select>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* 4B. VIEW MODE 2: GROUPED BY TRUCK ROUTE */}
-          {viewMode === 'by_truck' && (
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                <button
-                  type="button"
-                  onClick={() => setSelectedTruckRoute('ALL')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    selectedTruckRoute === 'ALL'
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  ทุกสายรถ ({truckRouteGroups.length})
-                </button>
-                {truckRouteGroups.map((tg) => (
-                  <button
-                    key={tg.routeName}
-                    type="button"
-                    onClick={() => setSelectedTruckRoute(tg.routeName)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      selectedTruckRoute === tg.routeName
-                        ? 'bg-blue-600 text-white border-blue-600'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {tg.routeName} ({tg.orders.length})
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 gap-4">
-                {visibleTruckGroups.map((tg) => {
-                  const completedCount = tg.orders.filter(
-                    (o) => o.deliveryStatus === 'completed'
-                  ).length;
-                  return (
-                    <div
-                      key={tg.routeName}
-                      className="bg-white rounded-2xl border border-slate-200 overflow-hidden"
-                    >
-                      <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="flex items-start gap-3">
-                          <div
-                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                              tg.isMaskedOnly
-                                ? 'bg-amber-100 text-amber-700'
-                                : 'bg-blue-600 text-white'
-                            }`}
-                          >
-                            <Truck className="w-4.5 h-4.5" />
-                          </div>
-                          <div>
-                            <h3 className="text-sm font-bold text-slate-900">{tg.routeName}</h3>
-                            <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                              <span>
-                                รหัสไปรษณีย์:{' '}
-                                <strong className="font-mono text-slate-700">
-                                  {tg.postalCodes.map((z) => (z === 'MASKED' ? '****' : z)).join(', ')}
-                                </strong>
-                              </span>
-                              {tg.districts.length > 0 && (
-                                <span>· {tg.districts.slice(0, 5).join(', ')}</span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-4 text-right shrink-0">
-                          <div>
-                            <div className="text-lg font-bold font-mono tabular-nums text-blue-700 leading-none">
-                              {tg.orders.length} ออเดอร์
-                            </div>
-                            <div className="text-[11px] text-slate-500 font-mono tabular-nums mt-1">
-                              รวม {tg.totalQuantity} ชิ้น
-                              {!isPreviewingUpload && completedCount > 0 && (
-                                <span className="text-emerald-700 font-semibold">
-                                  {' '}
-                                  · ส่งแล้ว {completedCount}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Truck SKU Pick List */}
-                      <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                        <span className="font-semibold text-slate-700">ยอดเบิกสินค้าขึ้นคันนี้:</span>
-                        {tg.skuSummary.map((s) => (
-                          <span key={`${s.sku}-${s.productName}`} className="text-slate-600">
-                            <span className="font-mono text-[11px]">{s.sku}</span>{' '}
-                            <strong className="font-mono text-slate-900">×{s.quantity}</strong>
-                          </span>
-                        ))}
-                      </div>
-
-                      {/* Truck Orders Table */}
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left border-collapse">
-                          <thead>
-                            <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 bg-slate-50/40">
-                              <th className="py-2 pl-4 pr-2 w-10">#</th>
-                              <th className="py-2 px-2">รหัส ปณ.</th>
-                              <th className="py-2 px-2">หมายเลขคำสั่งซื้อ</th>
-                              <th className="py-2 px-2">ผู้รับ / เบอร์โทร</th>
+                              <th className="py-2 pl-4 pr-2 w-9">#</th>
+                              <th className="py-2 px-2">SLA (จ.–ส.)</th>
+                              <th className="py-2 px-2">คำสั่งซื้อ</th>
+                              <th className="py-2 px-2">ผู้รับ &amp; เบอร์โทร</th>
                               <th className="py-2 px-2">ที่อยู่จัดส่ง</th>
                               <th className="py-2 px-2">สินค้า (SKU)</th>
-                              <th className="py-2 px-2 text-right">จำนวน</th>
+                              <th className="py-2 px-2 text-right">แพคจริง</th>
                               <th className="py-2 pl-2 pr-4 text-right">สถานะ</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 text-xs">
-                            {tg.orders.map((ord, idx) => (
-                              <tr key={ord.orderNumber} className="hover:bg-slate-50/70 align-top">
-                                <td className="py-2 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                            {group.orders.map((ord, idx) => (
+                              <tr key={ord.orderGroupKey} className="hover:bg-slate-50/70 align-top">
+                                <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-slate-400">
                                   {idx + 1}
                                 </td>
-                                <td className="py-2 px-2 font-mono font-bold text-blue-700 whitespace-nowrap">
-                                  {ord.isMasked ? '****' : ord.postalCode}
+                                <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
+                                  <div className={`text-[11px] ${getSlaTextClasses(ord.sla.priority)}`}>
+                                    {ord.sla.shortLabel}
+                                  </div>
+                                  <div className="text-[10px] font-mono text-slate-400">
+                                    {ord.orderTime || '-'}
+                                  </div>
                                 </td>
-                                <td className="py-2 px-2 whitespace-nowrap">
-                                  <div className="font-mono font-semibold text-slate-900 text-[11px]">
+                                <td className="py-2.5 px-2 whitespace-nowrap">
+                                  <div className="font-mono font-bold text-slate-900 text-[11px]">
                                     {ord.orderNumber}
                                   </div>
                                   <div className="text-[11px] text-slate-500">{ord.platform}</div>
                                 </td>
-                                <td className="py-2 px-2 whitespace-nowrap">
+                                <td className="py-2.5 px-2 min-w-[130px]">
                                   <div className="font-semibold text-slate-800">
                                     {ord.recipientName || '-'}
                                   </div>
-                                  {ord.phone && !/^\*+$/.test(ord.phone) ? (
+                                  {ord.phone && !/^\*+$/.test(ord.phone) && !/e\+/i.test(ord.phone) ? (
                                     <a
                                       href={toTelHref(ord.phone)}
                                       className="text-[11px] font-mono text-blue-700 hover:underline"
@@ -1837,32 +2648,48 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     </span>
                                   )}
                                 </td>
-                                <td className="py-2 px-2 max-w-xs text-slate-700 leading-snug">
-                                  {ord.address || '-'}
-                                </td>
-                                <td className="py-2 px-2 min-w-[180px]">
-                                  {ord.items.map((it, i) => (
-                                    <div key={i} className="leading-snug">
-                                      <span className="font-mono text-[11px] text-slate-500 mr-1">
-                                        {it.sku}
-                                      </span>
-                                      <span className="text-slate-800">{it.productName}</span>
+                                <td className="py-2.5 px-2 max-w-xs text-slate-700 leading-snug">
+                                  <div>{ord.address || '-'}</div>
+                                  {ord.noteFlags.needsTaxInvoice && (
+                                    <div className="text-[11px] font-bold text-[#1D4ED8] mt-0.5">
+                                      ขอใบกำกับภาษี
                                     </div>
-                                  ))}
+                                  )}
+                                  {(ord.buyerNote || ord.sellerNote) && (
+                                    <div className="text-[11px] text-amber-800 mt-0.5">
+                                      หมายเหตุ:{' '}
+                                      {[ord.buyerNote, ord.sellerNote].filter(Boolean).join(' / ')}
+                                    </div>
+                                  )}
                                 </td>
-                                <td className="py-2 px-2 text-right font-mono tabular-nums font-bold text-slate-900">
-                                  {ord.totalQuantity}
+                                <td className="py-2.5 px-2 min-w-[180px]">
+                                  {ord.items
+                                    .filter((it) => !it.isNonWater)
+                                    .map((it, i) => (
+                                      <div key={i} className="leading-snug">
+                                        <span className="font-mono text-[11px] text-slate-500 mr-1">
+                                          [{it.sku}]
+                                        </span>
+                                        <span>{it.productName}</span>
+                                        <span className="ml-1 font-mono font-bold text-slate-700">
+                                          ×{it.quantity}
+                                        </span>
+                                      </div>
+                                    ))}
                                 </td>
-                                <td className="py-2 pl-2 pr-4 text-right whitespace-nowrap">
+                                <td className="py-2.5 px-2 text-right font-mono tabular-nums font-bold text-[#1D4ED8] whitespace-nowrap">
+                                  {ord.totalPacks} แพค
+                                </td>
+                                <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
                                   <select
                                     value={ord.deliveryStatus}
                                     onChange={(e) =>
                                       handleUpdateOrderDeliveryStatus(
-                                        ord.orderNumber,
+                                        ord,
                                         e.target.value as OnlineDeliveryStatus
                                       )
                                     }
-                                    className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer focus:outline-none ${getStatusBadgeClasses(
+                                    className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer focus:outline-none ${getStatusSelectClasses(
                                       ord.deliveryStatus
                                     )}`}
                                   >
@@ -1884,27 +2711,190 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             </div>
           )}
 
-          {/* 4C. VIEW MODE 3: ALL RAW ROWS TABLE */}
+          {/* ========================================================================
+              4C. VIEW MODE 3: HELD MASKED (****) & AUTO-EXCLUDED NON-WATER SKUS
+             ======================================================================== */}
+          {viewMode === 'held_excluded' && (
+            <div className="space-y-4">
+              {/* Section A: Masked Orders (****) */}
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+                <div className="px-4 py-3.5 border-b border-slate-200 bg-amber-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      1. กล่องพักออเดอร์รอเปิดข้อมูลที่อยู่ (****) — {fullGroupedDataset.maskedOrders.length}{' '}
+                      ออเดอร์
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      ออเดอร์ที่แพลตฟอร์มยังปกปิดชื่อ/ที่อยู่/รหัสไปรษณีย์ จะไม่ถูกนำไปจัดสายรถก่อน
+                      แต่ยังนับยอดแพคสะสม ({datasetSummary.maskedPacks.toLocaleString()} แพค) —
+                      เมื่อเปิดข้อมูลใน BigSeller แล้วอัปโหลดไฟล์รอบใหม่ ระบบจะอัปเดตปลดปกปิดให้อัตโนมัติ
+                    </p>
+                  </div>
+                </div>
+
+                {fullGroupedDataset.maskedOrders.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    ไม่มีออเดอร์ที่ปกปิดที่อยู่ (****) ในชุดข้อมูลนี้
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto max-h-[380px]">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                        <tr>
+                          <th className="py-2 pl-4 pr-2 w-9">#</th>
+                          <th className="py-2 px-2">SLA (จ.–ส.)</th>
+                          <th className="py-2 px-2">หมายเลขคำสั่งซื้อ</th>
+                          <th className="py-2 px-2">แพลตฟอร์ม</th>
+                          <th className="py-2 px-2">สินค้า (SKU)</th>
+                          <th className="py-2 px-2 text-right">ชุด</th>
+                          <th className="py-2 pl-2 pr-4 text-right">แพคจริง (รอจัดรถ)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {fullGroupedDataset.maskedOrders.map((ord, idx) => (
+                          <tr key={ord.orderGroupKey} className="hover:bg-slate-50/70 align-top">
+                            <td className="py-2 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                              {idx + 1}
+                            </td>
+                            <td className="py-2 px-2 whitespace-nowrap tabular-nums">
+                              <div className={`text-[11px] ${getSlaTextClasses(ord.sla.priority)}`}>
+                                {ord.sla.shortLabel}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-400">
+                                {ord.orderTime || '-'}
+                              </div>
+                            </td>
+                            <td className="py-2 px-2 font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {ord.orderNumber}
+                            </td>
+                            <td className="py-2 px-2 text-slate-700 whitespace-nowrap">
+                              {ord.platform}
+                            </td>
+                            <td className="py-2 px-2">
+                              {ord.items.map((it, i) => (
+                                <div key={i} className="leading-snug">
+                                  <span className="font-mono text-[11px] text-slate-500 mr-1">
+                                    [{it.sku}]
+                                  </span>
+                                  <span>{it.productName}</span>
+                                </div>
+                              ))}
+                            </td>
+                            <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-600">
+                              {ord.totalQuantity}
+                            </td>
+                            <td className="py-2 pl-2 pr-4 text-right font-mono tabular-nums font-bold text-amber-700">
+                              {ord.totalPacks} แพค
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Section B: Auto-Excluded Non-Water SKUs (e.g. SUNFOOD031/032) */}
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+                <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      2. สินค้าไม่ใช่น้ำดื่มที่แยกออกอัตโนมัติ — {fullGroupedDataset.nonWaterOrders.length}{' '}
+                      ออเดอร์
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      เช่น กลุ่ม SKU SUNFOOD / ลูกอม / สินค้าจัดส่งพัสดุปกติ —
+                      แยกออกจากการนับจุดส่งและจำนวนแพคของรถส่งน้ำดื่มโดยอัตโนมัติ
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsSkuModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold cursor-pointer self-start sm:self-center whitespace-nowrap"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
+                    <span>ตั้งค่ากฎ SKU</span>
+                  </button>
+                </div>
+
+                {fullGroupedDataset.nonWaterOrders.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    ไม่พบรายการสินค้าไม่ใช่น้ำดื่มในชุดข้อมูลนี้
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                        <tr>
+                          <th className="py-2 pl-4 pr-2 w-9">#</th>
+                          <th className="py-2 px-2">หมายเลขคำสั่งซื้อ</th>
+                          <th className="py-2 px-2">แพลตฟอร์ม</th>
+                          <th className="py-2 px-2">ผู้รับ / ปณ.</th>
+                          <th className="py-2 px-2">SKU</th>
+                          <th className="py-2 px-2">ชื่อสินค้า</th>
+                          <th className="py-2 pl-2 pr-4 text-right">จำนวน</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {fullGroupedDataset.nonWaterOrders.map((ord, idx) => (
+                          <tr key={ord.orderGroupKey} className="hover:bg-slate-50/70 align-top">
+                            <td className="py-2 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                              {idx + 1}
+                            </td>
+                            <td className="py-2 px-2 font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {ord.orderNumber}
+                            </td>
+                            <td className="py-2 px-2 text-slate-700 whitespace-nowrap">
+                              {ord.platform}
+                            </td>
+                            <td className="py-2 px-2 whitespace-nowrap">
+                              <span className="font-medium text-slate-800">
+                                {ord.recipientName || '-'}
+                              </span>{' '}
+                              <span className="font-mono text-slate-500">
+                                ({ord.isMasked ? '****' : ord.postalCode})
+                              </span>
+                            </td>
+                            <td className="py-2 px-2 font-mono font-semibold text-slate-700 whitespace-nowrap">
+                              {ord.items.map((it) => it.sku).join(', ')}
+                            </td>
+                            <td className="py-2 px-2 text-slate-700">
+                              {ord.items.map((it) => it.productName).join(' / ')}
+                            </td>
+                            <td className="py-2 pl-2 pr-4 text-right font-mono tabular-nums font-bold text-slate-900">
+                              {ord.totalQuantity}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ========================================================================
+              4D. VIEW MODE 4: ALL RAW ROWS TABLE
+             ======================================================================== */}
           {viewMode === 'all_rows' && (
             <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="text-xs font-bold text-slate-800">
-                  ข้อมูลทั้งหมด ({visibleRawRows.length} แถว)
+                  ข้อมูลดิบทั้งหมด ({visibleRawRows.length} แถว)
                 </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={selectedPostalCode}
-                    onChange={(e) => setSelectedPostalCode(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-700 cursor-pointer"
-                  >
-                    <option value="ALL">ทุกรหัสไปรษณีย์</option>
-                    {postalGroups.map((g) => (
-                      <option key={g.postalCode} value={g.postalCode}>
-                        {g.isMasked ? '**** (ปกปิด)' : `${g.postalCode} (${g.rawRowCount} แถว)`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <select
+                  value={selectedPostalCode}
+                  onChange={(e) => setSelectedPostalCode(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-700 cursor-pointer"
+                >
+                  <option value="ALL">ทุกรหัสไปรษณีย์</option>
+                  {filteredGrouped.postalGroups.map((g) => (
+                    <option key={g.postalCode} value={g.postalCode}>
+                      {g.isMasked ? '**** (ปกปิด)' : `${g.postalCode} (${g.rawRowCount} แถว)`}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="overflow-x-auto max-h-[600px]">
@@ -1912,56 +2902,54 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   <thead className="sticky top-0 bg-slate-50 z-10 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
                     <tr>
                       <th className="py-2.5 pl-4 pr-2">#</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap">รหัสไปรษณีย์</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap">สายจัดส่ง</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap">คนขับ</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap">สถานะ</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">ประเภท</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">SLA (จ.–ส.)</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">ปณ.</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">เที่ยวรถ / สาย</th>
                       <th className="py-2.5 px-2 whitespace-nowrap">หมายเลขคำสั่งซื้อ</th>
                       <th className="py-2.5 px-2 whitespace-nowrap">แพลตฟอร์ม</th>
                       <th className="py-2.5 px-2 whitespace-nowrap">ชื่อผู้รับ</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap">เบอร์โทรศัพท์</th>
-                      <th className="py-2.5 px-2 min-w-[220px]">ที่อยู่รับสินค้า</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap">เมือง/เขต</th>
+                      <th className="py-2.5 px-2 whitespace-nowrap">เบอร์โทร</th>
                       <th className="py-2.5 px-2 min-w-[200px]">ชื่อสินค้า</th>
                       <th className="py-2.5 px-2 whitespace-nowrap">SKU</th>
-                      <th className="py-2.5 px-2 text-right whitespace-nowrap">จำนวน</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap">เวลาสั่งซื้อ</th>
-                      <th className="py-2.5 px-2 whitespace-nowrap">หมายเหตุผู้ซื้อ</th>
-                      <th className="py-2.5 pl-2 pr-4 whitespace-nowrap">หมายเหตุผู้ขาย</th>
+                      <th className="py-2.5 px-2 text-right whitespace-nowrap">ชุด</th>
+                      <th className="py-2.5 px-2 text-right whitespace-nowrap">แพคจริง</th>
+                      <th className="py-2.5 pl-2 pr-4 whitespace-nowrap">เวลาสั่งซื้อ</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs">
+                  <tbody className="divide-y divide-slate-100 text-xs tabular-nums">
                     {visibleRawRows.map((row, idx) => {
-                      const assigned =
-                        routeAssignments[row.postalCode] ||
-                        row.assignedRoute ||
-                        getDefaultTruckAssignment(row.postalCode);
-                      const driver = driverAssignments[row.postalCode] || row.assignedDriver || '-';
+                      const trip = orderToTripMap.get(row.orderGroupKey || row.orderNumber);
+                      const sla = evaluateOrderSla(row.orderTime, selectedPlanDate);
                       return (
                         <tr
-                          key={`${row.orderNumber}-${row.sku}-${row.rowIndex}-${idx}`}
+                          key={`${row.orderGroupKey || row.orderNumber}-${row.sku}-${row.rowIndex}-${idx}`}
                           className="hover:bg-slate-50/80 align-top"
                         >
-                          <td className="py-2 pl-4 pr-2 font-mono tabular-nums text-slate-400">
-                            {idx + 1}
+                          <td className="py-2 pl-4 pr-2 font-mono text-slate-400">{idx + 1}</td>
+                          <td className="py-2 px-2 whitespace-nowrap">
+                            {row.isNonWater ? (
+                              <span className="text-slate-500 font-semibold">ไม่ใช่น้ำดื่ม</span>
+                            ) : row.isMasked ? (
+                              <span className="text-amber-700 font-semibold">รอเปิดที่อยู่</span>
+                            ) : (
+                              <span className="text-[#1D4ED8] font-semibold">น้ำดื่ม</span>
+                            )}
+                          </td>
+                          <td
+                            className={`py-2 px-2 whitespace-nowrap text-[11px] ${getSlaTextClasses(
+                              sla.priority
+                            )}`}
+                          >
+                            {sla.shortLabel}
                           </td>
                           <td className="py-2 px-2 font-mono font-bold whitespace-nowrap">
-                            <span className={row.isMasked ? 'text-amber-600' : 'text-blue-700'}>
+                            <span className={row.isMasked ? 'text-amber-600' : 'text-[#1D4ED8]'}>
                               {row.isMasked ? '****' : row.postalCode}
                             </span>
                           </td>
                           <td className="py-2 px-2 whitespace-nowrap text-slate-700 font-medium">
-                            {assigned}
-                          </td>
-                          <td className="py-2 px-2 whitespace-nowrap text-slate-600">{driver}</td>
-                          <td className="py-2 px-2 whitespace-nowrap">
-                            <span
-                              className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border ${getStatusBadgeClasses(
-                                row.deliveryStatus || 'pending'
-                              )}`}
-                            >
-                              {getOnlineStatusLabelThai(row.deliveryStatus)}
-                            </span>
+                            {trip?.tripId || row.assignedRoute || getZoneForPostal(row.postalCode)}
                           </td>
                           <td className="py-2 px-2 font-mono text-[11px] font-semibold text-slate-900 whitespace-nowrap">
                             {row.orderNumber}
@@ -1973,22 +2961,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             {row.recipientName || '-'}
                           </td>
                           <td className="py-2 px-2 font-mono text-[11px] whitespace-nowrap">
-                            {row.phone && !/^\*+$/.test(row.phone) ? (
-                              <a
-                                href={toTelHref(row.phone)}
-                                className="text-blue-700 hover:underline"
-                              >
-                                {row.phone}
-                              </a>
-                            ) : (
-                              <span className="text-slate-400">{row.phone || '-'}</span>
-                            )}
-                          </td>
-                          <td className="py-2 px-2 text-slate-700 leading-snug">
-                            {row.address || '-'}
-                          </td>
-                          <td className="py-2 px-2 whitespace-nowrap text-slate-600">
-                            {row.city || '-'}
+                            {row.phone || '-'}
                           </td>
                           <td className="py-2 px-2 text-slate-800 leading-snug">
                             {row.productName || '-'}
@@ -1996,17 +2969,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           <td className="py-2 px-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                             {row.sku || '-'}
                           </td>
-                          <td className="py-2 px-2 text-right font-mono tabular-nums font-bold text-slate-900">
+                          <td className="py-2 px-2 text-right font-mono text-slate-700">
                             {row.quantity}
                           </td>
-                          <td className="py-2 px-2 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                          <td className="py-2 px-2 text-right font-mono font-bold text-[#1D4ED8]">
+                            {row.isNonWater ? '-' : row.totalPacks ?? row.quantity}
+                          </td>
+                          <td className="py-2 pl-2 pr-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
                             {row.orderTime || '-'}
-                          </td>
-                          <td className="py-2 px-2 text-slate-600 max-w-[180px]">
-                            {row.buyerNote || '-'}
-                          </td>
-                          <td className="py-2 pl-2 pr-4 text-slate-600 max-w-[180px]">
-                            {row.sellerNote || '-'}
                           </td>
                         </tr>
                       );
@@ -2019,19 +2989,211 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         </>
       )}
 
-      {/* 5. Postal Code -> Truck Route Mapping Manager Modal (OnlinePostalRoutes) */}
-      {isMappingModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden">
+      {/* ========================================================================
+          MODAL 1: SKU PACK MULTIPLIER & NON-WATER EXCLUSION RULES
+         ======================================================================== */}
+      {isSkuModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsSkuModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden"
+          >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <BookmarkCheck className="w-4.5 h-4.5 text-blue-600" />
+                  <SlidersHorizontal className="w-4 h-4 text-[#1D4ED8]" />
+                  <span>ตั้งค่าตัวคูณจำนวนแพคต่อ SKU &amp; แยกสินค้าไม่ใช่น้ำดื่ม</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  ใช้แปลงช่อง "จำนวน" จาก BigSeller เป็นจำนวนแพคจริงสำหรับคำนวณลิมิตรถ (450 แพค/คัน)
+                  หากไม่ตรงกฎ ระบบจะอ่านเลข <span className="font-mono">x10 แพ็ค / x15 แพ็ค</span>{' '}
+                  จากชื่อสินค้าอัตโนมัติ
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsSkuModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleAddSkuRule}
+              className="p-4 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end text-xs"
+            >
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  รหัส / คำขึ้นต้น SKU
+                </label>
+                <input
+                  type="text"
+                  value={newSkuPrefix}
+                  onChange={(e) => setNewSkuPrefix(e.target.value.toUpperCase())}
+                  placeholder="เช่น IORA013, SUNFOOD"
+                  className="w-full px-2.5 py-1.5 font-mono font-bold bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  แพคต่อ 1 ชุด
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  disabled={newSkuNonWater}
+                  value={newSkuNonWater ? 0 : newSkuPacks}
+                  onChange={(e) => setNewSkuPacks(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full px-2.5 py-1.5 font-mono font-bold bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 disabled:bg-slate-100"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  คำอธิบาย
+                </label>
+                <input
+                  type="text"
+                  value={newSkuLabel}
+                  onChange={(e) => setNewSkuLabel(e.target.value)}
+                  placeholder="เช่น เซต 15 แพค"
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
+                />
+              </div>
+              <div className="sm:col-span-2 flex items-center pb-1.5">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={newSkuNonWater}
+                    onChange={(e) => setNewSkuNonWater(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>ไม่ใช่น้ำดื่ม</span>
+                </label>
+              </div>
+              <div className="sm:col-span-2">
+                <button
+                  type="submit"
+                  className="w-full inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 text-white font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>เพิ่มกฎ</span>
+                </button>
+              </div>
+            </form>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-800">กฎที่ใช้งานอยู่ ({skuRules.length})</span>
+                <button
+                  type="button"
+                  onClick={handleResetSkuRules}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>รีเซ็ตค่าเริ่มต้น</span>
+                </button>
+              </div>
+
+              <table className="w-full text-left border-collapse border border-slate-200 rounded-xl overflow-hidden">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                  <tr>
+                    <th className="py-2 px-3">SKU Prefix</th>
+                    <th className="py-2 px-3">ประเภท</th>
+                    <th className="py-2 px-3 text-right">แพค / 1 ชุด</th>
+                    <th className="py-2 px-3">คำอธิบาย</th>
+                    <th className="py-2 px-3 text-right">ลบ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 tabular-nums">
+                  {skuRules.map((rule) => (
+                    <tr key={rule.skuPrefix}>
+                      <td className="py-2 px-3 font-mono font-bold text-slate-900">
+                        {rule.skuPrefix}
+                      </td>
+                      <td className="py-2 px-3">
+                        {rule.isNonWater ? (
+                          <span className="text-amber-700 font-semibold">แยกออก (ไม่ใช่น้ำดื่ม)</span>
+                        ) : (
+                          <span className="text-[#1D4ED8] font-semibold">น้ำดื่ม (นับลงรถ)</span>
+                        )}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono font-bold">
+                        {rule.isNonWater ? '0' : `×${rule.packsPerUnit}`}
+                      </td>
+                      <td className="py-2 px-3 text-slate-600">{rule.label || '-'}</td>
+                      <td className="py-2 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSkuRule(rule.skuPrefix)}
+                          className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                          title="ลบกฎนี้"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              {detectedSkusInDataset.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-slate-100">
+                  <div className="font-bold text-slate-800">
+                    SKU ที่ตรวจพบในข้อมูลปัจจุบัน ({detectedSkusInDataset.length} รายการ)
+                  </div>
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                    {detectedSkusInDataset.map((item) => (
+                      <div
+                        key={`${item.sku}-${item.productName}`}
+                        className="px-3 py-2 flex items-center justify-between gap-2 bg-white"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-mono font-bold text-slate-900 mr-2">{item.sku}</span>
+                          <span className="text-slate-600 truncate">{item.productName}</span>
+                        </div>
+                        <div className="font-mono font-semibold shrink-0 tabular-nums">
+                          {item.isNonWater ? (
+                            <span className="text-amber-700">แยกออก</span>
+                          ) : (
+                            <span className="text-[#1D4ED8]">×{item.packsPerUnit} แพค/ชุด</span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================
+          MODAL 2: POSTAL CODE -> TRUCK ROUTE MAPPING MANAGER (OnlinePostalRoutes)
+         ======================================================================== */}
+      {isMappingModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsMappingModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <BookmarkCheck className="w-4 h-4 text-[#1D4ED8]" />
                   <span>ตารางจับคู่ รหัสไปรษณีย์ → สายรถจัดส่ง</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   จัดเก็บถาวรในแท็บ <span className="font-mono font-semibold">OnlinePostalRoutes</span>{' '}
-                  เมื่ออัปโหลด CSV วันถัดไป ระบบจะแยกสายและระบุคนขับให้อัตโนมัติ
+                  เมื่ออัปโหลดไฟล์ BigSeller วันถัดไป ระบบจะจัดโซนสายวิ่งให้อัตโนมัติ
                 </p>
               </div>
               <button
@@ -2043,7 +3205,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               </button>
             </div>
 
-            {/* Add / Update Form */}
             <form
               onSubmit={handleAddOrUpdateMappingRule}
               className="p-4 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
@@ -2098,7 +3259,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 <button
                   type="submit"
                   disabled={isSavingMappingModal || !canUseSheets}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                 >
                   {isSavingMappingModal ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2110,7 +3271,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               </div>
             </form>
 
-            {/* Saved Rules Search & List */}
             <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
               <div className="relative flex-1 max-w-xs">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -2130,9 +3290,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             <div className="flex-1 overflow-y-auto">
               {filteredMappingsModal.length === 0 ? (
                 <div className="p-10 text-center text-xs text-slate-500">
-                  ยังไม่มีรายการจับคู่รหัสไปรษณีย์ในชีต OnlinePostalRoutes —
-                  สามารถเพิ่มด้านบน หรืออัปโหลดไฟล์ CSV แล้วกดบันทึกลง Google Sheets
-                  เพื่อให้ระบบสร้างรายการอัตโนมัติ
+                  ยังไม่มีรายการจับคู่รหัสไปรษณีย์ในชีต OnlinePostalRoutes
                 </div>
               ) : (
                 <table className="w-full text-left border-collapse text-xs">
@@ -2147,7 +3305,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   <tbody className="divide-y divide-slate-100">
                     {filteredMappingsModal.map((m) => (
                       <tr key={m.postalCode} className="hover:bg-slate-50/70">
-                        <td className="py-2.5 pl-4 pr-2 font-mono font-bold text-blue-700">
+                        <td className="py-2.5 pl-4 pr-2 font-mono font-bold text-[#1D4ED8]">
                           {m.postalCode}
                         </td>
                         <td className="py-2.5 px-2 font-medium text-slate-800">{m.routeName}</td>
@@ -2165,37 +3323,39 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         </div>
       )}
 
-      {/* 6. Printable Dispatch Sheet Modal for a Postal Code Route */}
-      {printGroup && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+      {/* ========================================================================
+          MODAL 3: PRINTABLE WAREHOUSE PICK-LIST & TRUCK DISPATCH SHEET
+         ======================================================================== */}
+      {printSheet && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPrintSheet(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
+          >
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between print:hidden">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  ใบจัดส่งออนไลน์ — รหัสไปรษณีย์{' '}
-                  {printGroup.isMasked ? '****' : printGroup.postalCode}
-                </h3>
+                <h3 className="text-sm font-bold text-slate-900">{printSheet.title}</h3>
                 <p className="text-xs text-slate-500">
-                  รอบวันที่ {formatThaiShortDate(selectedPlanDate)} ·{' '}
-                  {routeAssignments[printGroup.postalCode] ||
-                    getDefaultTruckAssignment(printGroup.postalCode)}
-                  {driverAssignments[printGroup.postalCode]
-                    ? ` · คนขับ: ${driverAssignments[printGroup.postalCode]}`
-                    : ''}
+                  รอบวันที่ {formatThaiShortDate(selectedPlanDate)}
+                  {printSheet.vehiclePlate ? ` · ทะเบียน ${printSheet.vehiclePlate}` : ''}
+                  {printSheet.driverName ? ` · คนขับ: ${printSheet.driverName}` : ''}
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>พิมพ์ใบจัดส่ง</span>
+                  <span>พิมพ์ใบเบิก &amp; ใบจัดส่ง</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPrintGroup(null)}
+                  onClick={() => setPrintSheet(null)}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -2206,33 +3366,49 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             <div className="p-5 overflow-y-auto space-y-4">
               <div className="flex items-start justify-between border-b border-slate-200 pb-3">
                 <div>
-                  <div className="text-base font-extrabold text-slate-900">
-                    ใบสรุปจัดส่งสินค้าออนไลน์ — สายรหัส{' '}
-                    {printGroup.isMasked ? '****' : printGroup.postalCode}
-                  </div>
+                  <div className="text-base font-extrabold text-slate-900">{printSheet.title}</div>
                   <div className="text-xs text-slate-600 mt-0.5">
-                    รอบวันที่: {formatThaiShortDate(selectedPlanDate)} · สายรถ:{' '}
-                    {routeAssignments[printGroup.postalCode] ||
-                      getDefaultTruckAssignment(printGroup.postalCode)}
-                    {printGroup.districts.length > 0
-                      ? ` (${printGroup.districts.join(', ')})`
-                      : ''}
+                    รอบวันที่: {formatThaiShortDate(selectedPlanDate)} · {printSheet.subtitle}
                   </div>
+                  {(printSheet.vehiclePlate || printSheet.driverName) && (
+                    <div className="text-xs font-semibold text-slate-800 mt-0.5">
+                      รถจัดส่ง: {printSheet.vehiclePlate || '-'} · พนักงานขับรถ:{' '}
+                      {printSheet.driverName || '-'}
+                    </div>
+                  )}
                 </div>
-                <div className="text-right text-xs text-slate-600 font-mono">
+                <div className="text-right text-xs text-slate-700 font-mono tabular-nums">
                   <div>
-                    จำนวนออเดอร์: <strong>{printGroup.orders.length}</strong>
+                    จุดส่ง:{' '}
+                    <strong>
+                      {printSheet.stopCount}
+                      {printSheet.maxStops ? ` / ${printSheet.maxStops}` : ''}
+                    </strong>{' '}
+                    จุด
                   </div>
                   <div>
-                    รวมสินค้า: <strong>{printGroup.totalQuantity}</strong> ชิ้น
+                    รวมแพคจริง:{' '}
+                    <strong className="text-[#1D4ED8]">
+                      {printSheet.totalPacks.toLocaleString()}
+                      {printSheet.maxPacks ? ` / ${printSheet.maxPacks.toLocaleString()}` : ''}
+                    </strong>{' '}
+                    แพค ({printSheet.totalUnits} ชุด)
                   </div>
+                  {printSheet.taxInvoiceCount > 0 && (
+                    <div className="font-sans font-bold text-[#1D4ED8] mt-0.5">
+                      ต้องแนบใบกำกับภาษี {printSheet.taxInvoiceCount} ชุด
+                    </div>
+                  )}
                 </div>
               </div>
 
+              {/* Warehouse SKU Pick-List */}
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                <div className="font-bold text-slate-800 mb-1.5">สรุปยอดเบิกสินค้าขึ้นรถ (SKU)</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {printGroup.skuSummary.map((s) => (
+                <div className="font-bold text-slate-800 mb-1.5">
+                  ใบเบิกสินค้าขึ้นรถรวมตาม SKU (ยอดแพคจริง)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 tabular-nums">
+                  {printSheet.skuSummary.map((s) => (
                     <div
                       key={`${s.sku}-${s.productName}`}
                       className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200"
@@ -2241,35 +3417,40 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         <strong className="font-mono text-slate-900 mr-1.5">{s.sku}</strong>
                         {s.productName}
                       </span>
-                      <span className="font-mono font-bold text-blue-700 shrink-0">
-                        ×{s.quantity}
+                      <span className="font-mono font-bold text-[#1D4ED8] shrink-0">
+                        {s.packs.toLocaleString()} แพค{' '}
+                        <span className="text-slate-400 font-normal">({s.units} ชุด)</span>
                       </span>
                     </div>
                   ))}
                 </div>
               </div>
 
+              {/* Stop Sequence Table */}
               <table className="w-full text-left border-collapse text-xs border border-slate-200">
                 <thead>
                   <tr className="bg-slate-100 border-b border-slate-200 text-[11px] font-bold text-slate-700">
                     <th className="py-2 px-2 border-r border-slate-200 w-8 text-center">#</th>
-                    <th className="py-2 px-2 border-r border-slate-200">เลขคำสั่งซื้อ</th>
+                    <th className="py-2 px-2 border-r border-slate-200">ปณ. / ออเดอร์</th>
                     <th className="py-2 px-2 border-r border-slate-200">ผู้รับ / เบอร์โทร</th>
-                    <th className="py-2 px-2 border-r border-slate-200">ที่อยู่จัดส่ง</th>
-                    <th className="py-2 px-2 border-r border-slate-200">สินค้า</th>
-                    <th className="py-2 px-2 border-r border-slate-200 text-right w-14">จำนวน</th>
-                    <th className="py-2 px-2 text-center w-16">ส่งแล้ว</th>
+                    <th className="py-2 px-2 border-r border-slate-200">ที่อยู่ &amp; หมายเหตุ</th>
+                    <th className="py-2 px-2 border-r border-slate-200">รายการสินค้า</th>
+                    <th className="py-2 px-2 border-r border-slate-200 text-right w-20">แพคจริง</th>
+                    <th className="py-2 px-2 text-center w-14">ส่งแล้ว</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {printGroup.orders.map((ord, idx) => (
-                    <tr key={ord.orderNumber} className="align-top">
+                <tbody className="divide-y divide-slate-200 tabular-nums">
+                  {printSheet.orders.map((ord, idx) => (
+                    <tr key={ord.orderGroupKey} className="align-top">
                       <td className="py-2 px-2 border-r border-slate-200 text-center font-mono">
                         {idx + 1}
                       </td>
                       <td className="py-2 px-2 border-r border-slate-200 font-mono text-[11px] whitespace-nowrap">
+                        <div className="font-bold text-[#1D4ED8]">{ord.postalCode}</div>
                         <div className="font-bold text-slate-900">{ord.orderNumber}</div>
-                        <div className="text-slate-500">{ord.platform}</div>
+                        <div className="text-slate-500 font-sans">
+                          {ord.platform} · {ord.sla.shortLabel}
+                        </div>
                       </td>
                       <td className="py-2 px-2 border-r border-slate-200 whitespace-nowrap">
                         <div className="font-semibold text-slate-900">
@@ -2280,18 +3461,36 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         </div>
                       </td>
                       <td className="py-2 px-2 border-r border-slate-200 text-slate-700 leading-snug">
-                        {ord.address || '-'}
+                        <div>{ord.address || '-'}</div>
+                        {ord.noteFlags.needsTaxInvoice && (
+                          <div className="font-bold text-[#1D4ED8] mt-0.5">[แนบใบกำกับภาษี]</div>
+                        )}
+                        {ord.noteFlags.weekdayOfficeHoursOnly && (
+                          <div className="font-semibold text-amber-700 mt-0.5">
+                            [ส่ง จ.–ศ. / เวลาราชการ]
+                          </div>
+                        )}
+                        {(ord.buyerNote || ord.sellerNote) && (
+                          <div className="text-[11px] text-slate-600 mt-0.5">
+                            หมายเหตุ: {[ord.buyerNote, ord.sellerNote].filter(Boolean).join(' / ')}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2 px-2 border-r border-slate-200">
-                        {ord.items.map((it, i) => (
-                          <div key={i} className="leading-snug">
-                            <span className="font-mono text-[11px] font-semibold">{it.sku}</span>{' '}
-                            {it.productName}
-                          </div>
-                        ))}
+                        {ord.items
+                          .filter((it) => !it.isNonWater)
+                          .map((it, i) => (
+                            <div key={i} className="leading-snug">
+                              <span className="font-mono text-[11px] font-semibold">{it.sku}</span>{' '}
+                              {it.productName}{' '}
+                              <strong className="font-mono">
+                                ({it.totalPacks} แพค / {it.quantity} ชุด)
+                              </strong>
+                            </div>
+                          ))}
                       </td>
                       <td className="py-2 px-2 border-r border-slate-200 text-right font-mono font-bold">
-                        {ord.totalQuantity}
+                        {ord.totalPacks} แพค
                       </td>
                       <td className="py-2 px-2 text-center">
                         <span className="inline-flex items-center justify-center w-4 h-4 rounded border border-slate-400">

@@ -1,7 +1,132 @@
-// Online order CSV & Excel parsing utilities
+// Online order CSV & Excel parsing, SKU pack multiplier, Mon-Sat SLA, and Auto-Routing utilities
+import { FleetVehicle } from '../types';
 import { normalizeThaiPhone } from './phoneUtils';
 
 export type OnlineDeliveryStatus = 'pending' | 'delivering' | 'completed' | 'cancelled';
+
+export const DEFAULT_VEHICLE_MAX_STOPS = 45;
+export const DEFAULT_VEHICLE_MAX_PACKS = 450;
+
+export const SKU_PACK_RULES_STORAGE_KEY = 'iora_online_sku_pack_rules_v1';
+
+export interface SkuPackRule {
+  skuPrefix: string; // Uppercase prefix or exact SKU e.g. 'IORA005', 'IORA013', 'SUNFOOD'
+  packsPerUnit: number; // Real packs per 1 set/unit (0 when isNonWater = true)
+  isNonWater: boolean; // True -> excluded automatically from water truck delivery plan
+  label: string;
+}
+
+export const DEFAULT_SKU_PACK_RULES: SkuPackRule[] = [
+  { skuPrefix: 'IORA001', packsPerUnit: 10, isNonWater: false, label: 'น้ำแร่ 350 ml (×10 แพค/ชุด)' },
+  { skuPrefix: 'IORA005', packsPerUnit: 10, isNonWater: false, label: 'น้ำแร่ 600 ml (×10 แพค/ชุด)' },
+  { skuPrefix: 'IORA009', packsPerUnit: 10, isNonWater: false, label: 'น้ำแร่ 1500 ml (×10 แพค/ชุด)' },
+  { skuPrefix: 'IORA013', packsPerUnit: 15, isNonWater: false, label: 'เซตคละ 3 ขนาด (×15 แพค/ชุด)' },
+  { skuPrefix: 'SUNFOOD', packsPerUnit: 0, isNonWater: true, label: 'สินค้าไม่ใช่น้ำดื่ม (แยกจัดส่ง)' },
+];
+
+export function loadSkuPackRules(): SkuPackRule[] {
+  try {
+    const raw = localStorage.getItem(SKU_PACK_RULES_STORAGE_KEY);
+    if (!raw) return [...DEFAULT_SKU_PACK_RULES];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return [...DEFAULT_SKU_PACK_RULES];
+    return parsed
+      .filter((r: any) => r && typeof r.skuPrefix === 'string' && r.skuPrefix.trim())
+      .map((r: any) => ({
+        skuPrefix: String(r.skuPrefix).trim().toUpperCase(),
+        packsPerUnit: r.isNonWater ? 0 : Math.max(1, Number(r.packsPerUnit) || 1),
+        isNonWater: Boolean(r.isNonWater),
+        label: String(r.label || '').trim(),
+      }));
+  } catch {
+    return [...DEFAULT_SKU_PACK_RULES];
+  }
+}
+
+export function saveSkuPackRules(rules: SkuPackRule[]): void {
+  try {
+    localStorage.setItem(SKU_PACK_RULES_STORAGE_KEY, JSON.stringify(rules));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const NON_WATER_PRODUCT_KEYWORDS = [
+  'ลูกอม',
+  'โพรไบโอติก',
+  'buddy pop',
+  'ขนม',
+  'เยลลี่',
+  'วิตามิน',
+  'คอลลาเจน',
+];
+
+export function resolveSkuPackInfo(
+  sku: string,
+  productName: string,
+  rules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
+): { packsPerUnit: number; isNonWater: boolean; matchedBy: 'rule' | 'regex' | 'keyword' | 'default' } {
+  const upperSku = String(sku || '').trim().toUpperCase();
+  const lowerName = String(productName || '').trim().toLowerCase();
+
+  // 1. Longest-prefix match against configured SKU rules (exact SKU wins over prefix)
+  if (upperSku && rules.length > 0) {
+    const sortedRules = [...rules].sort((a, b) => b.skuPrefix.length - a.skuPrefix.length);
+    for (const rule of sortedRules) {
+      const prefix = rule.skuPrefix.trim().toUpperCase();
+      if (!prefix) continue;
+      if (upperSku === prefix || upperSku.startsWith(prefix)) {
+        return {
+          packsPerUnit: rule.isNonWater ? 0 : Math.max(1, Number(rule.packsPerUnit) || 1),
+          isNonWater: Boolean(rule.isNonWater),
+          matchedBy: 'rule',
+        };
+      }
+    }
+  }
+
+  // 2. Non-water product keyword check
+  if (lowerName && NON_WATER_PRODUCT_KEYWORDS.some((kw) => lowerName.includes(kw))) {
+    return { packsPerUnit: 0, isNonWater: true, matchedBy: 'keyword' };
+  }
+
+  // 3. Auto-detect pack count from product title, e.g. "x10 แพ็ค", "x15 แพ็ค (3 ไซส์ x 5)", "10 แพค"
+  const xPackMatch = productName.match(/(?:x|×|\*)\s*(\d+)\s*(?:แพ็ค|แพค|pack)/i);
+  if (xPackMatch) {
+    const n = parseInt(xPackMatch[1], 10);
+    if (n > 0 && n <= 200) {
+      return { packsPerUnit: n, isNonWater: false, matchedBy: 'regex' };
+    }
+  }
+  const plainPackMatch = productName.match(/(\d+)\s*(?:แพ็ค|แพค|pack)/i);
+  if (plainPackMatch) {
+    const n = parseInt(plainPackMatch[1], 10);
+    if (n > 0 && n <= 200) {
+      return { packsPerUnit: n, isNonWater: false, matchedBy: 'regex' };
+    }
+  }
+
+  // 4. Default fallback: 1 pack per unit
+  return { packsPerUnit: 1, isNonWater: false, matchedBy: 'default' };
+}
+
+export type SlaPriorityLevel = 'critical' | 'due_soon' | 'normal' | 'unknown';
+
+export interface OrderSlaInfo {
+  orderDateIso: string | null;
+  businessDaysElapsed: number | null; // Mon-Sat business days elapsed until planDate
+  priority: SlaPriorityLevel;
+  priorityRank: number; // 0 = critical, 1 = due_soon, 2 = normal, 3 = unknown
+  shortLabel: string;
+  detailLabel: string;
+  isOverdue: boolean;
+}
+
+export interface OrderNoteFlags {
+  needsTaxInvoice: boolean;
+  weekdayOfficeHoursOnly: boolean;
+  callBeforeDelivery: boolean;
+}
 
 export interface OnlinePostalRouteMapping {
   postalCode: string;
@@ -28,6 +153,11 @@ export interface OnlineOrderRawRow {
   productName: string;
   sku: string;
   quantity: number;
+  packsPerUnit?: number;
+  totalPacks?: number;
+  isNonWater?: boolean;
+  hasScientificOrderId?: boolean;
+  orderGroupKey?: string;
   postalCode: string; // 5-digit zip or 'MASKED'
   rawPostalCode: string;
   isMasked: boolean;
@@ -42,12 +172,17 @@ export interface OnlineOrderRawRow {
 export interface OnlineOrderItem {
   productName: string;
   sku: string;
-  quantity: number;
+  quantity: number; // Number of sets/units ordered
+  packsPerUnit: number; // Packs per 1 set
+  totalPacks: number; // quantity * packsPerUnit
+  isNonWater: boolean;
   sheetsRowIndex?: number;
 }
 
 export interface OnlineGroupedOrder {
+  orderGroupKey: string; // Collision-safe grouping key (handles Lazada/TikTok 1.11569E+15)
   orderNumber: string;
+  hasScientificOrderId: boolean;
   platform: string;
   recipientName: string;
   phone: string;
@@ -59,25 +194,232 @@ export interface OnlineGroupedOrder {
   postalCode: string;
   rawPostalCode: string;
   isMasked: boolean;
+  isNonWaterOnly: boolean;
   items: OnlineOrderItem[];
-  totalQuantity: number;
+  totalQuantity: number; // Raw sets/units (backward-compatible)
+  totalPacks: number; // True water packs count (for 450-pack truck capacity)
+  sla: OrderSlaInfo;
+  noteFlags: OrderNoteFlags;
+  assignedRoute?: string;
+  assignedDriver?: string;
   deliveryStatus: OnlineDeliveryStatus;
   sheetsRowIndices: number[];
   isSavedToSheets: boolean;
+}
+
+export function isScientificNotationOrderId(orderNumber: string): boolean {
+  return /^\d+(?:\.\d+)?e[+-]?\d+$/i.test(String(orderNumber || '').trim());
+}
+
+export function buildOrderGroupKey(
+  orderNumber: string,
+  recipientName: string,
+  postalCode: string
+): string {
+  const cleanOrder = String(orderNumber || '').trim().toUpperCase();
+  if (isScientificNotationOrderId(cleanOrder)) {
+    const cleanRecipient = String(recipientName || '').trim().toLowerCase();
+    const cleanZip = String(postalCode || '').trim().toUpperCase();
+    return `${cleanOrder}::${cleanRecipient}::${cleanZip}`;
+  }
+  return cleanOrder;
 }
 
 export function buildOnlineRowDedupKey(
   planDate: string,
   orderNumber: string,
   sku: string,
-  productName: string
+  productName: string,
+  recipientName?: string,
+  postalCode?: string
 ): string {
-  return [
+  const cleanOrder = String(orderNumber || '').trim().toUpperCase();
+  const base = [
     String(planDate || '').trim(),
-    String(orderNumber || '').trim().toUpperCase(),
+    cleanOrder,
     String(sku || '').trim().toUpperCase(),
     String(productName || '').trim().toLowerCase().slice(0, 60),
-  ].join('|');
+  ];
+  if (isScientificNotationOrderId(cleanOrder)) {
+    base.push(String(recipientName || '').trim().toLowerCase());
+    base.push(String(postalCode || '').trim().toUpperCase());
+  }
+  return base.join('|');
+}
+
+export function parseBigSellerOrderDateIso(orderTime?: string): string | null {
+  const s = String(orderTime || '').trim();
+  if (!s) return null;
+
+  // Format 1: ISO YYYY-MM-DD (optional time)
+  const isoMatch = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    let year = parseInt(isoMatch[1], 10);
+    if (year > 2400) year -= 543;
+    const month = parseInt(isoMatch[2], 10);
+    const day = parseInt(isoMatch[3], 10);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
+  // Format 2: BigSeller Thai/Export format DD/M/YYYY H:mm or DD-MM-YYYY
+  const dmyMatch = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/);
+  if (dmyMatch) {
+    const day = parseInt(dmyMatch[1], 10);
+    const month = parseInt(dmyMatch[2], 10);
+    let year = parseInt(dmyMatch[3], 10);
+    if (year < 100) year += 2000;
+    if (year > 2400) year -= 543;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Counts business days strictly after orderDateIso up to planDateIso,
+ * counting Monday through Saturday (skipping Sundays only per company policy).
+ */
+export function countBusinessDaysMonSat(orderDateIso: string, planDateIso: string): number {
+  const startParts = orderDateIso.split('-').map(Number);
+  const endParts = planDateIso.split('-').map(Number);
+  if (startParts.length !== 3 || endParts.length !== 3) return 0;
+
+  const start = new Date(Date.UTC(startParts[0], startParts[1] - 1, startParts[2]));
+  const end = new Date(Date.UTC(endParts[0], endParts[1] - 1, endParts[2]));
+  if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
+  if (end <= start) return 0;
+
+  // Guard against absurd dates (> 2 years diff)
+  const diffDays = Math.round((end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000));
+  if (diffDays > 730) return diffDays;
+
+  let businessDays = 0;
+  const cursor = new Date(start.getTime());
+  for (let i = 0; i < diffDays; i++) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    const dow = cursor.getUTCDay(); // 0 = Sunday, 1..6 = Mon..Sat
+    if (dow !== 0) {
+      businessDays++;
+    }
+  }
+  return businessDays;
+}
+
+/**
+ * Evaluates SLA priority for 3-7 Mon-Sat business-day delivery rule:
+ * - Day 5-7 or >7: critical (ด่วนวิกฤต — ต้องออกส่งทันที)
+ * - Day 3-4: due_soon (ควรออกวันนี้)
+ * - Day 0-2: normal (ปกติ — ใช้เติมเต็มคัน)
+ */
+export function evaluateOrderSla(orderTime: string, planDateIso: string): OrderSlaInfo {
+  const orderDateIso = parseBigSellerOrderDateIso(orderTime);
+  if (!orderDateIso || !planDateIso) {
+    return {
+      orderDateIso,
+      businessDaysElapsed: null,
+      priority: 'unknown',
+      priorityRank: 3,
+      shortLabel: 'ไม่ระบุเวลาสั่ง',
+      detailLabel: 'ไม่พบวันที่สั่งซื้อสำหรับคำนวณ SLA',
+      isOverdue: false,
+    };
+  }
+
+  const elapsed = countBusinessDaysMonSat(orderDateIso, planDateIso);
+
+  if (elapsed > 7) {
+    return {
+      orderDateIso,
+      businessDaysElapsed: elapsed,
+      priority: 'critical',
+      priorityRank: 0,
+      shortLabel: `เกินกำหนด (+${elapsed - 7} วัน)`,
+      detailLabel: `ผ่านมาแล้ว ${elapsed} วันทำการ (เกินกำหนด 7 วันทำการ)`,
+      isOverdue: true,
+    };
+  }
+
+  if (elapsed >= 5) {
+    return {
+      orderDateIso,
+      businessDaysElapsed: elapsed,
+      priority: 'critical',
+      priorityRank: 0,
+      shortLabel: `ด่วนวิกฤต (${elapsed}/7 วัน)`,
+      detailLabel: `วันทำการที่ ${elapsed} จาก 7 วัน (ต้องออกจัดส่งทันที)`,
+      isOverdue: false,
+    };
+  }
+
+  if (elapsed >= 3) {
+    return {
+      orderDateIso,
+      businessDaysElapsed: elapsed,
+      priority: 'due_soon',
+      priorityRank: 1,
+      shortLabel: `ควรออกวันนี้ (${elapsed}/7 วัน)`,
+      detailLabel: `วันทำการที่ ${elapsed} จาก 7 วัน (เข้าช่วงส่ง 3–7 วันทำการ)`,
+      isOverdue: false,
+    };
+  }
+
+  return {
+    orderDateIso,
+    businessDaysElapsed: elapsed,
+    priority: 'normal',
+    priorityRank: 2,
+    shortLabel: `ปกติ (${elapsed}/7 วัน)`,
+    detailLabel: `วันทำการที่ ${elapsed} จาก 7 วัน (เติมเต็มเที่ยวรถได้)`,
+    isOverdue: false,
+  };
+}
+
+export function extractOrderNoteFlags(buyerNote?: string, sellerNote?: string): OrderNoteFlags {
+  const combined = `${buyerNote || ''} ${sellerNote || ''}`.toLowerCase();
+  return {
+    needsTaxInvoice:
+      combined.includes('ใบกำกับภาษี') ||
+      combined.includes('บิลแวต') ||
+      combined.includes('tax invoice') ||
+      combined.includes('เลขผู้เสียภาษี') ||
+      combined.includes('ออกบิล'),
+    weekdayOfficeHoursOnly:
+      (combined.includes('จันทร์') && combined.includes('ศุกร์')) ||
+      combined.includes('เวลาราชการ') ||
+      combined.includes('หยุดเสาร์') ||
+      combined.includes('เสาร์-อาทิตย์') ||
+      combined.includes('8:30') ||
+      combined.includes('08:30') ||
+      combined.includes('16:00') ||
+      combined.includes('17:00') ||
+      combined.includes('ออฟฟิศ'),
+    callBeforeDelivery:
+      combined.includes('โทรก่อน') ||
+      combined.includes('โทรแจ้ง') ||
+      combined.includes('ติดต่อก่อน'),
+  };
+}
+
+export function enrichOnlineOrderRow(
+  row: OnlineOrderRawRow,
+  skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
+): OnlineOrderRawRow {
+  const packInfo = resolveSkuPackInfo(row.sku, row.productName, skuRules);
+  const qty = Math.max(1, Number(row.quantity) || 1);
+  const hasSci = isScientificNotationOrderId(row.orderNumber);
+  return {
+    ...row,
+    quantity: qty,
+    packsPerUnit: packInfo.packsPerUnit,
+    totalPacks: packInfo.isNonWater ? 0 : qty * packInfo.packsPerUnit,
+    isNonWater: packInfo.isNonWater,
+    hasScientificOrderId: hasSci,
+    orderGroupKey: buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode),
+  };
 }
 
 export function getOnlineStatusLabelThai(status?: OnlineDeliveryStatus | string): string {
@@ -109,14 +451,44 @@ export interface PostalCodeRouteGroup {
   districts: string[];
   orders: OnlineGroupedOrder[];
   rawRowCount: number;
-  totalQuantity: number;
+  totalQuantity: number; // Raw sets
+  totalPacks: number; // Real packs
+  criticalCount: number;
+  dueSoonCount: number;
+  taxInvoiceCount: number;
   platforms: Record<string, number>;
-  skuSummary: Array<{ sku: string; productName: string; quantity: number }>;
+  skuSummary: Array<{ sku: string; productName: string; quantity: number; packs: number }>;
   suggestedZone: string;
 }
 
+export interface PlannedTruckTrip {
+  tripId: string; // e.g., "สายออนไลน์ A (โซนตะวันออก...) · คันที่ 1"
+  baseZone: string;
+  tripIndex: number;
+  vehicleId: string;
+  vehiclePlate: string;
+  driverName: string;
+  maxStops: number;
+  maxPacks: number;
+  orders: OnlineGroupedOrder[];
+  stopCount: number;
+  totalPacks: number;
+  totalUnits: number;
+  criticalCount: number;
+  dueSoonCount: number;
+  normalCount: number;
+  taxInvoiceCount: number;
+  postalCodes: string[];
+  districts: string[];
+  skuSummary: Array<{ sku: string; productName: string; units: number; packs: number }>;
+  stopsRatio: number;
+  packsRatio: number;
+  isOverStops: boolean;
+  isOverPacks: boolean;
+}
+
 export const SAMPLE_ONLINE_CSV_PATH =
-  '/assets/aistudio/Order-SKU-inprocess20260715090107415_8f963418.csv';
+  '/assets/aistudio/Order-SKU-inprocess20260715090107415_3a457049.csv';
 
 /**
  * Common Thai postal code area hints (Bangkok & Samut Prakan focus)
@@ -169,7 +541,6 @@ export function getSuggestedZoneForPostalCode(postalCode: string): string {
  */
 export function decodeCsvBuffer(buffer: ArrayBuffer): { text: string; encoding: 'utf-8' | 'windows-874' } {
   const bytes = new Uint8Array(buffer);
-  // Check UTF-8 BOM (EF BB BF)
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     const utf8Text = new TextDecoder('utf-8').decode(bytes.subarray(3));
     return { text: utf8Text, encoding: 'utf-8' };
@@ -178,7 +549,6 @@ export function decodeCsvBuffer(buffer: ArrayBuffer): { text: string; encoding: 
   const utf8Text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
   const replacementCount = (utf8Text.match(/\uFFFD/g) || []).length;
 
-  // If UTF-8 produced replacement characters, decode with Windows-874 (TIS-620 Thai)
   if (replacementCount > 0) {
     try {
       const thaiText = new TextDecoder('windows-874').decode(bytes);
@@ -255,8 +625,9 @@ function cleanStrayTrailingParen(val: string): string {
 function cleanOnlinePhone(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed || /^\*+$/.test(trimmed)) return trimmed;
-  // Convert patterns like "66909055613", "660644263562", "(+66)0819106401" to standard Thai 0-prefixed format
-  let cleaned = trimmed.replace(/^\(\+?66\)\s*/, '0').replace(/^\+66\s*/, '0');
+  // Preserve scientific notation phone string cleanly as warning rather than corrupting digits
+  if (/^\d+(?:\.\d+)?e[+-]?\d+$/i.test(trimmed)) return trimmed;
+  const cleaned = trimmed.replace(/^\(\+?66\)\s*/, '0').replace(/^\+66\s*/, '0');
   const digitsOnly = cleaned.replace(/\D/g, '');
   if (digitsOnly.startsWith('660') && digitsOnly.length === 12) {
     return `0${digitsOnly.slice(3)}`;
@@ -276,7 +647,6 @@ function extractPostalCode(rawZip: string, address: string): { postalCode: strin
   if (directMatch) {
     return { postalCode: directMatch[1], isMasked: false };
   }
-  // Fallback: inspect shipping address for 5-digit Thai postal code
   const addrMatch = address.match(/\b([1-9]\d{4})\b(?!.*\b[1-9]\d{4}\b)/);
   if (addrMatch) {
     return { postalCode: addrMatch[1], isMasked: false };
@@ -284,7 +654,10 @@ function extractPostalCode(rawZip: string, address: string): { postalCode: strin
   return { postalCode: 'MASKED', isMasked: true };
 }
 
-export function parseOnlineOrdersFromMatrix(rawMatrix: unknown[][]): {
+export function parseOnlineOrdersFromMatrix(
+  rawMatrix: unknown[][],
+  skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
+): {
   headers: string[];
   rows: OnlineOrderRawRow[];
 } {
@@ -298,7 +671,6 @@ export function parseOnlineOrdersFromMatrix(rawMatrix: unknown[][]): {
     return { headers: matrix[0] || [], rows: [] };
   }
 
-  // Locate header row within the first 5 non-empty rows (handles Excel files with title banners)
   const headerKeywords = [
     'หมายเลขคำสั่งซื้อ',
     'เลขที่คำสั่งซื้อ',
@@ -347,7 +719,11 @@ export function parseOnlineOrdersFromMatrix(rawMatrix: unknown[][]): {
   const colQty = findCol(['จำนวน', 'qty', 'quantity'], 11);
   const colZip = findCol(['รหัสไปรษณีย์', 'postal', 'zip'], 12);
 
-  const parsedRows: OnlineOrderRawRow[] = dataRows.map((cols, idx) => {
+  // Consolidate repeated identical SKU lines within the SAME order inside this upload
+  // (e.g., Lazada orders that split 3 sets of IORA005-02 into 3 separate qty=1 lines)
+  const consolidatedMap = new Map<string, OnlineOrderRawRow>();
+
+  dataRows.forEach((cols, idx) => {
     const rawOrder = (cols[colOrderNo] || '').replace(/^'+/, '').trim();
     const rawPlatform = (cols[colPlatform] || '').trim() || 'ออนไลน์';
     const rawRecipient = cleanStrayTrailingParen(cols[colRecipient] || '');
@@ -363,37 +739,56 @@ export function parseOnlineOrdersFromMatrix(rawMatrix: unknown[][]): {
     const rawPostalCode = (cols[colZip] || '').replace(/^'+/, '').trim();
 
     const { postalCode, isMasked } = extractPostalCode(rawPostalCode, rawAddress);
+    const orderNumber = rawOrder || `ONLINE-${idx + 1}`;
+    const orderGroupKey = buildOrderGroupKey(orderNumber, rawRecipient, postalCode);
 
-    return {
-      rowIndex: idx + 1,
-      orderNumber: rawOrder || `ONLINE-${idx + 1}`,
-      platform: rawPlatform,
-      recipientName: rawRecipient,
-      phone: cleanOnlinePhone(rawPhone),
-      rawPhone,
-      address: rawAddress,
-      city: rawCity,
-      buyerNote: rawBuyerNote,
-      sellerNote: rawSellerNote,
-      orderTime: rawOrderTime,
-      productName: rawProduct,
-      sku: rawSku,
-      quantity: qty,
-      postalCode,
-      rawPostalCode,
-      isMasked,
-    };
+    const consolidateKey = [
+      orderGroupKey,
+      rawSku.toUpperCase(),
+      rawProduct.toLowerCase().slice(0, 60),
+    ].join('|');
+
+    const existing = consolidatedMap.get(consolidateKey);
+    if (existing) {
+      existing.quantity += qty;
+      const enriched = enrichOnlineOrderRow(existing, skuRules);
+      consolidatedMap.set(consolidateKey, enriched);
+    } else {
+      const baseRow: OnlineOrderRawRow = {
+        rowIndex: idx + 1,
+        orderNumber,
+        platform: rawPlatform,
+        recipientName: rawRecipient,
+        phone: cleanOnlinePhone(rawPhone),
+        rawPhone,
+        address: rawAddress,
+        city: rawCity,
+        buyerNote: rawBuyerNote,
+        sellerNote: rawSellerNote,
+        orderTime: rawOrderTime,
+        productName: rawProduct,
+        sku: rawSku,
+        quantity: qty,
+        postalCode,
+        rawPostalCode,
+        isMasked,
+      };
+      consolidatedMap.set(consolidateKey, enrichOnlineOrderRow(baseRow, skuRules));
+    }
   });
 
-  return { headers, rows: parsedRows };
+  return { headers, rows: Array.from(consolidatedMap.values()) };
 }
 
-export function parseOnlineOrdersFromCsv(csvText: string): {
+export function parseOnlineOrdersFromCsv(
+  csvText: string,
+  skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
+): {
   headers: string[];
   rows: OnlineOrderRawRow[];
 } {
   const matrix = parseCsvMatrix(csvText);
-  return parseOnlineOrdersFromMatrix(matrix);
+  return parseOnlineOrdersFromMatrix(matrix, skuRules);
 }
 
 /**
@@ -401,7 +796,8 @@ export function parseOnlineOrdersFromCsv(csvText: string): {
  */
 export async function parseOnlineOrdersFromFileBuffer(
   buffer: ArrayBuffer,
-  fileName: string
+  fileName: string,
+  skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
 ): Promise<{
   headers: string[];
   rows: OnlineOrderRawRow[];
@@ -409,8 +805,18 @@ export async function parseOnlineOrdersFromFileBuffer(
 }> {
   const lower = fileName.toLowerCase();
   const bytes = new Uint8Array(buffer);
-  const isZipMagic = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
-  const isOleMagic = bytes.length >= 4 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+  const isZipMagic =
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    bytes[2] === 0x03 &&
+    bytes[3] === 0x04;
+  const isOleMagic =
+    bytes.length >= 4 &&
+    bytes[0] === 0xd0 &&
+    bytes[1] === 0xcf &&
+    bytes[2] === 0x11 &&
+    bytes[3] === 0xe0;
   const isExcel = lower.endsWith('.xlsx') || lower.endsWith('.xls') || isZipMagic || isOleMagic;
 
   if (isExcel) {
@@ -435,31 +841,61 @@ export async function parseOnlineOrdersFromFileBuffer(
       }
     }
 
-    const { headers, rows } = parseOnlineOrdersFromMatrix(bestMatrix);
-    const extLabel = lower.endsWith('.xls') && !lower.endsWith('.xlsx') ? 'EXCEL (XLS)' : 'EXCEL (XLSX)';
+    const { headers, rows } = parseOnlineOrdersFromMatrix(bestMatrix, skuRules);
+    const extLabel =
+      lower.endsWith('.xls') && !lower.endsWith('.xlsx') ? 'EXCEL (XLS)' : 'EXCEL (XLSX)';
     return { headers, rows, formatLabel: extLabel };
   }
 
   const { text, encoding } = decodeCsvBuffer(buffer);
-  const { headers, rows } = parseOnlineOrdersFromCsv(text);
+  const { headers, rows } = parseOnlineOrdersFromCsv(text, skuRules);
   return { headers, rows, formatLabel: `CSV (${encoding.toUpperCase()})` };
 }
 
-export function groupOnlineOrdersByPostalCode(rows: OnlineOrderRawRow[]): {
+export function groupOnlineOrdersByPostalCode(
+  rows: OnlineOrderRawRow[],
+  options: {
+    planDateIso?: string;
+    skuRules?: SkuPackRule[];
+  } = {}
+): {
   groupedOrders: OnlineGroupedOrder[];
+  waterOrders: OnlineGroupedOrder[];
+  nonWaterOrders: OnlineGroupedOrder[];
+  maskedOrders: OnlineGroupedOrder[];
   postalGroups: PostalCodeRouteGroup[];
 } {
-  // 1. Merge multi-SKU rows under the same orderNumber
+  const rules = options.skuRules || DEFAULT_SKU_PACK_RULES;
+  const planDateIso =
+    options.planDateIso || new Date().toISOString().slice(0, 10);
+
+  // 1. Merge multi-SKU rows under collision-safe orderGroupKey
   const orderMap = new Map<string, OnlineGroupedOrder>();
   const rowCountByZip = new Map<string, number>();
 
-  for (const row of rows) {
-    rowCountByZip.set(row.postalCode, (rowCountByZip.get(row.postalCode) || 0) + 1);
+  for (const rawRow of rows) {
+    const row = enrichOnlineOrderRow(rawRow, rules);
+    const groupKey = row.orderGroupKey || buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+    const packsPerUnit = row.packsPerUnit ?? 1;
+    const itemPacks = row.totalPacks ?? (row.isNonWater ? 0 : row.quantity * packsPerUnit);
+    const isNonWater = Boolean(row.isNonWater);
 
-    const existing = orderMap.get(row.orderNumber);
+    const existing = orderMap.get(groupKey);
+    const itemEntry: OnlineOrderItem = {
+      productName: row.productName,
+      sku: row.sku,
+      quantity: row.quantity,
+      packsPerUnit,
+      totalPacks: itemPacks,
+      isNonWater,
+      sheetsRowIndex: row.sheetsRowIndex,
+    };
+
     if (!existing) {
-      orderMap.set(row.orderNumber, {
+      orderMap.set(groupKey, {
+        orderGroupKey: groupKey,
         orderNumber: row.orderNumber,
+        hasScientificOrderId: Boolean(row.hasScientificOrderId),
         platform: row.platform,
         recipientName: row.recipientName,
         phone: row.phone,
@@ -471,27 +907,25 @@ export function groupOnlineOrdersByPostalCode(rows: OnlineOrderRawRow[]): {
         postalCode: row.postalCode,
         rawPostalCode: row.rawPostalCode,
         isMasked: row.isMasked,
-        items: [
-          {
-            productName: row.productName,
-            sku: row.sku,
-            quantity: row.quantity,
-            sheetsRowIndex: row.sheetsRowIndex,
-          },
-        ],
+        isNonWaterOnly: isNonWater,
+        items: [itemEntry],
         totalQuantity: row.quantity,
+        totalPacks: itemPacks,
+        sla: evaluateOrderSla(row.orderTime, planDateIso),
+        noteFlags: extractOrderNoteFlags(row.buyerNote, row.sellerNote),
+        assignedRoute: row.assignedRoute,
+        assignedDriver: row.assignedDriver,
         deliveryStatus: row.deliveryStatus || 'pending',
         sheetsRowIndices: row.sheetsRowIndex ? [row.sheetsRowIndex] : [],
         isSavedToSheets: Boolean(row.sheetsRowIndex),
       });
     } else {
-      existing.items.push({
-        productName: row.productName,
-        sku: row.sku,
-        quantity: row.quantity,
-        sheetsRowIndex: row.sheetsRowIndex,
-      });
+      existing.items.push(itemEntry);
       existing.totalQuantity += row.quantity;
+      existing.totalPacks += itemPacks;
+      if (!isNonWater) {
+        existing.isNonWaterOnly = false;
+      }
       if (row.sheetsRowIndex) {
         existing.sheetsRowIndices.push(row.sheetsRowIndex);
         existing.isSavedToSheets = true;
@@ -506,14 +940,33 @@ export function groupOnlineOrdersByPostalCode(rows: OnlineOrderRawRow[]): {
       }
       if (!existing.buyerNote && row.buyerNote) existing.buyerNote = row.buyerNote;
       if (!existing.sellerNote && row.sellerNote) existing.sellerNote = row.sellerNote;
+      existing.noteFlags = extractOrderNoteFlags(existing.buyerNote, existing.sellerNote);
+      if (!existing.assignedRoute && row.assignedRoute) existing.assignedRoute = row.assignedRoute;
+      if (!existing.assignedDriver && row.assignedDriver) existing.assignedDriver = row.assignedDriver;
+    }
+
+    if (!isNonWater) {
+      rowCountByZip.set(row.postalCode, (rowCountByZip.get(row.postalCode) || 0) + 1);
     }
   }
 
-  const groupedOrders = Array.from(orderMap.values());
+  const allGroupedOrders = Array.from(orderMap.values()).sort((a, b) => {
+    if (a.sla.priorityRank !== b.sla.priorityRank) return a.sla.priorityRank - b.sla.priorityRank;
+    const daysA = a.sla.businessDaysElapsed ?? -1;
+    const daysB = b.sla.businessDaysElapsed ?? -1;
+    if (daysB !== daysA) return daysB - daysA;
+    if (a.postalCode !== b.postalCode) return a.postalCode.localeCompare(b.postalCode);
+    return a.orderNumber.localeCompare(b.orderNumber);
+  });
 
-  // 2. Group orders by Postal Code
+  const nonWaterOrders = allGroupedOrders.filter((o) => o.isNonWaterOnly);
+  const waterOrders = allGroupedOrders.filter((o) => !o.isNonWaterOnly && !o.isMasked);
+  const maskedOrders = allGroupedOrders.filter((o) => !o.isNonWaterOnly && o.isMasked);
+
+  // 2. Group water orders (plus masked water orders) by Postal Code
   const zipMap = new Map<string, OnlineGroupedOrder[]>();
-  for (const ord of groupedOrders) {
+  for (const ord of allGroupedOrders) {
+    if (ord.isNonWaterOnly) continue;
     const list = zipMap.get(ord.postalCode) || [];
     list.push(ord);
     zipMap.set(ord.postalCode, list);
@@ -524,34 +977,47 @@ export function groupOnlineOrdersByPostalCode(rows: OnlineOrderRawRow[]): {
       const isMasked = postalCode === 'MASKED';
       const districtSet = new Set<string>();
       const platforms: Record<string, number> = {};
-      const skuMap = new Map<string, { sku: string; productName: string; quantity: number }>();
+      const skuMap = new Map<
+        string,
+        { sku: string; productName: string; quantity: number; packs: number }
+      >();
       let totalQuantity = 0;
+      let totalPacks = 0;
+      let criticalCount = 0;
+      let dueSoonCount = 0;
+      let taxInvoiceCount = 0;
 
       for (const ord of orders) {
         if (ord.city && !/^\*+$/.test(ord.city)) {
-          // Clean bilingual city label like "สายไหม/ Sai Mai" -> keep clean readable Thai
           const cleanCity = ord.city.split('/')[0].trim();
           if (cleanCity) districtSet.add(cleanCity);
         }
         platforms[ord.platform] = (platforms[ord.platform] || 0) + 1;
         totalQuantity += ord.totalQuantity;
+        totalPacks += ord.totalPacks;
+        if (ord.sla.priority === 'critical') criticalCount++;
+        else if (ord.sla.priority === 'due_soon') dueSoonCount++;
+        if (ord.noteFlags.needsTaxInvoice) taxInvoiceCount++;
 
         for (const item of ord.items) {
+          if (item.isNonWater) continue;
           const skuKey = item.sku || item.productName || 'UNKNOWN';
           const prev = skuMap.get(skuKey);
           if (prev) {
             prev.quantity += item.quantity;
+            prev.packs += item.totalPacks;
           } else {
             skuMap.set(skuKey, {
               sku: item.sku || '-',
               productName: item.productName,
               quantity: item.quantity,
+              packs: item.totalPacks,
             });
           }
         }
       }
 
-      const skuSummary = Array.from(skuMap.values()).sort((a, b) => b.quantity - a.quantity);
+      const skuSummary = Array.from(skuMap.values()).sort((a, b) => b.packs - a.packs);
 
       return {
         postalCode,
@@ -561,6 +1027,10 @@ export function groupOnlineOrdersByPostalCode(rows: OnlineOrderRawRow[]): {
         orders,
         rawRowCount: rowCountByZip.get(postalCode) || orders.length,
         totalQuantity,
+        totalPacks,
+        criticalCount,
+        dueSoonCount,
+        taxInvoiceCount,
         platforms,
         skuSummary,
         suggestedZone: getSuggestedZoneForPostalCode(postalCode),
@@ -568,24 +1038,318 @@ export function groupOnlineOrdersByPostalCode(rows: OnlineOrderRawRow[]): {
     }
   );
 
-  // Sort: valid 5-digit postal codes first (by order count descending, then zip ascending); masked group at bottom
   postalGroups.sort((a, b) => {
     if (a.isMasked !== b.isMasked) return a.isMasked ? 1 : -1;
-    if (b.orders.length !== a.orders.length) return b.orders.length - a.orders.length;
+    if (b.criticalCount !== a.criticalCount) return b.criticalCount - a.criticalCount;
+    if (b.totalPacks !== a.totalPacks) return b.totalPacks - a.totalPacks;
     return a.postalCode.localeCompare(b.postalCode);
   });
 
-  return { groupedOrders, postalGroups };
+  return {
+    groupedOrders: allGroupedOrders.filter((o) => !o.isNonWaterOnly),
+    waterOrders,
+    nonWaterOrders,
+    maskedOrders,
+    postalGroups,
+  };
 }
 
 /**
- * Exports rows with their assigned delivery route to UTF-8 BOM CSV (Excel-friendly Thai).
+ * Auto-plans eligible water delivery orders into truck trips respecting:
+ * 1. Geographic zone clustering (via saved postal route mappings or default zones)
+ * 2. SLA urgency ordering (P1 Critical -> P2 Due Soon -> P3 Normal)
+ * 3. Per-vehicle daily limits (default 45 stops / 450 packs, configurable per truck)
+ * 4. Automatic truck splitting when either stops or packs hit the vehicle limit
+ */
+export function autoPlanOnlineTruckTrips(params: {
+  waterOrders: OnlineGroupedOrder[];
+  getZoneForPostalCode: (postalCode: string) => string;
+  getDriverForPostalCode?: (postalCode: string) => string;
+  fleetVehicles: FleetVehicle[];
+  defaultMaxStops?: number;
+  defaultMaxPacks?: number;
+  orderTripOverrides?: Record<string, string>;
+  tripVehicleOverrides?: Record<string, string>;
+  tripLimitOverrides?: Record<string, { maxStops?: number; maxPacks?: number }>;
+}): PlannedTruckTrip[] {
+  const {
+    waterOrders,
+    getZoneForPostalCode,
+    getDriverForPostalCode,
+    fleetVehicles,
+    defaultMaxStops = DEFAULT_VEHICLE_MAX_STOPS,
+    defaultMaxPacks = DEFAULT_VEHICLE_MAX_PACKS,
+    orderTripOverrides = {},
+    tripVehicleOverrides = {},
+    tripLimitOverrides = {},
+  } = params;
+
+  const activeVehicles = fleetVehicles.filter((v) => v.status !== 'inactive');
+
+  const findVehicleByIdOrDriver = (vehicleId?: string, driverName?: string): FleetVehicle | undefined => {
+    if (vehicleId) {
+      const byId = fleetVehicles.find((v) => v.id === vehicleId);
+      if (byId) return byId;
+    }
+    if (driverName) {
+      const lower = driverName.trim().toLowerCase();
+      if (lower) {
+        return activeVehicles.find(
+          (v) => (v.driverName || '').trim().toLowerCase() === lower
+        );
+      }
+    }
+    return undefined;
+  };
+
+  // Group orders without manual trip overrides by their base zone
+  const zoneBuckets = new Map<string, OnlineGroupedOrder[]>();
+  const manuallyMovedOrders: Array<{ tripId: string; order: OnlineGroupedOrder }> = [];
+
+  for (const ord of waterOrders) {
+    const manualTripId = orderTripOverrides[ord.orderGroupKey];
+    if (manualTripId) {
+      manuallyMovedOrders.push({ tripId: manualTripId, order: ord });
+      continue;
+    }
+    const zone = getZoneForPostalCode(ord.postalCode);
+    const list = zoneBuckets.get(zone) || [];
+    list.push(ord);
+    zoneBuckets.set(zone, list);
+  }
+
+  interface RawTripBucket {
+    tripId: string;
+    baseZone: string;
+    tripIndex: number;
+    vehicleId: string;
+    vehiclePlate: string;
+    driverName: string;
+    maxStops: number;
+    maxPacks: number;
+    orders: OnlineGroupedOrder[];
+  }
+
+  const tripBuckets: RawTripBucket[] = [];
+  const usedVehicleIds = new Set<string>();
+
+  const pickVehicleForTrip = (tripId: string, preferredDriver: string): {
+    vehicle?: FleetVehicle;
+    maxStops: number;
+    maxPacks: number;
+  } => {
+    const overrideVehId = tripVehicleOverrides[tripId];
+    let vehicle = findVehicleByIdOrDriver(overrideVehId, preferredDriver);
+    if (!vehicle && !overrideVehId) {
+      vehicle = activeVehicles.find((v) => !usedVehicleIds.has(v.id));
+    }
+    if (vehicle) {
+      usedVehicleIds.add(vehicle.id);
+    }
+    const limitOverride = tripLimitOverrides[tripId];
+    const maxStops = Math.max(
+      1,
+      limitOverride?.maxStops ?? vehicle?.maxStopsPerDay ?? defaultMaxStops
+    );
+    const maxPacks = Math.max(
+      1,
+      limitOverride?.maxPacks ?? vehicle?.maxPacksPerDay ?? defaultMaxPacks
+    );
+    return { vehicle, maxStops, maxPacks };
+  };
+
+  // Sort zones by most critical orders first, then total packs desc
+  const sortedZones = Array.from(zoneBuckets.entries()).sort((a, b) => {
+    const critA = a[1].filter((o) => o.sla.priority === 'critical').length;
+    const critB = b[1].filter((o) => o.sla.priority === 'critical').length;
+    if (critB !== critA) return critB - critA;
+    const packsA = a[1].reduce((s, o) => s + o.totalPacks, 0);
+    const packsB = b[1].reduce((s, o) => s + o.totalPacks, 0);
+    return packsB - packsA;
+  });
+
+  for (const [zone, orders] of sortedZones) {
+    // Sort orders inside zone: SLA Priority (P1 -> P2 -> P3), then businessDays desc, then postalCode asc
+    const sortedOrders = [...orders].sort((a, b) => {
+      if (a.sla.priorityRank !== b.sla.priorityRank) return a.sla.priorityRank - b.sla.priorityRank;
+      const dA = a.sla.businessDaysElapsed ?? -1;
+      const dB = b.sla.businessDaysElapsed ?? -1;
+      if (dB !== dA) return dB - dA;
+      if (a.postalCode !== b.postalCode) return a.postalCode.localeCompare(b.postalCode);
+      return a.orderNumber.localeCompare(b.orderNumber);
+    });
+
+    let tripIdx = 1;
+    let currentTrip: RawTripBucket | null = null;
+    let currentPacks = 0;
+
+    const startNewTrip = (sampleOrder: OnlineGroupedOrder): RawTripBucket => {
+      const tripId = `${zone} · คันที่ ${tripIdx}`;
+      const preferredDriver =
+        sampleOrder.assignedDriver ||
+        (getDriverForPostalCode ? getDriverForPostalCode(sampleOrder.postalCode) : '') ||
+        '';
+      const { vehicle, maxStops, maxPacks } = pickVehicleForTrip(tripId, preferredDriver);
+      const bucket: RawTripBucket = {
+        tripId,
+        baseZone: zone,
+        tripIndex: tripIdx,
+        vehicleId: vehicle?.id || '',
+        vehiclePlate: vehicle?.plateNumber || '',
+        driverName: vehicle?.driverName || preferredDriver || '',
+        maxStops,
+        maxPacks,
+        orders: [],
+      };
+      tripBuckets.push(bucket);
+      tripIdx++;
+      return bucket;
+    };
+
+    for (const ord of sortedOrders) {
+      if (!currentTrip) {
+        currentTrip = startNewTrip(ord);
+        currentPacks = 0;
+      }
+
+      const wouldExceedStops = currentTrip.orders.length + 1 > currentTrip.maxStops;
+      const wouldExceedPacks =
+        currentTrip.orders.length > 0 && currentPacks + ord.totalPacks > currentTrip.maxPacks;
+
+      if (wouldExceedStops || wouldExceedPacks) {
+        currentTrip = startNewTrip(ord);
+        currentPacks = 0;
+      }
+
+      currentTrip.orders.push(ord);
+      currentPacks += ord.totalPacks;
+    }
+  }
+
+  // Place manually moved orders into their target trips (creating target trip if needed)
+  const bucketById = new Map<string, RawTripBucket>();
+  tripBuckets.forEach((b) => bucketById.set(b.tripId, b));
+
+  for (const { tripId, order } of manuallyMovedOrders) {
+    let target = bucketById.get(tripId);
+    if (!target) {
+      const baseZone = tripId.split(' · คันที่ ')[0] || getZoneForPostalCode(order.postalCode);
+      const { vehicle, maxStops, maxPacks } = pickVehicleForTrip(tripId, order.assignedDriver || '');
+      target = {
+        tripId,
+        baseZone,
+        tripIndex: tripBuckets.length + 1,
+        vehicleId: vehicle?.id || '',
+        vehiclePlate: vehicle?.plateNumber || '',
+        driverName: vehicle?.driverName || order.assignedDriver || '',
+        maxStops,
+        maxPacks,
+        orders: [],
+      };
+      tripBuckets.push(target);
+      bucketById.set(tripId, target);
+    }
+    target.orders.push(order);
+  }
+
+  // Finalize trip summaries & metrics
+  return tripBuckets
+    .filter((b) => b.orders.length > 0)
+    .map((b) => {
+      // Keep orders inside each trip sorted by SLA priority, then postal code
+      const ordered = [...b.orders].sort((a, bOrd) => {
+        if (a.sla.priorityRank !== bOrd.sla.priorityRank) {
+          return a.sla.priorityRank - bOrd.sla.priorityRank;
+        }
+        const dA = a.sla.businessDaysElapsed ?? -1;
+        const dB = bOrd.sla.businessDaysElapsed ?? -1;
+        if (dB !== dA) return dB - dA;
+        return a.postalCode.localeCompare(bOrd.postalCode);
+      });
+
+      const postalSet = new Set<string>();
+      const districtSet = new Set<string>();
+      const skuMap = new Map<string, { sku: string; productName: string; units: number; packs: number }>();
+
+      let totalPacks = 0;
+      let totalUnits = 0;
+      let criticalCount = 0;
+      let dueSoonCount = 0;
+      let normalCount = 0;
+      let taxInvoiceCount = 0;
+
+      for (const ord of ordered) {
+        postalSet.add(ord.postalCode);
+        if (ord.city && !/^\*+$/.test(ord.city)) {
+          const cleanCity = ord.city.split('/')[0].trim();
+          if (cleanCity) districtSet.add(cleanCity);
+        }
+        totalPacks += ord.totalPacks;
+        totalUnits += ord.totalQuantity;
+        if (ord.sla.priority === 'critical') criticalCount++;
+        else if (ord.sla.priority === 'due_soon') dueSoonCount++;
+        else normalCount++;
+        if (ord.noteFlags.needsTaxInvoice) taxInvoiceCount++;
+
+        for (const it of ord.items) {
+          if (it.isNonWater) continue;
+          const k = it.sku || it.productName || 'UNKNOWN';
+          const prev = skuMap.get(k);
+          if (prev) {
+            prev.units += it.quantity;
+            prev.packs += it.totalPacks;
+          } else {
+            skuMap.set(k, {
+              sku: it.sku || '-',
+              productName: it.productName,
+              units: it.quantity,
+              packs: it.totalPacks,
+            });
+          }
+        }
+      }
+
+      const stopCount = ordered.length;
+      return {
+        tripId: b.tripId,
+        baseZone: b.baseZone,
+        tripIndex: b.tripIndex,
+        vehicleId: b.vehicleId,
+        vehiclePlate: b.vehiclePlate,
+        driverName: b.driverName,
+        maxStops: b.maxStops,
+        maxPacks: b.maxPacks,
+        orders: ordered,
+        stopCount,
+        totalPacks,
+        totalUnits,
+        criticalCount,
+        dueSoonCount,
+        normalCount,
+        taxInvoiceCount,
+        postalCodes: Array.from(postalSet).sort(),
+        districts: Array.from(districtSet),
+        skuSummary: Array.from(skuMap.values()).sort((a, bSku) => bSku.packs - a.packs),
+        stopsRatio: b.maxStops > 0 ? stopCount / b.maxStops : 0,
+        packsRatio: b.maxPacks > 0 ? totalPacks / b.maxPacks : 0,
+        isOverStops: stopCount > b.maxStops,
+        isOverPacks: totalPacks > b.maxPacks,
+      };
+    });
+}
+
+/**
+ * Exports rows with their assigned delivery route, true pack count, and Mon-Sat SLA to UTF-8 BOM CSV.
  */
 export function buildExportOnlinePlanCsv(
   rows: OnlineOrderRawRow[],
   routeAssignments: Record<string, string>,
-  driverAssignments: Record<string, string> = {}
+  driverAssignments: Record<string, string> = {},
+  options: { planDateIso?: string; skuRules?: SkuPackRule[] } = {}
 ): string {
+  const planDateIso = options.planDateIso || new Date().toISOString().slice(0, 10);
+  const skuRules = options.skuRules || DEFAULT_SKU_PACK_RULES;
+
   const escapeCell = (val: unknown) => {
     const s = String(val ?? '');
     if (s.includes(',') || s.includes('"') || s.includes('\n')) {
@@ -596,9 +1360,12 @@ export function buildExportOnlinePlanCsv(
 
   const headers = [
     'วันที่จัดส่ง',
-    'สายจัดส่ง (ตามรหัสไปรษณีย์)',
+    'สายจัดส่ง / เที่ยวรถ',
     'พนักงานขับรถ',
     'สถานะจัดส่ง',
+    'ระดับเร่งด่วน (SLA จ.-ส.)',
+    'วันทำการสะสม',
+    'ใบกำกับภาษี',
     'รหัสไปรษณีย์',
     'หมายเลขคำสั่งซื้อ',
     'แพลตฟอร์ม',
@@ -611,12 +1378,23 @@ export function buildExportOnlinePlanCsv(
     'เวลาสั่งซื้อ',
     'ชื่อสินค้า',
     'SKU',
-    'จำนวน',
+    'จำนวนชุด',
+    'แพคต่อชุด',
+    'จำนวนแพคจริง',
+    'ประเภทสินค้า',
   ];
 
-  const sortedRows = [...rows].sort((a, b) => {
-    const routeA = routeAssignments[a.postalCode] || a.assignedRoute || (a.isMasked ? 'ZZZ-รอตรวจสอบ' : `สาย ${a.postalCode}`);
-    const routeB = routeAssignments[b.postalCode] || b.assignedRoute || (b.isMasked ? 'ZZZ-รอตรวจสอบ' : `สาย ${b.postalCode}`);
+  const enrichedRows = rows.map((r) => enrichOnlineOrderRow(r, skuRules));
+
+  const sortedRows = [...enrichedRows].sort((a, b) => {
+    const routeA =
+      a.assignedRoute ||
+      routeAssignments[a.postalCode] ||
+      (a.isMasked ? 'ZZZ-รอตรวจสอบ' : `สาย ${a.postalCode}`);
+    const routeB =
+      b.assignedRoute ||
+      routeAssignments[b.postalCode] ||
+      (b.isMasked ? 'ZZZ-รอตรวจสอบ' : `สาย ${b.postalCode}`);
     if (routeA !== routeB) return routeA.localeCompare(routeB, 'th');
     return a.postalCode.localeCompare(b.postalCode);
   });
@@ -625,15 +1403,20 @@ export function buildExportOnlinePlanCsv(
     headers.map(escapeCell).join(','),
     ...sortedRows.map((r) => {
       const assigned =
-        routeAssignments[r.postalCode] ||
         r.assignedRoute ||
+        routeAssignments[r.postalCode] ||
         (r.isMasked ? 'รอตรวจสอบรหัสไปรษณีย์' : `สาย ${r.postalCode}`);
-      const driver = driverAssignments[r.postalCode] || r.assignedDriver || '';
+      const driver = r.assignedDriver || driverAssignments[r.postalCode] || '';
+      const sla = evaluateOrderSla(r.orderTime, r.planDate || planDateIso);
+      const flags = extractOrderNoteFlags(r.buyerNote, r.sellerNote);
       return [
-        r.planDate || '',
+        r.planDate || planDateIso,
         assigned,
         driver,
         getOnlineStatusLabelThai(r.deliveryStatus),
+        sla.shortLabel,
+        sla.businessDaysElapsed ?? '',
+        flags.needsTaxInvoice ? 'ขอใบกำกับภาษี' : '',
         r.isMasked ? '****' : r.postalCode,
         r.orderNumber,
         r.platform,
@@ -647,6 +1430,9 @@ export function buildExportOnlinePlanCsv(
         r.productName,
         r.sku,
         r.quantity,
+        r.packsPerUnit ?? 1,
+        r.totalPacks ?? r.quantity,
+        r.isNonWater ? 'ไม่ใช่น้ำดื่ม (แยกออก)' : 'น้ำดื่ม',
       ]
         .map(escapeCell)
         .join(',');

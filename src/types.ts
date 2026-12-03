@@ -495,6 +495,8 @@ export interface FleetVehicle {
   depositTargetAmount?: number;   // วงเงินสะสมเป้าหมาย (บาท) default 30000
   depositStatus?: PartnerDepositStatus; // สถานะกองทุนเงินประกัน
   depositNotes?: string;          // หมายเหตุเฉพาะเรื่องเงินประกัน
+  maxStopsPerDay?: number;        // ลิมิตจุดส่งสูงสุดต่อวัน (ค่าเริ่มต้น 45 จุด)
+  maxPacksPerDay?: number;        // ลิมิตจำนวนแพคสูงสุดต่อวัน (ค่าเริ่มต้น 450 แพค)
   syncedToSheets?: boolean;
   sheetsRowIndex?: number;
 }
