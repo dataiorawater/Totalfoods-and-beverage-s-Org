@@ -178,6 +178,7 @@ const HiredTransferSlipsView = lazyWithRetry(() => import('./components/HiredTra
 const FleetManagementView = lazyWithRetry(() => import('./components/FleetManagementView').then((m) => ({ default: m.FleetManagementView })), 'FleetManagementView');
 const VehicleMaintenanceView = lazyWithRetry(() => import('./components/VehicleMaintenanceView').then((m) => ({ default: m.VehicleMaintenanceView })), 'VehicleMaintenanceView');
 const OnlineDeliveryView = lazyWithRetry(() => import('./components/OnlineDeliveryView').then((m) => ({ default: m.OnlineDeliveryView })), 'OnlineDeliveryView');
+const OnlineCustomerCasesView = lazyWithRetry(() => import('./components/OnlineCustomerCasesView').then((m) => ({ default: m.OnlineCustomerCasesView })), 'OnlineCustomerCasesView');
 
 import {
   CheckCircle2,
@@ -3457,7 +3458,12 @@ export default function App() {
               onShowToast={showToast}
             />
           ) : activeTab === 'online_customer_cases' ? (
-            <div className="min-h-[60vh]" />
+            <OnlineCustomerCasesView
+              sheetsConfig={sheetsConfig}
+              currentUser={currentUser}
+              roleList={roleList}
+              onShowToast={showToast}
+            />
           ) : activeTab === 'settings' ? (
             <SettingsModal
               isOpen={true}

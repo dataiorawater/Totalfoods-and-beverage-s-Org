@@ -682,3 +682,35 @@ export interface HiredTransferSlip {
   localPreviewUrl?: string; // Ephemeral in-memory dataUrl for instant rendering / PDF
 }
 
+export type OnlineCustomerCaseTabType = 'daily' | 'pending_fix';
+
+export type OnlineCustomerCasePlatform =
+  | 'Shopee'
+  | 'Lazada'
+  | 'Tiktok'
+  | 'LineOA'
+  | 'Thaimart';
+
+export type OnlineCustomerCaseStatus =
+  | 'กำลังแก้ไข'
+  | 'แก้ไขสำเร็จ'
+  | 'หลุดส่ง'
+  | 'ขนส่งไม่โทร'
+  | 'ลูกค้าไม่พอใจ';
+
+export interface OnlineCustomerCase {
+  id: string;
+  caseNumber: string; // รันอัตโนมัติ CASEYYYYMM#### เช่น CASE2026120001
+  tabType: OnlineCustomerCaseTabType; // 'daily' = ปัญหารายวัน, 'pending_fix' = ปัญหาที่ต้องแก้
+  caseDate: string; // YYYY-MM-DD (date only)
+  platform: OnlineCustomerCasePlatform;
+  orderNumber: string;
+  note: string;
+  status: OnlineCustomerCaseStatus | ''; // ว่างในแท็บ 1, 1 ใน 5 สถานะในแท็บ 2
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+

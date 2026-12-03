@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
   normalizeCustomerNameKey,
@@ -41,6 +41,7 @@ export const FLEET_VEHICLES_TAB_NAME = 'FleetVehicles';
 export const SYSTEM_CONFIG_TAB_NAME = 'SystemConfig';
 export const ONLINE_DELIVERY_PLAN_TAB_NAME = 'OnlineDeliveryPlan';
 export const ONLINE_POSTAL_ROUTES_TAB_NAME = 'OnlinePostalRoutes';
+export const ONLINE_CUSTOMER_CASES_TAB_NAME = 'OnlineCustomerCases';
 export const DAILY_ROUTE_SCHEDULES_TAB_NAME = 'DailyRouteSchedules';
 export const ROUTE_SCHEDULE_HISTORY_TAB_NAME = 'RouteScheduleHistory';
 
@@ -3633,6 +3634,223 @@ export const deleteHiredTransferSlipFromSheet = async (
     await gasRequest(spreadsheetId, 'deleteRow', HIRED_TRANSFER_SLIPS_TAB_NAME, rIdx);
   }
 };
+
+// ============================================================================
+// OnlineCustomerCases — 2-Tab Customer Case Tracking (Google Sheets)
+// ============================================================================
+
+export const ONLINE_CUSTOMER_CASES_HEADERS = [
+  'id',
+  'caseNumber',
+  'tabType',
+  'caseDate',
+  'platform',
+  'orderNumber',
+  'note',
+  'status',
+  'createdAt',
+  'createdBy',
+  'updatedAt',
+  'updatedBy',
+];
+
+const VALID_CASE_PLATFORMS: OnlineCustomerCasePlatform[] = [
+  'Shopee',
+  'Lazada',
+  'Tiktok',
+  'LineOA',
+  'Thaimart',
+];
+
+const VALID_CASE_STATUSES: OnlineCustomerCaseStatus[] = [
+  'กำลังแก้ไข',
+  'แก้ไขสำเร็จ',
+  'หลุดส่ง',
+  'ขนส่งไม่โทร',
+  'ลูกค้าไม่พอใจ',
+];
+
+function sanitizeCasePlatform(raw: unknown): OnlineCustomerCasePlatform {
+  const s = String(raw ?? '').replace(/^'+/, '').trim();
+  const matched = VALID_CASE_PLATFORMS.find((p) => p.toLowerCase() === s.toLowerCase());
+  return matched || 'Shopee';
+}
+
+function sanitizeCaseStatus(raw: unknown, tabType: OnlineCustomerCaseTabType): OnlineCustomerCaseStatus | '' {
+  const s = String(raw ?? '').replace(/^'+/, '').trim();
+  const matched = VALID_CASE_STATUSES.find((st) => st === s);
+  if (matched) return matched;
+  return tabType === 'pending_fix' ? 'กำลังแก้ไข' : '';
+}
+
+function serializeOnlineCustomerCaseRow(item: OnlineCustomerCase): any[] {
+  const cleanDate = normalizeSheetsPlanDate(item.caseDate);
+  const cleanCaseNo = String(item.caseNumber || '').replace(/^'+/, '').trim();
+  const cleanOrderNo = String(item.orderNumber || '').replace(/^'+/, '').trim();
+  const nowIso = new Date().toISOString();
+  return [
+    item.id,
+    cleanCaseNo ? `'${cleanCaseNo}` : '',
+    item.tabType === 'pending_fix' ? 'pending_fix' : 'daily',
+    cleanDate ? `'${cleanDate}` : '',
+    item.platform || 'Shopee',
+    cleanOrderNo ? `'${cleanOrderNo}` : '',
+    item.note || '',
+    item.tabType === 'pending_fix' ? item.status || 'กำลังแก้ไข' : '',
+    item.createdAt || nowIso,
+    item.createdBy || '',
+    item.updatedAt || nowIso,
+    item.updatedBy || item.createdBy || '',
+  ];
+}
+
+export const parseOnlineCustomerCases = (values: any[]): OnlineCustomerCase[] => {
+  if (!Array.isArray(values) || values.length <= 1) return [];
+  const result: OnlineCustomerCase[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    if (!Array.isArray(row)) continue;
+    const id = String(row[0] ?? '').replace(/^'+/, '').trim();
+    const caseNumber = String(row[1] ?? '').replace(/^'+/, '').trim();
+    const orderNumber = String(row[5] ?? '').replace(/^'+/, '').trim();
+    const note = String(row[6] ?? '').trim();
+    if (!id && !caseNumber && !orderNumber && !note) continue;
+
+    const rawTab = String(row[2] ?? '').replace(/^'+/, '').trim().toLowerCase();
+    const tabType: OnlineCustomerCaseTabType =
+      rawTab === 'pending_fix' || rawTab === 'pending' || rawTab === 'ปัญหาที่ต้องแก้'
+        ? 'pending_fix'
+        : 'daily';
+    const caseDate = normalizeSheetsPlanDate(row[3]);
+
+    result.push({
+      id: id || `case_row_${i + 1}`,
+      caseNumber,
+      tabType,
+      caseDate,
+      platform: sanitizeCasePlatform(row[4]),
+      orderNumber,
+      note,
+      status: sanitizeCaseStatus(row[7], tabType),
+      createdAt: String(row[8] ?? '').trim(),
+      createdBy: String(row[9] ?? '').trim(),
+      updatedAt: String(row[10] ?? '').trim(),
+      updatedBy: String(row[11] ?? '').trim(),
+    });
+  }
+
+  return result.sort((a, b) => {
+    const dCmp = b.caseDate.localeCompare(a.caseDate);
+    if (dCmp !== 0) return dCmp;
+    const nCmp = b.caseNumber.localeCompare(a.caseNumber);
+    if (nCmp !== 0) return nCmp;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+};
+
+/**
+ * Fetches OnlineCustomerCases from the main spreadsheet.
+ * Never auto-creates the tab on read.
+ */
+export const fetchOnlineCustomerCasesFromSheet = async (
+  spreadsheetId: string
+): Promise<OnlineCustomerCase[]> => {
+  if (!spreadsheetId) return [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', ONLINE_CUSTOMER_CASES_TAB_NAME);
+    const values = res?.values || [];
+    if (!Array.isArray(values) || values.length <= 1) return [];
+    return parseOnlineCustomerCases(values);
+  } catch {
+    return [];
+  }
+};
+
+async function ensureOnlineCustomerCasesTabReady(spreadsheetId: string): Promise<any[]> {
+  let existingRows: any[] = [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', ONLINE_CUSTOMER_CASES_TAB_NAME);
+    existingRows = Array.isArray(res?.values) ? res.values : [];
+  } catch {
+    existingRows = [];
+  }
+
+  if (existingRows.length === 0) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'createSheet',
+        ONLINE_CUSTOMER_CASES_TAB_NAME,
+        undefined,
+        ONLINE_CUSTOMER_CASES_HEADERS
+      );
+    } catch {
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        ONLINE_CUSTOMER_CASES_TAB_NAME,
+        undefined,
+        ONLINE_CUSTOMER_CASES_HEADERS
+      );
+    }
+    return [ONLINE_CUSTOMER_CASES_HEADERS];
+  }
+  return existingRows;
+}
+
+export const appendOnlineCustomerCaseToSheet = async (
+  spreadsheetId: string,
+  item: OnlineCustomerCase
+): Promise<void> => {
+  if (!spreadsheetId) return;
+  await ensureOnlineCustomerCasesTabReady(spreadsheetId);
+  const serialized = serializeOnlineCustomerCaseRow(item);
+  await gasRequest(spreadsheetId, 'appendRow', ONLINE_CUSTOMER_CASES_TAB_NAME, undefined, serialized);
+};
+
+export const updateOnlineCustomerCaseInSheet = async (
+  spreadsheetId: string,
+  item: OnlineCustomerCase
+): Promise<void> => {
+  if (!spreadsheetId) return;
+  const existingRows = await ensureOnlineCustomerCasesTabReady(spreadsheetId);
+  const rowIndex = existingRows.findIndex(
+    (row, idx) => idx >= 1 && Array.isArray(row) && String(row[0] ?? '').replace(/^'+/, '').trim() === item.id
+  );
+  const serialized = serializeOnlineCustomerCaseRow(item);
+  if (rowIndex >= 1) {
+    await gasRequest(
+      spreadsheetId,
+      'updateRow',
+      ONLINE_CUSTOMER_CASES_TAB_NAME,
+      rowIndex + 1,
+      serialized
+    );
+  } else {
+    await gasRequest(spreadsheetId, 'appendRow', ONLINE_CUSTOMER_CASES_TAB_NAME, undefined, serialized);
+  }
+};
+
+export const deleteOnlineCustomerCaseFromSheet = async (
+  spreadsheetId: string,
+  caseId: string
+): Promise<void> => {
+  if (!spreadsheetId || !caseId) return;
+  const res = await gasRequest(spreadsheetId, 'getData', ONLINE_CUSTOMER_CASES_TAB_NAME);
+  const existingRows: any[] = Array.isArray(res?.values) ? res.values : [];
+  const matchingIndices: number[] = [];
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (Array.isArray(row) && String(row[0] ?? '').replace(/^'+/, '').trim() === caseId) {
+      matchingIndices.push(i + 1);
+    }
+  }
+  matchingIndices.sort((a, b) => b - a);
+  for (const rIdx of matchingIndices) {
+    await gasRequest(spreadsheetId, 'deleteRow', ONLINE_CUSTOMER_CASES_TAB_NAME, rIdx);
+  }
+};
+
 
 
 
