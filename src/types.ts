@@ -218,11 +218,17 @@ export type PermissionKey =
   | 'deposits:edit'
   | 'hired_vehicles:view'
   | 'hired_vehicles:edit'
+  | 'hired_transfer_slips:view'
+  | 'hired_transfer_slips:edit'
+  | 'hired_transfer_slips:delete'
   | 'maintenance:view'
   | 'maintenance:edit'
   // 3. งานออนไลน์ (Online)
   | 'online_delivery:view'
   | 'online_delivery:check'
+  | 'online_customer_cases:view'
+  | 'online_customer_cases:edit'
+  | 'online_customer_cases:delete'
   // 4. ระบบและรายงาน (System & Tools)
   | 'export:run'
   | 'routes:manage'

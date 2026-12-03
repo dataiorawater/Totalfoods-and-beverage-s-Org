@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FleetVehicle, HiredTransferSlip, SheetsConfig, StaffUser } from '../types';
+import { FleetVehicle, HiredTransferSlip, RoleDefinition, SheetsConfig, StaffUser } from '../types';
 import {
   deleteStorePhotoFromDrive,
   uploadHiredTransferSlipToDrive,
@@ -40,6 +40,7 @@ import {
 
 interface HiredTransferSlipsViewProps {
   currentUser: StaffUser;
+  roleList?: RoleDefinition[];
   fleetVehicles?: FleetVehicle[];
   sheetsConfig?: SheetsConfig;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -109,11 +110,13 @@ function createSlipId(): string {
 
 export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
   currentUser,
+  roleList,
   fleetVehicles = [],
   sheetsConfig,
   onShowToast,
 }) => {
-  const canEdit = hasPermission(currentUser, 'hired_vehicles:edit');
+  const canEdit = hasPermission(currentUser, 'hired_transfer_slips:edit', roleList);
+  const canDelete = hasPermission(currentUser, 'hired_transfer_slips:delete', roleList);
 
   const dbSpreadsheetId = useMemo(
     () => extractGoogleSheetId(sheetsConfig?.spreadsheetId) || '',
@@ -552,7 +555,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
   };
 
   const handleConfirmDelete = async () => {
-    if (!deletingSlip || isDeleting) return;
+    if (!canDelete || !deletingSlip || isDeleting) return;
     setIsDeleting(true);
     try {
       if (dbSpreadsheetId) {
@@ -1138,24 +1141,24 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
                         </a>
                       )}
                       {canEdit && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleStartEdit(slip)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                            title="แก้ไขข้อมูลสลิป"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeletingSlip(slip)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                            title="ลบสลิป"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(slip)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                          title="แก้ไขข้อมูลสลิป"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => setDeletingSlip(slip)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                          title="ลบสลิป"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       )}
                     </div>
                   </div>

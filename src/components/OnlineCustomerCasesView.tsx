@@ -184,7 +184,8 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   roleList,
   onShowToast,
 }) => {
-  const canEdit = hasPermission(currentUser, 'online_delivery:check', roleList);
+  const canEdit = hasPermission(currentUser, 'online_customer_cases:edit', roleList);
+  const canDelete = hasPermission(currentUser, 'online_customer_cases:delete', roleList);
 
   const dbSpreadsheetId = useMemo(
     () => extractGoogleSheetId(sheetsConfig?.spreadsheetId) || '',
@@ -687,7 +688,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
 
   // Confirm Delete Case (Optimistic + FIFO background sync + restore on failure)
   const handleConfirmDelete = () => {
-    if (!canEdit || !deletingCase) return;
+    if (!canDelete || !deletingCase) return;
     const targetCase = deletingCase;
     commitCases((prev) => prev.filter((c) => c.id !== targetCase.id));
     delete syncPendingCountRef.current[targetCase.id];
@@ -1478,46 +1479,51 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
 
                       {/* Actions */}
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        {canEdit ? (
+                        {canEdit || canDelete ? (
                           <div className="inline-flex items-center justify-end gap-1">
-                            {activeSubTab === 'daily' ? (
+                            {canEdit &&
+                              (activeSubTab === 'daily' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenMoveModal(item)}
+                                  className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                  title="ส่งต่อไปยังแท็บ ปัญหาที่ต้องแก้ (คงเลขที่เคสเดิม)"
+                                >
+                                  <ArrowRightCircle className="w-3.5 h-3.5" />
+                                  <span>ส่งต่อแก้</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenMoveModal(item)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                                  title="ย้ายกลับแท็บ ปัญหารายวัน"
+                                >
+                                  <CornerUpLeft className="w-3.5 h-3.5" />
+                                </button>
+                              ))}
+
+                            {canEdit && (
                               <button
                                 type="button"
-                                onClick={() => handleOpenMoveModal(item)}
-                                className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
-                                title="ส่งต่อไปยังแท็บ ปัญหาที่ต้องแก้ (คงเลขที่เคสเดิม)"
-                              >
-                                <ArrowRightCircle className="w-3.5 h-3.5" />
-                                <span>ส่งต่อแก้</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenMoveModal(item)}
+                                onClick={() => handleOpenEditModal(item)}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                                title="ย้ายกลับแท็บ ปัญหารายวัน"
+                                title="แก้ไขเคส"
                               >
-                                <CornerUpLeft className="w-3.5 h-3.5" />
+                                <Edit2 className="w-3.5 h-3.5" />
                               </button>
                             )}
 
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditModal(item)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                              title="แก้ไขเคส"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => setDeletingCase(item)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                              title="ลบเคส"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => setDeletingCase(item)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                title="ลบเคส"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         ) : (
                           <span className="text-[11px] text-slate-400">ดูอย่างเดียว</span>

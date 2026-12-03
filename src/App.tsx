@@ -1248,6 +1248,7 @@ export default function App() {
           'fleet_vehicles:view',
           'deposits:view',
           'hired_vehicles:view',
+          'hired_transfer_slips:view',
           'maintenance:view',
         ],
         roleList
@@ -3421,6 +3422,7 @@ export default function App() {
           ) : activeTab === 'hired_transfer_slips' ? (
             <HiredTransferSlipsView
               currentUser={currentUser}
+              roleList={roleList}
               fleetVehicles={fleetVehicles}
               sheetsConfig={sheetsConfig}
               onShowToast={showToast}

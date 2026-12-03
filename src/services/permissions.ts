@@ -97,7 +97,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   {
     id: 'logistics',
     title: '2. โลจิสติกส์ (Logistics)',
-    description: 'แผนงานจัดส่ง กองรถ เงินประกัน รถจ้าง และบันทึกบำรุงรักษา',
+    description: 'แผนงานจัดส่ง กองรถ เงินประกัน รถจ้าง ใบโอนรถจ้าง และบันทึกบำรุงรักษา',
     rows: [
       {
         id: 'logistics_dashboard',
@@ -148,6 +148,27 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
         ],
       },
       {
+        id: 'hired_transfer_slips',
+        label: 'ใบโอนรถจ้าง',
+        description: 'ดู พิมพ์ใบโอน (4 ใบ/หน้า) อัปโหลด แก้ไข และลบหลักฐานสลิปโอนค่ารถจ้าง',
+        viewKey: 'hired_transfer_slips:view',
+        actions: [
+          { key: 'hired_transfer_slips:view', label: 'ดูและพิมพ์ใบโอน', shortLabel: 'ดู' },
+          {
+            key: 'hired_transfer_slips:edit',
+            label: 'อัปโหลด/แก้ไขใบโอน',
+            shortLabel: 'อัปโหลด/แก้ไข',
+            tone: 'accent',
+          },
+          {
+            key: 'hired_transfer_slips:delete',
+            label: 'ลบใบโอนรถจ้าง',
+            shortLabel: 'ลบ',
+            tone: 'danger',
+          },
+        ],
+      },
+      {
         id: 'maintenance',
         label: 'บำรุงรักษารถ',
         description: 'ประวัติซ่อมบำรุง เปลี่ยนถ่ายน้ำมันเครื่อง และค่าใช้จ่ายซ่อม',
@@ -161,12 +182,12 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   },
   {
     id: 'online',
-    title: '3. งานออนไลน์ (Online Delivery)',
-    description: 'ตรวจสอบออเดอร์และรูปหลักฐานการจัดส่ง Shopee / Lazada / TikTok',
+    title: '3. งานออนไลน์ (Online)',
+    description: 'ข้อมูลการจัดส่งออนไลน์ (Shopee / Lazada / TikTok) และบันทึกเคสลูกค้า',
     rows: [
       {
         id: 'online_delivery',
-        label: 'ข้อมูลการจัดส่งออนไลน์',
+        label: 'ข้อมูลการจัดส่ง (ออนไลน์)',
         description: 'ดูรายการจัดส่ง รูปหลักฐาน และกดยืนยันการตรวจสอบ',
         viewKey: 'online_delivery:view',
         actions: [
@@ -176,6 +197,27 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
             label: 'กดเปลี่ยนเป็น "เช็คแล้ว"',
             shortLabel: 'กด "เช็คแล้ว"',
             tone: 'accent',
+          },
+        ],
+      },
+      {
+        id: 'online_customer_cases',
+        label: 'บันทึกเคสลูกค้า',
+        description: 'บันทึกปัญหารายวัน ติดตามปัญหาที่ต้องแก้ เปลี่ยนสถานะ และส่งออก Excel',
+        viewKey: 'online_customer_cases:view',
+        actions: [
+          { key: 'online_customer_cases:view', label: 'ดูและส่งออกรายการเคส', shortLabel: 'ดู' },
+          {
+            key: 'online_customer_cases:edit',
+            label: 'เพิ่ม/แก้ไข/ย้ายแท็บ/เปลี่ยนสถานะเคส',
+            shortLabel: 'เพิ่ม/แก้ไข',
+            tone: 'accent',
+          },
+          {
+            key: 'online_customer_cases:delete',
+            label: 'ลบเคสลูกค้า',
+            shortLabel: 'ลบ',
+            tone: 'danger',
           },
         ],
       },
@@ -332,13 +374,14 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'expenses:create',
       'expenses:edit',
       'online_delivery:view',
+      'online_customer_cases:view',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
   {
     id: 'delivery',
     name: 'ทีมจัดส่ง (Delivery)',
-    description: 'เข้าถึงระบบโลจิสติกส์ แผนงานจัดส่ง กองรถ เงินประกัน รถจ้าง บำรุงรักษา และดูงานออนไลน์',
+    description: 'เข้าถึงระบบโลจิสติกส์ แผนงานจัดส่ง กองรถ เงินประกัน รถจ้าง ใบโอนรถจ้าง บำรุงรักษา และดูงานออนไลน์',
     color: 'amber',
     isSystem: true,
     baseTeam: 'delivery',
@@ -352,22 +395,29 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'deposits:edit',
       'hired_vehicles:view',
       'hired_vehicles:edit',
+      'hired_transfer_slips:view',
+      'hired_transfer_slips:edit',
+      'hired_transfer_slips:delete',
       'maintenance:view',
       'maintenance:edit',
       'online_delivery:view',
+      'online_customer_cases:view',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
   {
     id: 'online_admin',
     name: 'แอดมินงานออนไลน์ (Online Admin)',
-    description: 'ตรวจสอบออเดอร์และรูปหลักฐานงานออนไลน์ กดเปลี่ยนสถานะ "เช็คแล้ว" ดูแผนจัดส่ง และส่งออกรายงานได้',
+    description: 'ตรวจสอบงานออนไลน์ กดเปลี่ยนสถานะ "เช็คแล้ว" บันทึกและติดตามเคสลูกค้า ดูแผนจัดส่ง และส่งออกรายงานได้',
     color: 'emerald',
     isSystem: true,
     baseTeam: 'online',
     permissions: [
       'online_delivery:view',
       'online_delivery:check',
+      'online_customer_cases:view',
+      'online_customer_cases:edit',
+      'online_customer_cases:delete',
       'logistics_dashboard:view',
       'logistics:view',
       'export:run',
@@ -377,7 +427,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'accounting',
     name: 'ฝ่ายบัญชี / การเงิน (Accounting)',
-    description: 'ตรวจสอบยอดขาย ออเดอร์ ค่าใช้จ่าย เงินประกัน ค่ารถจ้าง งานออนไลน์ (กดเช็คได้) และส่งออกรายงาน Excel',
+    description: 'ตรวจสอบยอดขาย ออเดอร์ ค่าใช้จ่าย เงินประกัน ค่ารถจ้าง ใบโอนรถจ้าง งานออนไลน์ (กดเช็คได้) เคสลูกค้า และส่งออกรายงาน Excel',
     color: 'rose',
     isSystem: true,
     baseTeam: 'accounting',
@@ -391,9 +441,12 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'fleet_vehicles:view',
       'deposits:view',
       'hired_vehicles:view',
+      'hired_transfer_slips:view',
+      'hired_transfer_slips:edit',
       'maintenance:view',
       'online_delivery:view',
       'online_delivery:check',
+      'online_customer_cases:view',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'all' },
@@ -401,7 +454,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'viewer',
     name: 'ผู้ตรวจสอบ (Viewer)',
-    description: 'ดูข้อมูลภาพรวม ออเดอร์ โลจิสติกส์ งานออนไลน์ และส่งออกรายงานแบบอ่านอย่างเดียว',
+    description: 'ดูข้อมูลภาพรวม ออเดอร์ โลจิสติกส์ ใบโอนรถจ้าง งานออนไลน์ เคสลูกค้า และส่งออกรายงานแบบอ่านอย่างเดียว',
     color: 'slate',
     isSystem: true,
     baseTeam: 'general',
@@ -416,8 +469,10 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'fleet_vehicles:view',
       'deposits:view',
       'hired_vehicles:view',
+      'hired_transfer_slips:view',
       'maintenance:view',
       'online_delivery:view',
+      'online_customer_cases:view',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'all' },
@@ -575,6 +630,42 @@ export function normalizeUserOverridesAgainstRole(
   return out;
 }
 
+const LEGACY_PERMISSION_MIGRATION_CUTOFF = '2026-12-03T02:00:00.000Z';
+
+function migrateLegacyRolePermissions(
+  permissions: PermissionKey[],
+  updatedAt?: string
+): PermissionKey[] {
+  const hasExplicitNewKeys = permissions.some(
+    (p) => p.startsWith('hired_transfer_slips:') || p.startsWith('online_customer_cases:')
+  );
+  if (hasExplicitNewKeys) return permissions;
+
+  // Roles saved after this schema update may intentionally omit the new menu permissions
+  if (updatedAt && updatedAt >= LEGACY_PERMISSION_MIGRATION_CUTOFF) {
+    return permissions;
+  }
+
+  const next = new Set<PermissionKey>(permissions);
+  if (next.has('hired_vehicles:view')) {
+    next.add('hired_transfer_slips:view');
+  }
+  if (next.has('hired_vehicles:edit')) {
+    next.add('hired_transfer_slips:view');
+    next.add('hired_transfer_slips:edit');
+    next.add('hired_transfer_slips:delete');
+  }
+  if (next.has('online_delivery:view')) {
+    next.add('online_customer_cases:view');
+  }
+  if (next.has('online_delivery:check')) {
+    next.add('online_customer_cases:view');
+    next.add('online_customer_cases:edit');
+    next.add('online_customer_cases:delete');
+  }
+  return ALL_PERMISSION_KEYS.filter((k) => next.has(k));
+}
+
 /**
  * Merges roles loaded from Google Sheets with built-in defaults.
  * Enforces hard security guardrail: the 'admin' role always exists and retains full access.
@@ -615,6 +706,9 @@ export function mergeRolesWithDefaults(sheetRoles?: RoleDefinition[] | null): Ro
         continue;
       }
 
+      const sanitizedPerms = sanitizePermissionsList(incoming.permissions);
+      const migratedPerms = migrateLegacyRolePermissions(sanitizedPerms, incoming.updatedAt);
+
       mergedMap.set(cleanId, {
         id: cleanId,
         name: incoming.name?.trim() || builtIn?.name || cleanId,
@@ -622,7 +716,7 @@ export function mergeRolesWithDefaults(sheetRoles?: RoleDefinition[] | null): Ro
         color: sanitizeRoleColor(incoming.color, builtIn?.color || 'slate'),
         isSystem: builtIn ? true : Boolean(incoming.isSystem),
         baseTeam: sanitizeTeamGroup(incoming.baseTeam, builtIn?.baseTeam || 'general'),
-        permissions: sanitizePermissionsList(incoming.permissions),
+        permissions: migratedPerms,
         scopes: sanitizeScopesMap(incoming.scopes, builtIn?.scopes || { sales: 'own', expenses: 'own' }),
         updatedAt: incoming.updatedAt,
         sheetsRowIndex: incoming.sheetsRowIndex,
@@ -809,10 +903,10 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
-  hired_transfer_slips: 'hired_vehicles:view',
+  hired_transfer_slips: 'hired_transfer_slips:view',
   maintenance: 'maintenance:view',
   online_delivery: 'online_delivery:view',
-  online_customer_cases: 'online_delivery:view',
+  online_customer_cases: 'online_customer_cases:view',
   export: 'export:run',
   routes: 'routes:manage',
   users: 'users:manage',
@@ -858,8 +952,9 @@ export function getDefaultLandingTab(
   const access = computeEffectiveAccess(user, roles);
 
   // Respect natural home tab by team when permitted
-  if (access.teamGroup === 'online' && access.permissions.has('online_delivery:view')) {
-    return 'online_delivery';
+  if (access.teamGroup === 'online') {
+    if (access.permissions.has('online_delivery:view')) return 'online_delivery';
+    if (access.permissions.has('online_customer_cases:view')) return 'online_customer_cases';
   }
   if (
     access.teamGroup === 'delivery' &&
