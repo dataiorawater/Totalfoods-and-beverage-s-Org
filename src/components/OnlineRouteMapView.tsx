@@ -32,7 +32,7 @@ import { PlannedTruckTrip, OnlineGroupedOrder } from '../utils/onlineOrderCsv';
 // CONSTANTS & TYPES (100% Free OpenStreetMap + Leaflet + OSRM, Zero API Key)
 // ============================================================================
 const DEPOT_STORAGE_KEY = 'iora_online_depot_config_v2';
-const GEOCODE_CACHE_STORAGE_KEY = 'iora_online_osm_geocode_cache_v2';
+const GEOCODE_CACHE_STORAGE_KEY = 'iora_online_osm_geocode_cache_v3';
 const ROUTE_ORDER_STORAGE_KEY = 'iora_online_route_order_v1';
 const TILE_STYLE_STORAGE_KEY = 'iora_online_map_tile_style_v1';
 

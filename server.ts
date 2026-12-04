@@ -2022,10 +2022,11 @@ async function startServer() {
   };
 
   /**
-   * Build progressive, deduplicated Thai address search queries for OpenStreetMap (Photon & Nominatim).
+   * Build progressive, deduplicated Thai address search queries.
    * Handles common Thai e-commerce quirks: duplicate subdistrict/district/zip tokens,
    * missing spaces between Thai words and numbers (e.g. "ซอยลาดพร้าว144", "กทม.10240"),
-   * and noisy room/floor/phone annotations.
+   * stray punctuation (e.g. "ซอย .รามคำแหง 162", "ถนน นน.รามคำแหง"),
+   * and noisy room/floor/phone/landmark annotations.
    */
   const buildThaiOsmQueries = (
     rawAddress: string,
@@ -2035,22 +2036,26 @@ async function startServer() {
     const zipFromRaw = (rawAddress.match(/\b(\d{5})\b/) || [])[1] || '';
     const zip = zipFromParam.length === 5 ? zipFromParam : zipFromRaw;
 
-    // Normalize common Thai abbreviations and insert missing spaces between Thai letters and digits
-    let normalized = rawAddress
+    // Normalize common Thai abbreviations, stray dots, and insert missing spaces between Thai letters and digits
+    const normalized = rawAddress
       .replace(/\*+/g, ' ')
       .replace(/\bThailand\b/gi, ' ')
       .replace(/ประเทศไทย/g, ' ')
+      .replace(/\([^)]*\)/g, ' ')
       .replace(/(?:โทร|tel|phone|เบอร์)[\s.:]*[\d\-\s]+/gi, ' ')
       .replace(/(?:ชั้น|ห้อง|room|floor|fl\.?|บิล|หมายเหตุ)\s*[:.]?\s*[a-zA-Z0-9ก-๙\-/]+/gi, ' ')
       .replace(/กทม\.?/g, ' กรุงเทพมหานคร ')
       .replace(/กรุงเทพฯ/g, ' กรุงเทพมหานคร ')
       .replace(/(^|\s)ถ\.\s*/g, '$1ถนน')
+      .replace(/(^|\s)นน\.\s*/g, '$1ถนน')
       .replace(/(^|\s)ซ\.\s*/g, '$1ซอย')
       .replace(/(^|\s)ต\.\s*/g, '$1ตำบล')
       .replace(/(^|\s)อ\.\s*/g, '$1อำเภอ')
       .replace(/(^|\s)จ\.\s*/g, '$1จังหวัด')
+      .replace(/ซอย[\s.]+/g, 'ซอย')
+      .replace(/ถนน[\s.]+(?:ถนน|นน\.?)?\s*/g, 'ถนน')
       .replace(/[,()]+/g, ' ')
-      .replace(/(ถนน|ซอย|แขวง|เขต|ตำบล|อำเภอ|จังหวัด)\s+/g, '$1')
+      .replace(/(แขวง|เขต|ตำบล|อำเภอ|จังหวัด)\s+/g, '$1')
       .replace(/([\u0E00-\u0E7F])(\d)/g, '$1 $2')
       .replace(/(\d)([\u0E00-\u0E7F])/g, '$1 $2')
       .replace(/\s+/g, ' ')
@@ -2061,9 +2066,7 @@ async function startServer() {
     const dedupTokens: string[] = [];
     const seenTok = new Set<string>();
     for (const tok of rawTokens) {
-      const canonical = tok
-        .replace(/^จังหวัด/, '')
-        .toLowerCase();
+      const canonical = tok.replace(/^จังหวัด/, '').toLowerCase();
       if (seenTok.has(canonical)) continue;
       seenTok.add(canonical);
       dedupTokens.push(tok);
@@ -2089,59 +2092,56 @@ async function startServer() {
     const province =
       (cleaned.match(/(?:จังหวัด[\u0E00-\u0E7F]+|กรุงเทพมหานคร)/) || [])[0] || '';
 
-    // Extract Soi (e.g. "ซอยลาดพร้าว 144", "ซอยบางนา-ตราด 23") and Road (e.g. "ถนนลาดพร้าว")
+    // Extract Soi (e.g. "ซอยลาดพร้าว 144", "ซอยรามคำแหง 162") and Road (e.g. "ถนนลาดพร้าว")
     const soiMatch = cleaned.match(/ซอย[\u0E00-\u0E7F0-9\-]+(?:\s+\d+(?:\/\d+)?)?/);
     const roadMatch = cleaned.match(/ถนน[\u0E00-\u0E7F0-9\-]+(?:\s+[\u0E00-\u0E7F0-9\-]+)?/);
-    const villageMatch = cleaned.match(/(?:หมู่บ้าน|คอนโด|อาคาร)[\u0E00-\u0E7F0-9\-]+(?:\s+[\u0E00-\u0E7F0-9\-]+)?/);
+    const villageMatch = cleaned.match(
+      /(?:หมู่บ้าน|คอนโด|อาคาร)[\u0E00-\u0E7F0-9\-]+(?:\s+[\u0E00-\u0E7F0-9\-]+)?/
+    );
 
-    const districtShort = district.replace(/^(?:เขต|อำเภอ)/, '');
     const subdistrictShort = subdistrict.replace(/^(?:แขวง|ตำบล)/, '');
-    const areaTokens = [subdistrict, district, province].filter(Boolean).join(' ');
+    const areaTokens = [subdistrict, district, province, zip].filter(Boolean).join(' ');
 
     if (!isMaskedRaw && cleaned.length >= 4) {
-      // 1. Most specific: Soi + district/subdistrict (OSM Thailand indexes Soi names very well!)
+      // 1. Most specific: Soi + subdistrict + district + province + zip
       if (soiMatch) {
-        if (districtShort) addQ(`${soiMatch[0]} ${districtShort}`, false, 'exact');
-        if (subdistrict || district) addQ(`${soiMatch[0]} ${subdistrict} ${district}`, false, 'exact');
+        addQ(`${soiMatch[0]} ${subdistrict} ${district} ${province} ${zip}`, false, 'exact');
+        if (district) addQ(`${soiMatch[0]} ${district}`, false, 'exact');
       }
 
-      // 2. Village / Condo + district
-      if (villageMatch && (district || province)) {
-        addQ(`${villageMatch[0]} ${district} ${province}`, false, 'exact');
-      }
-
-      // 3. Road + subdistrict + district (very reliable on OSM)
+      // 2. Road + subdistrict + district + zip
       if (roadMatch) {
         const roadName = roadMatch[0].replace(/\s+(?:แขวง|เขต|ตำบล|อำเภอ|จังหวัด).*$/, '').trim();
         if (roadName.length >= 4) {
-          if (subdistrict || district) {
-            addQ(`${roadName} ${subdistrict} ${district}`, false, 'exact');
-          } else if (province || zip) {
-            addQ(`${roadName} ${province} ${zip}`, false, 'exact');
-          }
+          addQ(`${roadName} ${subdistrict} ${district} ${province} ${zip}`, false, 'exact');
         }
       }
 
-      // 4. Clean deduplicated address without leading house number
+      // 3. Village / Condo + district
+      if (villageMatch && (district || province)) {
+        addQ(`${villageMatch[0]} ${district} ${province} ${zip}`, false, 'exact');
+      }
+
+      // 4. Clean deduplicated address (with and without leading house number)
       const withoutHouseNo = cleaned
         .replace(/^(?:เลขที่|บ้านเลขที่)?\s*\d+(?:\/\d+)?(?:\s+หมู่(?:ที่)?\s*\d+)?\s*/i, '')
         .trim();
-      if (withoutHouseNo.length >= 5) {
-        addQ(withoutHouseNo, false, 'exact');
-      }
-      if (cleaned !== withoutHouseNo && cleaned.length >= 6) {
+      if (cleaned.length >= 6) {
         addQ(cleaned, false, 'exact');
+      }
+      if (withoutHouseNo.length >= 5 && withoutHouseNo !== cleaned) {
+        addQ(withoutHouseNo, false, 'exact');
       }
     }
 
     // 5. Administrative area fallbacks (subdistrict -> district)
     if (subdistrict && district) {
-      addQ(`${subdistrict} ${district} ${province}`, true, 'area');
+      addQ(`${subdistrict} ${district} ${province} ${zip}`, true, 'area');
     } else if (subdistrictShort && province) {
-      addQ(`${subdistrict} ${province}`, true, 'area');
+      addQ(`${subdistrict} ${province} ${zip}`, true, 'area');
     }
     if (district) {
-      addQ(`${district} ${province}`, true, 'area');
+      addQ(`${district} ${province} ${zip}`, true, 'area');
     } else if (areaTokens) {
       addQ(areaTokens, true, 'area');
     }
@@ -2155,7 +2155,7 @@ async function startServer() {
     return queries;
   };
 
-  // Free Geocoding Proxy (Photon + Nominatim OSM, 0 API Key, Unlimited)
+  // Free Geocoding Proxy (ArcGIS World Geocoder primary + OSM Nominatim/Photon fallback — 0 API Key, No Quota)
   app.post('/api/maps/geocode', async (req, res) => {
     try {
       const rawItems = Array.isArray(req.body?.addresses) ? req.body.addresses : [];
@@ -2174,7 +2174,7 @@ async function startServer() {
 
       const results: Record<string, any> = {};
 
-      type OsmGeocodeHit = {
+      type GeocodeHit = {
         lat: number;
         lng: number;
         formattedAddress: string;
@@ -2182,63 +2182,56 @@ async function startServer() {
         provider: string;
       };
 
-      const queryPhoton = async (
+      const PRECISE_ARCGIS_TYPES = new Set([
+        'pointaddress',
+        'subaddress',
+        'streetaddress',
+        'streetaddressext',
+        'streetint',
+        'streetname',
+        'poi',
+        'distanceMarker',
+      ]);
+
+      const queryArcGis = async (
         q: string,
-        postalCode?: string,
         approxDefault = false
-      ): Promise<OsmGeocodeHit | null> => {
+      ): Promise<GeocodeHit | null> => {
         try {
-          const url = new URL('https://photon.komoot.io/api/');
-          url.searchParams.set('q', q);
-          url.searchParams.set('lat', '13.7563');
-          url.searchParams.set('lon', '100.5018');
-          url.searchParams.set('limit', '5');
+          const url = new URL(
+            'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates'
+          );
+          url.searchParams.set('f', 'json');
+          url.searchParams.set('SingleLine', q);
+          url.searchParams.set('countryCode', 'THA');
+          url.searchParams.set('maxLocations', '1');
+          url.searchParams.set('outFields', 'Match_addr,Addr_type');
 
-          const pRes = await fetch(url.toString(), {
+          const aRes = await fetch(url.toString(), {
             method: 'GET',
-            headers: { 'User-Agent': 'IORA-Delivery-Route-Planner/1.0' },
-            signal: AbortSignal.timeout(5000),
+            signal: AbortSignal.timeout(6500),
           });
-          if (!pRes.ok) return null;
-          const pJson = (await pRes.json()) as any;
-          const features = Array.isArray(pJson?.features) ? pJson.features : [];
-          const thFeatures = features.filter((f: any) => {
-            const coords = f?.geometry?.coordinates;
-            if (!Array.isArray(coords) || coords.length < 2) return false;
-            const lng = Number(coords[0]);
-            const lat = Number(coords[1]);
-            return Number.isFinite(lat) && Number.isFinite(lng) && isInThailandBounds(lat, lng);
-          });
-          if (thFeatures.length === 0) return null;
+          if (!aRes.ok) return null;
+          const aJson = (await aRes.json()) as any;
+          const cand = Array.isArray(aJson?.candidates) ? aJson.candidates[0] : null;
+          if (!cand || !cand.location) return null;
 
-          // Prefer street/house/locality over pure postcode when searching exact tier
-          const zip = (postalCode || '').trim();
-          const best =
-            (zip &&
-              thFeatures.find((f: any) => String(f?.properties?.postcode || '').includes(zip))) ||
-            thFeatures[0];
+          const lat = Number(cand.location.y);
+          const lng = Number(cand.location.x);
+          const score = Number(cand.score || 0);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || !isInThailandBounds(lat, lng)) {
+            return null;
+          }
+          if (score < 60) return null;
 
-          const [lng, lat] = best.geometry.coordinates;
-          const props = best.properties || {};
-          const formatted = [
-            props.name,
-            props.street,
-            props.district || props.suburb,
-            props.city || props.county,
-            props.state,
-            props.postcode,
-          ]
-            .filter(Boolean)
-            .join(' ');
-          const osmType = String(props.type || '').toLowerCase();
-          const isBroad =
-            approxDefault || ['city', 'state', 'county', 'country', 'postcode'].includes(osmType);
+          const addrType = String(cand.attributes?.Addr_type || '').toLowerCase();
+          const isPrecise = PRECISE_ARCGIS_TYPES.has(addrType) && score >= 75;
           return {
-            lat: Number(lat),
-            lng: Number(lng),
-            formattedAddress: formatted || q,
-            approximate: isBroad,
-            provider: 'photon',
+            lat,
+            lng,
+            formattedAddress: String(cand.attributes?.Match_addr || cand.address || q),
+            approximate: approxDefault || !isPrecise,
+            provider: 'arcgis',
           };
         } catch {
           return null;
@@ -2248,7 +2241,7 @@ async function startServer() {
       const queryNominatim = async (
         q: string,
         approxDefault = false
-      ): Promise<OsmGeocodeHit | null> => {
+      ): Promise<GeocodeHit | null> => {
         try {
           const url = new URL('https://nominatim.openstreetmap.org/search');
           url.searchParams.set('format', 'json');
@@ -2262,7 +2255,7 @@ async function startServer() {
             headers: {
               'User-Agent': 'IORA-Delivery-Route-Planner/1.0 (logistics-planning)',
             },
-            signal: AbortSignal.timeout(6500),
+            signal: AbortSignal.timeout(4500),
           });
           if (!nRes.ok) return null;
           const nJson = (await nRes.json()) as any[];
@@ -2292,8 +2285,8 @@ async function startServer() {
       const resolveOneAddress = async (
         rawAddress: string,
         postalCode?: string
-      ): Promise<OsmGeocodeHit | null> => {
-        const cacheKey = `v2::${rawAddress.toLowerCase().replace(/\s+/g, ' ').trim()}::${(postalCode || '').trim()}`;
+      ): Promise<GeocodeHit | null> => {
+        const cacheKey = `v3::${rawAddress.toLowerCase().replace(/\s+/g, ' ').trim()}::${(postalCode || '').trim()}`;
         const cached = geocodeCache.get(cacheKey);
         if (cached && Date.now() - cached.cachedAt < GEOCODE_CACHE_TTL_MS) {
           return {
@@ -2310,58 +2303,49 @@ async function startServer() {
         const areaCands = candidates.filter((c) => c.tier === 'area');
         const zipCands = candidates.filter((c) => c.tier === 'zip');
 
-        let hit: OsmGeocodeHit | null = null;
-        let broadFallbackHit: OsmGeocodeHit | null = null;
+        let hit: GeocodeHit | null = null;
+        let broadFallbackHit: GeocodeHit | null = null;
 
-        // Tier 1: Exact Soi / Village / Road — try Nominatim first for Thai street precision, then Photon
+        // Tier 1 (Primary): ArcGIS World Geocoder on exact Soi / Road / Village / Clean full address
         for (const cand of exactCands.slice(0, 4)) {
-          const nHit = await queryNominatim(cand.q, false);
-          if (nHit && !nHit.approximate) {
-            hit = nHit;
+          const aHit = await queryArcGis(cand.q, false);
+          if (aHit && !aHit.approximate) {
+            hit = aHit;
             break;
           }
-          if (nHit && !broadFallbackHit) broadFallbackHit = nHit;
-
-          const pHit = await queryPhoton(cand.q, postalCode, false);
-          if (pHit && !pHit.approximate) {
-            hit = pHit;
-            break;
-          }
-          if (pHit && !broadFallbackHit) broadFallbackHit = pHit;
+          if (aHit && !broadFallbackHit) broadFallbackHit = aHit;
         }
 
-        // Tier 2: Subdistrict / District fallback
-        if (!hit) {
+        // Tier 2: Subdistrict / District fallback via ArcGIS
+        if (!hit && !broadFallbackHit) {
           for (const cand of areaCands.slice(0, 2)) {
-            const nHit = await queryNominatim(cand.q, true);
-            if (nHit) {
-              hit = nHit;
-              break;
-            }
-            const pHit = await queryPhoton(cand.q, postalCode, true);
-            if (pHit) {
-              hit = pHit;
+            const aHit = await queryArcGis(cand.q, true);
+            if (aHit) {
+              hit = aHit;
               break;
             }
           }
         }
 
-        // Tier 3: Broad hit collected earlier or Postal code fallback
+        // Tier 3: Use broad ArcGIS hit if we got one, otherwise Postal Code via ArcGIS
         if (!hit && broadFallbackHit) {
           hit = broadFallbackHit;
         }
         if (!hit) {
           for (const cand of zipCands) {
-            const nHit = await queryNominatim(cand.q, true);
-            if (nHit) {
-              hit = nHit;
+            const aHit = await queryArcGis(cand.q, true);
+            if (aHit) {
+              hit = aHit;
               break;
             }
-            const pHit = await queryPhoton(cand.q, postalCode, true);
-            if (pHit) {
-              hit = pHit;
-              break;
-            }
+          }
+        }
+
+        // Tier 4 (Backup): OSM Nominatim fallback if ArcGIS didn't resolve
+        if (!hit && candidates.length > 0) {
+          hit = await queryNominatim(candidates[0].q, candidates[0].approx);
+          if (!hit && candidates.length > 1) {
+            hit = await queryNominatim(candidates[candidates.length - 1].q, true);
           }
         }
 
@@ -2379,9 +2363,9 @@ async function startServer() {
         return hit;
       };
 
-      // Process in polite batches of 3 to stay fast and avoid Nominatim/Photon rate limits
-      for (let i = 0; i < items.length; i += 3) {
-        const chunk = items.slice(i, i + 3);
+      // Process in fast parallel batches of 6 (ArcGIS responds in ~300-800ms per address)
+      for (let i = 0; i < items.length; i += 6) {
+        const chunk = items.slice(i, i + 6);
         await Promise.all(
           chunk.map(async (item) => {
             const hit = await resolveOneAddress(item.address, item.postalCode);
