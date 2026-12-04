@@ -3202,6 +3202,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               truckTrips={plannedTrips}
               initialSelectedTripId={focusedMapTripId}
               onClearInitialSelection={() => setFocusedMapTripId(null)}
+              spreadsheetId={spreadsheetId}
+              sheetsConnected={canUseSheets}
             />
           )}
 

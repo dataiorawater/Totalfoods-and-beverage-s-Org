@@ -3,6 +3,11 @@ import path from 'path';
 import crypto from 'crypto';
 import 'dotenv/config';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  geocodeThaiAddressDirect,
+  computeOsrmRouteDirect,
+  isValidLatLng,
+} from './src/utils/freeMapsCore.ts';
 
 const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
 const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
@@ -1968,8 +1973,8 @@ async function startServer() {
   });
 
   // ============================================================================
-  // FREE OPENSTREETMAP (PHOTON + NOMINATIM) & OSRM ROUTING PROXY
-  // 100% Free, Zero API Key, No Daily Quota Limits, Server-Side LRU Caching
+  // FREE ZERO-KEY GEOCODING (ARCGIS + OSM) & OSRM ROUTING PROXY
+  // Uses shared src/utils/freeMapsCore (identical to Vercel api/maps/*)
   // ============================================================================
   const GEOCODE_CACHE_MAX = 4000;
   const GEOCODE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -1989,173 +1994,6 @@ async function startServer() {
   const ROUTE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
   const routeCache = new Map<string, { payload: Record<string, any>; cachedAt: number }>();
 
-  const isValidLatLng = (pt: any): pt is { lat: number; lng: number } =>
-    Boolean(
-      pt &&
-        typeof pt.lat === 'number' &&
-        typeof pt.lng === 'number' &&
-        Number.isFinite(pt.lat) &&
-        Number.isFinite(pt.lng) &&
-        pt.lat >= -90 &&
-        pt.lat <= 90 &&
-        pt.lng >= -180 &&
-        pt.lng <= 180
-    );
-
-  const isInThailandBounds = (lat: number, lng: number): boolean =>
-    lat >= 5.5 && lat <= 20.6 && lng >= 97.2 && lng <= 105.7;
-
-  const haversineMeters = (
-    a: { lat: number; lng: number },
-    b: { lat: number; lng: number }
-  ): number => {
-    const R = 6371000;
-    const toRad = (deg: number) => (deg * Math.PI) / 180;
-    const dLat = toRad(b.lat - a.lat);
-    const dLng = toRad(b.lng - a.lng);
-    const sinLat = Math.sin(dLat / 2);
-    const sinLng = Math.sin(dLng / 2);
-    const h =
-      sinLat * sinLat +
-      Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinLng * sinLng;
-    return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
-  };
-
-  /**
-   * Build progressive, deduplicated Thai address search queries.
-   * Handles common Thai e-commerce quirks: duplicate subdistrict/district/zip tokens,
-   * missing spaces between Thai words and numbers (e.g. "ซอยลาดพร้าว144", "กทม.10240"),
-   * stray punctuation (e.g. "ซอย .รามคำแหง 162", "ถนน นน.รามคำแหง"),
-   * and noisy room/floor/phone/landmark annotations.
-   */
-  const buildThaiOsmQueries = (
-    rawAddress: string,
-    postalCode?: string
-  ): Array<{ q: string; approx: boolean; tier: 'exact' | 'area' | 'zip' }> => {
-    const zipFromParam = (postalCode || '').replace(/\D/g, '').slice(0, 5);
-    const zipFromRaw = (rawAddress.match(/\b(\d{5})\b/) || [])[1] || '';
-    const zip = zipFromParam.length === 5 ? zipFromParam : zipFromRaw;
-
-    // Normalize common Thai abbreviations, stray dots, and insert missing spaces between Thai letters and digits
-    const normalized = rawAddress
-      .replace(/\*+/g, ' ')
-      .replace(/\bThailand\b/gi, ' ')
-      .replace(/ประเทศไทย/g, ' ')
-      .replace(/\([^)]*\)/g, ' ')
-      .replace(/(?:โทร|tel|phone|เบอร์)[\s.:]*[\d\-\s]+/gi, ' ')
-      .replace(/(?:ชั้น|ห้อง|room|floor|fl\.?|บิล|หมายเหตุ)\s*[:.]?\s*[a-zA-Z0-9ก-๙\-/]+/gi, ' ')
-      .replace(/กทม\.?/g, ' กรุงเทพมหานคร ')
-      .replace(/กรุงเทพฯ/g, ' กรุงเทพมหานคร ')
-      .replace(/(^|\s)ถ\.\s*/g, '$1ถนน')
-      .replace(/(^|\s)นน\.\s*/g, '$1ถนน')
-      .replace(/(^|\s)ซ\.\s*/g, '$1ซอย')
-      .replace(/(^|\s)ต\.\s*/g, '$1ตำบล')
-      .replace(/(^|\s)อ\.\s*/g, '$1อำเภอ')
-      .replace(/(^|\s)จ\.\s*/g, '$1จังหวัด')
-      .replace(/ซอย[\s.]+/g, 'ซอย')
-      .replace(/ถนน[\s.]+(?:ถนน|นน\.?)?\s*/g, 'ถนน')
-      .replace(/[,()]+/g, ' ')
-      .replace(/(แขวง|เขต|ตำบล|อำเภอ|จังหวัด)\s+/g, '$1')
-      .replace(/([\u0E00-\u0E7F])(\d)/g, '$1 $2')
-      .replace(/(\d)([\u0E00-\u0E7F])/g, '$1 $2')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    // Deduplicate repeated tokens (e.g. "แขวงคลองจั่น เขตบางกะปิ แขวงคลองจั่น เขตบางกะปิ 10240 10240")
-    const rawTokens = normalized.split(' ').filter(Boolean);
-    const dedupTokens: string[] = [];
-    const seenTok = new Set<string>();
-    for (const tok of rawTokens) {
-      const canonical = tok.replace(/^จังหวัด/, '').toLowerCase();
-      if (seenTok.has(canonical)) continue;
-      seenTok.add(canonical);
-      dedupTokens.push(tok);
-    }
-    const cleaned = dedupTokens.join(' ').trim();
-
-    const queries: Array<{ q: string; approx: boolean; tier: 'exact' | 'area' | 'zip' }> = [];
-    const seen = new Set<string>();
-    const addQ = (q: string, approx: boolean, tier: 'exact' | 'area' | 'zip') => {
-      const norm = q.replace(/\s+/g, ' ').trim();
-      if (!norm || norm.length < 3) return;
-      const key = norm.toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
-      queries.push({ q: norm, approx, tier });
-    };
-
-    const isMaskedRaw = rawAddress.includes('****');
-
-    // Extract structured Thai administrative parts (unique)
-    const subdistrict = (cleaned.match(/(?:แขวง|ตำบล)[\u0E00-\u0E7F]+/) || [])[0] || '';
-    const district = (cleaned.match(/(?:เขต|อำเภอ)[\u0E00-\u0E7F]+/) || [])[0] || '';
-    const province =
-      (cleaned.match(/(?:จังหวัด[\u0E00-\u0E7F]+|กรุงเทพมหานคร)/) || [])[0] || '';
-
-    // Extract Soi (e.g. "ซอยลาดพร้าว 144", "ซอยรามคำแหง 162") and Road (e.g. "ถนนลาดพร้าว")
-    const soiMatch = cleaned.match(/ซอย[\u0E00-\u0E7F0-9\-]+(?:\s+\d+(?:\/\d+)?)?/);
-    const roadMatch = cleaned.match(/ถนน[\u0E00-\u0E7F0-9\-]+(?:\s+[\u0E00-\u0E7F0-9\-]+)?/);
-    const villageMatch = cleaned.match(
-      /(?:หมู่บ้าน|คอนโด|อาคาร)[\u0E00-\u0E7F0-9\-]+(?:\s+[\u0E00-\u0E7F0-9\-]+)?/
-    );
-
-    const subdistrictShort = subdistrict.replace(/^(?:แขวง|ตำบล)/, '');
-    const areaTokens = [subdistrict, district, province, zip].filter(Boolean).join(' ');
-
-    if (!isMaskedRaw && cleaned.length >= 4) {
-      // 1. Most specific: Soi + subdistrict + district + province + zip
-      if (soiMatch) {
-        addQ(`${soiMatch[0]} ${subdistrict} ${district} ${province} ${zip}`, false, 'exact');
-        if (district) addQ(`${soiMatch[0]} ${district}`, false, 'exact');
-      }
-
-      // 2. Road + subdistrict + district + zip
-      if (roadMatch) {
-        const roadName = roadMatch[0].replace(/\s+(?:แขวง|เขต|ตำบล|อำเภอ|จังหวัด).*$/, '').trim();
-        if (roadName.length >= 4) {
-          addQ(`${roadName} ${subdistrict} ${district} ${province} ${zip}`, false, 'exact');
-        }
-      }
-
-      // 3. Village / Condo + district
-      if (villageMatch && (district || province)) {
-        addQ(`${villageMatch[0]} ${district} ${province} ${zip}`, false, 'exact');
-      }
-
-      // 4. Clean deduplicated address (with and without leading house number)
-      const withoutHouseNo = cleaned
-        .replace(/^(?:เลขที่|บ้านเลขที่)?\s*\d+(?:\/\d+)?(?:\s+หมู่(?:ที่)?\s*\d+)?\s*/i, '')
-        .trim();
-      if (cleaned.length >= 6) {
-        addQ(cleaned, false, 'exact');
-      }
-      if (withoutHouseNo.length >= 5 && withoutHouseNo !== cleaned) {
-        addQ(withoutHouseNo, false, 'exact');
-      }
-    }
-
-    // 5. Administrative area fallbacks (subdistrict -> district)
-    if (subdistrict && district) {
-      addQ(`${subdistrict} ${district} ${province} ${zip}`, true, 'area');
-    } else if (subdistrictShort && province) {
-      addQ(`${subdistrict} ${province} ${zip}`, true, 'area');
-    }
-    if (district) {
-      addQ(`${district} ${province} ${zip}`, true, 'area');
-    } else if (areaTokens) {
-      addQ(areaTokens, true, 'area');
-    }
-
-    // 6. Postal code fallback (guaranteed last resort within Thailand)
-    if (zip && /^\d{5}$/.test(zip)) {
-      addQ(`${zip} Thailand`, true, 'zip');
-      addQ(zip, true, 'zip');
-    }
-
-    return queries;
-  };
-
-  // Free Geocoding Proxy (ArcGIS World Geocoder primary + OSM Nominatim/Photon fallback — 0 API Key, No Quota)
   app.post('/api/maps/geocode', async (req, res) => {
     try {
       const rawItems = Array.isArray(req.body?.addresses) ? req.body.addresses : [];
@@ -2174,202 +2012,31 @@ async function startServer() {
 
       const results: Record<string, any> = {};
 
-      type GeocodeHit = {
-        lat: number;
-        lng: number;
-        formattedAddress: string;
-        approximate: boolean;
-        provider: string;
-      };
-
-      const PRECISE_ARCGIS_TYPES = new Set([
-        'pointaddress',
-        'subaddress',
-        'streetaddress',
-        'streetaddressext',
-        'streetint',
-        'streetname',
-        'poi',
-        'distanceMarker',
-      ]);
-
-      const queryArcGis = async (
-        q: string,
-        approxDefault = false
-      ): Promise<GeocodeHit | null> => {
-        try {
-          const url = new URL(
-            'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates'
-          );
-          url.searchParams.set('f', 'json');
-          url.searchParams.set('SingleLine', q);
-          url.searchParams.set('countryCode', 'THA');
-          url.searchParams.set('maxLocations', '1');
-          url.searchParams.set('outFields', 'Match_addr,Addr_type');
-
-          const aRes = await fetch(url.toString(), {
-            method: 'GET',
-            signal: AbortSignal.timeout(6500),
-          });
-          if (!aRes.ok) return null;
-          const aJson = (await aRes.json()) as any;
-          const cand = Array.isArray(aJson?.candidates) ? aJson.candidates[0] : null;
-          if (!cand || !cand.location) return null;
-
-          const lat = Number(cand.location.y);
-          const lng = Number(cand.location.x);
-          const score = Number(cand.score || 0);
-          if (!Number.isFinite(lat) || !Number.isFinite(lng) || !isInThailandBounds(lat, lng)) {
-            return null;
-          }
-          if (score < 60) return null;
-
-          const addrType = String(cand.attributes?.Addr_type || '').toLowerCase();
-          const isPrecise = PRECISE_ARCGIS_TYPES.has(addrType) && score >= 75;
-          return {
-            lat,
-            lng,
-            formattedAddress: String(cand.attributes?.Match_addr || cand.address || q),
-            approximate: approxDefault || !isPrecise,
-            provider: 'arcgis',
-          };
-        } catch {
-          return null;
-        }
-      };
-
-      const queryNominatim = async (
-        q: string,
-        approxDefault = false
-      ): Promise<GeocodeHit | null> => {
-        try {
-          const url = new URL('https://nominatim.openstreetmap.org/search');
-          url.searchParams.set('format', 'json');
-          url.searchParams.set('countrycodes', 'th');
-          url.searchParams.set('accept-language', 'th');
-          url.searchParams.set('limit', '1');
-          url.searchParams.set('q', q);
-
-          const nRes = await fetch(url.toString(), {
-            method: 'GET',
-            headers: {
-              'User-Agent': 'IORA-Delivery-Route-Planner/1.0 (logistics-planning)',
-            },
-            signal: AbortSignal.timeout(4500),
-          });
-          if (!nRes.ok) return null;
-          const nJson = (await nRes.json()) as any[];
-          if (!Array.isArray(nJson) || nJson.length === 0) return null;
-          const first = nJson[0];
-          const lat = Number(first.lat);
-          const lng = Number(first.lon);
-          if (!Number.isFinite(lat) || !Number.isFinite(lng) || !isInThailandBounds(lat, lng)) {
-            return null;
-          }
-          const addType = String(first.addresstype || first.type || '').toLowerCase();
-          const isBroad =
-            approxDefault ||
-            ['postcode', 'city', 'province', 'state', 'county', 'administrative'].includes(addType);
-          return {
-            lat,
-            lng,
-            formattedAddress: String(first.display_name || q),
-            approximate: isBroad,
-            provider: 'nominatim',
-          };
-        } catch {
-          return null;
-        }
-      };
-
-      const resolveOneAddress = async (
-        rawAddress: string,
-        postalCode?: string
-      ): Promise<GeocodeHit | null> => {
-        const cacheKey = `v3::${rawAddress.toLowerCase().replace(/\s+/g, ' ').trim()}::${(postalCode || '').trim()}`;
-        const cached = geocodeCache.get(cacheKey);
-        if (cached && Date.now() - cached.cachedAt < GEOCODE_CACHE_TTL_MS) {
-          return {
-            lat: cached.lat,
-            lng: cached.lng,
-            formattedAddress: cached.formattedAddress,
-            approximate: cached.approximate,
-            provider: cached.provider,
-          };
-        }
-
-        const candidates = buildThaiOsmQueries(rawAddress, postalCode);
-        const exactCands = candidates.filter((c) => c.tier === 'exact');
-        const areaCands = candidates.filter((c) => c.tier === 'area');
-        const zipCands = candidates.filter((c) => c.tier === 'zip');
-
-        let hit: GeocodeHit | null = null;
-        let broadFallbackHit: GeocodeHit | null = null;
-
-        // Tier 1 (Primary): ArcGIS World Geocoder on exact Soi / Road / Village / Clean full address
-        for (const cand of exactCands.slice(0, 4)) {
-          const aHit = await queryArcGis(cand.q, false);
-          if (aHit && !aHit.approximate) {
-            hit = aHit;
-            break;
-          }
-          if (aHit && !broadFallbackHit) broadFallbackHit = aHit;
-        }
-
-        // Tier 2: Subdistrict / District fallback via ArcGIS
-        if (!hit && !broadFallbackHit) {
-          for (const cand of areaCands.slice(0, 2)) {
-            const aHit = await queryArcGis(cand.q, true);
-            if (aHit) {
-              hit = aHit;
-              break;
-            }
-          }
-        }
-
-        // Tier 3: Use broad ArcGIS hit if we got one, otherwise Postal Code via ArcGIS
-        if (!hit && broadFallbackHit) {
-          hit = broadFallbackHit;
-        }
-        if (!hit) {
-          for (const cand of zipCands) {
-            const aHit = await queryArcGis(cand.q, true);
-            if (aHit) {
-              hit = aHit;
-              break;
-            }
-          }
-        }
-
-        // Tier 4 (Backup): OSM Nominatim fallback if ArcGIS didn't resolve
-        if (!hit && candidates.length > 0) {
-          hit = await queryNominatim(candidates[0].q, candidates[0].approx);
-          if (!hit && candidates.length > 1) {
-            hit = await queryNominatim(candidates[candidates.length - 1].q, true);
-          }
-        }
-
-        if (hit) {
-          if (geocodeCache.size >= GEOCODE_CACHE_MAX) {
-            const oldest = geocodeCache.keys().next().value;
-            if (oldest) geocodeCache.delete(oldest);
-          }
-          geocodeCache.set(cacheKey, {
-            ...hit,
-            cachedAt: Date.now(),
-          });
-        }
-
-        return hit;
-      };
-
-      // Process in fast parallel batches of 6 (ArcGIS responds in ~300-800ms per address)
       for (let i = 0; i < items.length; i += 6) {
         const chunk = items.slice(i, i + 6);
         await Promise.all(
           chunk.map(async (item) => {
-            const hit = await resolveOneAddress(item.address, item.postalCode);
+            const cacheKey = `v3::${item.address.toLowerCase().replace(/\s+/g, ' ').trim()}::${(item.postalCode || '').trim()}`;
+            const cached = geocodeCache.get(cacheKey);
+            if (cached && Date.now() - cached.cachedAt < GEOCODE_CACHE_TTL_MS) {
+              results[item.key] = {
+                found: true,
+                lat: cached.lat,
+                lng: cached.lng,
+                formattedAddress: cached.formattedAddress,
+                approximate: cached.approximate || item.address.includes('****'),
+                provider: cached.provider,
+              };
+              return;
+            }
+
+            const hit = await geocodeThaiAddressDirect(item.address, item.postalCode, { isServer: true });
             if (hit) {
+              if (geocodeCache.size >= GEOCODE_CACHE_MAX) {
+                const oldest = geocodeCache.keys().next().value;
+                if (oldest) geocodeCache.delete(oldest);
+              }
+              geocodeCache.set(cacheKey, { ...hit, cachedAt: Date.now() });
               results[item.key] = {
                 found: true,
                 lat: hit.lat,
@@ -2395,7 +2062,6 @@ async function startServer() {
     }
   });
 
-  // Free OSRM Road Routing & Round-Trip TSP Optimization Proxy (0 API Key, No Quota!)
   app.post('/api/maps/compute-route', async (req, res) => {
     try {
       const {
@@ -2412,7 +2078,7 @@ async function startServer() {
         });
       }
 
-      const validIntermediates: Array<{ lat: number; lng: number }> = Array.isArray(intermediates)
+      const validIntermediates = Array.isArray(intermediates)
         ? intermediates.filter(isValidLatLng).slice(0, 80)
         : [];
       const wantOptimize = Boolean(optimizeWaypointOrder) && validIntermediates.length >= 2;
@@ -2429,203 +2095,23 @@ async function startServer() {
         return res.json({ ...cachedRoute.payload, cached: true });
       }
 
-      const saveRouteCache = (payload: Record<string, any>) => {
+      const payload = await computeOsrmRouteDirect(
+        origin,
+        destination,
+        validIntermediates,
+        wantOptimize,
+        { isServer: true }
+      );
+
+      if (!payload.isFallbackStraightLine) {
         if (routeCache.size >= ROUTE_CACHE_MAX) {
           const oldest = routeCache.keys().next().value;
           if (oldest) routeCache.delete(oldest);
         }
         routeCache.set(cacheSig, { payload, cachedAt: Date.now() });
-      };
-
-      // Local Nearest-Neighbor + 2-opt Round-Trip Fallback (guarantees 100% availability even if public OSRM lags)
-      const buildFallbackPayload = (): Record<string, any> => {
-        let orderedIndices = validIntermediates.map((_, idx) => idx);
-        if (wantOptimize && validIntermediates.length >= 2) {
-          // Nearest Neighbor from Depot
-          const unvisited = new Set(orderedIndices);
-          const nnOrder: number[] = [];
-          let curr = origin;
-          while (unvisited.size > 0) {
-            let bestIdx = -1;
-            let bestDist = Infinity;
-            for (const idx of unvisited) {
-              const d = haversineMeters(curr, validIntermediates[idx]);
-              if (d < bestDist) {
-                bestDist = d;
-                bestIdx = idx;
-              }
-            }
-            if (bestIdx === -1) break;
-            nnOrder.push(bestIdx);
-            unvisited.delete(bestIdx);
-            curr = validIntermediates[bestIdx];
-          }
-          // 2-opt refinement for round-trip
-          let improved = true;
-          let passes = 0;
-          const totalTourDist = (seq: number[]) => {
-            let sum = 0;
-            let prev = origin;
-            for (const idx of seq) {
-              sum += haversineMeters(prev, validIntermediates[idx]);
-              prev = validIntermediates[idx];
-            }
-            sum += haversineMeters(prev, destination);
-            return sum;
-          };
-          while (improved && passes < 40) {
-            improved = false;
-            passes += 1;
-            const currentCost = totalTourDist(nnOrder);
-            for (let i = 0; i < nnOrder.length - 1; i++) {
-              for (let j = i + 1; j < nnOrder.length; j++) {
-                const candidate = [
-                  ...nnOrder.slice(0, i),
-                  ...nnOrder.slice(i, j + 1).reverse(),
-                  ...nnOrder.slice(j + 1),
-                ];
-                if (totalTourDist(candidate) + 10 < currentCost) {
-                  nnOrder.splice(0, nnOrder.length, ...candidate);
-                  improved = true;
-                  break;
-                }
-              }
-              if (improved) break;
-            }
-          }
-          orderedIndices = nnOrder;
-        }
-
-        const orderedPts = [
-          origin,
-          ...orderedIndices.map((idx) => validIntermediates[idx]),
-          destination,
-        ];
-        const legs: Array<{ distanceMeters: number; durationSeconds: number }> = [];
-        let totalMeters = 0;
-        let totalSecs = 0;
-        for (let k = 0; k < orderedPts.length - 1; k++) {
-          const roadEstMeters = Math.round(haversineMeters(orderedPts[k], orderedPts[k + 1]) * 1.32);
-          const roadEstSecs = Math.round(roadEstMeters / 8.33); // ~30 km/h urban avg
-          legs.push({ distanceMeters: roadEstMeters, durationSeconds: roadEstSecs });
-          totalMeters += roadEstMeters;
-          totalSecs += roadEstSecs;
-        }
-        return {
-          success: true,
-          provider: 'fallback-estimate',
-          isFallbackStraightLine: true,
-          distanceMeters: totalMeters,
-          durationSeconds: totalSecs,
-          coordinates: orderedPts.map((p) => [p.lat, p.lng] as [number, number]),
-          legs,
-          ...(wantOptimize ? { optimizedIntermediateWaypointIndex: orderedIndices } : {}),
-        };
-      };
-
-      try {
-        if (wantOptimize) {
-          // OSRM Trip API: Solves Traveling Salesperson Problem (TSP) round-trip starting & ending at origin (index 0)
-          const tripPoints = [origin, ...validIntermediates];
-          const coordStr = tripPoints
-            .map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`)
-            .join(';');
-          const osrmUrl = `https://router.project-osrm.org/trip/v1/driving/${coordStr}?source=first&roundtrip=true&overview=full&geometries=geojson&steps=false`;
-
-          const osrmRes = await fetch(osrmUrl, {
-            method: 'GET',
-            headers: { 'User-Agent': 'IORA-Delivery-Route-Planner/1.0' },
-            signal: AbortSignal.timeout(15000),
-          });
-
-          if (osrmRes.ok) {
-            const data = (await osrmRes.json()) as any;
-            const trip = data?.trips?.[0];
-            const waypoints = Array.isArray(data?.waypoints) ? data.waypoints : [];
-            if (data?.code === 'Ok' && trip && waypoints.length === tripPoints.length) {
-              // Extract optimal order of intermediates (indices 1..N in tripPoints -> 0..N-1 in validIntermediates)
-              const indexedStops = waypoints
-                .slice(1)
-                .map((wp: any, origIdx: number) => ({
-                  origIdx,
-                  visitOrder: Number(wp?.waypoint_index ?? origIdx + 1),
-                }))
-                .sort((a: { visitOrder: number }, b: { visitOrder: number }) => a.visitOrder - b.visitOrder);
-
-              const optimizedIndices = indexedStops.map((s: { origIdx: number }) => s.origIdx);
-              const rawCoords: Array<[number, number]> = Array.isArray(trip?.geometry?.coordinates)
-                ? trip.geometry.coordinates.map((c: [number, number]) => [Number(c[1]), Number(c[0])])
-                : [];
-              const legs = Array.isArray(trip.legs)
-                ? trip.legs.map((leg: any) => ({
-                    distanceMeters: Math.round(Number(leg?.distance || 0)),
-                    durationSeconds: Math.round(Number(leg?.duration || 0)),
-                  }))
-                : [];
-
-              const payload = {
-                success: true,
-                provider: 'osrm-trip',
-                isFallbackStraightLine: false,
-                distanceMeters: Math.round(Number(trip.distance || 0)),
-                durationSeconds: Math.round(Number(trip.duration || 0)),
-                coordinates: rawCoords,
-                legs,
-                optimizedIntermediateWaypointIndex: optimizedIndices,
-              };
-              saveRouteCache(payload);
-              return res.json(payload);
-            }
-          }
-        } else {
-          // OSRM Route API: Exact driving road path through origin -> intermediates -> destination in order
-          const routePoints = [origin, ...validIntermediates, destination];
-          const coordStr = routePoints
-            .map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`)
-            .join(';');
-          const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=false`;
-
-          const osrmRes = await fetch(osrmUrl, {
-            method: 'GET',
-            headers: { 'User-Agent': 'IORA-Delivery-Route-Planner/1.0' },
-            signal: AbortSignal.timeout(15000),
-          });
-
-          if (osrmRes.ok) {
-            const data = (await osrmRes.json()) as any;
-            const route = data?.routes?.[0];
-            if (data?.code === 'Ok' && route) {
-              const rawCoords: Array<[number, number]> = Array.isArray(route?.geometry?.coordinates)
-                ? route.geometry.coordinates.map((c: [number, number]) => [Number(c[1]), Number(c[0])])
-                : [];
-              const legs = Array.isArray(route.legs)
-                ? route.legs.map((leg: any) => ({
-                    distanceMeters: Math.round(Number(leg?.distance || 0)),
-                    durationSeconds: Math.round(Number(leg?.duration || 0)),
-                  }))
-                : [];
-
-              const payload = {
-                success: true,
-                provider: 'osrm-route',
-                isFallbackStraightLine: false,
-                distanceMeters: Math.round(Number(route.distance || 0)),
-                durationSeconds: Math.round(Number(route.duration || 0)),
-                coordinates: rawCoords,
-                legs,
-              };
-              saveRouteCache(payload);
-              return res.json(payload);
-            }
-          }
-        }
-      } catch (osrmErr) {
-        console.warn('OSRM request failed, falling back to local TSP/Haversine estimate:', osrmErr);
       }
 
-      // Seamless fallback if public OSRM server temporarily times out
-      const fallbackPayload = buildFallbackPayload();
-      return res.json(fallbackPayload);
+      return res.json(payload);
     } catch (err: any) {
       console.error('/api/maps/compute-route error:', err);
       return res.status(500).json({

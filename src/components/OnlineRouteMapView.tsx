@@ -25,8 +25,15 @@ import {
   Move,
   Crosshair,
   Map as MapIcon,
+  Cloud,
 } from 'lucide-react';
 import { PlannedTruckTrip, OnlineGroupedOrder } from '../utils/onlineOrderCsv';
+import { geocodeThaiAddressDirect, computeOsrmRouteDirect } from '../utils/freeMapsCore';
+import {
+  fetchOnlineAddressPinsFromSheet,
+  upsertOnlineAddressPinsToSheet,
+  deleteOnlineAddressPinFromSheet,
+} from '../services/googleSheets';
 
 // ============================================================================
 // CONSTANTS & TYPES (100% Free OpenStreetMap + Leaflet + OSRM, Zero API Key)
@@ -124,11 +131,15 @@ interface ComputedRouteData {
   optimizedApplied?: boolean;
 }
 
+const DEPOT_PIN_SHEET_KEY = '__DEPOT_CONFIG__';
+
 interface OnlineRouteMapViewProps {
   planDate: string;
   truckTrips: PlannedTruckTrip[];
   initialSelectedTripId?: string | null;
   onClearInitialSelection?: () => void;
+  spreadsheetId?: string;
+  sheetsConnected?: boolean;
 }
 
 // ============================================================================
@@ -400,7 +411,11 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   truckTrips,
   initialSelectedTripId,
   onClearInitialSelection,
+  spreadsheetId,
+  sheetsConnected,
 }) => {
+  const canSyncSheets = Boolean(sheetsConnected && spreadsheetId);
+
   const [mapMode, setMapMode] = useState<'single' | 'all'>(() =>
     initialSelectedTripId ? 'single' : truckTrips.length > 0 ? 'single' : 'all'
   );
@@ -432,6 +447,11 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     done: 0,
     total: 0,
   });
+
+  // Central Google Sheets shared pin sync status
+  const [sheetsPinsLoaded, setSheetsPinsLoaded] = useState<boolean>(() => !canSyncSheets);
+  const [sheetsSyncState, setSheetsSyncState] = useState<'idle' | 'loading' | 'syncing' | 'synced'>('idle');
+  const [sharedPinCount, setSharedPinCount] = useState<number>(0);
 
   // Computed OSRM route data keyed by tripId
   const [routesByTripId, setRoutesByTripId] = useState<Record<string, ComputedRouteData>>({});
@@ -521,19 +541,169 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   }, [mapMode, activeTrip, truckTrips, hiddenAllTripIds]);
 
   // ============================================================================
-  // FREE OSM GEOCODING FOR VISIBLE TRIPS (PHOTON + NOMINATIM, CACHED FOREVER)
+  // CENTRAL GOOGLE SHEETS PIN SYNC + 2-LAYER RESILIENT GEOCODING
+  // Layer 1: /api/maps/geocode (Vercel Serverless / Express)
+  // Layer 2: Direct browser CORS fallback (ArcGIS + OSM) if /api/maps/* is unavailable
+  // Central DB: Google Sheets "OnlineAddressPins" tab shared across the whole team
   // ============================================================================
   const geocodeInFlightRef = useRef<Record<string, boolean>>({});
   const failedGeocodeKeysRef = useRef<Record<string, boolean>>({});
   const isMountedRef = useRef(true);
   const [geocodeRetryNonce, setGeocodeRetryNonce] = useState(0);
 
+  type PendingSheetPin = {
+    addressKey: string;
+    lat: number;
+    lng: number;
+    formattedAddress: string;
+    approximate: boolean;
+    manualPin?: boolean;
+  };
+  const pendingSheetPinsRef = useRef<Map<string, PendingSheetPin>>(new Map<string, PendingSheetPin>());
+  const sheetSyncTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      if (sheetSyncTimerRef.current) {
+        window.clearTimeout(sheetSyncTimerRef.current);
+      }
     };
   }, []);
+
+  // Debounced background writer to Google Sheets "OnlineAddressPins"
+  const queueSyncPinsToSheet = useCallback(
+    (pins: PendingSheetPin[]) => {
+      if (!canSyncSheets || !spreadsheetId || pins.length === 0) return;
+      for (const p of pins) {
+        if (!p.addressKey) continue;
+        pendingSheetPinsRef.current.set(p.addressKey, p);
+      }
+      if (sheetSyncTimerRef.current) {
+        window.clearTimeout(sheetSyncTimerRef.current);
+      }
+      sheetSyncTimerRef.current = window.setTimeout(async () => {
+        const batch: PendingSheetPin[] = Array.from(pendingSheetPinsRef.current.values());
+        pendingSheetPinsRef.current.clear();
+        if (batch.length === 0 || !spreadsheetId) return;
+        if (isMountedRef.current) setSheetsSyncState('syncing');
+        try {
+          const written = await upsertOnlineAddressPinsToSheet(spreadsheetId, batch);
+          if (isMountedRef.current) {
+            if (written > 0) {
+              setSharedPinCount((prev) => prev + written);
+            }
+            setSheetsSyncState('synced');
+          }
+        } catch (err) {
+          console.warn('Background sync OnlineAddressPins failed:', err);
+          if (isMountedRef.current) setSheetsSyncState('idle');
+        }
+      }, 1200);
+    },
+    [canSyncSheets, spreadsheetId]
+  );
+
+  // Load shared pins from Google Sheets on mount BEFORE firing auto-geocoding
+  useEffect(() => {
+    if (!canSyncSheets || !spreadsheetId) {
+      setSheetsPinsLoaded(true);
+      return;
+    }
+
+    let settled = false;
+    setSheetsSyncState('loading');
+
+    const safetyTimeout = window.setTimeout(() => {
+      if (!settled && isMountedRef.current) {
+        settled = true;
+        setSheetsPinsLoaded(true);
+      }
+    }, 4500);
+
+    (async () => {
+      try {
+        const records = await fetchOnlineAddressPinsFromSheet(spreadsheetId);
+        if (!isMountedRef.current) return;
+
+        if (records.length > 0) {
+          const now = Date.now();
+          const sheetUpdates: Record<string, CachedGeocodeEntry> = {};
+          let depotPinRecord = null as (typeof records)[number] | null;
+
+          for (const rec of records) {
+            if (rec.addressKey === DEPOT_PIN_SHEET_KEY) {
+              depotPinRecord = rec;
+              continue;
+            }
+            sheetUpdates[rec.addressKey] = {
+              lat: rec.lat,
+              lng: rec.lng,
+              formattedAddress: rec.formattedAddress,
+              approximate: rec.approximate,
+              manualPin: rec.manualPin,
+              cachedAt: now,
+            };
+          }
+
+          if (depotPinRecord) {
+            const parts = depotPinRecord.formattedAddress.split('||');
+            const sharedDepotName = (parts[0] || '').trim() || DEFAULT_DEPOT_CONFIG.name;
+            const sharedDepotAddr = (parts[1] || '').trim() || DEFAULT_DEPOT_CONFIG.address;
+            const sharedDepot: DepotConfig = {
+              name: sharedDepotName,
+              address: sharedDepotAddr,
+              lat: depotPinRecord.lat,
+              lng: depotPinRecord.lng,
+              isConfigured: true,
+            };
+            setDepot(sharedDepot);
+            setDepotDraftName(sharedDepot.name);
+            setDepotDraftAddress(sharedDepot.address);
+            setDepotDraftLatLng(`${sharedDepot.lat.toFixed(6)}, ${sharedDepot.lng.toFixed(6)}`);
+            try {
+              localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(sharedDepot));
+            } catch {
+              // ignore
+            }
+          }
+
+          const customerPinCount = Object.keys(sheetUpdates).length;
+          setSharedPinCount(customerPinCount);
+          if (customerPinCount > 0) {
+            setGeocodeCache((prev) => {
+              const merged = { ...prev };
+              for (const [k, sheetEntry] of Object.entries(sheetUpdates)) {
+                const localEntry = merged[k];
+                if (sheetEntry.manualPin || !localEntry?.manualPin) {
+                  merged[k] = sheetEntry;
+                }
+              }
+              saveGeocodeCache(merged);
+              return merged;
+            });
+          }
+          setSheetsSyncState('synced');
+        } else {
+          setSheetsSyncState('idle');
+        }
+      } catch (err) {
+        console.warn('Could not load shared pins from Google Sheets:', err);
+        if (isMountedRef.current) setSheetsSyncState('idle');
+      } finally {
+        window.clearTimeout(safetyTimeout);
+        if (!settled && isMountedRef.current) {
+          settled = true;
+          setSheetsPinsLoaded(true);
+        }
+      }
+    })();
+
+    return () => {
+      window.clearTimeout(safetyTimeout);
+    };
+  }, [canSyncSheets, spreadsheetId]);
 
   const handleRetryGeocode = useCallback((specificKey?: string) => {
     if (specificKey) {
@@ -547,6 +717,8 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!sheetsPinsLoaded) return;
+
     const uncachedItems: Array<{ key: string; address: string; postalCode?: string }> = [];
     const seenKeys: Record<string, boolean> = {};
 
@@ -582,43 +754,90 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
       try {
         const BATCH_SIZE = 9;
         let doneCount = 0;
+        let apiFailedCount = 0;
 
         for (let i = 0; i < uncachedItems.length; i += BATCH_SIZE) {
           if (!isMountedRef.current) break;
           const batch = uncachedItems.slice(i, i + BATCH_SIZE);
-          const res = await fetch('/api/maps/geocode', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ addresses: batch }),
-          });
-          const data = await res.json().catch(() => ({}));
           const batchUpdates: Record<string, CachedGeocodeEntry> = {};
+          const now = Date.now();
 
-          if (data?.results && typeof data.results === 'object') {
-            const now = Date.now();
-            for (const item of batch) {
-              const val = data.results[item.key];
-              if (val?.found && typeof val.lat === 'number' && typeof val.lng === 'number') {
-                batchUpdates[item.key] = {
-                  lat: val.lat,
-                  lng: val.lng,
-                  formattedAddress: String(val.formattedAddress || item.address),
-                  approximate: Boolean(val.approximate),
-                  cachedAt: now,
-                };
-              } else {
-                failedGeocodeKeysRef.current[item.key] = true;
+          // Layer 1: Try backend /api/maps/geocode (Vercel Serverless / Express)
+          let usedServerResults = false;
+          try {
+            const res = await fetch('/api/maps/geocode', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ addresses: batch }),
+            });
+            if (res.ok) {
+              const data = await res.json().catch(() => null);
+              if (data?.success && data?.results && typeof data.results === 'object') {
+                usedServerResults = true;
+                for (const item of batch) {
+                  const val = data.results[item.key];
+                  if (val?.found && typeof val.lat === 'number' && typeof val.lng === 'number') {
+                    batchUpdates[item.key] = {
+                      lat: val.lat,
+                      lng: val.lng,
+                      formattedAddress: String(val.formattedAddress || item.address),
+                      approximate: Boolean(val.approximate),
+                      cachedAt: now,
+                    };
+                  } else {
+                    failedGeocodeKeysRef.current[item.key] = true;
+                  }
+                }
               }
+            }
+          } catch {
+            // Fall through to Layer 2 direct browser CORS fallback
+          }
+
+          // Layer 2: Automatic Direct Browser CORS Fallback (ArcGIS + OSM) if /api/maps/geocode returned 404/5xx/network error
+          if (!usedServerResults) {
+            apiFailedCount += 1;
+            for (let j = 0; j < batch.length; j += 4) {
+              const sub = batch.slice(j, j + 4);
+              await Promise.all(
+                sub.map(async (item) => {
+                  const hit = await geocodeThaiAddressDirect(item.address, item.postalCode, {
+                    isServer: false,
+                  });
+                  if (hit) {
+                    batchUpdates[item.key] = {
+                      lat: hit.lat,
+                      lng: hit.lng,
+                      formattedAddress: hit.formattedAddress,
+                      approximate: hit.approximate || item.address.includes('****'),
+                      cachedAt: now,
+                    };
+                  } else {
+                    failedGeocodeKeysRef.current[item.key] = true;
+                  }
+                })
+              );
             }
           }
 
-          // Commit each batch immediately (never dropped by StrictMode effect re-runs)
-          if (isMountedRef.current && Object.keys(batchUpdates).length > 0) {
+          const resolvedKeys = Object.keys(batchUpdates);
+          if (isMountedRef.current && resolvedKeys.length > 0) {
             setGeocodeCache((prev) => {
               const next = { ...prev, ...batchUpdates };
               saveGeocodeCache(next);
               return next;
             });
+
+            queueSyncPinsToSheet(
+              resolvedKeys.map((k) => ({
+                addressKey: k,
+                lat: batchUpdates[k].lat,
+                lng: batchUpdates[k].lng,
+                formattedAddress: batchUpdates[k].formattedAddress,
+                approximate: batchUpdates[k].approximate,
+                manualPin: false,
+              }))
+            );
           }
 
           doneCount += batch.length;
@@ -626,8 +845,17 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
             setGeocodingProgress({ active: true, done: doneCount, total: uncachedItems.length });
           }
         }
+
+        if (apiFailedCount > 0 && isMountedRef.current) {
+          const anyResolved = uncachedItems.some((it) => !failedGeocodeKeysRef.current[it.key]);
+          if (!anyResolved) {
+            setRouteNotice(
+              'ไม่สามารถเชื่อมต่อทั้งเซิร์ฟเวอร์ API และบริการแผนที่สาธารณะได้ชั่วคราว กรุณาลองกด "คำนวณใหม่" หรือปักหมุดบนแผนที่ด้วยตนเอง'
+            );
+          }
+        }
       } catch (err) {
-        console.error('Free OSM geocode batch error:', err);
+        console.error('Geocode batch error:', err);
       } finally {
         uncachedItems.forEach((it) => {
           delete geocodeInFlightRef.current[it.key];
@@ -637,10 +865,10 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         }
       }
     })();
-  }, [visibleTrips, stopsByTripId, geocodeCache, geocodeRetryNonce]);
+  }, [sheetsPinsLoaded, visibleTrips, stopsByTripId, geocodeCache, geocodeRetryNonce, queueSyncPinsToSheet]);
 
   // ============================================================================
-  // FREE OSRM ROUND-TRIP ROUTING & AUTO-OPTIMIZE TSP
+  // FREE OSRM ROUND-TRIP ROUTING & AUTO-OPTIMIZE TSP (2-LAYER RESILIENT)
   // ============================================================================
   const computeRouteForTrip = useCallback(
     async (tripId: string, optimize: boolean) => {
@@ -659,19 +887,41 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
       }
 
       try {
-        const res = await fetch('/api/maps/compute-route', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            origin: { lat: depot.lat, lng: depot.lng },
-            destination: { lat: depot.lat, lng: depot.lng }, // Round-trip back to Depot
-            intermediates: geocodedStops.map((g) => ({ lat: g.geo.lat, lng: g.geo.lng })),
-            optimizeWaypointOrder: optimize,
-          }),
-        });
+        const originPt = { lat: depot.lat, lng: depot.lng };
+        const destPt = { lat: depot.lat, lng: depot.lng };
+        const intermediatePts = geocodedStops.map((g) => ({ lat: g.geo.lat, lng: g.geo.lng }));
 
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.success) {
+        // Layer 1: Try backend /api/maps/compute-route
+        let data: any = null;
+        try {
+          const res = await fetch('/api/maps/compute-route', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              origin: originPt,
+              destination: destPt,
+              intermediates: intermediatePts,
+              optimizeWaypointOrder: optimize,
+            }),
+          });
+          if (res.ok) {
+            const parsed = await res.json().catch(() => null);
+            if (parsed?.success) {
+              data = parsed;
+            }
+          }
+        } catch {
+          // Fall through to Layer 2 direct browser OSRM fallback
+        }
+
+        // Layer 2: Automatic Direct Browser CORS Fallback (OSRM + local 2-opt TSP)
+        if (!data) {
+          data = await computeOsrmRouteDirect(originPt, destPt, intermediatePts, optimize, {
+            isServer: false,
+          });
+        }
+
+        if (!data?.success) {
           setRouteNotice(data?.error || 'ไม่สามารถคำนวณเส้นทางถนนสำหรับคันนี้ได้');
           return;
         }
@@ -682,7 +932,6 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
           );
         }
 
-        // Apply optimized stop order returned by OSRM Trip API
         if (
           optimize &&
           Array.isArray(data.optimizedIntermediateWaypointIndex) &&
@@ -748,7 +997,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     computeRouteForTrip(activeTrip.tripId, false);
   }, [mapMode, activeTrip, stopsByTripId, geocodeCache, depot.lat, depot.lng, computeRouteForTrip]);
 
-  // Update a stop's pin manually (from dragging marker OR click-to-pin mode)
+  // Update a stop's pin manually (from dragging marker OR click-to-pin mode) + sync to central Google Sheets
   const handleManualPinStop = useCallback(
     (stop: DeliveryStop, lat: number, lng: number) => {
       delete failedGeocodeKeysRef.current[stop.addressQuery];
@@ -767,38 +1016,67 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         saveGeocodeCache(next);
         return next;
       });
+      queueSyncPinsToSheet([
+        {
+          addressKey: stop.addressQuery,
+          lat,
+          lng,
+          formattedAddress: stop.displayAddress,
+          approximate: false,
+          manualPin: true,
+        },
+      ]);
     },
-    []
+    [queueSyncPinsToSheet]
   );
 
-  // Reset a manually adjusted stop pin so OSM geocodes it fresh
-  const handleResetStopPin = useCallback((stop: DeliveryStop) => {
-    delete failedGeocodeKeysRef.current[stop.addressQuery];
-    setGeocodeCache((prev) => {
-      const next = { ...prev };
-      delete next[stop.addressQuery];
-      saveGeocodeCache(next);
-      return next;
-    });
-  }, []);
+  // Reset a manually adjusted stop pin so geocoder looks it up fresh (and remove manual override from central Sheets)
+  const handleResetStopPin = useCallback(
+    (stop: DeliveryStop) => {
+      delete failedGeocodeKeysRef.current[stop.addressQuery];
+      setGeocodeCache((prev) => {
+        const next = { ...prev };
+        delete next[stop.addressQuery];
+        saveGeocodeCache(next);
+        return next;
+      });
+      if (canSyncSheets && spreadsheetId) {
+        deleteOnlineAddressPinFromSheet(spreadsheetId, stop.addressQuery).catch(() => {});
+      }
+    },
+    [canSyncSheets, spreadsheetId]
+  );
 
-  // Update Depot when user drags the Depot pin directly on the map
-  const handleDragDepotPin = useCallback((lat: number, lng: number) => {
-    setDepot((prev) => {
-      const updated: DepotConfig = {
-        ...prev,
-        name: prev.isConfigured ? prev.name : 'คลังสินค้าหลัก',
-        lat,
-        lng,
-        isConfigured: true,
-      };
-      localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(updated));
-      setDepotDraftLatLng(`${lat.toFixed(6)}, ${lng.toFixed(6)}`);
-      return updated;
-    });
-    setRoutesByTripId({});
-    lastAutoRouteSigRef.current = '';
-  }, []);
+  // Update Depot when user drags the Depot pin directly on the map + sync to central Google Sheets
+  const handleDragDepotPin = useCallback(
+    (lat: number, lng: number) => {
+      setDepot((prev) => {
+        const updated: DepotConfig = {
+          ...prev,
+          name: prev.isConfigured ? prev.name : DEFAULT_DEPOT_CONFIG.name,
+          lat,
+          lng,
+          isConfigured: true,
+        };
+        localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(updated));
+        setDepotDraftLatLng(`${lat.toFixed(6)}, ${lng.toFixed(6)}`);
+        queueSyncPinsToSheet([
+          {
+            addressKey: DEPOT_PIN_SHEET_KEY,
+            lat: updated.lat,
+            lng: updated.lng,
+            formattedAddress: `${updated.name}||${updated.address}`,
+            approximate: false,
+            manualPin: true,
+          },
+        ]);
+        return updated;
+      });
+      setRoutesByTripId({});
+      lastAutoRouteSigRef.current = '';
+    },
+    [queueSyncPinsToSheet]
+  );
 
   // ============================================================================
   // LEAFLET MAP LIFECYCLE (INIT, TILE LAYER, MARKERS, DRAG, POLYLINES, BOUNDS)
@@ -1112,42 +1390,79 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     });
   };
 
-  // Depot editor: geocode address via free OSM OR parse pasted lat, lng directly
+  // Depot editor: geocode address (Layer 1 API + Layer 2 direct CORS) OR parse pasted lat, lng directly + sync to Sheets
   const handleGeocodeAndSaveDepot = async () => {
     setDepotStatusMsg(null);
     const trimmedCoords = depotDraftLatLng.trim();
     const coordMatch = trimmedCoords.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
     const addrChanged = depotDraftAddress.trim() !== depot.address.trim();
 
+    const saveAndSyncDepot = (updated: DepotConfig, msg: string) => {
+      setDepot(updated);
+      setDepotDraftAddress(updated.address);
+      setDepotDraftLatLng(`${updated.lat.toFixed(6)}, ${updated.lng.toFixed(6)}`);
+      localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(updated));
+      setRoutesByTripId({});
+      lastAutoRouteSigRef.current = '';
+      lastBoundsSigRef.current = '';
+      queueSyncPinsToSheet([
+        {
+          addressKey: DEPOT_PIN_SHEET_KEY,
+          lat: updated.lat,
+          lng: updated.lng,
+          formattedAddress: `${updated.name}||${updated.address}`,
+          approximate: false,
+          manualPin: true,
+        },
+      ]);
+      setDepotStatusMsg({ type: 'ok', text: msg });
+      setIsEditingDepot(false);
+    };
+
     if (depotDraftAddress.trim() && (addrChanged || !coordMatch)) {
       setIsGeocodingDepot(true);
       try {
-        const res = await fetch('/api/maps/geocode', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            addresses: [{ key: 'depot', address: `${depotDraftAddress.trim()} Thailand` }],
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        const hit = data?.results?.depot;
-        if (hit?.found && typeof hit.lat === 'number' && typeof hit.lng === 'number') {
+        let hit: { lat: number; lng: number; formattedAddress?: string } | null = null;
+        try {
+          const res = await fetch('/api/maps/geocode', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              addresses: [{ key: 'depot', address: depotDraftAddress.trim() }],
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            const apiHit = data?.results?.depot;
+            if (apiHit?.found && typeof apiHit.lat === 'number' && typeof apiHit.lng === 'number') {
+              hit = apiHit;
+            }
+          }
+        } catch {
+          // fall through to direct CORS fallback
+        }
+
+        if (!hit) {
+          const directHit = await geocodeThaiAddressDirect(depotDraftAddress.trim(), undefined, {
+            isServer: false,
+          });
+          if (directHit) {
+            hit = directHit;
+          }
+        }
+
+        if (hit) {
           const updated: DepotConfig = {
-            name: depotDraftName.trim() || 'คลังสินค้าหลัก',
+            name: depotDraftName.trim() || DEFAULT_DEPOT_CONFIG.name,
             address: hit.formattedAddress || depotDraftAddress.trim(),
             lat: hit.lat,
             lng: hit.lng,
             isConfigured: true,
           };
-          setDepot(updated);
-          setDepotDraftAddress(updated.address);
-          setDepotDraftLatLng(`${updated.lat.toFixed(6)}, ${updated.lng.toFixed(6)}`);
-          localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(updated));
-          setRoutesByTripId({});
-          lastAutoRouteSigRef.current = '';
-          lastBoundsSigRef.current = '';
-          setDepotStatusMsg({ type: 'ok', text: 'บันทึกพิกัดคลังสินค้าเรียบร้อย (ลากหมุดคลังบนแผนที่ปรับละเอียดได้)' });
-          setIsEditingDepot(false);
+          saveAndSyncDepot(
+            updated,
+            'บันทึกพิกัดคลังสินค้าเรียบร้อย (ลากหมุดคลังบนแผนที่ปรับละเอียดได้)'
+          );
           return;
         }
         setDepotStatusMsg({
@@ -1168,26 +1483,20 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
       const lng = parseFloat(coordMatch[2]);
       if (lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
         const updated: DepotConfig = {
-          name: depotDraftName.trim() || 'คลังสินค้าหลัก',
+          name: depotDraftName.trim() || DEFAULT_DEPOT_CONFIG.name,
           address: depotDraftAddress.trim() || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
           lat,
           lng,
           isConfigured: true,
         };
-        setDepot(updated);
-        localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(updated));
-        setRoutesByTripId({});
-        lastAutoRouteSigRef.current = '';
-        lastBoundsSigRef.current = '';
-        setDepotStatusMsg({ type: 'ok', text: 'บันทึกพิกัดคลังสินค้าเรียบร้อยแล้ว' });
-        setIsEditingDepot(false);
+        saveAndSyncDepot(updated, 'บันทึกพิกัดคลังสินค้าเรียบร้อยแล้ว');
         return;
       }
     }
 
     setDepotStatusMsg({
       type: 'err',
-      text: 'กรุณาระบุที่อยู่คลังสินค้า หรือพิกัดรูปแบบ 13.7563, 100.5018',
+      text: 'กรุณาระบุที่อยู่คลังสินค้า หรือพิกัดรูปแบบ 13.631997, 100.602668',
     });
   };
 
@@ -1625,6 +1934,23 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                       <Move className="w-3 h-3" />
                       <span>ลากหมุดบนแผนที่ปรับพิกัดได้ทันที</span>
                     </span>
+                    {canSyncSheets && (
+                      <>
+                        <span className="text-slate-300">|</span>
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                          <Cloud className="w-3 h-3" />
+                          <span>
+                            {sheetsSyncState === 'loading'
+                              ? 'กำลังโหลดพิกัดกลาง...'
+                              : sheetsSyncState === 'syncing'
+                              ? 'กำลังบันทึกพิกัดกลาง...'
+                              : sharedPinCount > 0
+                              ? `จำพิกัดกลางแล้ว (${sharedPinCount} จุด)`
+                              : 'ซิงก์พิกัดกลาง Google Sheets'}
+                          </span>
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>

@@ -28,6 +28,6 @@ export default function handler(req: ApiRequest, res: ApiResponse) {
     status: 'ok',
     runtime: 'vercel',
     timestamp: new Date().toISOString(),
-    routes: ['read-odometer', 'read-maintenance-quote', 'line-notify'],
+    routes: ['read-odometer', 'read-maintenance-quote', 'line-notify', 'maps/geocode', 'maps/compute-route'],
   });
 }

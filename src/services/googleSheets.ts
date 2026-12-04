@@ -42,6 +42,7 @@ export const SYSTEM_CONFIG_TAB_NAME = 'SystemConfig';
 export const ONLINE_DELIVERY_PLAN_TAB_NAME = 'OnlineDeliveryPlan';
 export const ONLINE_POSTAL_ROUTES_TAB_NAME = 'OnlinePostalRoutes';
 export const ONLINE_CUSTOMER_CASES_TAB_NAME = 'OnlineCustomerCases';
+export const ONLINE_ADDRESS_PINS_TAB_NAME = 'OnlineAddressPins';
 export const DAILY_ROUTE_SCHEDULES_TAB_NAME = 'DailyRouteSchedules';
 export const ROUTE_SCHEDULE_HISTORY_TAB_NAME = 'RouteScheduleHistory';
 
@@ -4070,6 +4071,230 @@ export const deleteOnlineCustomerCaseFromSheet = async (
   matchingIndices.sort((a, b) => b - a);
   for (const rIdx of matchingIndices) {
     await gasRequest(spreadsheetId, 'deleteRow', ONLINE_CUSTOMER_CASES_TAB_NAME, rIdx);
+  }
+};
+
+// ============================================================================
+// ONLINE ADDRESS PINS (Central Shared Coordinate Cache in Google Sheets)
+// ============================================================================
+export const ONLINE_ADDRESS_PINS_HEADERS = [
+  'AddressKey',
+  'Lat',
+  'Lng',
+  'FormattedAddress',
+  'Approximate',
+  'ManualPin',
+  'UpdatedAt',
+];
+
+export interface OnlineAddressPinRecord {
+  addressKey: string;
+  lat: number;
+  lng: number;
+  formattedAddress: string;
+  approximate: boolean;
+  manualPin: boolean;
+  updatedAt: string;
+  sheetsRowIndex?: number;
+}
+
+const readyOnlineAddressPinsSpreadsheets = new Set<string>();
+
+async function ensureOnlineAddressPinsTabReady(spreadsheetId: string): Promise<any[]> {
+  let existingRows: any[] = [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', ONLINE_ADDRESS_PINS_TAB_NAME);
+    existingRows = Array.isArray(res?.values) ? res.values : [];
+  } catch {
+    existingRows = [];
+  }
+
+  if (existingRows.length === 0) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'createSheet',
+        ONLINE_ADDRESS_PINS_TAB_NAME,
+        undefined,
+        ONLINE_ADDRESS_PINS_HEADERS
+      );
+    } catch {
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        ONLINE_ADDRESS_PINS_TAB_NAME,
+        undefined,
+        ONLINE_ADDRESS_PINS_HEADERS
+      );
+    }
+    readyOnlineAddressPinsSpreadsheets.add(spreadsheetId);
+    return [ONLINE_ADDRESS_PINS_HEADERS];
+  }
+
+  readyOnlineAddressPinsSpreadsheets.add(spreadsheetId);
+  return existingRows;
+}
+
+export const fetchOnlineAddressPinsFromSheet = async (
+  spreadsheetId: string
+): Promise<OnlineAddressPinRecord[]> => {
+  if (!spreadsheetId) return [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', ONLINE_ADDRESS_PINS_TAB_NAME);
+    const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+    if (values.length > 0) {
+      readyOnlineAddressPinsSpreadsheets.add(spreadsheetId);
+    }
+    if (values.length <= 1) return [];
+
+    const records: OnlineAddressPinRecord[] = [];
+    for (let i = 1; i < values.length; i++) {
+      const r = values[i] || [];
+      const addressKey = String(r[0] ?? '').replace(/^'+/, '').trim();
+      const lat = Number(String(r[1] ?? '').replace(/^'+/, '').trim());
+      const lng = Number(String(r[2] ?? '').replace(/^'+/, '').trim());
+      if (!addressKey || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+      if (lat < -90 || lat > 90 || lng < -180 || lng > 180) continue;
+
+      records.push({
+        addressKey,
+        lat,
+        lng,
+        formattedAddress: String(r[3] ?? '').replace(/^'+/, '').trim(),
+        approximate: String(r[4] ?? '').toLowerCase() === 'true',
+        manualPin: String(r[5] ?? '').toLowerCase() === 'true',
+        updatedAt: String(r[6] ?? '').replace(/^'+/, '').trim(),
+        sheetsRowIndex: i + 1,
+      });
+    }
+    return records;
+  } catch {
+    return [];
+  }
+};
+
+export const upsertOnlineAddressPinsToSheet = async (
+  spreadsheetId: string,
+  pins: Array<{
+    addressKey: string;
+    lat: number;
+    lng: number;
+    formattedAddress: string;
+    approximate: boolean;
+    manualPin?: boolean;
+  }>
+): Promise<number> => {
+  if (!spreadsheetId || pins.length === 0) return 0;
+
+  const validPins = pins.filter(
+    (p) =>
+      p.addressKey &&
+      Number.isFinite(p.lat) &&
+      Number.isFinite(p.lng) &&
+      p.lat >= -90 &&
+      p.lat <= 90 &&
+      p.lng >= -180 &&
+      p.lng <= 180
+  );
+  if (validPins.length === 0) return 0;
+
+  const existingRows = await ensureOnlineAddressPinsTabReady(spreadsheetId);
+  const existingMap = new Map<
+    string,
+    { rowIndex: number; lat: number; lng: number; manualPin: boolean; approximate: boolean }
+  >();
+
+  for (let i = 1; i < existingRows.length; i++) {
+    const r = existingRows[i] || [];
+    const key = String(r[0] ?? '').replace(/^'+/, '').trim();
+    if (!key) continue;
+    existingMap.set(key, {
+      rowIndex: i + 1,
+      lat: Number(r[1]),
+      lng: Number(r[2]),
+      approximate: String(r[4] ?? '').toLowerCase() === 'true',
+      manualPin: String(r[5] ?? '').toLowerCase() === 'true',
+    });
+  }
+
+  const nowStr = new Date().toLocaleString('th-TH');
+  const updateIndices: number[] = [];
+  const updateData: any[][] = [];
+  const appendData: any[][] = [];
+
+  for (const p of validPins) {
+    const key = p.addressKey.trim();
+    const prev = existingMap.get(key);
+    const isManual = Boolean(p.manualPin);
+
+    // Never overwrite a human-verified manualPin with an automatic geocode result
+    if (prev && prev.manualPin && !isManual) {
+      continue;
+    }
+
+    const rowValues = [
+      formatSheetsTextCell(key),
+      Number(p.lat.toFixed(7)),
+      Number(p.lng.toFixed(7)),
+      formatSheetsTextCell((p.formattedAddress || '').slice(0, 300)),
+      p.approximate ? 'true' : 'false',
+      isManual ? 'true' : 'false',
+      nowStr,
+    ];
+
+    if (prev) {
+      const moved =
+        Math.abs(prev.lat - p.lat) > 0.000005 ||
+        Math.abs(prev.lng - p.lng) > 0.000005 ||
+        prev.manualPin !== isManual ||
+        prev.approximate !== p.approximate;
+      if (moved) {
+        updateIndices.push(prev.rowIndex);
+        updateData.push(rowValues);
+      }
+    } else {
+      appendData.push(rowValues);
+      existingMap.set(key, {
+        rowIndex: -1,
+        lat: p.lat,
+        lng: p.lng,
+        approximate: p.approximate,
+        manualPin: isManual,
+      });
+    }
+  }
+
+  if (updateIndices.length > 0) {
+    await updateRowsChunked(spreadsheetId, ONLINE_ADDRESS_PINS_TAB_NAME, updateIndices, updateData);
+  }
+  if (appendData.length > 0) {
+    await appendRowsChunked(spreadsheetId, ONLINE_ADDRESS_PINS_TAB_NAME, appendData);
+  }
+
+  return updateIndices.length + appendData.length;
+};
+
+export const deleteOnlineAddressPinFromSheet = async (
+  spreadsheetId: string,
+  addressKey: string
+): Promise<void> => {
+  if (!spreadsheetId || !addressKey) return;
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', ONLINE_ADDRESS_PINS_TAB_NAME);
+    const existingRows: any[] = Array.isArray(res?.values) ? res.values : [];
+    const matchingIndices: number[] = [];
+    for (let i = 1; i < existingRows.length; i++) {
+      const row = existingRows[i];
+      if (Array.isArray(row) && String(row[0] ?? '').replace(/^'+/, '').trim() === addressKey.trim()) {
+        matchingIndices.push(i + 1);
+      }
+    }
+    matchingIndices.sort((a, b) => b - a);
+    for (const rIdx of matchingIndices) {
+      await gasRequest(spreadsheetId, 'deleteRow', ONLINE_ADDRESS_PINS_TAB_NAME, rIdx);
+    }
+  } catch {
+    // ignore if tab doesn't exist yet
   }
 };
 
