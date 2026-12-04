@@ -32,7 +32,7 @@ import { PlannedTruckTrip, OnlineGroupedOrder } from '../utils/onlineOrderCsv';
 // CONSTANTS & TYPES (100% Free OpenStreetMap + Leaflet + OSRM, Zero API Key)
 // ============================================================================
 const DEPOT_STORAGE_KEY = 'iora_online_depot_config_v2';
-const GEOCODE_CACHE_STORAGE_KEY = 'iora_online_osm_geocode_cache_v1';
+const GEOCODE_CACHE_STORAGE_KEY = 'iora_online_osm_geocode_cache_v2';
 const ROUTE_ORDER_STORAGE_KEY = 'iora_online_route_order_v1';
 const TILE_STYLE_STORAGE_KEY = 'iora_online_map_tile_style_v1';
 
@@ -252,14 +252,20 @@ function loadTileStyle(): MapTileStyle {
 
 function buildAddressQueryForOrder(ord: OnlineGroupedOrder): string {
   const cleanAddr = (ord.address || '').replace(/\*+/g, '').replace(/\s+/g, ' ').trim();
-  const parts = [cleanAddr, ord.city, ord.postalCode, 'Thailand']
-    .map((s) => (s || '').trim())
-    .filter(Boolean);
+  const city = (ord.city || '').trim();
+  const zip = (ord.postalCode || '').trim();
+
   if (ord.isMasked || cleanAddr.length < 6) {
-    const approxParts = [ord.city, ord.postalCode, 'Thailand']
-      .map((s) => (s || '').trim())
-      .filter(Boolean);
-    return approxParts.join(' ');
+    return [city, zip].filter(Boolean).join(' ');
+  }
+
+  // Only append city/postalCode if not already present inside ord.address
+  const parts: string[] = [cleanAddr];
+  if (city && !cleanAddr.includes(city)) {
+    parts.push(city);
+  }
+  if (zip && !cleanAddr.includes(zip)) {
+    parts.push(zip);
   }
   return parts.join(' ');
 }
@@ -519,6 +525,26 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   // ============================================================================
   const geocodeInFlightRef = useRef<Record<string, boolean>>({});
   const failedGeocodeKeysRef = useRef<Record<string, boolean>>({});
+  const isMountedRef = useRef(true);
+  const [geocodeRetryNonce, setGeocodeRetryNonce] = useState(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const handleRetryGeocode = useCallback((specificKey?: string) => {
+    if (specificKey) {
+      delete failedGeocodeKeysRef.current[specificKey];
+      delete geocodeInFlightRef.current[specificKey];
+    } else {
+      failedGeocodeKeysRef.current = {};
+      geocodeInFlightRef.current = {};
+    }
+    setGeocodeRetryNonce((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     const uncachedItems: Array<{ key: string; address: string; postalCode?: string }> = [];
@@ -547,7 +573,6 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
 
     if (uncachedItems.length === 0) return;
 
-    let cancelled = false;
     uncachedItems.forEach((it) => {
       geocodeInFlightRef.current[it.key] = true;
     });
@@ -555,12 +580,11 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
 
     (async () => {
       try {
-        const mergedUpdates: Record<string, CachedGeocodeEntry> = {};
-        const BATCH_SIZE = 12;
+        const BATCH_SIZE = 9;
         let doneCount = 0;
 
         for (let i = 0; i < uncachedItems.length; i += BATCH_SIZE) {
-          if (cancelled) break;
+          if (!isMountedRef.current) break;
           const batch = uncachedItems.slice(i, i + BATCH_SIZE);
           const res = await fetch('/api/maps/geocode', {
             method: 'POST',
@@ -568,12 +592,14 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
             body: JSON.stringify({ addresses: batch }),
           });
           const data = await res.json().catch(() => ({}));
+          const batchUpdates: Record<string, CachedGeocodeEntry> = {};
+
           if (data?.results && typeof data.results === 'object') {
             const now = Date.now();
             for (const item of batch) {
               const val = data.results[item.key];
               if (val?.found && typeof val.lat === 'number' && typeof val.lng === 'number') {
-                mergedUpdates[item.key] = {
+                batchUpdates[item.key] = {
                   lat: val.lat,
                   lng: val.lng,
                   formattedAddress: String(val.formattedAddress || item.address),
@@ -585,18 +611,20 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
               }
             }
           }
+
+          // Commit each batch immediately (never dropped by StrictMode effect re-runs)
+          if (isMountedRef.current && Object.keys(batchUpdates).length > 0) {
+            setGeocodeCache((prev) => {
+              const next = { ...prev, ...batchUpdates };
+              saveGeocodeCache(next);
+              return next;
+            });
+          }
+
           doneCount += batch.length;
-          if (!cancelled) {
+          if (isMountedRef.current) {
             setGeocodingProgress({ active: true, done: doneCount, total: uncachedItems.length });
           }
-        }
-
-        if (!cancelled && Object.keys(mergedUpdates).length > 0) {
-          setGeocodeCache((prev) => {
-            const next = { ...prev, ...mergedUpdates };
-            saveGeocodeCache(next);
-            return next;
-          });
         }
       } catch (err) {
         console.error('Free OSM geocode batch error:', err);
@@ -604,16 +632,12 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         uncachedItems.forEach((it) => {
           delete geocodeInFlightRef.current[it.key];
         });
-        if (!cancelled) {
+        if (isMountedRef.current) {
           setGeocodingProgress({ active: false, done: 0, total: 0 });
         }
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [visibleTrips, stopsByTripId, geocodeCache]);
+  }, [visibleTrips, stopsByTripId, geocodeCache, geocodeRetryNonce]);
 
   // ============================================================================
   // FREE OSRM ROUND-TRIP ROUTING & AUTO-OPTIMIZE TSP
@@ -1673,13 +1697,21 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => computeRouteForTrip(activeTrip.tripId, false)}
-                  disabled={Boolean(computingTripIds[activeTrip.tripId])}
+                  onClick={() => {
+                    const hasUnresolved = activeTripStops.some((s) => !geocodeCache[s.addressQuery]);
+                    if (hasUnresolved) {
+                      handleRetryGeocode();
+                    }
+                    computeRouteForTrip(activeTrip.tripId, false);
+                  }}
+                  disabled={Boolean(computingTripIds[activeTrip.tripId]) || geocodingProgress.active}
                   className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  title="คำนวณระยะทางและเวลาใหม่ตามลำดับปัจจุบัน"
+                  title="ค้นหาพิกัดที่ขาดและคำนวณระยะทาง/เวลาใหม่ตามลำดับปัจจุบัน"
                 >
                   <RefreshCw
-                    className={`w-3.5 h-3.5 ${computingTripIds[activeTrip.tripId] ? 'animate-spin' : ''}`}
+                    className={`w-3.5 h-3.5 ${
+                      computingTripIds[activeTrip.tripId] || geocodingProgress.active ? 'animate-spin' : ''
+                    }`}
                   />
                   <span>คำนวณใหม่</span>
                 </button>
@@ -1779,14 +1811,17 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                           {isApprox && !geo?.manualPin && (
                             <span className="text-amber-700 font-semibold">· พิกัดคร่าวๆ (ลากปรับได้)</span>
                           )}
+                          {!geo && geocodingProgress.active && (
+                            <span className="text-blue-600 font-semibold">· กำลังค้นหาพิกัด...</span>
+                          )}
                           {!geo && !geocodingProgress.active && (
                             <span className="text-rose-600 font-semibold">· หาพิกัดไม่พบ</span>
                           )}
                         </div>
 
-                        {/* Quick Pin / Reset Pin Actions */}
+                        {/* Quick Pin / Retry Geocode / Reset Pin Actions */}
                         <div
-                          className="pt-1 flex items-center gap-2.5"
+                          className="pt-1 flex items-center gap-2.5 flex-wrap"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <button
@@ -1805,6 +1840,17 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                             <Crosshair className="w-3 h-3" />
                             <span>{isPinningThis ? 'คลิกบนแผนที่เพื่อวางหมุด...' : geo ? 'คลิกย้ายหมุด' : 'ปักหมุดบนแผนที่'}</span>
                           </button>
+
+                          {!geo && !geocodingProgress.active && (
+                            <button
+                              type="button"
+                              onClick={() => handleRetryGeocode(stop.addressQuery)}
+                              className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 hover:text-blue-700 cursor-pointer"
+                            >
+                              <RefreshCw className="w-2.5 h-2.5" />
+                              <span>ค้นหาพิกัดอีกครั้ง</span>
+                            </button>
+                          )}
 
                           {geo?.manualPin && (
                             <button

@@ -2022,66 +2022,134 @@ async function startServer() {
   };
 
   /**
-   * Build progressive Thai address search queries for OpenStreetMap (Photon & Nominatim).
-   * Strips noisy condo room/floor/phone text that often breaks OSM exact matching.
+   * Build progressive, deduplicated Thai address search queries for OpenStreetMap (Photon & Nominatim).
+   * Handles common Thai e-commerce quirks: duplicate subdistrict/district/zip tokens,
+   * missing spaces between Thai words and numbers (e.g. "ซอยลาดพร้าว144", "กทม.10240"),
+   * and noisy room/floor/phone annotations.
    */
   const buildThaiOsmQueries = (
     rawAddress: string,
     postalCode?: string
-  ): Array<{ q: string; approx: boolean }> => {
-    const cleaned = rawAddress
+  ): Array<{ q: string; approx: boolean; tier: 'exact' | 'area' | 'zip' }> => {
+    const zipFromParam = (postalCode || '').replace(/\D/g, '').slice(0, 5);
+    const zipFromRaw = (rawAddress.match(/\b(\d{5})\b/) || [])[1] || '';
+    const zip = zipFromParam.length === 5 ? zipFromParam : zipFromRaw;
+
+    // Normalize common Thai abbreviations and insert missing spaces between Thai letters and digits
+    let normalized = rawAddress
       .replace(/\*+/g, ' ')
+      .replace(/\bThailand\b/gi, ' ')
+      .replace(/ประเทศไทย/g, ' ')
       .replace(/(?:โทร|tel|phone|เบอร์)[\s.:]*[\d\-\s]+/gi, ' ')
-      .replace(/(?:ชั้น|ห้อง|room|floor|fl\.?|อาคาร|ตึก|บิล|หมายเหตุ)\s*[^\s,]+/gi, ' ')
+      .replace(/(?:ชั้น|ห้อง|room|floor|fl\.?|บิล|หมายเหตุ)\s*[:.]?\s*[a-zA-Z0-9ก-๙\-/]+/gi, ' ')
+      .replace(/กทม\.?/g, ' กรุงเทพมหานคร ')
+      .replace(/กรุงเทพฯ/g, ' กรุงเทพมหานคร ')
+      .replace(/(^|\s)ถ\.\s*/g, '$1ถนน')
+      .replace(/(^|\s)ซ\.\s*/g, '$1ซอย')
+      .replace(/(^|\s)ต\.\s*/g, '$1ตำบล')
+      .replace(/(^|\s)อ\.\s*/g, '$1อำเภอ')
+      .replace(/(^|\s)จ\.\s*/g, '$1จังหวัด')
       .replace(/[,()]+/g, ' ')
+      .replace(/(ถนน|ซอย|แขวง|เขต|ตำบล|อำเภอ|จังหวัด)\s+/g, '$1')
+      .replace(/([\u0E00-\u0E7F])(\d)/g, '$1 $2')
+      .replace(/(\d)([\u0E00-\u0E7F])/g, '$1 $2')
       .replace(/\s+/g, ' ')
       .trim();
 
-    const queries: Array<{ q: string; approx: boolean }> = [];
+    // Deduplicate repeated tokens (e.g. "แขวงคลองจั่น เขตบางกะปิ แขวงคลองจั่น เขตบางกะปิ 10240 10240")
+    const rawTokens = normalized.split(' ').filter(Boolean);
+    const dedupTokens: string[] = [];
+    const seenTok = new Set<string>();
+    for (const tok of rawTokens) {
+      const canonical = tok
+        .replace(/^จังหวัด/, '')
+        .toLowerCase();
+      if (seenTok.has(canonical)) continue;
+      seenTok.add(canonical);
+      dedupTokens.push(tok);
+    }
+    const cleaned = dedupTokens.join(' ').trim();
+
+    const queries: Array<{ q: string; approx: boolean; tier: 'exact' | 'area' | 'zip' }> = [];
     const seen = new Set<string>();
-    const addQ = (q: string, approx: boolean) => {
+    const addQ = (q: string, approx: boolean, tier: 'exact' | 'area' | 'zip') => {
       const norm = q.replace(/\s+/g, ' ').trim();
       if (!norm || norm.length < 3) return;
       const key = norm.toLowerCase();
       if (seen.has(key)) return;
       seen.add(key);
-      queries.push({ q: norm, approx });
+      queries.push({ q: norm, approx, tier });
     };
 
-    const zip = (postalCode || '').trim();
     const isMaskedRaw = rawAddress.includes('****');
 
-    if (!isMaskedRaw && cleaned.length >= 6) {
-      addQ(cleaned, false);
+    // Extract structured Thai administrative parts (unique)
+    const subdistrict = (cleaned.match(/(?:แขวง|ตำบล)[\u0E00-\u0E7F]+/) || [])[0] || '';
+    const district = (cleaned.match(/(?:เขต|อำเภอ)[\u0E00-\u0E7F]+/) || [])[0] || '';
+    const province =
+      (cleaned.match(/(?:จังหวัด[\u0E00-\u0E7F]+|กรุงเทพมหานคร)/) || [])[0] || '';
 
-      // Extract street / soi / village + district + postal code (strip leading house numbers like 123/45)
+    // Extract Soi (e.g. "ซอยลาดพร้าว 144", "ซอยบางนา-ตราด 23") and Road (e.g. "ถนนลาดพร้าว")
+    const soiMatch = cleaned.match(/ซอย[\u0E00-\u0E7F0-9\-]+(?:\s+\d+(?:\/\d+)?)?/);
+    const roadMatch = cleaned.match(/ถนน[\u0E00-\u0E7F0-9\-]+(?:\s+[\u0E00-\u0E7F0-9\-]+)?/);
+    const villageMatch = cleaned.match(/(?:หมู่บ้าน|คอนโด|อาคาร)[\u0E00-\u0E7F0-9\-]+(?:\s+[\u0E00-\u0E7F0-9\-]+)?/);
+
+    const districtShort = district.replace(/^(?:เขต|อำเภอ)/, '');
+    const subdistrictShort = subdistrict.replace(/^(?:แขวง|ตำบล)/, '');
+    const areaTokens = [subdistrict, district, province].filter(Boolean).join(' ');
+
+    if (!isMaskedRaw && cleaned.length >= 4) {
+      // 1. Most specific: Soi + district/subdistrict (OSM Thailand indexes Soi names very well!)
+      if (soiMatch) {
+        if (districtShort) addQ(`${soiMatch[0]} ${districtShort}`, false, 'exact');
+        if (subdistrict || district) addQ(`${soiMatch[0]} ${subdistrict} ${district}`, false, 'exact');
+      }
+
+      // 2. Village / Condo + district
+      if (villageMatch && (district || province)) {
+        addQ(`${villageMatch[0]} ${district} ${province}`, false, 'exact');
+      }
+
+      // 3. Road + subdistrict + district (very reliable on OSM)
+      if (roadMatch) {
+        const roadName = roadMatch[0].replace(/\s+(?:แขวง|เขต|ตำบล|อำเภอ|จังหวัด).*$/, '').trim();
+        if (roadName.length >= 4) {
+          if (subdistrict || district) {
+            addQ(`${roadName} ${subdistrict} ${district}`, false, 'exact');
+          } else if (province || zip) {
+            addQ(`${roadName} ${province} ${zip}`, false, 'exact');
+          }
+        }
+      }
+
+      // 4. Clean deduplicated address without leading house number
       const withoutHouseNo = cleaned
         .replace(/^(?:เลขที่|บ้านเลขที่)?\s*\d+(?:\/\d+)?(?:\s+หมู่(?:ที่)?\s*\d+)?\s*/i, '')
         .trim();
-      if (withoutHouseNo.length >= 5 && withoutHouseNo !== cleaned) {
-        addQ(withoutHouseNo, false);
+      if (withoutHouseNo.length >= 5) {
+        addQ(withoutHouseNo, false, 'exact');
       }
-
-      // Extract road/soi + district/province tokens if present
-      const roadMatch = withoutHouseNo.match(
-        /(?:ซอย|ซ\.|ถนน|ถ\.|หมู่บ้าน|คอนโด)[^\s]*(?:\s+[^\s]+){0,3}/i
-      );
-      const areaMatch = withoutHouseNo.match(
-        /(?:แขวง|เขต|ตำบล|ต\.|อำเภอ|อ\.|จังหวัด|จ\.)[^\s]*(?:\s+[^\s]+){0,3}/gi
-      );
-      if (roadMatch) {
-        const areaStr = areaMatch ? areaMatch.join(' ') : '';
-        addQ(`${roadMatch[0]} ${areaStr} ${zip} Thailand`, false);
+      if (cleaned !== withoutHouseNo && cleaned.length >= 6) {
+        addQ(cleaned, false, 'exact');
       }
-      if (areaMatch && areaMatch.length > 0) {
-        addQ(`${areaMatch.join(' ')} ${zip} Thailand`, true);
-      }
-    } else if (cleaned.length >= 4) {
-      addQ(cleaned, true);
     }
 
+    // 5. Administrative area fallbacks (subdistrict -> district)
+    if (subdistrict && district) {
+      addQ(`${subdistrict} ${district} ${province}`, true, 'area');
+    } else if (subdistrictShort && province) {
+      addQ(`${subdistrict} ${province}`, true, 'area');
+    }
+    if (district) {
+      addQ(`${district} ${province}`, true, 'area');
+    } else if (areaTokens) {
+      addQ(areaTokens, true, 'area');
+    }
+
+    // 6. Postal code fallback (guaranteed last resort within Thailand)
     if (zip && /^\d{5}$/.test(zip)) {
-      addQ(`${zip} Thailand`, true);
+      addQ(`${zip} Thailand`, true, 'zip');
+      addQ(zip, true, 'zip');
     }
 
     return queries;
@@ -2124,12 +2192,12 @@ async function startServer() {
           url.searchParams.set('q', q);
           url.searchParams.set('lat', '13.7563');
           url.searchParams.set('lon', '100.5018');
-          url.searchParams.set('limit', '4');
+          url.searchParams.set('limit', '5');
 
           const pRes = await fetch(url.toString(), {
             method: 'GET',
             headers: { 'User-Agent': 'IORA-Delivery-Route-Planner/1.0' },
-            signal: AbortSignal.timeout(7000),
+            signal: AbortSignal.timeout(5000),
           });
           if (!pRes.ok) return null;
           const pJson = (await pRes.json()) as any;
@@ -2143,7 +2211,7 @@ async function startServer() {
           });
           if (thFeatures.length === 0) return null;
 
-          // Prefer matching postalCode when available
+          // Prefer street/house/locality over pure postcode when searching exact tier
           const zip = (postalCode || '').trim();
           const best =
             (zip &&
@@ -2194,7 +2262,7 @@ async function startServer() {
             headers: {
               'User-Agent': 'IORA-Delivery-Route-Planner/1.0 (logistics-planning)',
             },
-            signal: AbortSignal.timeout(8000),
+            signal: AbortSignal.timeout(6500),
           });
           if (!nRes.ok) return null;
           const nJson = (await nRes.json()) as any[];
@@ -2225,7 +2293,7 @@ async function startServer() {
         rawAddress: string,
         postalCode?: string
       ): Promise<OsmGeocodeHit | null> => {
-        const cacheKey = `${rawAddress.toLowerCase().replace(/\s+/g, ' ').trim()}::${(postalCode || '').trim()}`;
+        const cacheKey = `v2::${rawAddress.toLowerCase().replace(/\s+/g, ' ').trim()}::${(postalCode || '').trim()}`;
         const cached = geocodeCache.get(cacheKey);
         if (cached && Date.now() - cached.cachedAt < GEOCODE_CACHE_TTL_MS) {
           return {
@@ -2238,20 +2306,62 @@ async function startServer() {
         }
 
         const candidates = buildThaiOsmQueries(rawAddress, postalCode);
-        let hit: OsmGeocodeHit | null = null;
+        const exactCands = candidates.filter((c) => c.tier === 'exact');
+        const areaCands = candidates.filter((c) => c.tier === 'area');
+        const zipCands = candidates.filter((c) => c.tier === 'zip');
 
-        // First try Photon across candidates (very fast & generous)
-        for (const cand of candidates) {
-          hit = await queryPhoton(cand.q, postalCode, cand.approx);
-          if (hit) break;
+        let hit: OsmGeocodeHit | null = null;
+        let broadFallbackHit: OsmGeocodeHit | null = null;
+
+        // Tier 1: Exact Soi / Village / Road — try Nominatim first for Thai street precision, then Photon
+        for (const cand of exactCands.slice(0, 4)) {
+          const nHit = await queryNominatim(cand.q, false);
+          if (nHit && !nHit.approximate) {
+            hit = nHit;
+            break;
+          }
+          if (nHit && !broadFallbackHit) broadFallbackHit = nHit;
+
+          const pHit = await queryPhoton(cand.q, postalCode, false);
+          if (pHit && !pHit.approximate) {
+            hit = pHit;
+            break;
+          }
+          if (pHit && !broadFallbackHit) broadFallbackHit = pHit;
         }
 
-        // Fallback to Nominatim OSM if Photon couldn't resolve
-        if (!hit && candidates.length > 0) {
-          hit = await queryNominatim(candidates[0].q, candidates[0].approx);
-          if (!hit && candidates.length > 1) {
-            const lastCand = candidates[candidates.length - 1];
-            hit = await queryNominatim(lastCand.q, true);
+        // Tier 2: Subdistrict / District fallback
+        if (!hit) {
+          for (const cand of areaCands.slice(0, 2)) {
+            const nHit = await queryNominatim(cand.q, true);
+            if (nHit) {
+              hit = nHit;
+              break;
+            }
+            const pHit = await queryPhoton(cand.q, postalCode, true);
+            if (pHit) {
+              hit = pHit;
+              break;
+            }
+          }
+        }
+
+        // Tier 3: Broad hit collected earlier or Postal code fallback
+        if (!hit && broadFallbackHit) {
+          hit = broadFallbackHit;
+        }
+        if (!hit) {
+          for (const cand of zipCands) {
+            const nHit = await queryNominatim(cand.q, true);
+            if (nHit) {
+              hit = nHit;
+              break;
+            }
+            const pHit = await queryPhoton(cand.q, postalCode, true);
+            if (pHit) {
+              hit = pHit;
+              break;
+            }
           }
         }
 
@@ -2269,9 +2379,9 @@ async function startServer() {
         return hit;
       };
 
-      // Process in polite batches of 4 to stay fast and respectful to free OSM servers
-      for (let i = 0; i < items.length; i += 4) {
-        const chunk = items.slice(i, i + 4);
+      // Process in polite batches of 3 to stay fast and avoid Nominatim/Photon rate limits
+      for (let i = 0; i < items.length; i += 3) {
+        const chunk = items.slice(i, i + 3);
         await Promise.all(
           chunk.map(async (item) => {
             const hit = await resolveOneAddress(item.address, item.postalCode);
