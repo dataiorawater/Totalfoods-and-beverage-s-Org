@@ -1968,31 +1968,26 @@ async function startServer() {
   });
 
   // ============================================================================
-  // GOOGLE MAPS PLATFORM SERVER-SIDE PROXY (Geocoding API + Routes API v2)
-  // Avoids client CORS issues (CF1) and protects API key & demo quota via LRU cache.
+  // FREE OPENSTREETMAP (PHOTON + NOMINATIM) & OSRM ROUTING PROXY
+  // 100% Free, Zero API Key, No Daily Quota Limits, Server-Side LRU Caching
   // ============================================================================
-  const MAPS_SOLUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
-  const GEOCODE_CACHE_MAX = 2000;
-  const GEOCODE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h (strictly within 30-day Maps ToS limit)
+  const GEOCODE_CACHE_MAX = 4000;
+  const GEOCODE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
   const geocodeCache = new Map<
     string,
     {
       lat: number;
       lng: number;
       formattedAddress: string;
-      placeId?: string;
-      locationType?: string;
-      approximate?: boolean;
+      approximate: boolean;
+      provider: string;
       cachedAt: number;
     }
   >();
 
-  const ROUTE_CACHE_MAX = 250;
-  const ROUTE_CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+  const ROUTE_CACHE_MAX = 400;
+  const ROUTE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
   const routeCache = new Map<string, { payload: Record<string, any>; cachedAt: number }>();
-
-  const getServerMapsApiKey = (): string =>
-    (process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '').trim();
 
   const isValidLatLng = (pt: any): pt is { lat: number; lng: number } =>
     Boolean(
@@ -2007,40 +2002,101 @@ async function startServer() {
         pt.lng <= 180
     );
 
-  const parseRoutesDurationSeconds = (raw: unknown): number => {
-    if (typeof raw === 'number' && Number.isFinite(raw)) return Math.round(raw);
-    const m = String(raw || '').match(/(\d+(?:\.\d+)?)s/);
-    return m ? Math.round(parseFloat(m[1])) : 0;
+  const isInThailandBounds = (lat: number, lng: number): boolean =>
+    lat >= 5.5 && lat <= 20.6 && lng >= 97.2 && lng <= 105.7;
+
+  const haversineMeters = (
+    a: { lat: number; lng: number },
+    b: { lat: number; lng: number }
+  ): number => {
+    const R = 6371000;
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const dLat = toRad(b.lat - a.lat);
+    const dLng = toRad(b.lng - a.lng);
+    const sinLat = Math.sin(dLat / 2);
+    const sinLng = Math.sin(dLng / 2);
+    const h =
+      sinLat * sinLat +
+      Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinLng * sinLng;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
   };
 
-  // Runtime Google Maps browser API key config (supports Cloud Run runtime-injected secrets in built SPAs)
-  app.get('/api/maps/config', (req, res) => {
-    const apiKey = getServerMapsApiKey();
-    return res.json({
-      success: Boolean(apiKey),
-      configured: Boolean(apiKey),
-      apiKey,
-    });
-  });
+  /**
+   * Build progressive Thai address search queries for OpenStreetMap (Photon & Nominatim).
+   * Strips noisy condo room/floor/phone text that often breaks OSM exact matching.
+   */
+  const buildThaiOsmQueries = (
+    rawAddress: string,
+    postalCode?: string
+  ): Array<{ q: string; approx: boolean }> => {
+    const cleaned = rawAddress
+      .replace(/\*+/g, ' ')
+      .replace(/(?:โทร|tel|phone|เบอร์)[\s.:]*[\d\-\s]+/gi, ' ')
+      .replace(/(?:ชั้น|ห้อง|room|floor|fl\.?|อาคาร|ตึก|บิล|หมายเหตุ)\s*[^\s,]+/gi, ' ')
+      .replace(/[,()]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-  // Batch Geocoding API proxy (REST, Thailand-biased)
-  app.post('/api/maps/geocode', async (req, res) => {
-    try {
-      const apiKey = getServerMapsApiKey();
-      if (!apiKey) {
-        return res.status(503).json({
-          success: false,
-          error: 'ยังไม่ได้ตั้งค่า Google Maps API Key (VITE_GOOGLE_MAPS_API_KEY)',
-        });
+    const queries: Array<{ q: string; approx: boolean }> = [];
+    const seen = new Set<string>();
+    const addQ = (q: string, approx: boolean) => {
+      const norm = q.replace(/\s+/g, ' ').trim();
+      if (!norm || norm.length < 3) return;
+      const key = norm.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      queries.push({ q: norm, approx });
+    };
+
+    const zip = (postalCode || '').trim();
+    const isMaskedRaw = rawAddress.includes('****');
+
+    if (!isMaskedRaw && cleaned.length >= 6) {
+      addQ(cleaned, false);
+
+      // Extract street / soi / village + district + postal code (strip leading house numbers like 123/45)
+      const withoutHouseNo = cleaned
+        .replace(/^(?:เลขที่|บ้านเลขที่)?\s*\d+(?:\/\d+)?(?:\s+หมู่(?:ที่)?\s*\d+)?\s*/i, '')
+        .trim();
+      if (withoutHouseNo.length >= 5 && withoutHouseNo !== cleaned) {
+        addQ(withoutHouseNo, false);
       }
 
+      // Extract road/soi + district/province tokens if present
+      const roadMatch = withoutHouseNo.match(
+        /(?:ซอย|ซ\.|ถนน|ถ\.|หมู่บ้าน|คอนโด)[^\s]*(?:\s+[^\s]+){0,3}/i
+      );
+      const areaMatch = withoutHouseNo.match(
+        /(?:แขวง|เขต|ตำบล|ต\.|อำเภอ|อ\.|จังหวัด|จ\.)[^\s]*(?:\s+[^\s]+){0,3}/gi
+      );
+      if (roadMatch) {
+        const areaStr = areaMatch ? areaMatch.join(' ') : '';
+        addQ(`${roadMatch[0]} ${areaStr} ${zip} Thailand`, false);
+      }
+      if (areaMatch && areaMatch.length > 0) {
+        addQ(`${areaMatch.join(' ')} ${zip} Thailand`, true);
+      }
+    } else if (cleaned.length >= 4) {
+      addQ(cleaned, true);
+    }
+
+    if (zip && /^\d{5}$/.test(zip)) {
+      addQ(`${zip} Thailand`, true);
+    }
+
+    return queries;
+  };
+
+  // Free Geocoding Proxy (Photon + Nominatim OSM, 0 API Key, Unlimited)
+  app.post('/api/maps/geocode', async (req, res) => {
+    try {
       const rawItems = Array.isArray(req.body?.addresses) ? req.body.addresses : [];
       if (rawItems.length === 0) {
         return res.json({ success: true, results: {} });
       }
 
       const items: Array<{ key: string; address: string; postalCode?: string }> = rawItems
-        .slice(0, 50)
+        .slice(0, 60)
         .map((it: any) => ({
           key: String(it?.key || '').trim(),
           address: String(it?.address || '').trim().slice(0, 400),
@@ -2049,256 +2105,190 @@ async function startServer() {
         .filter((it: { key: string; address: string }) => it.key && it.address);
 
       const results: Record<string, any> = {};
-      let quotaExceeded = false;
 
-      type GeocodeSingleResult = {
-        ok: boolean;
-        lat?: number;
-        lng?: number;
-        formattedAddress?: string;
-        placeId?: string;
-        locationType?: string;
-        quotaExceeded?: boolean;
-        error?: string;
+      type OsmGeocodeHit = {
+        lat: number;
+        lng: number;
+        formattedAddress: string;
+        approximate: boolean;
+        provider: string;
       };
 
-      const geocodeSingle = async (queryText: string): Promise<GeocodeSingleResult> => {
-        const cacheKey = queryText.toLowerCase().replace(/\s+/g, ' ').trim();
+      const queryPhoton = async (
+        q: string,
+        postalCode?: string,
+        approxDefault = false
+      ): Promise<OsmGeocodeHit | null> => {
+        try {
+          const url = new URL('https://photon.komoot.io/api/');
+          url.searchParams.set('q', q);
+          url.searchParams.set('lat', '13.7563');
+          url.searchParams.set('lon', '100.5018');
+          url.searchParams.set('limit', '4');
+
+          const pRes = await fetch(url.toString(), {
+            method: 'GET',
+            headers: { 'User-Agent': 'IORA-Delivery-Route-Planner/1.0' },
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!pRes.ok) return null;
+          const pJson = (await pRes.json()) as any;
+          const features = Array.isArray(pJson?.features) ? pJson.features : [];
+          const thFeatures = features.filter((f: any) => {
+            const coords = f?.geometry?.coordinates;
+            if (!Array.isArray(coords) || coords.length < 2) return false;
+            const lng = Number(coords[0]);
+            const lat = Number(coords[1]);
+            return Number.isFinite(lat) && Number.isFinite(lng) && isInThailandBounds(lat, lng);
+          });
+          if (thFeatures.length === 0) return null;
+
+          // Prefer matching postalCode when available
+          const zip = (postalCode || '').trim();
+          const best =
+            (zip &&
+              thFeatures.find((f: any) => String(f?.properties?.postcode || '').includes(zip))) ||
+            thFeatures[0];
+
+          const [lng, lat] = best.geometry.coordinates;
+          const props = best.properties || {};
+          const formatted = [
+            props.name,
+            props.street,
+            props.district || props.suburb,
+            props.city || props.county,
+            props.state,
+            props.postcode,
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const osmType = String(props.type || '').toLowerCase();
+          const isBroad =
+            approxDefault || ['city', 'state', 'county', 'country', 'postcode'].includes(osmType);
+          return {
+            lat: Number(lat),
+            lng: Number(lng),
+            formattedAddress: formatted || q,
+            approximate: isBroad,
+            provider: 'photon',
+          };
+        } catch {
+          return null;
+        }
+      };
+
+      const queryNominatim = async (
+        q: string,
+        approxDefault = false
+      ): Promise<OsmGeocodeHit | null> => {
+        try {
+          const url = new URL('https://nominatim.openstreetmap.org/search');
+          url.searchParams.set('format', 'json');
+          url.searchParams.set('countrycodes', 'th');
+          url.searchParams.set('accept-language', 'th');
+          url.searchParams.set('limit', '1');
+          url.searchParams.set('q', q);
+
+          const nRes = await fetch(url.toString(), {
+            method: 'GET',
+            headers: {
+              'User-Agent': 'IORA-Delivery-Route-Planner/1.0 (logistics-planning)',
+            },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!nRes.ok) return null;
+          const nJson = (await nRes.json()) as any[];
+          if (!Array.isArray(nJson) || nJson.length === 0) return null;
+          const first = nJson[0];
+          const lat = Number(first.lat);
+          const lng = Number(first.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || !isInThailandBounds(lat, lng)) {
+            return null;
+          }
+          const addType = String(first.addresstype || first.type || '').toLowerCase();
+          const isBroad =
+            approxDefault ||
+            ['postcode', 'city', 'province', 'state', 'county', 'administrative'].includes(addType);
+          return {
+            lat,
+            lng,
+            formattedAddress: String(first.display_name || q),
+            approximate: isBroad,
+            provider: 'nominatim',
+          };
+        } catch {
+          return null;
+        }
+      };
+
+      const resolveOneAddress = async (
+        rawAddress: string,
+        postalCode?: string
+      ): Promise<OsmGeocodeHit | null> => {
+        const cacheKey = `${rawAddress.toLowerCase().replace(/\s+/g, ' ').trim()}::${(postalCode || '').trim()}`;
         const cached = geocodeCache.get(cacheKey);
         if (cached && Date.now() - cached.cachedAt < GEOCODE_CACHE_TTL_MS) {
           return {
-            ok: true,
             lat: cached.lat,
             lng: cached.lng,
             formattedAddress: cached.formattedAddress,
-            placeId: cached.placeId,
-            locationType: cached.locationType,
+            approximate: cached.approximate,
+            provider: cached.provider,
           };
         }
 
-        const saveAndReturn = (
-          lat: number,
-          lng: number,
-          formattedAddress: string,
-          placeId?: string,
-          locationType?: string
-        ): GeocodeSingleResult => {
-          const entry = {
-            lat,
-            lng,
-            formattedAddress: formattedAddress || queryText,
-            placeId,
-            locationType,
-            cachedAt: Date.now(),
-          };
+        const candidates = buildThaiOsmQueries(rawAddress, postalCode);
+        let hit: OsmGeocodeHit | null = null;
+
+        // First try Photon across candidates (very fast & generous)
+        for (const cand of candidates) {
+          hit = await queryPhoton(cand.q, postalCode, cand.approx);
+          if (hit) break;
+        }
+
+        // Fallback to Nominatim OSM if Photon couldn't resolve
+        if (!hit && candidates.length > 0) {
+          hit = await queryNominatim(candidates[0].q, candidates[0].approx);
+          if (!hit && candidates.length > 1) {
+            const lastCand = candidates[candidates.length - 1];
+            hit = await queryNominatim(lastCand.q, true);
+          }
+        }
+
+        if (hit) {
           if (geocodeCache.size >= GEOCODE_CACHE_MAX) {
             const oldest = geocodeCache.keys().next().value;
             if (oldest) geocodeCache.delete(oldest);
           }
-          geocodeCache.set(cacheKey, entry);
-          return {
-            ok: true,
-            lat: entry.lat,
-            lng: entry.lng,
-            formattedAddress: entry.formattedAddress,
-            placeId: entry.placeId,
-            locationType: entry.locationType,
-          };
-        };
-
-        // 1. Primary: Geocoding API v4 (modern REST endpoint)
-        // Docs: https://developers.google.com/maps/documentation/geocoding/overview?utm_campaign=gmp_mcp_codeassist_v1_aistudio
-        try {
-          const v4Url = new URL(
-            `https://geocode.googleapis.com/v4/geocode/address/${encodeURIComponent(queryText)}`
-          );
-          v4Url.searchParams.set('regionCode', 'TH');
-          v4Url.searchParams.set('languageCode', 'th');
-
-          const v4Res = await fetch(v4Url.toString(), {
-            method: 'GET',
-            headers: {
-              'X-Goog-Api-Key': apiKey,
-              'X-Goog-FieldMask': 'results.placeId,results.location,results.formattedAddress,results.granularity',
-              'X-Goog-Maps-Solution-ID': MAPS_SOLUTION_ID,
-            },
-            signal: AbortSignal.timeout(10000),
+          geocodeCache.set(cacheKey, {
+            ...hit,
+            cachedAt: Date.now(),
           });
-
-          if (v4Res.status === 429) {
-            return { ok: false, quotaExceeded: true, error: 'Google Maps Geocoding quota exceeded' };
-          }
-          if (v4Res.ok) {
-            const v4Data = (await v4Res.json()) as any;
-            const first = v4Data?.results?.[0];
-            const lat = Number(first?.location?.latitude);
-            const lng = Number(first?.location?.longitude);
-            if (Number.isFinite(lat) && Number.isFinite(lng)) {
-              return saveAndReturn(
-                lat,
-                lng,
-                String(first.formattedAddress || queryText),
-                first.placeId ? String(first.placeId) : undefined,
-                first.granularity ? String(first.granularity) : undefined
-              );
-            }
-          }
-        } catch {
-          // Fall through to Places API (New)
         }
 
-        // 2. Fallback: Places API (New) Text Search (supported on Maps Demo Key & modern projects)
-        // Docs: https://developers.google.com/maps/documentation/places/web-service/text-search?utm_campaign=gmp_mcp_codeassist_v1_aistudio
-        try {
-          const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Goog-Api-Key': apiKey,
-              'X-Goog-FieldMask': 'places.id,places.location,places.formattedAddress,places.types',
-              'X-Goog-Maps-Solution-ID': MAPS_SOLUTION_ID,
-            },
-            body: JSON.stringify({
-              textQuery: queryText,
-              regionCode: 'TH',
-              languageCode: 'th',
-              maxResultCount: 1,
-            }),
-            signal: AbortSignal.timeout(10000),
-          });
-
-          if (placesRes.status === 429) {
-            return { ok: false, quotaExceeded: true, error: 'Google Maps Places quota exceeded' };
-          }
-          if (placesRes.ok) {
-            const pData = (await placesRes.json()) as any;
-            const first = pData?.places?.[0];
-            const lat = Number(first?.location?.latitude);
-            const lng = Number(first?.location?.longitude);
-            if (Number.isFinite(lat) && Number.isFinite(lng)) {
-              const types: string[] = Array.isArray(first?.types) ? first.types : [];
-              const isApprox = types.some((t) =>
-                ['postal_code', 'locality', 'administrative_area_level_1', 'administrative_area_level_2'].includes(t)
-              );
-              return saveAndReturn(
-                lat,
-                lng,
-                String(first.formattedAddress || queryText),
-                first.id ? String(first.id) : undefined,
-                isApprox ? 'APPROXIMATE' : 'ROOFTOP'
-              );
-            }
-          } else {
-            const pErr = await placesRes.json().catch(() => ({}));
-            if ((pErr as any)?.error?.status === 'RESOURCE_EXHAUSTED') {
-              return { ok: false, quotaExceeded: true, error: 'Google Maps Places quota exceeded' };
-            }
-          }
-        } catch {
-          // Fall through to classic Geocoding REST
-        }
-
-        // 3. Final fallback: Geocoding REST endpoint (for projects with classic Geocoding enabled)
-        const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
-        url.searchParams.set('address', queryText);
-        url.searchParams.set('region', 'th');
-        url.searchParams.set('language', 'th');
-        url.searchParams.set('key', apiKey);
-
-        const gRes = await fetch(url.toString(), {
-          method: 'GET',
-          headers: {
-            'X-Goog-Maps-Solution-ID': MAPS_SOLUTION_ID,
-          },
-          signal: AbortSignal.timeout(10000),
-        });
-
-        if (gRes.status === 429) {
-          return { ok: false, quotaExceeded: true, error: 'Google Maps Geocoding quota exceeded' };
-        }
-
-        const data = (await gRes.json()) as any;
-        const status = String(data?.status || '');
-        if (status === 'OVER_QUERY_LIMIT' || status === 'OVER_DAILY_LIMIT' || data?.error?.status === 'RESOURCE_EXHAUSTED') {
-          return { ok: false, quotaExceeded: true, error: 'Google Maps Geocoding quota exceeded' };
-        }
-        if (status !== 'OK' || !Array.isArray(data?.results) || data.results.length === 0) {
-          return { ok: false, error: status || 'ZERO_RESULTS' };
-        }
-
-        const first = data.results[0];
-        const lat = Number(first?.geometry?.location?.lat);
-        const lng = Number(first?.geometry?.location?.lng);
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-          return { ok: false, error: 'INVALID_LOCATION' };
-        }
-
-        return saveAndReturn(
-          lat,
-          lng,
-          String(first.formatted_address || queryText),
-          first.place_id ? String(first.place_id) : undefined,
-          first?.geometry?.location_type ? String(first.geometry.location_type) : undefined
-        );
+        return hit;
       };
 
-      // Process in controlled chunks of 5 to avoid bursts
-      for (let i = 0; i < items.length; i += 5) {
-        if (quotaExceeded) break;
-        const chunk = items.slice(i, i + 5);
+      // Process in polite batches of 4 to stay fast and respectful to free OSM servers
+      for (let i = 0; i < items.length; i += 4) {
+        const chunk = items.slice(i, i + 4);
         await Promise.all(
           chunk.map(async (item) => {
-            const primary = await geocodeSingle(item.address);
-            if (primary.ok && typeof primary.lat === 'number' && typeof primary.lng === 'number') {
-              const isApprox =
-                primary.locationType === 'APPROXIMATE' || item.address.includes('****');
+            const hit = await resolveOneAddress(item.address, item.postalCode);
+            if (hit) {
               results[item.key] = {
                 found: true,
-                lat: primary.lat,
-                lng: primary.lng,
-                formattedAddress: primary.formattedAddress,
-                placeId: primary.placeId,
-                locationType: primary.locationType,
-                approximate: isApprox,
+                lat: hit.lat,
+                lng: hit.lng,
+                formattedAddress: hit.formattedAddress,
+                approximate: hit.approximate || item.address.includes('****'),
+                provider: hit.provider,
               };
-              return;
+            } else {
+              results[item.key] = { found: false, error: 'NOT_FOUND' };
             }
-            if (primary.quotaExceeded) {
-              quotaExceeded = true;
-              return;
-            }
-            // Fallback to postal code in Thailand if full address failed
-            if (item.postalCode && /^\d{5}$/.test(item.postalCode)) {
-              const fallback = await geocodeSingle(`${item.postalCode} Thailand`);
-              if (fallback.ok && typeof fallback.lat === 'number' && typeof fallback.lng === 'number') {
-                results[item.key] = {
-                  found: true,
-                  lat: fallback.lat,
-                  lng: fallback.lng,
-                  formattedAddress: fallback.formattedAddress,
-                  placeId: fallback.placeId,
-                  locationType: fallback.locationType || 'APPROXIMATE',
-                  approximate: true,
-                };
-                return;
-              }
-              if (fallback.quotaExceeded) {
-                quotaExceeded = true;
-                return;
-              }
-            }
-            results[item.key] = { found: false, error: primary.error || 'ZERO_RESULTS' };
           })
         );
-      }
-
-      if (quotaExceeded) {
-        return res.status(429).json({
-          success: false,
-          quotaExceeded: true,
-          results,
-          error: 'Google Maps Platform quota exceeded',
-        });
       }
 
       return res.json({ success: true, results });
@@ -2311,19 +2301,16 @@ async function startServer() {
     }
   });
 
-  // Routes API v2 computeRoutes proxy (supports round-trip + optimizeWaypointOrder + >25 stops chunking)
-  // Docs: https://developers.google.com/maps/documentation/routes/compute_route_directions?utm_campaign=gmp_mcp_codeassist_v1_aistudio
+  // Free OSRM Road Routing & Round-Trip TSP Optimization Proxy (0 API Key, No Quota!)
   app.post('/api/maps/compute-route', async (req, res) => {
     try {
-      const apiKey = getServerMapsApiKey();
-      if (!apiKey) {
-        return res.status(503).json({
-          success: false,
-          error: 'ยังไม่ได้ตั้งค่า Google Maps API Key (VITE_GOOGLE_MAPS_API_KEY)',
-        });
-      }
+      const {
+        origin,
+        destination,
+        intermediates = [],
+        optimizeWaypointOrder = false,
+      } = req.body || {};
 
-      const { origin, destination, intermediates = [], optimizeWaypointOrder = false } = req.body || {};
       if (!isValidLatLng(origin) || !isValidLatLng(destination)) {
         return res.status(400).json({
           success: false,
@@ -2332,9 +2319,9 @@ async function startServer() {
       }
 
       const validIntermediates: Array<{ lat: number; lng: number }> = Array.isArray(intermediates)
-        ? intermediates.filter(isValidLatLng).slice(0, 60)
+        ? intermediates.filter(isValidLatLng).slice(0, 80)
         : [];
-      const wantOptimize = Boolean(optimizeWaypointOrder) && validIntermediates.length >= 2 && validIntermediates.length <= 25;
+      const wantOptimize = Boolean(optimizeWaypointOrder) && validIntermediates.length >= 2;
 
       const cacheSig = JSON.stringify({
         o: [Number(origin.lat.toFixed(5)), Number(origin.lng.toFixed(5))],
@@ -2348,168 +2335,203 @@ async function startServer() {
         return res.json({ ...cachedRoute.payload, cached: true });
       }
 
-      const callComputeRoutesSegment = async (
-        segOrigin: { lat: number; lng: number },
-        segDest: { lat: number; lng: number },
-        segIntermediates: Array<{ lat: number; lng: number }>,
-        segOptimize: boolean
-      ) => {
-        const body: Record<string, any> = {
-          origin: {
-            location: { latLng: { latitude: segOrigin.lat, longitude: segOrigin.lng } },
-          },
-          destination: {
-            location: { latLng: { latitude: segDest.lat, longitude: segDest.lng } },
-          },
-          travelMode: 'DRIVE',
-          routingPreference: 'TRAFFIC_AWARE',
-          languageCode: 'th-TH',
-          units: 'METRIC',
-        };
-        if (segIntermediates.length > 0) {
-          body.intermediates = segIntermediates.map((pt) => ({
-            location: { latLng: { latitude: pt.lat, longitude: pt.lng } },
-          }));
+      const saveRouteCache = (payload: Record<string, any>) => {
+        if (routeCache.size >= ROUTE_CACHE_MAX) {
+          const oldest = routeCache.keys().next().value;
+          if (oldest) routeCache.delete(oldest);
         }
-        if (segOptimize) {
-          body.optimizeWaypointOrder = true;
-        }
-
-        const fieldMaskParts = [
-          'routes.duration',
-          'routes.distanceMeters',
-          'routes.polyline.encodedPolyline',
-          'routes.legs.distanceMeters',
-          'routes.legs.duration',
-        ];
-        if (segOptimize) {
-          fieldMaskParts.push('routes.optimizedIntermediateWaypointIndex');
-        }
-
-        const apiRes = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Goog-Api-Key': apiKey,
-            'X-Goog-Maps-Solution-ID': MAPS_SOLUTION_ID,
-            'X-Goog-FieldMask': fieldMaskParts.join(','),
-          },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(20000),
-        });
-
-        const text = await apiRes.text();
-        let json: any = {};
-        try {
-          json = JSON.parse(text);
-        } catch {
-          json = {};
-        }
-
-        if (
-          apiRes.status === 429 ||
-          json?.error?.status === 'RESOURCE_EXHAUSTED' ||
-          String(json?.error?.message || '').toUpperCase().includes('QUOTA')
-        ) {
-          return { ok: false as const, quotaExceeded: true, status: 429, error: 'Google Maps Routes quota exceeded' };
-        }
-        if (!apiRes.ok) {
-          return {
-            ok: false as const,
-            quotaExceeded: false,
-            status: apiRes.status,
-            error: json?.error?.message || `Routes API error (${apiRes.status})`,
-          };
-        }
-        const route = json?.routes?.[0];
-        if (!route) {
-          return {
-            ok: false as const,
-            quotaExceeded: false,
-            status: 200,
-            error: 'ไม่พบเส้นทางขับรถที่เชื่อมถึงจุดแวะเหล่านี้ได้',
-          };
-        }
-
-        return {
-          ok: true as const,
-          distanceMeters: Number(route.distanceMeters || 0),
-          durationSeconds: parseRoutesDurationSeconds(route.duration),
-          encodedPolyline: String(route?.polyline?.encodedPolyline || ''),
-          legs: Array.isArray(route.legs)
-            ? route.legs.map((leg: any) => ({
-                distanceMeters: Number(leg?.distanceMeters || 0),
-                durationSeconds: parseRoutesDurationSeconds(leg?.duration),
-              }))
-            : [],
-          optimizedIntermediateWaypointIndex: Array.isArray(route.optimizedIntermediateWaypointIndex)
-            ? route.optimizedIntermediateWaypointIndex.map((idx: any) => Number(idx))
-            : undefined,
-        };
+        routeCache.set(cacheSig, { payload, cachedAt: Date.now() });
       };
 
-      // Split into <=25 intermediate chunks if a truck ever has >25 stops
-      const MAX_INTERMEDIATES = 25;
-      const encodedPolylines: string[] = [];
-      const allLegs: Array<{ distanceMeters: number; durationSeconds: number }> = [];
-      let totalDistanceMeters = 0;
-      let totalDurationSeconds = 0;
-      let optimizedIndices: number[] | undefined = undefined;
-
-      if (validIntermediates.length <= MAX_INTERMEDIATES) {
-        const segRes = await callComputeRoutesSegment(origin, destination, validIntermediates, wantOptimize);
-        if (!segRes.ok) {
-          return res.status(segRes.quotaExceeded ? 429 : 200).json({
-            success: false,
-            quotaExceeded: segRes.quotaExceeded,
-            error: segRes.error,
-          });
-        }
-        totalDistanceMeters = segRes.distanceMeters;
-        totalDurationSeconds = segRes.durationSeconds;
-        if (segRes.encodedPolyline) encodedPolylines.push(segRes.encodedPolyline);
-        allLegs.push(...segRes.legs);
-        optimizedIndices = segRes.optimizedIntermediateWaypointIndex;
-      } else {
-        // Chain segments cleanly when >25 stops
-        let cursorOrigin = origin;
-        for (let idx = 0; idx < validIntermediates.length; idx += MAX_INTERMEDIATES) {
-          const isLast = idx + MAX_INTERMEDIATES >= validIntermediates.length;
-          const slice = validIntermediates.slice(idx, idx + MAX_INTERMEDIATES);
-          const segDest = isLast ? destination : slice[slice.length - 1];
-          const segInter = isLast ? slice : slice.slice(0, -1);
-          const segRes = await callComputeRoutesSegment(cursorOrigin, segDest, segInter, false);
-          if (!segRes.ok) {
-            return res.status(segRes.quotaExceeded ? 429 : 200).json({
-              success: false,
-              quotaExceeded: segRes.quotaExceeded,
-              error: segRes.error,
-            });
+      // Local Nearest-Neighbor + 2-opt Round-Trip Fallback (guarantees 100% availability even if public OSRM lags)
+      const buildFallbackPayload = (): Record<string, any> => {
+        let orderedIndices = validIntermediates.map((_, idx) => idx);
+        if (wantOptimize && validIntermediates.length >= 2) {
+          // Nearest Neighbor from Depot
+          const unvisited = new Set(orderedIndices);
+          const nnOrder: number[] = [];
+          let curr = origin;
+          while (unvisited.size > 0) {
+            let bestIdx = -1;
+            let bestDist = Infinity;
+            for (const idx of unvisited) {
+              const d = haversineMeters(curr, validIntermediates[idx]);
+              if (d < bestDist) {
+                bestDist = d;
+                bestIdx = idx;
+              }
+            }
+            if (bestIdx === -1) break;
+            nnOrder.push(bestIdx);
+            unvisited.delete(bestIdx);
+            curr = validIntermediates[bestIdx];
           }
-          totalDistanceMeters += segRes.distanceMeters;
-          totalDurationSeconds += segRes.durationSeconds;
-          if (segRes.encodedPolyline) encodedPolylines.push(segRes.encodedPolyline);
-          allLegs.push(...segRes.legs);
-          cursorOrigin = segDest;
+          // 2-opt refinement for round-trip
+          let improved = true;
+          let passes = 0;
+          const totalTourDist = (seq: number[]) => {
+            let sum = 0;
+            let prev = origin;
+            for (const idx of seq) {
+              sum += haversineMeters(prev, validIntermediates[idx]);
+              prev = validIntermediates[idx];
+            }
+            sum += haversineMeters(prev, destination);
+            return sum;
+          };
+          while (improved && passes < 40) {
+            improved = false;
+            passes += 1;
+            const currentCost = totalTourDist(nnOrder);
+            for (let i = 0; i < nnOrder.length - 1; i++) {
+              for (let j = i + 1; j < nnOrder.length; j++) {
+                const candidate = [
+                  ...nnOrder.slice(0, i),
+                  ...nnOrder.slice(i, j + 1).reverse(),
+                  ...nnOrder.slice(j + 1),
+                ];
+                if (totalTourDist(candidate) + 10 < currentCost) {
+                  nnOrder.splice(0, nnOrder.length, ...candidate);
+                  improved = true;
+                  break;
+                }
+              }
+              if (improved) break;
+            }
+          }
+          orderedIndices = nnOrder;
         }
-      }
 
-      const payload = {
-        success: true,
-        distanceMeters: totalDistanceMeters,
-        durationSeconds: totalDurationSeconds,
-        encodedPolylines,
-        legs: allLegs,
-        ...(optimizedIndices ? { optimizedIntermediateWaypointIndex: optimizedIndices } : {}),
+        const orderedPts = [
+          origin,
+          ...orderedIndices.map((idx) => validIntermediates[idx]),
+          destination,
+        ];
+        const legs: Array<{ distanceMeters: number; durationSeconds: number }> = [];
+        let totalMeters = 0;
+        let totalSecs = 0;
+        for (let k = 0; k < orderedPts.length - 1; k++) {
+          const roadEstMeters = Math.round(haversineMeters(orderedPts[k], orderedPts[k + 1]) * 1.32);
+          const roadEstSecs = Math.round(roadEstMeters / 8.33); // ~30 km/h urban avg
+          legs.push({ distanceMeters: roadEstMeters, durationSeconds: roadEstSecs });
+          totalMeters += roadEstMeters;
+          totalSecs += roadEstSecs;
+        }
+        return {
+          success: true,
+          provider: 'fallback-estimate',
+          isFallbackStraightLine: true,
+          distanceMeters: totalMeters,
+          durationSeconds: totalSecs,
+          coordinates: orderedPts.map((p) => [p.lat, p.lng] as [number, number]),
+          legs,
+          ...(wantOptimize ? { optimizedIntermediateWaypointIndex: orderedIndices } : {}),
+        };
       };
 
-      if (routeCache.size >= ROUTE_CACHE_MAX) {
-        const oldest = routeCache.keys().next().value;
-        if (oldest) routeCache.delete(oldest);
-      }
-      routeCache.set(cacheSig, { payload, cachedAt: Date.now() });
+      try {
+        if (wantOptimize) {
+          // OSRM Trip API: Solves Traveling Salesperson Problem (TSP) round-trip starting & ending at origin (index 0)
+          const tripPoints = [origin, ...validIntermediates];
+          const coordStr = tripPoints
+            .map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`)
+            .join(';');
+          const osrmUrl = `https://router.project-osrm.org/trip/v1/driving/${coordStr}?source=first&roundtrip=true&overview=full&geometries=geojson&steps=false`;
 
-      return res.json(payload);
+          const osrmRes = await fetch(osrmUrl, {
+            method: 'GET',
+            headers: { 'User-Agent': 'IORA-Delivery-Route-Planner/1.0' },
+            signal: AbortSignal.timeout(15000),
+          });
+
+          if (osrmRes.ok) {
+            const data = (await osrmRes.json()) as any;
+            const trip = data?.trips?.[0];
+            const waypoints = Array.isArray(data?.waypoints) ? data.waypoints : [];
+            if (data?.code === 'Ok' && trip && waypoints.length === tripPoints.length) {
+              // Extract optimal order of intermediates (indices 1..N in tripPoints -> 0..N-1 in validIntermediates)
+              const indexedStops = waypoints
+                .slice(1)
+                .map((wp: any, origIdx: number) => ({
+                  origIdx,
+                  visitOrder: Number(wp?.waypoint_index ?? origIdx + 1),
+                }))
+                .sort((a: { visitOrder: number }, b: { visitOrder: number }) => a.visitOrder - b.visitOrder);
+
+              const optimizedIndices = indexedStops.map((s: { origIdx: number }) => s.origIdx);
+              const rawCoords: Array<[number, number]> = Array.isArray(trip?.geometry?.coordinates)
+                ? trip.geometry.coordinates.map((c: [number, number]) => [Number(c[1]), Number(c[0])])
+                : [];
+              const legs = Array.isArray(trip.legs)
+                ? trip.legs.map((leg: any) => ({
+                    distanceMeters: Math.round(Number(leg?.distance || 0)),
+                    durationSeconds: Math.round(Number(leg?.duration || 0)),
+                  }))
+                : [];
+
+              const payload = {
+                success: true,
+                provider: 'osrm-trip',
+                isFallbackStraightLine: false,
+                distanceMeters: Math.round(Number(trip.distance || 0)),
+                durationSeconds: Math.round(Number(trip.duration || 0)),
+                coordinates: rawCoords,
+                legs,
+                optimizedIntermediateWaypointIndex: optimizedIndices,
+              };
+              saveRouteCache(payload);
+              return res.json(payload);
+            }
+          }
+        } else {
+          // OSRM Route API: Exact driving road path through origin -> intermediates -> destination in order
+          const routePoints = [origin, ...validIntermediates, destination];
+          const coordStr = routePoints
+            .map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`)
+            .join(';');
+          const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=false`;
+
+          const osrmRes = await fetch(osrmUrl, {
+            method: 'GET',
+            headers: { 'User-Agent': 'IORA-Delivery-Route-Planner/1.0' },
+            signal: AbortSignal.timeout(15000),
+          });
+
+          if (osrmRes.ok) {
+            const data = (await osrmRes.json()) as any;
+            const route = data?.routes?.[0];
+            if (data?.code === 'Ok' && route) {
+              const rawCoords: Array<[number, number]> = Array.isArray(route?.geometry?.coordinates)
+                ? route.geometry.coordinates.map((c: [number, number]) => [Number(c[1]), Number(c[0])])
+                : [];
+              const legs = Array.isArray(route.legs)
+                ? route.legs.map((leg: any) => ({
+                    distanceMeters: Math.round(Number(leg?.distance || 0)),
+                    durationSeconds: Math.round(Number(leg?.duration || 0)),
+                  }))
+                : [];
+
+              const payload = {
+                success: true,
+                provider: 'osrm-route',
+                isFallbackStraightLine: false,
+                distanceMeters: Math.round(Number(route.distance || 0)),
+                durationSeconds: Math.round(Number(route.duration || 0)),
+                coordinates: rawCoords,
+                legs,
+              };
+              saveRouteCache(payload);
+              return res.json(payload);
+            }
+          }
+        }
+      } catch (osrmErr) {
+        console.warn('OSRM request failed, falling back to local TSP/Haversine estimate:', osrmErr);
+      }
+
+      // Seamless fallback if public OSRM server temporarily times out
+      const fallbackPayload = buildFallbackPayload();
+      return res.json(fallbackPayload);
     } catch (err: any) {
       console.error('/api/maps/compute-route error:', err);
       return res.status(500).json({

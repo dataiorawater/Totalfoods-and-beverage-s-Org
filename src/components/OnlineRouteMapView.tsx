@@ -1,12 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import {
-  APIProvider,
-  Map as GoogleMap,
-  AdvancedMarker,
-  InfoWindow,
-  useMap,
-  useMapsLibrary,
-} from '@vis.gl/react-google-maps';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   MapPin,
   Navigation,
@@ -23,26 +17,50 @@ import {
   Truck,
   AlertTriangle,
   Loader2,
-  Clock,
   Route as RouteIcon,
   Eye,
   EyeOff,
   Save,
-  Search,
   RefreshCw,
+  Move,
+  Crosshair,
+  Map as MapIcon,
 } from 'lucide-react';
 import { PlannedTruckTrip, OnlineGroupedOrder } from '../utils/onlineOrderCsv';
 
 // ============================================================================
-// CONSTANTS & TYPES
+// CONSTANTS & TYPES (100% Free OpenStreetMap + Leaflet + OSRM, Zero API Key)
 // ============================================================================
-const BUILD_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
-const MAPS_ATTRIBUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
-const DEPOT_STORAGE_KEY = 'iora_online_depot_config_v1';
-const GEOCODE_CACHE_STORAGE_KEY = 'iora_online_geocode_cache_v1';
+const DEPOT_STORAGE_KEY = 'iora_online_depot_config_v2';
+const GEOCODE_CACHE_STORAGE_KEY = 'iora_online_osm_geocode_cache_v1';
 const ROUTE_ORDER_STORAGE_KEY = 'iora_online_route_order_v1';
-// Strictly under Google Maps Platform 30-day ToS cache limit (14 days)
-const CLIENT_GEOCODE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const TILE_STYLE_STORAGE_KEY = 'iora_online_map_tile_style_v1';
+
+type MapTileStyle = 'osm' | 'carto_light' | 'satellite';
+
+const MAP_TILE_LAYERS: Record<
+  MapTileStyle,
+  { label: string; url: string; attribution: string; maxZoom: number }
+> = {
+  osm: {
+    label: 'แผนที่ถนน (OSM)',
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    maxZoom: 19,
+  },
+  carto_light: {
+    label: 'แผนที่โทนสว่าง',
+    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    maxZoom: 19,
+  },
+  satellite: {
+    label: 'ภาพถ่ายดาวเทียม',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri World Imagery',
+    maxZoom: 19,
+  },
+};
 
 const TRUCK_ROUTE_COLORS = [
   '#2563EB', // Blue
@@ -66,11 +84,11 @@ export interface DepotConfig {
 }
 
 const DEFAULT_DEPOT_CONFIG: DepotConfig = {
-  name: 'คลังสินค้าหลัก (ยังไม่ได้ระบุที่อยู่จริง)',
-  address: 'กรุงเทพมหานคร ประเทศไทย',
-  lat: 13.7563,
-  lng: 100.5018,
-  isConfigured: false,
+  name: 'บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด',
+  address: 'ซอยท่านผู้หญิง ต.เทพารักษ์ อ.เมืองสมุทรปราการ จ.สมุทรปราการ 10270',
+  lat: 13.6319965,
+  lng: 100.6026683,
+  isConfigured: true,
 };
 
 interface CachedGeocodeEntry {
@@ -78,6 +96,7 @@ interface CachedGeocodeEntry {
   lng: number;
   formattedAddress: string;
   approximate: boolean;
+  manualPin?: boolean;
   cachedAt: number;
 }
 
@@ -86,8 +105,7 @@ interface DeliveryStop {
   addressQuery: string;
   displayAddress: string;
   postalCode: string;
-  district: string;
-  province: string;
+  city: string;
   recipientNames: string[];
   phones: string[];
   orders: OnlineGroupedOrder[];
@@ -100,8 +118,9 @@ interface DeliveryStop {
 interface ComputedRouteData {
   distanceMeters: number;
   durationSeconds: number;
-  encodedPolylines: string[];
+  coordinates: Array<[number, number]>; // [lat, lng] for Leaflet Polyline
   legs: Array<{ distanceMeters: number; durationSeconds: number }>;
+  isFallbackStraightLine?: boolean;
   optimizedApplied?: boolean;
 }
 
@@ -110,6 +129,18 @@ interface OnlineRouteMapViewProps {
   truckTrips: PlannedTruckTrip[];
   initialSelectedTripId?: string | null;
   onClearInitialSelection?: () => void;
+}
+
+// ============================================================================
+// HELPERS
+// ============================================================================
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function getTripDisplayTitle(trip: PlannedTruckTrip): string {
@@ -124,9 +155,6 @@ function getTripShortLabel(trip: PlannedTruckTrip): string {
   return trip.vehiclePlate || trip.tripId;
 }
 
-// ============================================================================
-// HELPERS
-// ============================================================================
 function loadDepotConfig(): DepotConfig {
   try {
     const raw = localStorage.getItem(DEPOT_STORAGE_KEY);
@@ -159,16 +187,9 @@ function loadGeocodeCache(): Record<string, CachedGeocodeEntry> {
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return {};
-    const now = Date.now();
     const cleaned: Record<string, CachedGeocodeEntry> = {};
     for (const [k, v] of Object.entries(parsed as Record<string, any>)) {
-      if (
-        v &&
-        typeof v.lat === 'number' &&
-        typeof v.lng === 'number' &&
-        typeof v.cachedAt === 'number' &&
-        now - v.cachedAt < CLIENT_GEOCODE_TTL_MS
-      ) {
+      if (v && typeof v.lat === 'number' && typeof v.lng === 'number') {
         cleaned[k] = v as CachedGeocodeEntry;
       }
     }
@@ -181,13 +202,22 @@ function loadGeocodeCache(): Record<string, CachedGeocodeEntry> {
 function saveGeocodeCache(cache: Record<string, CachedGeocodeEntry>) {
   try {
     const entries = Object.entries(cache);
+    // Always preserve manual pins first when trimming
     const trimmed =
-      entries.length > 800
-        ? Object.fromEntries(entries.sort((a, b) => b[1].cachedAt - a[1].cachedAt).slice(0, 800))
+      entries.length > 1500
+        ? Object.fromEntries(
+            entries
+              .sort((a, b) => {
+                if (a[1].manualPin && !b[1].manualPin) return -1;
+                if (!a[1].manualPin && b[1].manualPin) return 1;
+                return (b[1].cachedAt || 0) - (a[1].cachedAt || 0);
+              })
+              .slice(0, 1500)
+          )
         : cache;
     localStorage.setItem(GEOCODE_CACHE_STORAGE_KEY, JSON.stringify(trimmed));
   } catch {
-    // ignore storage quota errors
+    // ignore
   }
 }
 
@@ -208,6 +238,16 @@ function saveRouteOrders(ordersMap: Record<string, string[]>) {
   } catch {
     // ignore
   }
+}
+
+function loadTileStyle(): MapTileStyle {
+  try {
+    const raw = localStorage.getItem(TILE_STYLE_STORAGE_KEY);
+    if (raw === 'osm' || raw === 'carto_light' || raw === 'satellite') return raw;
+  } catch {
+    // ignore
+  }
+  return 'osm';
 }
 
 function buildAddressQueryForOrder(ord: OnlineGroupedOrder): string {
@@ -242,8 +282,7 @@ function buildStopsForTrip(trip: PlannedTruckTrip): DeliveryStop[] {
         addressQuery: buildAddressQueryForOrder(ord),
         displayAddress: ord.address || [ord.city, ord.postalCode].filter(Boolean).join(' '),
         postalCode: ord.postalCode || '',
-        district: ord.city || '',
-        province: '',
+        city: ord.city || '',
         recipientNames: ord.recipientName ? [ord.recipientName] : [],
         phones: ord.phone ? [ord.phone] : [],
         orders: [ord],
@@ -287,44 +326,8 @@ function formatDurationThai(seconds: number): string {
 }
 
 /**
- * Fallback Google Encoded Polyline decoder (used if geometry library is still loading)
- */
-function decodePolylineFallback(encoded: string): Array<{ lat: number; lng: number }> {
-  const points: Array<{ lat: number; lng: number }> = [];
-  let index = 0;
-  let lat = 0;
-  let lng = 0;
-
-  while (index < encoded.length) {
-    let b: number;
-    let shift = 0;
-    let result = 0;
-    do {
-      b = encoded.charCodeAt(index++) - 63;
-      result |= (b & 0x1f) << shift;
-      shift += 5;
-    } while (b >= 0x20);
-    const dlat = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
-    lat += dlat;
-
-    shift = 0;
-    result = 0;
-    do {
-      b = encoded.charCodeAt(index++) - 63;
-      result |= (b & 0x1f) << shift;
-      shift += 5;
-    } while (b >= 0x20);
-    const dlng = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
-    lng += dlng;
-
-    points.push({ lat: lat / 1e5, lng: lng / 1e5 });
-  }
-  return points;
-}
-
-/**
- * Generates Google Maps Mobile/Web Directions URLs chunked to <= 9 waypoints per segment
- * (Google Maps mobile navigation limit) with the final segment returning to the depot.
+ * Generates 100% Free Google Maps Mobile/Web Directions URLs chunked to <= 9 waypoints
+ * per link (Google Maps mobile app limit) with the final segment returning to the Depot.
  */
 function buildDriverNavigationSegments(
   depot: DepotConfig,
@@ -368,7 +371,10 @@ function buildDriverNavigationSegments(
       : `จุด ${startIdx + 1}–${endIdx}`;
 
     segments.push({
-      title: coords.length <= MAX_WAYPOINTS_PER_LINK ? 'เปิดนำทางทั้งรอบ (ไป–กลับคลัง)' : `ช่วงที่ ${segNum} (${rangeLabel})`,
+      title:
+        coords.length <= MAX_WAYPOINTS_PER_LINK
+          ? 'เปิดนำทาง Google Maps (ไป–กลับคลัง)'
+          : `ช่วงที่ ${segNum} (${rangeLabel})`,
       stopRange: rangeLabel,
       url: url.toString(),
     });
@@ -381,99 +387,7 @@ function buildDriverNavigationSegments(
 }
 
 // ============================================================================
-// MAP OVERLAY CHILD COMPONENT (Polylines + Auto-Fit Viewport)
-// ============================================================================
-interface MapOverlaysProps {
-  depot: DepotConfig;
-  polylines: Array<{ id: string; color: string; encodedList: string[]; dashed?: boolean }>;
-  allVisiblePoints: Array<{ lat: number; lng: number }>;
-  focusPoint: { lat: number; lng: number; nonce: number } | null;
-}
-
-const MapPolylinesAndBounds: React.FC<MapOverlaysProps> = ({
-  depot,
-  polylines,
-  allVisiblePoints,
-  focusPoint,
-}) => {
-  const map = useMap();
-  const geometryLib = useMapsLibrary('geometry');
-  const renderedPolylinesRef = useRef<google.maps.Polyline[]>([]);
-  const lastBoundsSigRef = useRef<string>('');
-
-  // Render encoded polylines cleanly with full cleanup
-  useEffect(() => {
-    renderedPolylinesRef.current.forEach((p) => p.setMap(null));
-    renderedPolylinesRef.current = [];
-
-    if (!map || typeof google === 'undefined' || !google.maps) return;
-
-    const created: google.maps.Polyline[] = [];
-    for (const item of polylines) {
-      for (const encoded of item.encodedList) {
-        if (!encoded) continue;
-        const path =
-          geometryLib?.encoding?.decodePath
-            ? geometryLib.encoding.decodePath(encoded)
-            : decodePolylineFallback(encoded);
-        if (!path || path.length === 0) continue;
-
-        const poly = new google.maps.Polyline({
-          path,
-          geodesic: true,
-          strokeColor: item.color,
-          strokeOpacity: item.dashed ? 0.55 : 0.88,
-          strokeWeight: item.dashed ? 3 : 4.5,
-          zIndex: item.dashed ? 1 : 5,
-          map,
-        });
-        created.push(poly);
-      }
-    }
-
-    renderedPolylinesRef.current = created;
-    return () => {
-      renderedPolylinesRef.current.forEach((p) => p.setMap(null));
-      renderedPolylinesRef.current = [];
-    };
-  }, [map, geometryLib, polylines]);
-
-  // Fit bounds when visible points change meaningfully
-  useEffect(() => {
-    if (!map || typeof google === 'undefined' || !google.maps) return;
-    const pts = [{ lat: depot.lat, lng: depot.lng }, ...allVisiblePoints];
-    const sig = pts.map((p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`).join('|');
-    if (sig === lastBoundsSigRef.current) return;
-    lastBoundsSigRef.current = sig;
-
-    if (pts.length <= 1) {
-      map.panTo({ lat: depot.lat, lng: depot.lng });
-      map.setZoom(12);
-      return;
-    }
-
-    const bounds = new google.maps.LatLngBounds();
-    for (const p of pts) {
-      bounds.extend(p);
-    }
-    map.fitBounds(bounds, { top: 48, right: 48, bottom: 48, left: 48 });
-  }, [map, depot.lat, depot.lng, allVisiblePoints]);
-
-  // Pan to focused stop when user clicks an item in the sidebar
-  useEffect(() => {
-    if (!map || !focusPoint) return;
-    map.panTo({ lat: focusPoint.lat, lng: focusPoint.lng });
-    const currentZoom = map.getZoom() || 11;
-    if (currentZoom < 14) {
-      map.setZoom(14);
-    }
-  }, [map, focusPoint]);
-
-  return null;
-};
-
-// ============================================================================
-// MAIN ROUTE MAP VIEW COMPONENT
+// MAIN ROUTE MAP VIEW COMPONENT (LEAFLET + OSM + OSRM)
 // ============================================================================
 export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   planDate,
@@ -481,39 +395,10 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   initialSelectedTripId,
   onClearInitialSelection,
 }) => {
-  // Resolve Google Maps browser API key from Vite env OR runtime server /api/maps/config fallback
-  const [mapsApiKey, setMapsApiKey] = useState<string>(BUILD_MAPS_API_KEY);
-  const [isLoadingMapsKey, setIsLoadingMapsKey] = useState<boolean>(() => !BUILD_MAPS_API_KEY);
-
-  useEffect(() => {
-    if (BUILD_MAPS_API_KEY) {
-      setMapsApiKey(BUILD_MAPS_API_KEY);
-      setIsLoadingMapsKey(false);
-      return;
-    }
-    let cancelled = false;
-    setIsLoadingMapsKey(true);
-    fetch('/api/maps/config')
-      .then((res) => res.json())
-      .then((data) => {
-        if (cancelled) return;
-        const runtimeKey = String(data?.apiKey || '').trim();
-        if (runtimeKey) setMapsApiKey(runtimeKey);
-      })
-      .catch(() => {
-        // ignore network error; fallback UI will show if still empty
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingMapsKey(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const [mapMode, setMapMode] = useState<'single' | 'all'>(() =>
     initialSelectedTripId ? 'single' : truckTrips.length > 0 ? 'single' : 'all'
   );
+  const [tileStyle, setTileStyle] = useState<MapTileStyle>(loadTileStyle);
   const [selectedTripId, setSelectedTripId] = useState<string>(() => {
     if (initialSelectedTripId && truckTrips.some((t) => t.tripId === initialSelectedTripId)) {
       return initialSelectedTripId;
@@ -522,7 +407,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   });
   const [hiddenAllTripIds, setHiddenAllTripIds] = useState<string[]>([]);
 
-  // Depot configuration (editable in web UI)
+  // Depot configuration (editable by address search, lat/lng paste, OR dragging the Depot pin!)
   const [depot, setDepot] = useState<DepotConfig>(loadDepotConfig);
   const [isEditingDepot, setIsEditingDepot] = useState<boolean>(() => !loadDepotConfig().isConfigured);
   const [depotDraftName, setDepotDraftName] = useState<string>(() => loadDepotConfig().name);
@@ -533,7 +418,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   const [isGeocodingDepot, setIsGeocodingDepot] = useState(false);
   const [depotStatusMsg, setDepotStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Geocode cache (keyed by addressQuery) & custom stop ordering (keyed by `${planDate}::${tripId}`)
+  // Geocode cache (including manual dragged pins) & custom stop sequence
   const [geocodeCache, setGeocodeCache] = useState<Record<string, CachedGeocodeEntry>>(loadGeocodeCache);
   const [savedOrdersByTrip, setSavedOrdersByTrip] = useState<Record<string, string[]>>(loadSavedRouteOrders);
   const [geocodingProgress, setGeocodingProgress] = useState<{ active: boolean; done: number; total: number }>({
@@ -542,17 +427,26 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     total: 0,
   });
 
-  // Computed Routes API v2 data keyed by `${tripId}::${stopSignature}`
+  // Computed OSRM route data keyed by tripId
   const [routesByTripId, setRoutesByTripId] = useState<Record<string, ComputedRouteData>>({});
   const [computingTripIds, setComputingTripIds] = useState<Record<string, boolean>>({});
   const [optimizingTripId, setOptimizingTripId] = useState<string | null>(null);
-  const [routeError, setRouteError] = useState<string | null>(null);
+  const [routeNotice, setRouteNotice] = useState<string | null>(null);
 
-  // Interactive selection / InfoWindow state
+  // Interactive selection & manual pin-drop mode
   const [activeStopKey, setActiveStopKey] = useState<string | null>(null);
-  const [activeDepotInfo, setActiveDepotInfo] = useState(false);
-  const [focusPoint, setFocusPoint] = useState<{ lat: number; lng: number; nonce: number } | null>(null);
+  const [pinningStop, setPinningStop] = useState<{ stop: DeliveryStop; tripId: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Leaflet imperative refs
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const overlayLayerRef = useRef<L.LayerGroup | null>(null);
+  const markerInstancesRef = useRef<Record<string, L.Marker>>({});
+  const lastBoundsSigRef = useRef<string>('');
+  const pinningStopRef = useRef<{ stop: DeliveryStop; tripId: string } | null>(null);
+  pinningStopRef.current = pinningStop;
 
   // Sync external trip selection when user clicks "ดูแผนที่เส้นทาง" on a truck card
   useEffect(() => {
@@ -567,7 +461,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     }
   }, [initialSelectedTripId, truckTrips, selectedTripId, onClearInitialSelection]);
 
-  // Assign deterministic colors per truck trip
+  // Deterministic colors per truck trip
   const tripColorById = useMemo(() => {
     const mapObj: Record<string, string> = {};
     truckTrips.forEach((t, idx) => {
@@ -579,7 +473,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     return mapObj;
   }, [truckTrips]);
 
-  // Build ordered delivery stops for every trip (respecting saved optimized/manual order)
+  // Build ordered delivery stops for each trip
   const stopsByTripId = useMemo(() => {
     const out: Record<string, DeliveryStop[]> = {};
     for (const trip of truckTrips) {
@@ -620,11 +514,11 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     return truckTrips.filter((t) => !hiddenAllTripIds.includes(t.tripId));
   }, [mapMode, activeTrip, truckTrips, hiddenAllTripIds]);
 
-  // Trigger geocoding for visible trips' uncached stops
+  // ============================================================================
+  // FREE OSM GEOCODING FOR VISIBLE TRIPS (PHOTON + NOMINATIM, CACHED FOREVER)
+  // ============================================================================
   const geocodeInFlightRef = useRef<Record<string, boolean>>({});
-  const triggerQuotaEvent = useCallback(() => {
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-  }, []);
+  const failedGeocodeKeysRef = useRef<Record<string, boolean>>({});
 
   useEffect(() => {
     const uncachedItems: Array<{ key: string; address: string; postalCode?: string }> = [];
@@ -635,7 +529,13 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
       for (const stop of stops) {
         const cacheKey = stop.addressQuery;
         if (!cacheKey || seenKeys[cacheKey]) continue;
-        if (geocodeCache[cacheKey] || geocodeInFlightRef.current[cacheKey]) continue;
+        if (
+          geocodeCache[cacheKey] ||
+          geocodeInFlightRef.current[cacheKey] ||
+          failedGeocodeKeysRef.current[cacheKey]
+        ) {
+          continue;
+        }
         seenKeys[cacheKey] = true;
         uncachedItems.push({
           key: cacheKey,
@@ -656,7 +556,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     (async () => {
       try {
         const mergedUpdates: Record<string, CachedGeocodeEntry> = {};
-        const BATCH_SIZE = 20;
+        const BATCH_SIZE = 12;
         let doneCount = 0;
 
         for (let i = 0; i < uncachedItems.length; i += BATCH_SIZE) {
@@ -668,22 +568,20 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
             body: JSON.stringify({ addresses: batch }),
           });
           const data = await res.json().catch(() => ({}));
-          if (res.status === 429 || data?.quotaExceeded) {
-            triggerQuotaEvent();
-            setRouteError('โควตา Google Maps เต็มชั่วคราว ไม่สามารถแปลงพิกัดที่อยู่เพิ่มได้');
-            break;
-          }
           if (data?.results && typeof data.results === 'object') {
             const now = Date.now();
-            for (const [key, val] of Object.entries(data.results as Record<string, any>)) {
+            for (const item of batch) {
+              const val = data.results[item.key];
               if (val?.found && typeof val.lat === 'number' && typeof val.lng === 'number') {
-                mergedUpdates[key] = {
+                mergedUpdates[item.key] = {
                   lat: val.lat,
                   lng: val.lng,
-                  formattedAddress: String(val.formattedAddress || key),
+                  formattedAddress: String(val.formattedAddress || item.address),
                   approximate: Boolean(val.approximate),
                   cachedAt: now,
                 };
+              } else {
+                failedGeocodeKeysRef.current[item.key] = true;
               }
             }
           }
@@ -701,7 +599,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
           });
         }
       } catch (err) {
-        console.error('Geocode batch error:', err);
+        console.error('Free OSM geocode batch error:', err);
       } finally {
         uncachedItems.forEach((it) => {
           delete geocodeInFlightRef.current[it.key];
@@ -715,9 +613,11 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [visibleTrips, stopsByTripId, geocodeCache, triggerQuotaEvent]);
+  }, [visibleTrips, stopsByTripId, geocodeCache]);
 
-  // Compute round-trip route via Routes API v2 for a given trip
+  // ============================================================================
+  // FREE OSRM ROUND-TRIP ROUTING & AUTO-OPTIMIZE TSP
+  // ============================================================================
   const computeRouteForTrip = useCallback(
     async (tripId: string, optimize: boolean) => {
       const stops = stopsByTripId[tripId] || [];
@@ -727,7 +627,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
 
       if (geocodedStops.length === 0) return;
 
-      setRouteError(null);
+      setRouteNotice(null);
       if (optimize) {
         setOptimizingTripId(tripId);
       } else {
@@ -740,24 +640,25 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             origin: { lat: depot.lat, lng: depot.lng },
-            destination: { lat: depot.lat, lng: depot.lng }, // Round-trip back to depot
+            destination: { lat: depot.lat, lng: depot.lng }, // Round-trip back to Depot
             intermediates: geocodedStops.map((g) => ({ lat: g.geo.lat, lng: g.geo.lng })),
             optimizeWaypointOrder: optimize,
           }),
         });
 
         const data = await res.json().catch(() => ({}));
-        if (res.status === 429 || data?.quotaExceeded) {
-          triggerQuotaEvent();
-          setRouteError('โควตาการคำนวณเส้นทาง Google Maps เต็มชั่วคราว');
-          return;
-        }
         if (!res.ok || !data?.success) {
-          setRouteError(data?.error || 'ไม่สามารถคำนวณเส้นทางถนนสำหรับคันนี้ได้');
+          setRouteNotice(data?.error || 'ไม่สามารถคำนวณเส้นทางถนนสำหรับคันนี้ได้');
           return;
         }
 
-        // If optimizeWaypointOrder succeeded, apply the returned optimized stop order
+        if (data.isFallbackStraightLine) {
+          setRouteNotice(
+            'เซิร์ฟเวอร์เส้นทางถนนสาธารณะ (OSRM) ตอบสนองช้าชั่วคราว จึงแสดงเส้นทางประมาณการให้ก่อน — กด "คำนวณใหม่" อีกครั้งเพื่อดึงเส้นถนนจริง'
+          );
+        }
+
+        // Apply optimized stop order returned by OSRM Trip API
         if (
           optimize &&
           Array.isArray(data.optimizedIntermediateWaypointIndex) &&
@@ -783,14 +684,15 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
           [tripId]: {
             distanceMeters: Number(data.distanceMeters || 0),
             durationSeconds: Number(data.durationSeconds || 0),
-            encodedPolylines: Array.isArray(data.encodedPolylines) ? data.encodedPolylines : [],
+            coordinates: Array.isArray(data.coordinates) ? data.coordinates : [],
             legs: Array.isArray(data.legs) ? data.legs : [],
+            isFallbackStraightLine: Boolean(data.isFallbackStraightLine),
             optimizedApplied: optimize,
           },
         }));
       } catch (err: any) {
-        console.error('Compute route error:', err);
-        setRouteError(err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อระบบคำนวณเส้นทาง');
+        console.error('Compute OSRM route error:', err);
+        setRouteNotice(err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อระบบคำนวณเส้นทาง');
       } finally {
         if (optimize) {
           setOptimizingTripId(null);
@@ -799,10 +701,10 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         }
       }
     },
-    [stopsByTripId, geocodeCache, depot.lat, depot.lng, planDate, triggerQuotaEvent]
+    [stopsByTripId, geocodeCache, depot.lat, depot.lng, planDate]
   );
 
-  // Auto-compute route for the active truck in Single Mode whenever stops or depot change (and stops are geocoded)
+  // Auto-compute OSRM route for active truck whenever its stops, dragged pins, or Depot change
   const lastAutoRouteSigRef = useRef<string>('');
   useEffect(() => {
     if (mapMode !== 'single' || !activeTrip) return;
@@ -811,7 +713,10 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     if (geocoded.length === 0) return;
 
     const sig = `${activeTrip.tripId}|${depot.lat.toFixed(5)},${depot.lng.toFixed(5)}|${geocoded
-      .map((s) => `${s.stopKey}:${geocodeCache[s.addressQuery].lat.toFixed(4)},${geocodeCache[s.addressQuery].lng.toFixed(4)}`)
+      .map(
+        (s) =>
+          `${s.stopKey}:${geocodeCache[s.addressQuery].lat.toFixed(5)},${geocodeCache[s.addressQuery].lng.toFixed(5)}`
+      )
       .join(';')}`;
 
     if (sig === lastAutoRouteSigRef.current) return;
@@ -819,138 +724,132 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     computeRouteForTrip(activeTrip.tripId, false);
   }, [mapMode, activeTrip, stopsByTripId, geocodeCache, depot.lat, depot.lng, computeRouteForTrip]);
 
-  // Manual stop reordering (move up / move down / reset)
-  const handleMoveStop = (tripId: string, stopIndex: number, direction: -1 | 1) => {
-    const stops = stopsByTripId[tripId] || [];
-    const targetIdx = stopIndex + direction;
-    if (targetIdx < 0 || targetIdx >= stops.length) return;
-    const keys = stops.map((s) => s.stopKey);
-    const [moved] = keys.splice(stopIndex, 1);
-    keys.splice(targetIdx, 0, moved);
-    const savedKey = `${planDate}::${tripId}`;
-    setSavedOrdersByTrip((prev) => {
-      const next = { ...prev, [savedKey]: keys };
-      saveRouteOrders(next);
-      return next;
-    });
-  };
+  // Update a stop's pin manually (from dragging marker OR click-to-pin mode)
+  const handleManualPinStop = useCallback(
+    (stop: DeliveryStop, lat: number, lng: number) => {
+      delete failedGeocodeKeysRef.current[stop.addressQuery];
+      setGeocodeCache((prev) => {
+        const next: Record<string, CachedGeocodeEntry> = {
+          ...prev,
+          [stop.addressQuery]: {
+            lat,
+            lng,
+            formattedAddress: stop.displayAddress,
+            approximate: false,
+            manualPin: true,
+            cachedAt: Date.now(),
+          },
+        };
+        saveGeocodeCache(next);
+        return next;
+      });
+    },
+    []
+  );
 
-  const handleResetStopOrder = (tripId: string) => {
-    const savedKey = `${planDate}::${tripId}`;
-    setSavedOrdersByTrip((prev) => {
+  // Reset a manually adjusted stop pin so OSM geocodes it fresh
+  const handleResetStopPin = useCallback((stop: DeliveryStop) => {
+    delete failedGeocodeKeysRef.current[stop.addressQuery];
+    setGeocodeCache((prev) => {
       const next = { ...prev };
-      delete next[savedKey];
-      saveRouteOrders(next);
+      delete next[stop.addressQuery];
+      saveGeocodeCache(next);
       return next;
     });
-  };
+  }, []);
 
-  // Depot editor handlers (supports address geocoding OR direct "lat, lng" input)
-  const handleGeocodeAndSaveDepot = async () => {
-    setDepotStatusMsg(null);
-    const trimmedCoords = depotDraftLatLng.trim();
-    const coordMatch = trimmedCoords.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
-    const addrChanged = depotDraftAddress.trim() !== depot.address.trim();
-
-    // If user typed a new address, geocode the address first
-    if (depotDraftAddress.trim() && (addrChanged || !coordMatch)) {
-      setIsGeocodingDepot(true);
-      try {
-        const res = await fetch('/api/maps/geocode', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            addresses: [{ key: 'depot', address: `${depotDraftAddress.trim()} Thailand` }],
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.status === 429 || data?.quotaExceeded) {
-          triggerQuotaEvent();
-          setDepotStatusMsg({ type: 'err', text: 'โควตา Google Maps เต็มชั่วคราว กรุณากรอกพิกัด ละติจูด, ลองจิจูด แทน' });
-          return;
-        }
-        const hit = data?.results?.depot;
-        if (hit?.found && typeof hit.lat === 'number' && typeof hit.lng === 'number') {
-          const updated: DepotConfig = {
-            name: depotDraftName.trim() || 'คลังสินค้าหลัก',
-            address: hit.formattedAddress || depotDraftAddress.trim(),
-            lat: hit.lat,
-            lng: hit.lng,
-            isConfigured: true,
-          };
-          setDepot(updated);
-          setDepotDraftAddress(updated.address);
-          setDepotDraftLatLng(`${updated.lat.toFixed(6)}, ${updated.lng.toFixed(6)}`);
-          localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(updated));
-          setRoutesByTripId({});
-          lastAutoRouteSigRef.current = '';
-          setDepotStatusMsg({ type: 'ok', text: 'บันทึกพิกัดคลังสินค้าเรียบร้อยแล้ว' });
-          setIsEditingDepot(false);
-          return;
-        }
-        setDepotStatusMsg({
-          type: 'err',
-          text: 'ค้นหาที่อยู่ไม่พบ ลองใส่ชื่อสถานที่ให้ชัดเจนขึ้น หรือวางพิกัด Lat, Lng จาก Google Maps',
-        });
-        return;
-      } catch {
-        setDepotStatusMsg({ type: 'err', text: 'ไม่สามารถเชื่อมต่อระบบค้นหาพิกัดได้' });
-        return;
-      } finally {
-        setIsGeocodingDepot(false);
-      }
-    }
-
-    // Otherwise save directly from lat, lng coordinates
-    if (coordMatch) {
-      const lat = parseFloat(coordMatch[1]);
-      const lng = parseFloat(coordMatch[2]);
-      if (lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-        const updated: DepotConfig = {
-          name: depotDraftName.trim() || 'คลังสินค้าหลัก',
-          address: depotDraftAddress.trim() || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
-          lat,
-          lng,
-          isConfigured: true,
-        };
-        setDepot(updated);
-        localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(updated));
-        setRoutesByTripId({});
-        lastAutoRouteSigRef.current = '';
-        setDepotStatusMsg({ type: 'ok', text: 'บันทึกพิกัดคลังสินค้าเรียบร้อยแล้ว' });
-        setIsEditingDepot(false);
-        return;
-      }
-    }
-
-    setDepotStatusMsg({
-      type: 'err',
-      text: 'กรุณาระบุที่อยู่คลังสินค้า หรือพิกัดรูปแบบ 13.7563, 100.5018',
+  // Update Depot when user drags the Depot pin directly on the map
+  const handleDragDepotPin = useCallback((lat: number, lng: number) => {
+    setDepot((prev) => {
+      const updated: DepotConfig = {
+        ...prev,
+        name: prev.isConfigured ? prev.name : 'คลังสินค้าหลัก',
+        lat,
+        lng,
+        isConfigured: true,
+      };
+      localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(updated));
+      setDepotDraftLatLng(`${lat.toFixed(6)}, ${lng.toFixed(6)}`);
+      return updated;
     });
-  };
+    setRoutesByTripId({});
+    lastAutoRouteSigRef.current = '';
+  }, []);
 
-  // Compute all visible routes in "all" mode on user demand
-  const handleComputeAllVisibleRoutes = async () => {
-    for (const trip of visibleTrips) {
-      await computeRouteForTrip(trip.tripId, false);
+  // ============================================================================
+  // LEAFLET MAP LIFECYCLE (INIT, TILE LAYER, MARKERS, DRAG, POLYLINES, BOUNDS)
+  // ============================================================================
+  useEffect(() => {
+    if (!mapContainerRef.current || mapInstanceRef.current) return;
+
+    const map = L.map(mapContainerRef.current, {
+      center: [depot.lat, depot.lng],
+      zoom: 11,
+      zoomControl: true,
+      scrollWheelZoom: true,
+    });
+
+    const initialTile = MAP_TILE_LAYERS[tileStyle];
+    tileLayerRef.current = L.tileLayer(initialTile.url, {
+      attribution: initialTile.attribution,
+      maxZoom: initialTile.maxZoom,
+    }).addTo(map);
+
+    overlayLayerRef.current = L.layerGroup().addTo(map);
+    mapInstanceRef.current = map;
+
+    // Support click-to-pin for addresses OSM couldn't auto-locate
+    map.on('click', (e: L.LeafletMouseEvent) => {
+      const target = pinningStopRef.current;
+      if (target) {
+        handleManualPinStop(target.stop, e.latlng.lat, e.latlng.lng);
+        setPinningStop(null);
+      }
+    });
+
+    // Ensure proper Leaflet sizing after layout paint
+    const resizeTimer = window.setTimeout(() => {
+      map.invalidateSize();
+    }, 150);
+
+    return () => {
+      window.clearTimeout(resizeTimer);
+      map.remove();
+      mapInstanceRef.current = null;
+      tileLayerRef.current = null;
+      overlayLayerRef.current = null;
+      markerInstancesRef.current = {};
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Switch Leaflet tile layer style (OSM / Carto Light / Esri Satellite)
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
     }
-  };
+    const cfg = MAP_TILE_LAYERS[tileStyle];
+    tileLayerRef.current = L.tileLayer(cfg.url, {
+      attribution: cfg.attribution,
+      maxZoom: cfg.maxZoom,
+    }).addTo(map);
+    try {
+      localStorage.setItem(TILE_STYLE_STORAGE_KEY, tileStyle);
+    } catch {
+      // ignore
+    }
+  }, [tileStyle]);
 
-  // Build polylines & marker points for the GoogleMap canvas
-  const mapPolylines = useMemo(() => {
-    return visibleTrips
-      .map((trip) => {
-        const computed = routesByTripId[trip.tripId];
-        if (!computed || computed.encodedPolylines.length === 0) return null;
-        return {
-          id: trip.tripId,
-          color: tripColorById[trip.tripId] || '#2563EB',
-          encodedList: computed.encodedPolylines,
-        };
-      })
-      .filter(Boolean) as Array<{ id: string; color: string; encodedList: string[] }>;
-  }, [visibleTrips, routesByTripId, tripColorById]);
+  // Update map cursor in click-to-pin mode
+  useEffect(() => {
+    const el = mapContainerRef.current;
+    if (!el) return;
+    el.style.cursor = pinningStop ? 'crosshair' : '';
+  }, [pinningStop]);
 
+  // Build visible marker list
   const visibleMarkerItems = useMemo(() => {
     const items: Array<{
       markerKey: string;
@@ -980,12 +879,301 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     return items;
   }, [visibleTrips, stopsByTripId, geocodeCache, tripColorById]);
 
-  const allVisiblePoints = useMemo(
-    () => visibleMarkerItems.map((m) => ({ lat: m.geo.lat, lng: m.geo.lng })),
-    [visibleMarkerItems]
-  );
+  // Render Polylines + Draggable Depot & Stop Markers onto Leaflet LayerGroup
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const layerGroup = overlayLayerRef.current;
+    if (!map || !layerGroup) return;
 
-  // Active single-truck stops + navigation links
+    layerGroup.clearLayers();
+    markerInstancesRef.current = {};
+
+    // 1. Draw OSRM Road Polylines for visible trips
+    for (const trip of visibleTrips) {
+      const computed = routesByTripId[trip.tripId];
+      if (!computed || computed.coordinates.length < 2) continue;
+      const color = tripColorById[trip.tripId] || '#2563EB';
+
+      // Subtle white casing underneath for crisp road contrast
+      L.polyline(computed.coordinates, {
+        color: '#FFFFFF',
+        weight: 7,
+        opacity: 0.75,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(layerGroup);
+
+      L.polyline(computed.coordinates, {
+        color,
+        weight: 4.5,
+        opacity: 0.9,
+        dashArray: computed.isFallbackStraightLine ? '8 8' : undefined,
+        lineCap: 'round',
+        lineJoin: 'round',
+      }).addTo(layerGroup);
+    }
+
+    // 2. Draw Draggable Depot Marker (Start & Return Point)
+    const depotIcon = L.divIcon({
+      className: 'iora-depot-div-icon',
+      html: `<div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-100%);">
+        <div style="background:#0F172A;color:#FFFFFF;border:2px solid #FFFFFF;border-radius:10px;padding:4px 9px;font-size:11px;font-weight:700;white-space:nowrap;box-shadow:0 4px 12px rgba(15,23,42,0.35);display:flex;align-items:center;gap:5px;">
+          <span style="display:inline-block;width:8px;height:8px;border-radius:9999px;background:#FBBF24;"></span>
+          <span>คลัง (เริ่ม/กลับ)</span>
+        </div>
+        <div style="width:10px;height:10px;background:#0F172A;border-right:2px solid #FFFFFF;border-bottom:2px solid #FFFFFF;transform:rotate(45deg);margin-top:-6px;"></div>
+      </div>`,
+      iconSize: [0, 0],
+      iconAnchor: [0, 0],
+    });
+
+    const depotMarker = L.marker([depot.lat, depot.lng], {
+      icon: depotIcon,
+      draggable: true,
+      zIndexOffset: 1000,
+    }).addTo(layerGroup);
+
+    depotMarker.bindPopup(
+      `<div style="font-family:inherit;font-size:12px;line-height:1.45;min-width:190px;">
+        <div style="font-weight:700;color:#0F172A;margin-bottom:2px;">คลังสินค้า: ${escapeHtml(depot.name)}</div>
+        <div style="font-size:11px;color:#475569;">${escapeHtml(depot.address)}</div>
+        <div style="font-size:10px;color:#64748B;margin-top:4px;font-family:monospace;">${depot.lat.toFixed(6)}, ${depot.lng.toFixed(6)}</div>
+        <div style="font-size:10px;color:#2563EB;margin-top:4px;font-weight:600;">ลากหมุดนี้เพื่อย้ายตำแหน่งคลังได้ทันที</div>
+      </div>`
+    );
+
+    depotMarker.on('dragend', () => {
+      const pos = depotMarker.getLatLng();
+      handleDragDepotPin(pos.lat, pos.lng);
+    });
+    markerInstancesRef.current['__DEPOT__'] = depotMarker;
+
+    // 3. Draw Numbered Delivery Stop Markers (Draggable in Single Truck Mode!)
+    const canDragStops = mapMode === 'single';
+    for (const item of visibleMarkerItems) {
+      const isSelected = activeStopKey === item.markerKey;
+      const isApprox = item.stop.hasMasked || item.geo.approximate;
+      const size = isSelected ? 34 : 28;
+      const borderStyle = isApprox
+        ? '2.5px dashed #FCD34D'
+        : item.geo.manualPin
+        ? '2.5px solid #34D399'
+        : '2.5px solid #FFFFFF';
+
+      const stopIcon = L.divIcon({
+        className: 'iora-stop-div-icon',
+        html: `<div style="
+          width:${size}px;height:${size}px;
+          border-radius:9999px;
+          background:${item.color};
+          color:#FFFFFF;
+          border:${borderStyle};
+          box-shadow:0 3px 10px rgba(15,23,42,0.32)${isSelected ? ',0 0 0 4px rgba(255,255,255,0.9)' : ''};
+          display:flex;align-items:center;justify-content:center;
+          font-size:${isSelected ? 12 : 11}px;font-weight:800;
+          font-variant-numeric:tabular-nums;
+          cursor:${canDragStops ? 'grab' : 'pointer'};
+        ">${item.stopNumber}</div>`,
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
+      });
+
+      const marker = L.marker([item.geo.lat, item.geo.lng], {
+        icon: stopIcon,
+        draggable: canDragStops,
+        zIndexOffset: isSelected ? 900 : 100 + item.stopNumber,
+      }).addTo(layerGroup);
+
+      const orderNums = item.stop.orders.map((o) => o.orderNumber).join(', ');
+      const approxNote = isApprox
+        ? `<div style="margin-top:5px;padding:4px 6px;border-radius:6px;background:#FFFBEB;border:1px solid #FDE68A;color:#B45309;font-size:10px;font-weight:600;">พิกัดคร่าวๆ — ลากหมุดนี้ไปวางตำแหน่งบ้านจริงได้เลย</div>`
+        : item.geo.manualPin
+        ? `<div style="margin-top:5px;color:#047857;font-size:10px;font-weight:600;">ปรับพิกัดด้วยตนเองแล้ว (จำค่าไว้ให้)</div>`
+        : canDragStops
+        ? `<div style="margin-top:5px;color:#2563EB;font-size:10px;font-weight:600;">ลากหมุดเพื่อปรับจุดจอดรถให้แม่นยำขึ้นได้</div>`
+        : '';
+
+      const urgentNote = item.stop.hasUrgentSla
+        ? `<div style="margin-top:3px;color:#BE123C;font-size:10px;font-weight:700;">! มีออเดอร์ด่วน / ใกล้ครบกำหนด SLA</div>`
+        : '';
+
+      marker.bindPopup(
+        `<div style="font-family:inherit;font-size:12px;line-height:1.45;min-width:210px;max-width:265px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;">
+            <span style="font-weight:700;color:#0F172A;">จุดที่ ${item.stopNumber} · ${escapeHtml(getTripShortLabel(item.trip))}</span>
+            <span style="font-weight:700;color:#1D4ED8;white-space:nowrap;">${item.stop.totalPacks} แพ็ค</span>
+          </div>
+          <div style="font-weight:600;color:#1E293B;">${escapeHtml(item.stop.recipientNames.join(', ') || 'ไม่ระบุชื่อผู้รับ')}</div>
+          <div style="font-size:11px;color:#475569;margin-top:2px;">${escapeHtml(item.stop.displayAddress)}</div>
+          <div style="font-size:10px;color:#64748B;margin-top:3px;">ออเดอร์: ${escapeHtml(orderNums)}</div>
+          ${urgentNote}
+          ${approxNote}
+        </div>`
+      );
+
+      marker.on('click', () => {
+        setActiveStopKey(item.markerKey);
+      });
+
+      if (canDragStops) {
+        marker.on('dragend', () => {
+          const pos = marker.getLatLng();
+          handleManualPinStop(item.stop, pos.lat, pos.lng);
+        });
+      }
+
+      markerInstancesRef.current[item.markerKey] = marker;
+    }
+
+    // 4. Auto-fit bounds only when visible trip set or coordinate set changes meaningfully
+    const allPts: Array<[number, number]> = [
+      [depot.lat, depot.lng],
+      ...visibleMarkerItems.map((m) => [m.geo.lat, m.geo.lng] as [number, number]),
+    ];
+    const boundsSig = `${mapMode}|${visibleTrips.map((t) => t.tripId).join(',')}|${allPts.length}`;
+    if (boundsSig !== lastBoundsSigRef.current) {
+      lastBoundsSigRef.current = boundsSig;
+      if (allPts.length <= 1) {
+        map.setView([depot.lat, depot.lng], 12);
+      } else {
+        const bounds = L.latLngBounds(allPts);
+        map.fitBounds(bounds, { padding: [44, 44], maxZoom: 15 });
+      }
+    }
+  }, [
+    depot,
+    visibleTrips,
+    visibleMarkerItems,
+    routesByTripId,
+    tripColorById,
+    activeStopKey,
+    mapMode,
+    handleDragDepotPin,
+    handleManualPinStop,
+  ]);
+
+  const focusMapOnMarker = (markerKey: string, lat: number, lng: number) => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    map.flyTo([lat, lng], Math.max(map.getZoom(), 15), { duration: 0.45 });
+    const marker = markerInstancesRef.current[markerKey];
+    if (marker) {
+      window.setTimeout(() => marker.openPopup(), 250);
+    }
+  };
+
+  // Manual stop reordering (Up / Down / Reset)
+  const handleMoveStop = (tripId: string, stopIndex: number, direction: -1 | 1) => {
+    const stops = stopsByTripId[tripId] || [];
+    const targetIdx = stopIndex + direction;
+    if (targetIdx < 0 || targetIdx >= stops.length) return;
+    const keys = stops.map((s) => s.stopKey);
+    const [moved] = keys.splice(stopIndex, 1);
+    keys.splice(targetIdx, 0, moved);
+    const savedKey = `${planDate}::${tripId}`;
+    setSavedOrdersByTrip((prev) => {
+      const next = { ...prev, [savedKey]: keys };
+      saveRouteOrders(next);
+      return next;
+    });
+  };
+
+  const handleResetStopOrder = (tripId: string) => {
+    const savedKey = `${planDate}::${tripId}`;
+    setSavedOrdersByTrip((prev) => {
+      const next = { ...prev };
+      delete next[savedKey];
+      saveRouteOrders(next);
+      return next;
+    });
+  };
+
+  // Depot editor: geocode address via free OSM OR parse pasted lat, lng directly
+  const handleGeocodeAndSaveDepot = async () => {
+    setDepotStatusMsg(null);
+    const trimmedCoords = depotDraftLatLng.trim();
+    const coordMatch = trimmedCoords.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+    const addrChanged = depotDraftAddress.trim() !== depot.address.trim();
+
+    if (depotDraftAddress.trim() && (addrChanged || !coordMatch)) {
+      setIsGeocodingDepot(true);
+      try {
+        const res = await fetch('/api/maps/geocode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            addresses: [{ key: 'depot', address: `${depotDraftAddress.trim()} Thailand` }],
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        const hit = data?.results?.depot;
+        if (hit?.found && typeof hit.lat === 'number' && typeof hit.lng === 'number') {
+          const updated: DepotConfig = {
+            name: depotDraftName.trim() || 'คลังสินค้าหลัก',
+            address: hit.formattedAddress || depotDraftAddress.trim(),
+            lat: hit.lat,
+            lng: hit.lng,
+            isConfigured: true,
+          };
+          setDepot(updated);
+          setDepotDraftAddress(updated.address);
+          setDepotDraftLatLng(`${updated.lat.toFixed(6)}, ${updated.lng.toFixed(6)}`);
+          localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(updated));
+          setRoutesByTripId({});
+          lastAutoRouteSigRef.current = '';
+          lastBoundsSigRef.current = '';
+          setDepotStatusMsg({ type: 'ok', text: 'บันทึกพิกัดคลังสินค้าเรียบร้อย (ลากหมุดคลังบนแผนที่ปรับละเอียดได้)' });
+          setIsEditingDepot(false);
+          return;
+        }
+        setDepotStatusMsg({
+          type: 'err',
+          text: 'ค้นหาที่อยู่ไม่พบ ลองใส่ชื่อถนน/เขต หรือคัดลอกพิกัด Lat, Lng จาก Google Maps มาวาง (หรือลากหมุดสีดำบนแผนที่ได้เลย)',
+        });
+        return;
+      } catch {
+        setDepotStatusMsg({ type: 'err', text: 'ไม่สามารถเชื่อมต่อระบบค้นหาพิกัดได้' });
+        return;
+      } finally {
+        setIsGeocodingDepot(false);
+      }
+    }
+
+    if (coordMatch) {
+      const lat = parseFloat(coordMatch[1]);
+      const lng = parseFloat(coordMatch[2]);
+      if (lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+        const updated: DepotConfig = {
+          name: depotDraftName.trim() || 'คลังสินค้าหลัก',
+          address: depotDraftAddress.trim() || `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
+          lat,
+          lng,
+          isConfigured: true,
+        };
+        setDepot(updated);
+        localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(updated));
+        setRoutesByTripId({});
+        lastAutoRouteSigRef.current = '';
+        lastBoundsSigRef.current = '';
+        setDepotStatusMsg({ type: 'ok', text: 'บันทึกพิกัดคลังสินค้าเรียบร้อยแล้ว' });
+        setIsEditingDepot(false);
+        return;
+      }
+    }
+
+    setDepotStatusMsg({
+      type: 'err',
+      text: 'กรุณาระบุที่อยู่คลังสินค้า หรือพิกัดรูปแบบ 13.7563, 100.5018',
+    });
+  };
+
+  const handleComputeAllVisibleRoutes = async () => {
+    for (const trip of visibleTrips) {
+      await computeRouteForTrip(trip.tripId, false);
+    }
+  };
+
+  // Active single-truck stops & Free Google Maps Navigation Deep Links
   const activeTripStops = activeTrip ? stopsByTripId[activeTrip.tripId] || [] : [];
   const activeTripRoute = activeTrip ? routesByTripId[activeTrip.tripId] || null : null;
   const activeNavSegments = useMemo(() => {
@@ -1013,10 +1201,12 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
       'ลำดับจุดส่ง:',
       ...activeTripStops.map(
         (s, idx) =>
-          `${idx + 1}. ${s.recipientNames[0] || 'ลูกค้า'} (${s.totalPacks} แพ็ค) — ${s.displayAddress}${s.hasMasked ? ' [พิกัดคร่าวๆ]' : ''}`
+          `${idx + 1}. ${s.recipientNames[0] || 'ลูกค้า'} (${s.totalPacks} แพ็ค) — ${s.displayAddress}${
+            geocodeCache[s.addressQuery]?.approximate ? ' [พิกัดคร่าวๆ]' : ''
+          }`
       ),
       '',
-      'ลิงก์เปิดนำทาง Google Maps:',
+      'ลิงก์เปิดนำทางในแอป Google Maps:',
       ...activeNavSegments.map((seg) => `- ${seg.title}: ${seg.url}`),
     ].filter((l) => l !== '');
 
@@ -1041,39 +1231,14 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     );
   }
 
-  if (isLoadingMapsKey) {
-    return (
-      <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
-        <Loader2 className="w-7 h-7 text-blue-600 animate-spin mx-auto" />
-        <p className="text-xs font-semibold text-slate-600">กำลังเชื่อมต่อ Google Maps...</p>
-      </div>
-    );
-  }
-
-  if (!mapsApiKey) {
-    return (
-      <div className="bg-white rounded-2xl border border-amber-200 p-6 text-center space-y-2">
-        <AlertTriangle className="w-8 h-8 text-amber-500 mx-auto" />
-        <h3 className="text-sm font-bold text-slate-900">ยังไม่ได้เปิดใช้งาน Google Maps API Key</h3>
-        <p className="text-xs text-slate-600">
-          กรุณาตรวจสอบค่า <code className="px-1.5 py-0.5 bg-slate-100 rounded">VITE_GOOGLE_MAPS_API_KEY</code> ในการตั้งค่าระบบแล้วรีโหลดหน้าเว็บ
-        </p>
-      </div>
-    );
-  }
-
-  const activeMarkerForInfo = activeStopKey
-    ? visibleMarkerItems.find((m) => m.markerKey === activeStopKey) || null
-    : null;
-
   return (
     <div className="space-y-4">
       {/* =====================================================================
-          1. TOP CONTROL BAR: Mode Toggle, Depot Location Bar, & Truck Selector
+          1. TOP CONTROL BAR: Mode Toggle, Depot Location Bar, & Map Style
          ===================================================================== */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* View mode toggle: Single Truck vs All Trucks */}
+          {/* View Mode Toggle + Truck Selector */}
           <div className="flex items-center gap-2 flex-wrap">
             <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200/80">
               <button
@@ -1108,9 +1273,10 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                 onChange={(e) => {
                   setSelectedTripId(e.target.value);
                   setActiveStopKey(null);
+                  setPinningStop(null);
                 }}
                 aria-label="เลือกรถที่ต้องการดูเส้นทาง"
-                className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+                className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer max-w-[340px]"
               >
                 {truckTrips.map((t) => (
                   <option key={t.tripId} value={t.tripId}>
@@ -1138,11 +1304,27 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
             )}
           </div>
 
-          {/* Depot Summary + Edit Button */}
-          <div className="flex items-center gap-2.5 flex-wrap">
+          {/* Depot Summary + Map Tile Style + Edit Depot Button */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+              <MapIcon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <select
+                value={tileStyle}
+                onChange={(e) => setTileStyle(e.target.value as MapTileStyle)}
+                aria-label="รูปแบบแผนที่"
+                className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"
+              >
+                {(Object.keys(MAP_TILE_LAYERS) as MapTileStyle[]).map((styleKey) => (
+                  <option key={styleKey} value={styleKey}>
+                    {MAP_TILE_LAYERS[styleKey].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
               <Warehouse className="w-3.5 h-3.5 text-slate-700 shrink-0" />
-              <span className="font-bold text-slate-800 truncate max-w-[180px]">{depot.name}</span>
+              <span className="font-bold text-slate-800 truncate max-w-[160px]">{depot.name}</span>
               <span className="text-slate-400">·</span>
               <span className="text-[11px] text-slate-500 tabular-nums">
                 {depot.lat.toFixed(4)}, {depot.lng.toFixed(4)}
@@ -1151,6 +1333,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                 <span className="text-[11px] font-bold text-amber-700">· ยังไม่ตั้งค่า</span>
               )}
             </div>
+
             <button
               type="button"
               onClick={() => {
@@ -1171,13 +1354,13 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         {/* Collapsible Depot Editor */}
         {isEditingDepot && (
           <div className="pt-3 border-t border-slate-100 bg-slate-50/70 -mx-4 px-4 pb-1 rounded-b-2xl space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                 <Warehouse className="w-4 h-4 text-blue-600" />
                 <span>กำหนดจุดเริ่มต้น–จุดกลับรถ (คลังสินค้า / โรงงาน)</span>
               </div>
               <span className="text-[11px] text-slate-500">
-                รถทุกคันจะคำนวณเส้นทางออกจากจุดนี้และวนกลับมาที่จุดนี้
+                พิมพ์ที่อยู่ / วางพิกัด Lat, Lng หรือลากหมุดสีดำ &ldquo;คลัง (เริ่ม/กลับ)&rdquo; บนแผนที่ได้โดยตรง
               </span>
             </div>
 
@@ -1200,19 +1383,19 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                   type="text"
                   value={depotDraftAddress}
                   onChange={(e) => setDepotDraftAddress(e.target.value)}
-                  placeholder="เช่น ซอยบางนา-ตราด 23 บางนา กรุงเทพ 10260"
+                  placeholder="เช่น บางนา-ตราด บางนา กรุงเทพ 10260"
                   className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-blue-500"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  หรือวางพิกัด Lat, Lng จาก Google Maps
+                  หรือวางพิกัด Lat, Lng (คัดลอกจาก Google Maps)
                 </label>
                 <input
                   type="text"
                   value={depotDraftLatLng}
                   onChange={(e) => setDepotDraftLatLng(e.target.value)}
-                  placeholder="13.756300, 100.501800"
+                  placeholder="13.631997, 100.602668"
                   className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl font-mono tabular-nums focus:outline-none focus:border-blue-500"
                 />
               </div>
@@ -1221,12 +1404,43 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-[11px]">
                 {depotStatusMsg && (
-                  <span className={depotStatusMsg.type === 'ok' ? 'text-emerald-700 font-bold' : 'text-rose-700 font-bold'}>
+                  <span
+                    className={
+                      depotStatusMsg.type === 'ok' ? 'text-emerald-700 font-bold' : 'text-rose-700 font-bold'
+                    }
+                  >
                     {depotStatusMsg.text}
                   </span>
                 )}
               </div>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDepot(DEFAULT_DEPOT_CONFIG);
+                    setDepotDraftName(DEFAULT_DEPOT_CONFIG.name);
+                    setDepotDraftAddress(DEFAULT_DEPOT_CONFIG.address);
+                    setDepotDraftLatLng(
+                      `${DEFAULT_DEPOT_CONFIG.lat.toFixed(6)}, ${DEFAULT_DEPOT_CONFIG.lng.toFixed(6)}`
+                    );
+                    try {
+                      localStorage.setItem(DEPOT_STORAGE_KEY, JSON.stringify(DEFAULT_DEPOT_CONFIG));
+                    } catch {
+                      // ignore
+                    }
+                    setRoutesByTripId({});
+                    lastAutoRouteSigRef.current = '';
+                    lastBoundsSigRef.current = '';
+                    setDepotStatusMsg({
+                      type: 'ok',
+                      text: `คืนค่าคลังเริ่มต้นเรียบร้อย (${DEFAULT_DEPOT_CONFIG.lat.toFixed(6)}, ${DEFAULT_DEPOT_CONFIG.lng.toFixed(6)})`,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>คืนค่าคลังเริ่มต้น</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleGeocodeAndSaveDepot}
@@ -1282,9 +1496,15 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                     <span>{getTripShortLabel(trip)}</span>
                     <span className="text-slate-400 tabular-nums">({stopsCount} จุด)</span>
                     {tripRoute && !isHidden && (
-                      <span className="text-blue-700 tabular-nums">· {formatDistanceKm(tripRoute.distanceMeters)}</span>
+                      <span className="text-blue-700 tabular-nums">
+                        · {formatDistanceKm(tripRoute.distanceMeters)}
+                      </span>
                     )}
-                    {isHidden ? <EyeOff className="w-3 h-3 text-slate-400" /> : <Eye className="w-3 h-3 text-slate-400" />}
+                    {isHidden ? (
+                      <EyeOff className="w-3 h-3 text-slate-400" />
+                    ) : (
+                      <Eye className="w-3 h-3 text-slate-400" />
+                    )}
                   </button>
                   <button
                     type="button"
@@ -1304,26 +1524,44 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         )}
       </div>
 
-      {/* Progress / Error Status Strips */}
+      {/* Click-to-Pin Active Banner */}
+      {pinningStop && (
+        <div className="bg-indigo-600 text-white rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs font-bold shadow-sm">
+          <div className="flex items-center gap-2">
+            <Crosshair className="w-4 h-4 shrink-0" />
+            <span>
+              โหมดปักหมุดเอง: คลิกตำแหน่งบ้านของ &ldquo;{pinningStop.stop.recipientNames[0] || pinningStop.stop.postalCode}&rdquo; บนแผนที่ได้เลย
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPinningStop(null)}
+            className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold cursor-pointer shrink-0"
+          >
+            ยกเลิก
+          </button>
+        </div>
+      )}
+
+      {/* Progress / Notice Strips */}
       {geocodingProgress.active && (
         <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-2.5 flex items-center gap-2.5 text-xs text-blue-800 font-medium">
           <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
           <span>
-            กำลังแปลงที่อยู่ลูกค้าเป็นพิกัดบนแผนที่ ({geocodingProgress.done} / {geocodingProgress.total} จุด)...
-            พิกัดที่แปลงแล้วจะถูกจำไว้เพื่อประหยัดโควตาในครั้งถัดไป
+            กำลังค้นหาพิกัดที่อยู่บน OpenStreetMap ({geocodingProgress.done} / {geocodingProgress.total} จุด) — ใช้งานฟรีไม่จำกัดโควตาและแคชจำพิกัดไว้ให้อัตโนมัติ
           </span>
         </div>
       )}
 
-      {routeError && (
+      {routeNotice && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-900">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>{routeError}</span>
+            <span>{routeNotice}</span>
           </div>
           <button
             type="button"
-            onClick={() => setRouteError(null)}
+            onClick={() => setRouteNotice(null)}
             className="text-amber-700 hover:text-amber-950 font-bold text-[11px] cursor-pointer"
           >
             ปิด
@@ -1332,14 +1570,14 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
       )}
 
       {/* =====================================================================
-          2. MAIN SPLIT WORKSPACE: INTERACTIVE MAP + STOP SEQUENCE SIDEBAR
+          2. MAIN SPLIT WORKSPACE: LEAFLET OSM CANVAS + STOP SEQUENCE SIDEBAR
          ===================================================================== */}
       <div
         className={`grid grid-cols-1 gap-4 ${
-          mapMode === 'single' ? 'xl:grid-cols-[minmax(0,1fr)_410px]' : ''
+          mapMode === 'single' ? 'xl:grid-cols-[minmax(0,1fr)_420px]' : ''
         }`}
       >
-        {/* LEFT: Google Map Canvas (explicit CSS height prevents CF2 collapse) */}
+        {/* LEFT: Leaflet OpenStreetMap Canvas */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col">
           {/* Map Top KPI Strip */}
           {mapMode === 'single' && activeTrip && (
@@ -1354,8 +1592,15 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                     {getTripDisplayTitle(activeTrip)}
                     {activeTrip.driverName ? ` (${activeTrip.driverName})` : ''}
                   </div>
-                  <div className="text-[11px] text-slate-500">
-                    วนกลับคลังสินค้า · {activeTripStops.length} จุดส่ง ({activeTrip.orders.length} ออเดอร์ · {activeTrip.totalPacks} แพ็ค)
+                  <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                    <span>
+                      วนกลับคลัง · {activeTripStops.length} จุดส่ง ({activeTrip.orders.length} ออเดอร์ · {activeTrip.totalPacks} แพ็ค)
+                    </span>
+                    <span className="text-slate-300">|</span>
+                    <span className="inline-flex items-center gap-1 text-blue-700 font-semibold">
+                      <Move className="w-3 h-3" />
+                      <span>ลากหมุดบนแผนที่ปรับพิกัดได้ทันที</span>
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1382,147 +1627,15 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
             </div>
           )}
 
-          <div className="w-full h-[520px] lg:h-[620px] relative">
-            <APIProvider
-              apiKey={mapsApiKey}
-              language="th"
-              region="TH"
-              libraries={['marker', 'geometry']}
-            >
-              <GoogleMap
-                mapId="DEMO_MAP_ID"
-                internalUsageAttributionIds={[MAPS_ATTRIBUTION_ID]}
-                defaultCenter={{ lat: depot.lat, lng: depot.lng }}
-                defaultZoom={11}
-                gestureHandling="greedy"
-                mapTypeControl={false}
-                streetViewControl={false}
-                fullscreenControl={true}
-                className="w-full h-full"
-                onClick={() => {
-                  setActiveStopKey(null);
-                  setActiveDepotInfo(false);
-                }}
-              >
-                <MapPolylinesAndBounds
-                  depot={depot}
-                  polylines={mapPolylines}
-                  allVisiblePoints={allVisiblePoints}
-                  focusPoint={focusPoint}
-                />
-
-                {/* Depot Warehouse Marker (Start & Return Point) */}
-                <AdvancedMarker
-                  position={{ lat: depot.lat, lng: depot.lng }}
-                  zIndex={1000}
-                  title={`คลังสินค้า: ${depot.name}`}
-                  onClick={() => {
-                    setActiveStopKey(null);
-                    setActiveDepotInfo(true);
-                  }}
-                >
-                  <div className="flex flex-col items-center -translate-y-1">
-                    <div className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold shadow-md border-2 border-white flex items-center gap-1 whitespace-nowrap">
-                      <Warehouse className="w-3 h-3 text-amber-400" />
-                      <span>คลัง (เริ่ม/กลับ)</span>
-                    </div>
-                    <div className="w-2.5 h-2.5 bg-slate-900 rotate-45 -mt-1.5 border-r border-b border-white" />
-                  </div>
-                </AdvancedMarker>
-
-                {activeDepotInfo && (
-                  <InfoWindow
-                    position={{ lat: depot.lat, lng: depot.lng }}
-                    pixelOffset={[0, -34]}
-                    onCloseClick={() => setActiveDepotInfo(false)}
-                  >
-                    <div className="text-xs text-slate-800 max-w-[240px] space-y-1 p-0.5">
-                      <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                        <Warehouse className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                        <span>{depot.name}</span>
-                      </div>
-                      <p className="text-[11px] text-slate-600 leading-snug">{depot.address}</p>
-                      <p className="text-[10px] text-slate-400 font-mono tabular-nums">
-                        {depot.lat.toFixed(6)}, {depot.lng.toFixed(6)}
-                      </p>
-                    </div>
-                  </InfoWindow>
-                )}
-
-                {/* Numbered Delivery Stop Markers */}
-                {visibleMarkerItems.map((item) => {
-                  const isSelected = activeStopKey === item.markerKey;
-                  const isApprox = item.stop.hasMasked || item.geo.approximate;
-                  return (
-                    <AdvancedMarker
-                      key={item.markerKey}
-                      position={{ lat: item.geo.lat, lng: item.geo.lng }}
-                      zIndex={isSelected ? 900 : 100 + item.stopNumber}
-                      title={`จุดที่ ${item.stopNumber}: ${item.stop.recipientNames[0] || item.stop.postalCode}`}
-                      onClick={() => {
-                        setActiveDepotInfo(false);
-                        setActiveStopKey(item.markerKey);
-                      }}
-                    >
-                      <div
-                        className={`flex items-center justify-center rounded-full text-white font-bold shadow-md transition-transform cursor-pointer tabular-nums ${
-                          isSelected ? 'w-8 h-8 text-xs scale-115 ring-4 ring-white' : 'w-7 h-7 text-[11px]'
-                        } ${isApprox ? 'border-2 border-dashed border-amber-300' : 'border-2 border-white'}`}
-                        style={{ backgroundColor: item.color }}
-                      >
-                        {item.stopNumber}
-                      </div>
-                    </AdvancedMarker>
-                  );
-                })}
-
-                {/* InfoWindow for Active Stop */}
-                {activeMarkerForInfo && (
-                  <InfoWindow
-                    position={{ lat: activeMarkerForInfo.geo.lat, lng: activeMarkerForInfo.geo.lng }}
-                    pixelOffset={[0, -18]}
-                    onCloseClick={() => setActiveStopKey(null)}
-                  >
-                    <div className="text-xs text-slate-800 max-w-[270px] space-y-1.5 p-0.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-slate-900">
-                          จุดที่ {activeMarkerForInfo.stopNumber} · {getTripShortLabel(activeMarkerForInfo.trip)}
-                        </span>
-                        <span className="text-[11px] font-bold text-blue-700 tabular-nums shrink-0">
-                          {activeMarkerForInfo.stop.totalPacks} แพ็ค
-                        </span>
-                      </div>
-                      <div className="font-semibold text-slate-800">
-                        {activeMarkerForInfo.stop.recipientNames.join(', ') || 'ไม่ระบุชื่อผู้รับ'}
-                      </div>
-                      <p className="text-[11px] text-slate-600 leading-snug">
-                        {activeMarkerForInfo.stop.displayAddress}
-                      </p>
-                      <div className="text-[11px] text-slate-500">
-                        ออเดอร์:{' '}
-                        {activeMarkerForInfo.stop.orders.map((o) => o.orderNumber).join(', ')}
-                      </div>
-                      {(activeMarkerForInfo.stop.hasMasked || activeMarkerForInfo.geo.approximate) && (
-                        <div className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2 py-1">
-                          พิกัดคร่าวๆ ระดับเขต/รหัสไปรษณีย์ (ยังไม่ปลดบัง **** หรือหาบ้านเลขที่ไม่พบ)
-                        </div>
-                      )}
-                      {activeMarkerForInfo.stop.hasUrgentSla && (
-                        <div className="text-[11px] font-bold text-rose-700">
-                          ! มีออเดอร์ด่วน / ใกล้ครบกำหนด SLA
-                        </div>
-                      )}
-                    </div>
-                  </InfoWindow>
-                )}
-              </GoogleMap>
-            </APIProvider>
+          {/* Explicit Height Leaflet Map Container */}
+          <div className="w-full h-[520px] lg:h-[620px] relative z-0">
+            <div ref={mapContainerRef} className="w-full h-full" />
           </div>
         </div>
 
         {/* RIGHT: Stop Sequence & Driver Navigation Sidebar (Single Truck Mode) */}
         {mapMode === 'single' && activeTrip && (
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col max-h-[680px]">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs flex flex-col max-h-[690px]">
             {/* Action Toolbar */}
             <div className="p-3.5 border-b border-slate-200 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -1565,27 +1678,19 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   title="คำนวณระยะทางและเวลาใหม่ตามลำดับปัจจุบัน"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${computingTripIds[activeTrip.tripId] ? 'animate-spin' : ''}`} />
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${computingTripIds[activeTrip.tripId] ? 'animate-spin' : ''}`}
+                  />
                   <span>คำนวณใหม่</span>
                 </button>
               </div>
-
-              {activeTripStops.length > 25 && (
-                <p className="text-[11px] text-amber-700">
-                  * คันนี้มีเกิน 25 จุด ระบบจะแบ่งคำนวณเส้นทางต่อเนื่องให้ครบทุกจุด (การเรียงอัตโนมัติรองรับสูงสุด 25 จุดต่อคัน)
-                </p>
-              )}
             </div>
 
             {/* Scrollable Stop List */}
             <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
               {/* Origin: Depot */}
               <div
-                onClick={() => {
-                  setActiveStopKey(null);
-                  setActiveDepotInfo(true);
-                  setFocusPoint({ lat: depot.lat, lng: depot.lng, nonce: Date.now() });
-                }}
+                onClick={() => focusMapOnMarker('__DEPOT__', depot.lat, depot.lng)}
                 className="px-3.5 py-2.5 bg-slate-50/80 hover:bg-slate-100/70 cursor-pointer flex items-center gap-2.5"
               >
                 <div className="w-6 h-6 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
@@ -1604,19 +1709,23 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                 const isSelected = activeStopKey === markerKey;
                 const leg = activeTripRoute?.legs?.[idx];
                 const isApprox = stop.hasMasked || geo?.approximate;
+                const isPinningThis = pinningStop?.stop.stopKey === stop.stopKey;
 
                 return (
                   <div
                     key={stop.stopKey}
                     onClick={() => {
                       if (geo) {
-                        setActiveDepotInfo(false);
                         setActiveStopKey(markerKey);
-                        setFocusPoint({ lat: geo.lat, lng: geo.lng, nonce: Date.now() });
+                        focusMapOnMarker(markerKey, geo.lat, geo.lng);
                       }
                     }}
                     className={`px-3.5 py-2.5 transition-colors cursor-pointer ${
-                      isSelected ? 'bg-blue-50/80' : 'hover:bg-slate-50'
+                      isPinningThis
+                        ? 'bg-indigo-50 ring-1 ring-inset ring-indigo-300'
+                        : isSelected
+                        ? 'bg-blue-50/80'
+                        : 'hover:bg-slate-50'
                     }`}
                   >
                     <div className="flex items-start gap-2.5">
@@ -1625,7 +1734,11 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                         className={`w-6 h-6 rounded-full text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5 tabular-nums ${
                           !geo ? 'bg-slate-300' : ''
                         }`}
-                        style={geo ? { backgroundColor: tripColorById[activeTrip.tripId] || '#2563EB' } : undefined}
+                        style={
+                          geo
+                            ? { backgroundColor: tripColorById[activeTrip.tripId] || '#2563EB' }
+                            : undefined
+                        }
                       >
                         {idx + 1}
                       </div>
@@ -1650,7 +1763,8 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                           </span>
                           {leg && (
                             <span className="text-slate-600 font-semibold tabular-nums">
-                              · จากจุดก่อน {formatDistanceKm(leg.distanceMeters)} ({formatDurationThai(leg.durationSeconds)})
+                              · จากจุดก่อน {formatDistanceKm(leg.distanceMeters)} (
+                              {formatDurationThai(leg.durationSeconds)})
                             </span>
                           )}
                           {stop.hasUrgentSla && (
@@ -1659,11 +1773,47 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                           {stop.hasCarryover && (
                             <span className="text-indigo-700 font-bold">· ยกยอด</span>
                           )}
-                          {isApprox && (
-                            <span className="text-amber-700 font-semibold">· พิกัดคร่าวๆ</span>
+                          {geo?.manualPin && (
+                            <span className="text-emerald-700 font-semibold">· ปรับหมุดแล้ว</span>
+                          )}
+                          {isApprox && !geo?.manualPin && (
+                            <span className="text-amber-700 font-semibold">· พิกัดคร่าวๆ (ลากปรับได้)</span>
                           )}
                           {!geo && !geocodingProgress.active && (
                             <span className="text-rose-600 font-semibold">· หาพิกัดไม่พบ</span>
+                          )}
+                        </div>
+
+                        {/* Quick Pin / Reset Pin Actions */}
+                        <div
+                          className="pt-1 flex items-center gap-2.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPinningStop(
+                                isPinningThis ? null : { stop, tripId: activeTrip.tripId }
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 text-[10px] font-bold cursor-pointer ${
+                              isPinningThis
+                                ? 'text-indigo-700 underline'
+                                : 'text-blue-600 hover:text-blue-800'
+                            }`}
+                          >
+                            <Crosshair className="w-3 h-3" />
+                            <span>{isPinningThis ? 'คลิกบนแผนที่เพื่อวางหมุด...' : geo ? 'คลิกย้ายหมุด' : 'ปักหมุดบนแผนที่'}</span>
+                          </button>
+
+                          {geo?.manualPin && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetStopPin(stop)}
+                              className="text-[10px] font-semibold text-slate-400 hover:text-slate-700 cursor-pointer"
+                            >
+                              คืนค่าพิกัดเดิม
+                            </button>
                           )}
                         </div>
                       </div>
@@ -1698,11 +1848,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
 
               {/* Return Leg to Depot */}
               <div
-                onClick={() => {
-                  setActiveStopKey(null);
-                  setActiveDepotInfo(true);
-                  setFocusPoint({ lat: depot.lat, lng: depot.lng, nonce: Date.now() });
-                }}
+                onClick={() => focusMapOnMarker('__DEPOT__', depot.lat, depot.lng)}
                 className="px-3.5 py-2.5 bg-slate-50/80 hover:bg-slate-100/70 cursor-pointer flex items-center gap-2.5"
               >
                 <div className="w-6 h-6 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0">
@@ -1712,8 +1858,15 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                   <div className="text-xs font-bold text-slate-900 truncate">จุดจบ: กลับ{depot.name}</div>
                   {activeTripRoute?.legs && activeTripRoute.legs.length > activeTripStops.length ? (
                     <div className="text-[11px] text-emerald-700 font-semibold tabular-nums">
-                      ขากลับคลัง {formatDistanceKm(activeTripRoute.legs[activeTripRoute.legs.length - 1].distanceMeters)} (
-                      {formatDurationThai(activeTripRoute.legs[activeTripRoute.legs.length - 1].durationSeconds)})
+                      ขากลับคลัง{' '}
+                      {formatDistanceKm(
+                        activeTripRoute.legs[activeTripRoute.legs.length - 1].distanceMeters
+                      )}{' '}
+                      (
+                      {formatDurationThai(
+                        activeTripRoute.legs[activeTripRoute.legs.length - 1].durationSeconds
+                      )}
+                      )
                     </div>
                   ) : (
                     <div className="text-[11px] text-slate-500">คำนวณเส้นทางวนกลับคลังสินค้า</div>
@@ -1722,12 +1875,12 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
               </div>
             </div>
 
-            {/* Driver Navigation Links Footer */}
+            {/* Free Google Maps Driver Navigation Links Footer */}
             <div className="p-3.5 border-t border-slate-200 bg-slate-50/70 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
                   <MapPin className="w-3.5 h-3.5 text-blue-600" />
-                  <span>ส่งเส้นทางนำทางให้คนขับ</span>
+                  <span>ส่งลิงก์นำทาง Google Maps ให้คนขับ</span>
                 </span>
                 <button
                   type="button"
@@ -1766,7 +1919,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                 </div>
               ) : (
                 <p className="text-[11px] text-slate-400">
-                  รอแปลงพิกัดจุดส่งเพื่อสร้างลิงก์นำทาง Google Maps
+                  รอแปลงพิกัดจุดส่ง (หรือคลิกปักหมุดเอง) เพื่อสร้างลิงก์นำทาง Google Maps
                 </p>
               )}
             </div>

@@ -388,14 +388,6 @@ export function sanitizeCustomerData(customerList: Customer[]): Customer[] {
 }
 
 export default function App() {
-  // Google Maps Platform Demo Key Quota Defense (top-level state persists across tab unmounts)
-  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
-  useEffect(() => {
-    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
-  }, []);
-
   // 1. Core State (initialized with empty mock data, removing any previous cached mock data)
   const [orders, setOrders] = useState<Order[]>(() => {
     const saved = localStorage.getItem('iora_orders');
@@ -3144,32 +3136,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F1F5F9] text-[#0F172A] font-sans flex flex-col selection:bg-[#1D4ED8] selection:text-white pb-20 lg:pb-0">
-      {mapsQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm flex items-center justify-center gap-3">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-          <button
-            type="button"
-            onClick={() => setMapsQuotaExceeded(false)}
-            className="text-amber-700 hover:text-amber-950 p-1 rounded shrink-0"
-            aria-label="ปิดแถบแจ้งเตือนโควตา"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0">
+    <div className="min-h-screen bg-[#F1F5F9] text-[#0F172A] font-sans flex flex-col lg:flex-row selection:bg-[#1D4ED8] selection:text-white pb-20 lg:pb-0">
       {/* Toast Notification Alert */}
       {toast && (
         <div
@@ -3818,7 +3785,6 @@ export default function App() {
           </div>
         );
       })()}
-      </div>
     </div>
   );
 }
