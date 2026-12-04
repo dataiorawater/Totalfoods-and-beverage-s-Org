@@ -32,11 +32,21 @@ import {
   History,
   CornerUpLeft,
   Navigation,
+  Receipt,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { OnlineRouteMapView } from './OnlineRouteMapView';
+import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
 import { FleetVehicle, Route, StaffUser } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
+import {
+  ShopeeTaxInvoiceRecord,
+  loadLocalShopeeTaxInvoices,
+  mergeShopeeTaxInvoices,
+  normalizeShopeeOrderNumber,
+  parseShopeeTaxInvoiceFile,
+  saveLocalShopeeTaxInvoices,
+} from '../utils/shopeeTaxInvoice';
 import {
   DEFAULT_ONLINE_TRUCK_ROUTES,
   DEFAULT_SKU_PACK_RULES,
@@ -68,9 +78,11 @@ import {
 import {
   fetchOnlineDeliveryPlanFromSheet,
   fetchOnlinePostalRoutesFromSheet,
+  fetchOnlineTaxInvoicesFromSheet,
   rolloverOnlineOrdersToDateInSheet,
   saveOnlineDeliveryPlanBatchToSheet,
   saveOnlinePostalRoutesBatchToSheet,
+  saveOnlineTaxInvoicesBatchToSheet,
   updateOnlinePlanRowsInSheet,
 } from '../services/googleSheets';
 
@@ -274,9 +286,32 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   onShowToast,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const shopeeTaxFileInputRef = useRef<HTMLInputElement>(null);
 
   // Delivery plan date (YYYY-MM-DD) — drives Mon-Sat SLA calculation
   const [selectedPlanDate, setSelectedPlanDate] = useState<string>(getTodayIsoLocal);
+
+  // Shopee Tax Invoice records (matched by orderNumber, persisted in OnlineTaxInvoices tab + localStorage)
+  const [taxInvoiceRecords, setTaxInvoiceRecords] = useState<ShopeeTaxInvoiceRecord[]>(() =>
+    loadLocalShopeeTaxInvoices()
+  );
+  const [isLoadingShopeeTaxFile, setIsLoadingShopeeTaxFile] = useState<boolean>(false);
+  const [shopeeTaxUploadSummary, setShopeeTaxUploadSummary] = useState<{
+    fileName: string;
+    formatLabel: string;
+    totalRows: number;
+    totalUniqueOrders: number;
+    taxOrdersFound: number;
+    matchedInCurrentPlan: number;
+    savedForFuture: number;
+    syncedToSheets: boolean;
+    sheetsAdded?: number;
+    sheetsUpdated?: number;
+  } | null>(null);
+  const [activeTaxInvoiceModal, setActiveTaxInvoiceModal] = useState<{
+    order: OnlineGroupedOrder;
+    taxRecord: ShopeeTaxInvoiceRecord | null;
+  } | null>(null);
 
   // SKU pack multiplier & non-water exclusion rules
   const [skuRules, setSkuRules] = useState<SkuPackRule[]>(() => loadSkuPackRules());
@@ -582,19 +617,51 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     skipNonWaterOnSave,
   ]);
 
-  // Load saved OnlineDeliveryPlan & OnlinePostalRoutes from Google Sheets
+  // Map normalized orderNumber -> ShopeeTaxInvoiceRecord for O(1) matching across all views
+  const taxInvoiceByOrderMap = useMemo(() => {
+    const map = new Map<string, ShopeeTaxInvoiceRecord>();
+    for (const rec of taxInvoiceRecords) {
+      const key = normalizeShopeeOrderNumber(rec.orderNumber);
+      if (key) map.set(key, rec);
+    }
+    return map;
+  }, [taxInvoiceRecords]);
+
+  const getOrderTaxStatus = useCallback(
+    (ord: Pick<OnlineGroupedOrder, 'orderNumber' | 'noteFlags'>) => {
+      const matchedRecord =
+        taxInvoiceByOrderMap.get(normalizeShopeeOrderNumber(ord.orderNumber)) || null;
+      const hasNoteRequest = Boolean(ord.noteFlags?.needsTaxInvoice);
+      return {
+        matchedRecord,
+        hasNoteRequest,
+        needsTaxInvoice: Boolean(matchedRecord) || hasNoteRequest,
+      };
+    },
+    [taxInvoiceByOrderMap]
+  );
+
+  // Load saved OnlineDeliveryPlan, OnlinePostalRoutes & OnlineTaxInvoices from Google Sheets
   const loadFromGoogleSheets = useCallback(
     async (silent = false) => {
       if (!spreadsheetId) return;
       setIsLoadingSheets(true);
       setUploadError(null);
       try {
-        const [planRows, mappings] = await Promise.all([
+        const [planRows, mappings, sheetTaxInvoices] = await Promise.all([
           fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
           fetchOnlinePostalRoutesFromSheet(spreadsheetId),
+          fetchOnlineTaxInvoicesFromSheet(spreadsheetId).catch(() => []),
         ]);
         setSheetAllRows(planRows);
         setPostalMappings(mappings);
+        if (sheetTaxInvoices.length > 0) {
+          setTaxInvoiceRecords((prev) => {
+            const merged = mergeShopeeTaxInvoices(prev, sheetTaxInvoices);
+            saveLocalShopeeTaxInvoices(merged);
+            return merged;
+          });
+        }
         setLastSyncedAt(
           new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })
         );
@@ -713,6 +780,109 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
+  // Upload Shopee order file (.csv / .xlsx / .xls) to match tax invoice requests by orderNumber
+  const handleShopeeTaxFileChange = async (file?: File | null) => {
+    if (!file) return;
+    const lowerName = file.name.toLowerCase();
+    if (
+      !lowerName.endsWith('.csv') &&
+      !lowerName.endsWith('.xlsx') &&
+      !lowerName.endsWith('.xls')
+    ) {
+      setUploadError('ไฟล์ใบกำกับภาษี Shopee รองรับเฉพาะนามสกุล .csv, .xlsx และ .xls เท่านั้น');
+      return;
+    }
+
+    setIsLoadingShopeeTaxFile(true);
+    setUploadError(null);
+    try {
+      const parsed = await parseShopeeTaxInvoiceFile(file);
+
+      if (parsed.records.length === 0) {
+        setShopeeTaxUploadSummary({
+          fileName: parsed.fileName,
+          formatLabel: parsed.formatLabel,
+          totalRows: parsed.totalOrderRowsScanned,
+          totalUniqueOrders: parsed.totalUniqueOrdersScanned,
+          taxOrdersFound: 0,
+          matchedInCurrentPlan: 0,
+          savedForFuture: 0,
+          syncedToSheets: false,
+        });
+        onShowToast?.(
+          'info',
+          'ไม่พบรายการขอใบกำกับภาษีในไฟล์นี้',
+          `อ่านทั้งหมด ${parsed.totalUniqueOrdersScanned} ออเดอร์ ไม่พบออเดอร์ที่ผู้ซื้อร้องขอใบกำกับภาษี`
+        );
+        return;
+      }
+
+      // Merge into local state & localStorage immediately
+      const nextMerged = mergeShopeeTaxInvoices(taxInvoiceRecords, parsed.records);
+      setTaxInvoiceRecords(nextMerged);
+      saveLocalShopeeTaxInvoices(nextMerged);
+
+      // Compute match count against current active plan rows
+      const currentPlanOrderNos = new Set(
+        activeRows.map((r) => normalizeShopeeOrderNumber(r.orderNumber)).filter(Boolean)
+      );
+      let matchedInCurrentPlan = 0;
+      for (const rec of parsed.records) {
+        if (currentPlanOrderNos.has(normalizeShopeeOrderNumber(rec.orderNumber))) {
+          matchedInCurrentPlan++;
+        }
+      }
+      const savedForFuture = Math.max(0, parsed.records.length - matchedInCurrentPlan);
+
+      // Persist to Google Sheets (OnlineTaxInvoices tab) when connected
+      let syncedToSheets = false;
+      let sheetsAdded = 0;
+      let sheetsUpdated = 0;
+      if (canUseSheets && spreadsheetId) {
+        try {
+          const syncRes = await saveOnlineTaxInvoicesBatchToSheet(spreadsheetId, parsed.records);
+          syncedToSheets = true;
+          sheetsAdded = syncRes.addedCount;
+          sheetsUpdated = syncRes.updatedCount;
+        } catch (syncErr: any) {
+          console.warn('[OnlineTaxInvoices] sync error:', syncErr);
+          onShowToast?.(
+            'error',
+            'บันทึกข้อมูลใบกำกับภาษีลง Sheets ไม่สำเร็จ',
+            `จับคู่ในหน้าจอแล้ว ${parsed.records.length} ออเดอร์ แต่ซิงค์ลงชีต OnlineTaxInvoices ไม่สำเร็จ: ${syncErr?.message || 'กรุณาลองใหม่'}`
+          );
+        }
+      }
+
+      setShopeeTaxUploadSummary({
+        fileName: parsed.fileName,
+        formatLabel: parsed.formatLabel,
+        totalRows: parsed.totalOrderRowsScanned,
+        totalUniqueOrders: parsed.totalUniqueOrdersScanned,
+        taxOrdersFound: parsed.records.length,
+        matchedInCurrentPlan,
+        savedForFuture,
+        syncedToSheets,
+        sheetsAdded,
+        sheetsUpdated,
+      });
+
+      onShowToast?.(
+        'success',
+        `นำเข้าใบกำกับภาษี Shopee สำเร็จ (${parsed.records.length} ออเดอร์)`,
+        matchedInCurrentPlan > 0
+          ? `จับคู่กับแผนจัดส่งรอบนี้แล้ว ${matchedInCurrentPlan} ออเดอร์ · เก็บรอจับคู่ออเดอร์ล่วงหน้า ${savedForFuture} ออเดอร์`
+          : `บันทึกข้อมูลใบกำกับภาษี ${parsed.records.length} ออเดอร์ไว้ในระบบแล้ว พร้อมจับคู่อัตโนมัติเมื่ออัปโหลดไฟล์ BigSeller`
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'เกิดข้อผิดพลาดระหว่างอ่านไฟล์ใบกำกับภาษี Shopee';
+      setUploadError(msg);
+      onShowToast?.('error', 'อ่านไฟล์ Shopee ไม่สำเร็จ', msg);
+    } finally {
+      setIsLoadingShopeeTaxFile(false);
+    }
+  };
+
   const handleLoadSampleCsv = async () => {
     setIsLoadingFile(true);
     setUploadError(null);
@@ -749,6 +919,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (statusFilter !== 'ALL' && (row.deliveryStatus || 'pending') !== statusFilter) return false;
       if (searchTerm.trim()) {
         const q = searchTerm.trim().toLowerCase();
+        const matchedTax = taxInvoiceByOrderMap.get(normalizeShopeeOrderNumber(row.orderNumber));
         const hit =
           row.orderNumber.toLowerCase().includes(q) ||
           row.recipientName.toLowerCase().includes(q) ||
@@ -759,12 +930,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           row.sku.toLowerCase().includes(q) ||
           row.productName.toLowerCase().includes(q) ||
           row.buyerNote.toLowerCase().includes(q) ||
-          row.sellerNote.toLowerCase().includes(q);
+          row.sellerNote.toLowerCase().includes(q) ||
+          Boolean(matchedTax?.invoiceName.toLowerCase().includes(q)) ||
+          Boolean(matchedTax?.taxId.toLowerCase().includes(q)) ||
+          Boolean(matchedTax?.sellerNote.toLowerCase().includes(q));
         if (!hit) return false;
       }
       return true;
     });
-  }, [activeRows, platformFilter, statusFilter, searchTerm]);
+  }, [activeRows, platformFilter, statusFilter, searchTerm, taxInvoiceByOrderMap]);
 
   const filteredGrouped = useMemo(() => {
     const grouped = groupOnlineOrdersByPostalCode(baseFilteredRows, {
@@ -774,7 +948,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (slaFilter === 'ALL') return grouped;
 
     const matchesSlaFilter = (ord: OnlineGroupedOrder) => {
-      if (slaFilter === 'tax_invoice') return ord.noteFlags.needsTaxInvoice;
+      if (slaFilter === 'tax_invoice') return getOrderTaxStatus(ord).needsTaxInvoice;
       return ord.sla.priority === slaFilter;
     };
 
@@ -800,7 +974,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       maskedOrders,
       postalGroups,
     };
-  }, [baseFilteredRows, selectedPlanDate, skuRules, slaFilter]);
+  }, [baseFilteredRows, selectedPlanDate, skuRules, slaFilter, getOrderTaxStatus]);
 
   const getZoneForPostal = useCallback(
     (zip: string) =>
@@ -860,6 +1034,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     let dueSoonCount = 0;
     let normalCount = 0;
     let taxInvoiceCount = 0;
+    let taxInvoiceMatchedCount = 0;
+    let taxInvoicePendingFileCount = 0;
     let officeHoursCount = 0;
     let carryoverCount = 0;
     let missingFromUploadCount = 0;
@@ -868,11 +1044,20 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (o.sla.priority === 'critical') criticalCount++;
       else if (o.sla.priority === 'due_soon') dueSoonCount++;
       else normalCount++;
-      if (o.noteFlags.needsTaxInvoice) taxInvoiceCount++;
+      const taxStatus = getOrderTaxStatus(o);
+      if (taxStatus.needsTaxInvoice) {
+        taxInvoiceCount++;
+        if (taxStatus.matchedRecord) taxInvoiceMatchedCount++;
+        else taxInvoicePendingFileCount++;
+      }
       if (o.noteFlags.weekdayOfficeHoursOnly) officeHoursCount++;
       if (o.deliveryStatus === 'carryover') carryoverCount++;
       if (o.missingFromLatestUpload) missingFromUploadCount++;
     }
+
+    const totalPlanTaxMatched = fullGroupedDataset.groupedOrders.filter(
+      (o) => Boolean(getOrderTaxStatus(o).matchedRecord)
+    ).length;
 
     const deferredOrderCount = deferredOrders.length;
     const deferredPacks = deferredOrders.reduce((s, o) => s + o.totalPacks, 0);
@@ -892,6 +1077,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       dueSoonCount,
       normalCount,
       taxInvoiceCount,
+      taxInvoiceMatchedCount,
+      taxInvoicePendingFileCount,
+      totalPlanTaxMatched,
       officeHoursCount,
       carryoverCount,
       missingFromUploadCount,
@@ -907,7 +1095,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       tripCount: plannedTrips.length,
       overloadedTrips,
     };
-  }, [fullGroupedDataset, activeRows, plannedTrips]);
+  }, [fullGroupedDataset, activeRows, plannedTrips, getOrderTaxStatus]);
 
   const platformsList = useMemo(() => {
     const set = new Set<string>();
@@ -1730,6 +1918,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   // Print helper for Planned Truck Trip
   const openPrintForTrip = (trip: PlannedTruckTrip) => {
+    const tripTaxCount = trip.orders.filter((o) => getOrderTaxStatus(o).needsTaxInvoice).length;
     setPrintSheet({
       title: `ใบเบิกสินค้าขึ้นรถ & ใบจัดส่ง — ${trip.tripId}`,
       subtitle: `รหัสไปรษณีย์: ${trip.postalCodes.join(', ')}${
@@ -1742,7 +1931,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       stopCount: trip.stopCount,
       totalPacks: trip.totalPacks,
       totalUnits: trip.totalUnits,
-      taxInvoiceCount: trip.taxInvoiceCount,
+      taxInvoiceCount: tripTaxCount,
       skuSummary: trip.skuSummary,
       orders: trip.orders,
     });
@@ -1750,6 +1939,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   // Print helper for Postal Code Group
   const openPrintForPostalGroup = (group: PostalCodeRouteGroup) => {
+    const groupTaxCount = group.orders.filter((o) => getOrderTaxStatus(o).needsTaxInvoice).length;
     setPrintSheet({
       title: `ใบจัดส่งออนไลน์ — สายรหัส ${group.isMasked ? '****' : group.postalCode}`,
       subtitle: `${getZoneForPostal(group.postalCode)}${
@@ -1759,7 +1949,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       stopCount: group.orders.length,
       totalPacks: group.totalPacks,
       totalUnits: group.totalQuantity,
-      taxInvoiceCount: group.taxInvoiceCount,
+      taxInvoiceCount: groupTaxCount,
       skuSummary: group.skuSummary.map((s) => ({
         sku: s.sku,
         productName: s.productName,
@@ -1768,6 +1958,38 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       })),
       orders: group.orders,
     });
+  };
+
+  // Reusable clickable tax invoice badge renderer across all views
+  const renderOrderTaxInvoiceBadge = (ord: OnlineGroupedOrder) => {
+    const { matchedRecord, hasNoteRequest } = getOrderTaxStatus(ord);
+    if (matchedRecord) {
+      return (
+        <button
+          type="button"
+          onClick={() => setActiveTaxInvoiceModal({ order: ord, taxRecord: matchedRecord })}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border border-blue-200 text-[11px] font-bold transition-colors cursor-pointer"
+          title={`คลิกดูข้อมูลออกใบกำกับภาษี: ${matchedRecord.invoiceName || '-'} (${matchedRecord.taxId || '-'})`}
+        >
+          <Receipt className="w-3 h-3 shrink-0" />
+          <span>ขอใบกำกับภาษี</span>
+        </button>
+      );
+    }
+    if (hasNoteRequest) {
+      return (
+        <button
+          type="button"
+          onClick={() => setActiveTaxInvoiceModal({ order: ord, taxRecord: null })}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-semibold transition-colors cursor-pointer"
+          title="พบคำขอในหมายเหตุ แต่ยังไม่ได้จับคู่กับไฟล์ Shopee — คลิกเพื่อดูหมายเหตุหรืออัปโหลดไฟล์ Shopee"
+        >
+          <FileText className="w-3 h-3 shrink-0" />
+          <span>ขอใบกำกับภาษี (รอไฟล์ Shopee)</span>
+        </button>
+      );
+    }
+    return null;
   };
 
   const visiblePostalGroups = useMemo(() => {
@@ -1857,6 +2079,16 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             e.target.value = '';
           }}
         />
+        <input
+          ref={shopeeTaxFileInputRef}
+          type="file"
+          accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+          className="hidden"
+          onChange={(e) => {
+            void handleShopeeTaxFileChange(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
 
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
@@ -1914,6 +2146,28 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             >
               <Upload className="w-3.5 h-3.5" />
               <span>อัปโหลด BigSeller (.xlsx/.csv)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => shopeeTaxFileInputRef.current?.click()}
+              disabled={isLoadingShopeeTaxFile}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
+              title="อัปโหลดไฟล์คำสั่งซื้อจาก Shopee (.csv / .xlsx) เพื่อจับคู่ข้อมูลขอใบกำกับภาษีตามหมายเลขคำสั่งซื้อ"
+            >
+              {isLoadingShopeeTaxFile ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-600" />
+              ) : (
+                <Receipt className="w-3.5 h-3.5 text-orange-600" />
+              )}
+              <span>
+                ใบกำกับภาษี Shopee
+                {datasetSummary.totalPlanTaxMatched > 0
+                  ? ` (แมช ${datasetSummary.totalPlanTaxMatched})`
+                  : taxInvoiceRecords.length > 0
+                  ? ` (${taxInvoiceRecords.length})`
+                  : ''}
+              </span>
             </button>
 
             {datasetSummary.totalWaterStops > 0 && (
@@ -2112,6 +2366,80 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   .join(' · ')}
               </div>
             )}
+          </div>
+        )}
+
+        {/* Shopee Tax Invoice Upload & Match Summary Banner */}
+        {shopeeTaxUploadSummary && (
+          <div className="rounded-xl border border-orange-200 bg-orange-50/70 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center shrink-0 mt-0.5">
+                <Receipt className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 text-xs space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-bold text-slate-900">
+                    อัปโหลดไฟล์ใบกำกับภาษี Shopee แล้ว
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-600 truncate max-w-xs">
+                    {shopeeTaxUploadSummary.fileName} · {shopeeTaxUploadSummary.formatLabel}
+                  </span>
+                  {shopeeTaxUploadSummary.syncedToSheets && (
+                    <span className="text-[11px] font-semibold text-emerald-700">
+                      · บันทึกลงชีต OnlineTaxInvoices แล้ว
+                    </span>
+                  )}
+                </div>
+                <div className="text-slate-700 flex items-center gap-x-2.5 gap-y-0.5 flex-wrap tabular-nums">
+                  <span>
+                    อ่านทั้งหมด{' '}
+                    <strong className="font-mono">{shopeeTaxUploadSummary.totalUniqueOrders}</strong>{' '}
+                    ออเดอร์ ({shopeeTaxUploadSummary.totalRows} แถว)
+                  </span>
+                  <span>
+                    · พบขอใบกำกับภาษี{' '}
+                    <strong className="font-mono text-orange-700">
+                      {shopeeTaxUploadSummary.taxOrdersFound}
+                    </strong>{' '}
+                    ออเดอร์
+                  </span>
+                  <span>
+                    · จับคู่ในรอบวันนี้{' '}
+                    <strong className="font-mono text-[#1D4ED8]">
+                      {shopeeTaxUploadSummary.matchedInCurrentPlan}
+                    </strong>{' '}
+                    ออเดอร์
+                  </span>
+                  {shopeeTaxUploadSummary.savedForFuture > 0 && (
+                    <span className="text-slate-600">
+                      · เก็บรอจับคู่ล่วงหน้า{' '}
+                      <strong className="font-mono">{shopeeTaxUploadSummary.savedForFuture}</strong>{' '}
+                      ออเดอร์
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {shopeeTaxUploadSummary.matchedInCurrentPlan > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSlaFilter(slaFilter === 'tax_invoice' ? 'ALL' : 'tax_invoice')}
+                  className="px-3 py-1.5 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  {slaFilter === 'tax_invoice' ? 'แสดงทั้งหมด' : 'กรองเฉพาะขอใบกำกับภาษี'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShopeeTaxUploadSummary(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-orange-100/70 cursor-pointer"
+                aria-label="ปิดแถบสรุปใบกำกับภาษี"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -2462,6 +2790,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 >
                   {datasetSummary.carryoverCount > 0 || datasetSummary.deferredOrderCount > 0 ? '· ' : ''}
                   ขอใบกำกับภาษี {datasetSummary.taxInvoiceCount} ออเดอร์
+                  {datasetSummary.taxInvoiceMatchedCount > 0 && (
+                    <span className="text-emerald-700 font-semibold">
+                      {' '}
+                      (แมช Shopee {datasetSummary.taxInvoiceMatchedCount})
+                    </span>
+                  )}
                 </button>
                 {datasetSummary.officeHoursCount > 0 && (
                   <span>· ส่ง จ.–ศ./เวลาราชการ {datasetSummary.officeHoursCount}</span>
@@ -2726,6 +3060,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     const isOver = trip.isOverStops || trip.isOverPacks;
                     const stopPct = Math.round(trip.stopsRatio * 100);
                     const packPct = Math.round(trip.packsRatio * 100);
+                    const tripTaxInvoiceCount = trip.orders.filter(
+                      (o) => getOrderTaxStatus(o).needsTaxInvoice
+                    ).length;
 
                     return (
                       <div
@@ -2764,9 +3101,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                       · ด่วนวิกฤต {trip.criticalCount}
                                     </span>
                                   )}
-                                  {trip.taxInvoiceCount > 0 && (
+                                  {tripTaxInvoiceCount > 0 && (
                                     <span className="text-xs font-semibold text-blue-700 tabular-nums">
-                                      · ใบกำกับภาษี {trip.taxInvoiceCount}
+                                      · ใบกำกับภาษี {tripTaxInvoiceCount}
                                     </span>
                                   )}
                                 </div>
@@ -3094,12 +3431,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                             <ExternalLink className="w-2.5 h-2.5" />
                                           </a>
                                         )}
-                                        {ord.noteFlags.needsTaxInvoice && (
-                                          <span className="inline-flex items-center gap-0.5 font-bold text-[#1D4ED8]">
-                                            <FileText className="w-3 h-3" />
-                                            <span>ขอใบกำกับภาษี</span>
-                                          </span>
-                                        )}
+                                        {renderOrderTaxInvoiceBadge(ord)}
                                         {ord.noteFlags.weekdayOfficeHoursOnly && (
                                           <span className="inline-flex items-center gap-0.5 font-semibold text-[#D97706]">
                                             <Clock className="w-3 h-3" />
@@ -3450,10 +3782,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 </td>
                                 <td className="py-2.5 px-2 max-w-xs text-slate-700 leading-snug">
                                   <div>{ord.address || '-'}</div>
-                                  {ord.noteFlags.needsTaxInvoice && (
-                                    <div className="text-[11px] font-bold text-[#1D4ED8] mt-0.5">
-                                      ขอใบกำกับภาษี
-                                    </div>
+                                  {getOrderTaxStatus(ord).needsTaxInvoice && (
+                                    <div className="mt-1">{renderOrderTaxInvoiceBadge(ord)}</div>
                                   )}
                                   {(ord.buyerNote || ord.sellerNote) && (
                                     <div className="text-[11px] text-amber-800 mt-0.5">
@@ -3666,6 +3996,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 {ord.orderNumber}
                               </div>
                               <div className="text-[11px] text-slate-500 mt-0.5">{ord.platform}</div>
+                              {getOrderTaxStatus(ord).needsTaxInvoice && (
+                                <div className="mt-1">{renderOrderTaxInvoiceBadge(ord)}</div>
+                              )}
                             </td>
                             <td className="py-2.5 px-2 max-w-[260px]">
                               <div className="font-semibold text-slate-800">
@@ -3781,8 +4114,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 {ord.orderTime || '-'}
                               </div>
                             </td>
-                            <td className="py-2 px-2 font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {ord.orderNumber}
+                            <td className="py-2 px-2 whitespace-nowrap">
+                              <div className="font-mono font-bold text-slate-900">
+                                {ord.orderNumber}
+                              </div>
+                              {getOrderTaxStatus(ord).needsTaxInvoice && (
+                                <div className="mt-1">{renderOrderTaxInvoiceBadge(ord)}</div>
+                              )}
                             </td>
                             <td className="py-2 px-2 text-slate-700 whitespace-nowrap">
                               {ord.platform}
@@ -3968,8 +4306,25 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           <td className="py-2 px-2 whitespace-nowrap text-slate-700 font-medium">
                             {trip?.tripId || row.assignedRoute || getZoneForPostal(row.postalCode)}
                           </td>
-                          <td className="py-2 px-2 font-mono text-[11px] font-semibold text-slate-900 whitespace-nowrap">
-                            {row.orderNumber}
+                          <td className="py-2 px-2 whitespace-nowrap">
+                            <div className="font-mono text-[11px] font-semibold text-slate-900">
+                              {row.orderNumber}
+                            </div>
+                            {(() => {
+                              const matchedTax = taxInvoiceByOrderMap.get(
+                                normalizeShopeeOrderNumber(row.orderNumber)
+                              );
+                              if (!matchedTax) return null;
+                              const groupedOrd = fullGroupedDataset.groupedOrders.find(
+                                (o) =>
+                                  normalizeShopeeOrderNumber(o.orderNumber) ===
+                                  normalizeShopeeOrderNumber(row.orderNumber)
+                              );
+                              if (!groupedOrd) return null;
+                              return (
+                                <div className="mt-1">{renderOrderTaxInvoiceBadge(groupedOrd)}</div>
+                              );
+                            })()}
                           </td>
                           <td className="py-2 px-2 whitespace-nowrap text-slate-700">
                             {row.platform}
@@ -4479,9 +4834,39 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                       </td>
                       <td className="py-2 px-2 border-r border-slate-200 text-slate-700 leading-snug">
                         <div>{ord.address || '-'}</div>
-                        {ord.noteFlags.needsTaxInvoice && (
-                          <div className="font-bold text-[#1D4ED8] mt-0.5">[แนบใบกำกับภาษี]</div>
-                        )}
+                        {(() => {
+                          const { matchedRecord, hasNoteRequest } = getOrderTaxStatus(ord);
+                          if (matchedRecord) {
+                            return (
+                              <div className="mt-0.5 text-[11px] leading-snug text-[#1D4ED8]">
+                                <span className="font-bold">[แนบใบกำกับภาษี]</span>{' '}
+                                <span className="font-semibold text-slate-900">
+                                  {matchedRecord.invoiceName || '-'}
+                                </span>
+                                {matchedRecord.taxId && (
+                                  <span className="font-mono text-slate-700">
+                                    {' '}
+                                    · TAX ID: {matchedRecord.taxId}
+                                  </span>
+                                )}
+                                {matchedRecord.sellerNote && (
+                                  <span className="font-mono font-bold text-slate-800">
+                                    {' '}
+                                    · อ้างอิง {matchedRecord.sellerNote}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          }
+                          if (hasNoteRequest) {
+                            return (
+                              <div className="font-bold text-[#1D4ED8] mt-0.5">
+                                [แนบใบกำกับภาษี]
+                              </div>
+                            );
+                          }
+                          return null;
+                        })()}
                         {ord.noteFlags.weekdayOfficeHoursOnly && (
                           <div className="font-semibold text-amber-700 mt-0.5">
                             [ส่ง จ.–ศ. / เวลาราชการ]
@@ -4523,6 +4908,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* ========================================================================
+          MODAL 4: SHOPEE TAX INVOICE DETAILS (ใบกำกับภาษีเต็มรูป)
+         ======================================================================== */}
+      {activeTaxInvoiceModal && (
+        <ShopeeTaxInvoiceModal
+          order={activeTaxInvoiceModal.order}
+          taxRecord={activeTaxInvoiceModal.taxRecord}
+          onClose={() => setActiveTaxInvoiceModal(null)}
+          onTriggerUploadShopee={() => shopeeTaxFileInputRef.current?.click()}
+        />
       )}
     </div>
   );

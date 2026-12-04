@@ -13,6 +13,15 @@ import {
   parseOnlineStatusFromThai,
 } from '../utils/onlineOrderCsv';
 import {
+  ShopeeTaxInvoiceItem,
+  ShopeeTaxInvoiceRecord,
+  normalizeBranchCode,
+  normalizeShopeeOrderNumber,
+  normalizeShopeePhone,
+  normalizeThaiTaxId,
+  parseMoneyNumber,
+} from '../utils/shopeeTaxInvoice';
+import {
   parsePermissionOverridesJson,
   sanitizePermissionsList,
   sanitizeRoleColor,
@@ -43,6 +52,7 @@ export const ONLINE_DELIVERY_PLAN_TAB_NAME = 'OnlineDeliveryPlan';
 export const ONLINE_POSTAL_ROUTES_TAB_NAME = 'OnlinePostalRoutes';
 export const ONLINE_CUSTOMER_CASES_TAB_NAME = 'OnlineCustomerCases';
 export const ONLINE_ADDRESS_PINS_TAB_NAME = 'OnlineAddressPins';
+export const ONLINE_TAX_INVOICES_TAB_NAME = 'OnlineTaxInvoices';
 export const DAILY_ROUTE_SCHEDULES_TAB_NAME = 'DailyRouteSchedules';
 export const ROUTE_SCHEDULE_HISTORY_TAB_NAME = 'RouteScheduleHistory';
 
@@ -4323,6 +4333,287 @@ export const deleteOnlineAddressPinFromSheet = async (
   } catch {
     // ignore if tab doesn't exist yet
   }
+};
+
+// =========================================================================
+// ONLINE TAX INVOICES (SHOPEE TAX INVOICE MATCHING) — TAB: OnlineTaxInvoices
+// =========================================================================
+
+const ONLINE_TAX_INVOICES_HEADERS = [
+  'หมายเลขคำสั่งซื้อ',
+  'ประเภทใบกำกับภาษี',
+  'ชื่อผู้ซื้อ/บริษัท',
+  'เลขประจำตัวผู้เสียภาษี',
+  'ประเภทสาขา',
+  'ชื่อสาขา',
+  'รหัสสาขา',
+  'ที่อยู่ใบกำกับภาษีเต็มรูป',
+  'รายละเอียดที่อยู่',
+  'แขวง/ตำบล',
+  'เขต/อำเภอ',
+  'จังหวัด',
+  'รหัสไปรษณีย์',
+  'เบอร์โทรออกใบกำกับภาษี',
+  'เบอร์โทรผู้รับ',
+  'ชื่อผู้รับ',
+  'อีเมลรับใบกำกับภาษี',
+  'บันทึกผู้ขาย',
+  'หมายเหตุจากผู้ซื้อ',
+  'สถานะคำสั่งซื้อ',
+  'ชื่อผู้ใช้ผู้ซื้อ',
+  'วันที่สั่งซื้อ',
+  'เวลาชำระเงิน',
+  'ช่องทางชำระเงิน',
+  'ค่าสินค้าที่ผู้ซื้อชำระ',
+  'ค่าจัดส่งที่ผู้ซื้อชำระ',
+  'จำนวนเงินทั้งหมด',
+  'ส่วนลดJSON',
+  'รายการสินค้าJSON',
+  'ชื่อไฟล์ต้นทาง',
+  'อัปเดตล่าสุด',
+];
+
+async function ensureOnlineTaxInvoicesTabReady(spreadsheetId: string): Promise<any[][]> {
+  let existingRows: any[][] = [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', ONLINE_TAX_INVOICES_TAB_NAME);
+    existingRows = Array.isArray(res?.values) ? res.values : [];
+  } catch {
+    existingRows = [];
+  }
+
+  if (existingRows.length === 0) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'createSheet',
+        ONLINE_TAX_INVOICES_TAB_NAME,
+        undefined,
+        ONLINE_TAX_INVOICES_HEADERS
+      );
+    } catch {
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        ONLINE_TAX_INVOICES_TAB_NAME,
+        undefined,
+        ONLINE_TAX_INVOICES_HEADERS
+      );
+    }
+    return [ONLINE_TAX_INVOICES_HEADERS];
+  }
+
+  return existingRows;
+}
+
+const stripLeadingQuote = (val: unknown): string => String(val ?? '').replace(/^'+/, '').trim();
+
+const parseOnlineTaxInvoicesRows = (values: any[][]): ShopeeTaxInvoiceRecord[] => {
+  if (!Array.isArray(values) || values.length <= 1) return [];
+  const records: ShopeeTaxInvoiceRecord[] = [];
+
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i] || [];
+    const orderNumber = normalizeShopeeOrderNumber(r[0]);
+    if (!orderNumber) continue;
+
+    let discounts = {
+      shopeeDiscount: 0,
+      sellerVoucher: 0,
+      shopeeVoucher: 0,
+      coinsDiscount: 0,
+    };
+    const rawDiscounts = stripLeadingQuote(r[27]);
+    if (rawDiscounts) {
+      try {
+        const parsed = JSON.parse(rawDiscounts);
+        if (parsed && typeof parsed === 'object') {
+          discounts = {
+            shopeeDiscount: parseMoneyNumber(parsed.shopeeDiscount),
+            sellerVoucher: parseMoneyNumber(parsed.sellerVoucher),
+            shopeeVoucher: parseMoneyNumber(parsed.shopeeVoucher),
+            coinsDiscount: parseMoneyNumber(parsed.coinsDiscount),
+          };
+        }
+      } catch {
+        // ignore malformed json
+      }
+    }
+
+    let items: ShopeeTaxInvoiceItem[] = [];
+    const rawItems = stripLeadingQuote(r[28]);
+    if (rawItems) {
+      try {
+        const parsed = JSON.parse(rawItems);
+        if (Array.isArray(parsed)) {
+          items = parsed.map((it: any) => ({
+            sku: String(it?.sku || ''),
+            productName: String(it?.productName || ''),
+            variation: String(it?.variation || ''),
+            quantity: Math.max(1, Number(it?.quantity) || 1),
+            unitPrice: parseMoneyNumber(it?.unitPrice),
+            netPrice: parseMoneyNumber(it?.netPrice),
+          }));
+        }
+      } catch {
+        items = [];
+      }
+    }
+
+    records.push({
+      orderNumber,
+      taxType: stripLeadingQuote(r[1]) || 'Personal',
+      invoiceName: stripLeadingQuote(r[2]),
+      taxId: normalizeThaiTaxId(r[3]),
+      branchType: stripLeadingQuote(r[4]),
+      branchName: stripLeadingQuote(r[5]),
+      branchCode: normalizeBranchCode(r[6]),
+      fullTaxAddress: stripLeadingQuote(r[7]),
+      addressDetail: stripLeadingQuote(r[8]),
+      subDistrict: stripLeadingQuote(r[9]),
+      district: stripLeadingQuote(r[10]),
+      province: stripLeadingQuote(r[11]),
+      postalCode: stripLeadingQuote(r[12]),
+      taxPhone: normalizeShopeePhone(r[13]),
+      recipientPhone: normalizeShopeePhone(r[14]),
+      recipientName: stripLeadingQuote(r[15]),
+      email: stripLeadingQuote(r[16]),
+      sellerNote: stripLeadingQuote(r[17]),
+      buyerNote: stripLeadingQuote(r[18]),
+      orderStatus: stripLeadingQuote(r[19]),
+      buyerUsername: stripLeadingQuote(r[20]),
+      orderDate: stripLeadingQuote(r[21]),
+      paidTime: stripLeadingQuote(r[22]),
+      paymentMethod: stripLeadingQuote(r[23]),
+      buyerPaidProductAmount: parseMoneyNumber(r[24]),
+      buyerPaidShipping: parseMoneyNumber(r[25]),
+      grandTotalAmount: parseMoneyNumber(r[26]),
+      shopeeDiscount: discounts.shopeeDiscount,
+      sellerVoucher: discounts.sellerVoucher,
+      shopeeVoucher: discounts.shopeeVoucher,
+      coinsDiscount: discounts.coinsDiscount,
+      items,
+      sourceFileName: stripLeadingQuote(r[29]),
+      uploadedAt: stripLeadingQuote(r[30]),
+      sheetsRowIndex: i + 1,
+    });
+  }
+
+  return records;
+};
+
+const serializeOnlineTaxInvoiceRow = (rec: ShopeeTaxInvoiceRecord, updatedAt: string): any[] => [
+  formatSheetsTextCell(normalizeShopeeOrderNumber(rec.orderNumber)),
+  rec.taxType || 'Personal',
+  rec.invoiceName || '',
+  formatSheetsTextCell(rec.taxId),
+  rec.branchType || '',
+  rec.branchName || '',
+  formatSheetsTextCell(rec.branchCode),
+  rec.fullTaxAddress || '',
+  rec.addressDetail || '',
+  rec.subDistrict || '',
+  rec.district || '',
+  rec.province || '',
+  formatSheetsTextCell(rec.postalCode),
+  formatSheetsTextCell(rec.taxPhone),
+  formatSheetsTextCell(rec.recipientPhone),
+  rec.recipientName || '',
+  rec.email || '',
+  rec.sellerNote || '',
+  rec.buyerNote || '',
+  rec.orderStatus || '',
+  rec.buyerUsername || '',
+  formatSheetsTextCell(rec.orderDate),
+  formatSheetsTextCell(rec.paidTime),
+  rec.paymentMethod || '',
+  Number(rec.buyerPaidProductAmount) || 0,
+  Number(rec.buyerPaidShipping) || 0,
+  Number(rec.grandTotalAmount) || 0,
+  JSON.stringify({
+    shopeeDiscount: Number(rec.shopeeDiscount) || 0,
+    sellerVoucher: Number(rec.sellerVoucher) || 0,
+    shopeeVoucher: Number(rec.shopeeVoucher) || 0,
+    coinsDiscount: Number(rec.coinsDiscount) || 0,
+  }),
+  JSON.stringify(Array.isArray(rec.items) ? rec.items : []),
+  rec.sourceFileName || '',
+  updatedAt,
+];
+
+export const fetchOnlineTaxInvoicesFromSheet = async (
+  spreadsheetId: string
+): Promise<ShopeeTaxInvoiceRecord[]> => {
+  if (!spreadsheetId) return [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', ONLINE_TAX_INVOICES_TAB_NAME);
+    const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+    return parseOnlineTaxInvoicesRows(values);
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('not found') || msg.includes('sheet') || msg.includes('ไม่พบ')) {
+      return [];
+    }
+    return [];
+  }
+};
+
+export interface SaveOnlineTaxInvoicesResult {
+  addedCount: number;
+  updatedCount: number;
+}
+
+export const saveOnlineTaxInvoicesBatchToSheet = async (
+  spreadsheetId: string,
+  records: ShopeeTaxInvoiceRecord[]
+): Promise<SaveOnlineTaxInvoicesResult> => {
+  if (!spreadsheetId || records.length === 0) {
+    return { addedCount: 0, updatedCount: 0 };
+  }
+
+  const existingValues = await ensureOnlineTaxInvoicesTabReady(spreadsheetId);
+  const existingMap = new Map<string, number>();
+
+  for (let i = 1; i < existingValues.length; i++) {
+    const row = existingValues[i] || [];
+    const key = normalizeShopeeOrderNumber(row[0]);
+    if (key) {
+      existingMap.set(key, i + 1); // 1-based Google Sheets row index
+    }
+  }
+
+  const nowStr = new Date().toLocaleString('th-TH');
+  const updateIndices: number[] = [];
+  const updateData: any[][] = [];
+  const appendData: any[][] = [];
+  const seenInBatch = new Set<string>();
+
+  for (const rec of records) {
+    const key = normalizeShopeeOrderNumber(rec.orderNumber);
+    if (!key || seenInBatch.has(key)) continue;
+    seenInBatch.add(key);
+
+    const rowValues = serializeOnlineTaxInvoiceRow({ ...rec, orderNumber: key }, nowStr);
+    const existingRowIndex = existingMap.get(key);
+    if (existingRowIndex && existingRowIndex >= 2) {
+      updateIndices.push(existingRowIndex);
+      updateData.push(rowValues);
+    } else {
+      appendData.push(rowValues);
+    }
+  }
+
+  if (updateIndices.length > 0) {
+    await updateRowsChunked(spreadsheetId, ONLINE_TAX_INVOICES_TAB_NAME, updateIndices, updateData);
+  }
+  if (appendData.length > 0) {
+    await appendRowsChunked(spreadsheetId, ONLINE_TAX_INVOICES_TAB_NAME, appendData);
+  }
+
+  return {
+    addedCount: appendData.length,
+    updatedCount: updateIndices.length,
+  };
 };
 
 
