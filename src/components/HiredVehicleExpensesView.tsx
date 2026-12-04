@@ -3,6 +3,7 @@ import {
   FleetVehicle,
   HiredVehicleTripRecord,
   PayoutStatus,
+  Product,
   StaffUser,
   Order,
   Route,
@@ -56,6 +57,7 @@ import {
 interface HiredVehicleExpensesViewProps {
   trips: HiredVehicleTripRecord[];
   orders: Order[];
+  products?: Product[];
   fleetVehicles?: FleetVehicle[];
   currentUser: StaffUser;
   staffList: StaffUser[];
@@ -131,6 +133,7 @@ const formatThaiDate = (dateStr?: string, showYear = true): string =>
 export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> = ({
   trips,
   orders,
+  products,
   fleetVehicles,
   currentUser,
   staffList,
@@ -933,6 +936,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
       {activeWorkspaceTab === 'completed_jobs' ? (
         <CompletedJobsHiredExpensesPanel
           currentUser={currentUser}
+          products={products}
           fleetVehicles={fleetVehicles}
           sheetsConfig={sheetsConfig}
           bahtText={bahtText}

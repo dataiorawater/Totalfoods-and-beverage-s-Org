@@ -588,12 +588,17 @@ export interface OnlineDeliveryRecord {
 
 export type CompletedJobWhtPercent = 0 | 1 | 3;
 
+export type WaterSizeKey = '350ml' | '600ml' | '1500ml';
+
+export type HiredSkuMappingConfig = Partial<Record<WaterSizeKey, string>>;
+
 export interface CompletedJobsRateConfig {
   globalRatePerPack: number;
   globalWhtPercent: CompletedJobWhtPercent;
   driverRates: Record<string, number>;
   driverWht: Record<string, CompletedJobWhtPercent>;
   rowRateOverrides: Record<string, number>;
+  skuMapping?: HiredSkuMappingConfig;
 }
 
 export interface CompletedJobExpenseRow {

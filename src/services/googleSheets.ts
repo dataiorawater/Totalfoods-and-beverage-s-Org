@@ -3389,6 +3389,7 @@ export const fetchHiredRateConfigFromSheet = async (
       driverRates: {},
       driverWht: {},
       rowRateOverrides: {},
+      skuMapping: {},
     };
 
     let hasAnyValidRecord = false;
@@ -3401,6 +3402,7 @@ export const fetchHiredRateConfigFromSheet = async (
 
       const recordType = String(row[0] ?? '').trim().toLowerCase();
       const targetKey = String(row[1] ?? '').trim();
+      const displayNameVal = String(row[2] ?? '').trim();
       const rateVal = parseValidNonNegativeRate(row[4]);
       const whtVal = parseValidWht(row[5]);
       const updatedAt = String(row[6] ?? '').trim();
@@ -3429,6 +3431,14 @@ export const fetchHiredRateConfigFromSheet = async (
           config.rowRateOverrides[targetKey] = rateVal;
           hasAnyValidRecord = true;
         }
+      } else if (
+        recordType === 'sku' &&
+        (targetKey === '350ml' || targetKey === '600ml' || targetKey === '1500ml') &&
+        displayNameVal
+      ) {
+        if (!config.skuMapping) config.skuMapping = {};
+        config.skuMapping[targetKey] = displayNameVal;
+        hasAnyValidRecord = true;
       }
     }
 
@@ -3547,6 +3557,23 @@ export const saveHiredRateConfigToSheet = async (
       (meta?.displayName || cleanUid).trim(),
       (meta?.plateNumber || '').trim(),
       Number(config.rowRateOverrides[uid]) || 0,
+      '',
+      nowIso,
+      updatedBy,
+    ]);
+  }
+
+  const skuSizes: Array<'350ml' | '600ml' | '1500ml'> = ['350ml', '600ml', '1500ml'];
+  for (const sizeKey of skuSizes) {
+    const productRef = String(config.skuMapping?.[sizeKey] || '').trim();
+    if (!productRef) continue;
+    const meta = metaMap[`sku::${sizeKey}`];
+    desiredMap.set(`sku::${sizeKey}`, [
+      'sku',
+      sizeKey,
+      productRef,
+      (meta?.plateNumber || meta?.displayName || '').trim(),
+      '',
       '',
       nowIso,
       updatedBy,

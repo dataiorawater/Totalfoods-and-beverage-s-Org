@@ -3,7 +3,16 @@ import {
   CompletedJobExpenseRow,
   FleetVehicle,
   HiredVehicleTripRecord,
+  Product,
 } from '../types';
+import {
+  computeSkuSummaryRows,
+  ExpandedAccountingLine,
+  expandRowToAccountingLines,
+  HiredTableViewMode,
+  ResolvedHiredSkuMap,
+  resolveHiredSkuMap,
+} from '../utils/hiredSkuMapping';
 
 export interface VehicleBankInfo {
   plateNumber?: string;
@@ -142,6 +151,9 @@ export interface CompletedJobsDocumentParams {
   checkedFilterLabel: string;
   preparedBy: string;
   bahtText: (num: number) => string;
+  viewMode?: HiredTableViewMode;
+  skuMap?: ResolvedHiredSkuMap;
+  products?: Product[];
   totals: {
     qty350ml: number;
     qty600ml: number;
@@ -366,8 +378,135 @@ const COMPLETED_JOBS_14_COL_WIDTHS = [
   '7.0%',  // 14. คงเหลือยอดจ่าย
 ] as const;
 
-function buildColGroupHtml(): string {
-  return `<colgroup>${COMPLETED_JOBS_14_COL_WIDTHS.map((w) => `<col style="width:${w};" />`).join('')}</colgroup>`;
+const COMPLETED_JOBS_14_COL_WIDTHS_ACCOUNTING = [
+  '2.8%',  // 1. ลำดับ
+  '6.2%',  // 2. วันที่จัดส่ง
+  '8.8%',  // 3. ชื่อผู้รับงาน
+  '8.6%',  // 4. หมายเลขคำสั่งซื้อ
+  '10.2%', // 5. ชื่อลูกค้า
+  '10.0%', // 6. สถานที่
+  '7.2%',  // 7. รหัสสินค้า (SKU)
+  '12.6%', // 8. ชื่อสินค้า
+  '4.6%',  // 9. จำนวน
+  '4.8%',  // 10. รวมแพ็ค
+  '5.4%',  // 11. ค่าขนส่ง/แพ็ค
+  '6.2%',  // 12. รวมค่าขนส่ง
+  '5.8%',  // 13. หัก ณ ที่จ่าย
+  '6.8%',  // 14. คงเหลือยอดจ่าย
+] as const;
+
+function buildColGroupHtml(viewMode: HiredTableViewMode = 'size_columns'): string {
+  const widths =
+    viewMode === 'accounting_sku'
+      ? COMPLETED_JOBS_14_COL_WIDTHS_ACCOUNTING
+      : COMPLETED_JOBS_14_COL_WIDTHS;
+  return `<colgroup>${widths.map((w) => `<col style="width:${w};" />`).join('')}</colgroup>`;
+}
+
+function buildSkuSummaryTableHtml(
+  rows: CompletedJobExpenseRow[],
+  skuMap: ResolvedHiredSkuMap,
+  totalPacks: number,
+  variant: 'print' | 'pdf',
+  products?: Product[]
+): string {
+  const summaryRows = computeSkuSummaryRows(rows, skuMap, products);
+  if (summaryRows.length === 0) return '';
+
+  if (variant === 'print') {
+    const body = summaryRows
+      .map(
+        (s) => `
+        <tr>
+          <td class="l mono bold">${escapeHtml(s.sku)}</td>
+          <td class="l">${escapeHtml(s.productName)}</td>
+          <td class="r num">${fmtInt(s.orderCount)} รายการ</td>
+          <td class="r num bold">${fmtInt(s.totalPacks)} ${escapeHtml(s.unit)}</td>
+          <td class="r num">${s.percentage.toFixed(1)}%</td>
+        </tr>`
+      )
+      .join('');
+
+    return `
+    <div class="sku-summary-box">
+      <div class="sku-summary-title">สรุปยอดรวมตามรหัสสินค้า (SKU Summary)</div>
+      <table class="sku-summary-table">
+        <colgroup>
+          <col style="width:16%;" />
+          <col style="width:44%;" />
+          <col style="width:14%;" />
+          <col style="width:15%;" />
+          <col style="width:11%;" />
+        </colgroup>
+        <thead>
+          <tr>
+            <th class="l">รหัสสินค้า (SKU)</th>
+            <th class="l">ชื่อสินค้า</th>
+            <th class="r">จำนวนออเดอร์</th>
+            <th class="r">จำนวนรวม</th>
+            <th class="r">สัดส่วน</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${body}
+          <tr class="sku-total-row">
+            <td colspan="2" class="r bold">รวมทั้งหมด (${fmtInt(summaryRows.length)} รหัสสินค้า)</td>
+            <td class="r num bold">${fmtInt(rows.length)} รายการ</td>
+            <td class="r num bold">${fmtInt(totalPacks)} แพ็ค</td>
+            <td class="r num bold">100.0%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>`;
+  }
+
+  // PDF inline-styled compact SKU Summary table
+  const body = summaryRows
+    .map(
+      (s, idx) => `
+      <tr style="background-color:${idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF'};height:15px;">
+        <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:left;font-family:monospace;font-weight:700;color:#1E293B;white-space:nowrap;">${escapeHtml(s.sku)}</td>
+        <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:left;color:#0F172A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(s.productName)}</td>
+        <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#475569;white-space:nowrap;">${fmtInt(s.orderCount)} รายการ</td>
+        <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;font-weight:700;color:#0F172A;white-space:nowrap;">${fmtInt(s.totalPacks)} ${escapeHtml(s.unit)}</td>
+        <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#334155;white-space:nowrap;">${s.percentage.toFixed(1)}%</td>
+      </tr>`
+    )
+    .join('');
+
+  return `
+    <div style="margin-top:5px;border:1px solid #CBD5E1;border-radius:4px;overflow:hidden;">
+      <div style="background-color:#F1F5F9;border-bottom:1px solid #CBD5E1;padding:2.5px 8px;font-size:8.5px;font-weight:700;color:#0F172A;">
+        สรุปยอดรวมตามรหัสสินค้า (SKU Summary)
+      </div>
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:8.2px;">
+        <colgroup>
+          <col style="width:16%;" />
+          <col style="width:44%;" />
+          <col style="width:14%;" />
+          <col style="width:15%;" />
+          <col style="width:11%;" />
+        </colgroup>
+        <thead>
+          <tr style="background-color:#E2E8F0;color:#1E293B;height:16px;">
+            <th style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:left;font-weight:700;">รหัสสินค้า (SKU)</th>
+            <th style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:left;font-weight:700;">ชื่อสินค้า</th>
+            <th style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;font-weight:700;">จำนวนออเดอร์</th>
+            <th style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;font-weight:700;">จำนวนรวม</th>
+            <th style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;font-weight:700;">สัดส่วน</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${body}
+          <tr style="background-color:#F1F5F9;font-weight:700;height:16px;">
+            <td colspan="2" style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#0F172A;">รวมทั้งหมด (${fmtInt(summaryRows.length)} รหัสสินค้า)</td>
+            <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#0F172A;">${fmtInt(rows.length)} รายการ</td>
+            <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#0F172A;">${fmtInt(totalPacks)} แพ็ค</td>
+            <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#0F172A;">100.0%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>`;
 }
 
 /**
@@ -421,20 +560,65 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
     preparedBy,
     bahtText,
     totals,
+    viewMode = 'size_columns',
+    skuMap,
+    products,
   } = params;
+
+  const isAccounting = viewMode === 'accounting_sku';
+  const effectiveSkuMap = skuMap || resolveHiredSkuMap(products);
 
   const isDriverVoucher = Boolean(driverTarget);
   const docTitle = isDriverVoucher
     ? `ใบสำคัญจ่าย / สรุปค่าขนส่งรถจ้าง — ${driverTarget!.assigneeName}`
+    : isAccounting
+    ? 'รายงานสรุปค่าใช้จ่ายรถจ้าง — รูปแบบบัญชี (SKU)'
     : 'รายงานสรุปค่าใช้จ่ายรถจ้าง (Completed_Jobs)';
   const docCode = isDriverVoucher
     ? `PAY-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`
     : `RPT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
 
-  const bodyRowsHtml = rows
-    .map(
-      (r) => `
-      <tr>
+  const bodyRowsHtml = isAccounting
+    ? rows
+        .map((r, orderIdx) => {
+          const lines = expandRowToAccountingLines(r, effectiveSkuMap, products);
+          const rowBgClass = orderIdx % 2 === 1 ? 'order-even' : 'order-odd';
+          const rs = lines.length > 1 ? ` rowspan="${lines.length}"` : '';
+          return lines
+            .map((line) => {
+              if (line.isFirstLine) {
+                return `
+      <tr class="${rowBgClass}">
+        <td${rs} class="c num">${r.seq}</td>
+        <td${rs} class="l nowrap num">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
+        <td${rs} class="l"><div class="one-line">${escapeHtml(r.assigneeName)}</div></td>
+        <td${rs} class="l mono"><div class="one-line">${escapeHtml(r.orderNumber)}</div></td>
+        <td${rs} class="l"><div class="one-line">${escapeHtml(r.customerName)}</div></td>
+        <td${rs} class="l"><div class="one-line">${escapeHtml(r.locationText)}</div></td>
+        <td class="l mono bold"><div class="one-line">${escapeHtml(line.sku)}</div></td>
+        <td class="l"><div class="one-line">${escapeHtml(line.productName)}</div></td>
+        <td class="r num">${fmtInt(line.qty)}</td>
+        <td${rs} class="r num bold">${fmtInt(r.totalPacks)}</td>
+        <td${rs} class="r num">${fmtMoney(r.ratePerPack)}</td>
+        <td${rs} class="r num">${fmtMoney(r.totalFreight)}</td>
+        <td${rs} class="r num amber">${fmtMoney(r.whtAmount)}</td>
+        <td${rs} class="r num bold green">${fmtMoney(r.netPayable)}</td>
+      </tr>`;
+              }
+              return `
+      <tr class="${rowBgClass}">
+        <td class="l mono bold"><div class="one-line">${escapeHtml(line.sku)}</div></td>
+        <td class="l"><div class="one-line">${escapeHtml(line.productName)}</div></td>
+        <td class="r num">${fmtInt(line.qty)}</td>
+      </tr>`;
+            })
+            .join('');
+        })
+        .join('')
+    : rows
+        .map(
+          (r, idx) => `
+      <tr class="${idx % 2 === 1 ? 'order-even' : 'order-odd'}">
         <td class="c num">${r.seq}</td>
         <td class="l nowrap num">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
         <td class="l"><div class="one-line">${escapeHtml(r.assigneeName)}</div></td>
@@ -450,8 +634,12 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
         <td class="r num amber">${fmtMoney(r.whtAmount)}</td>
         <td class="r num bold green">${fmtMoney(r.netPayable)}</td>
       </tr>`
-    )
-    .join('');
+        )
+        .join('');
+
+  const skuSummaryHtml = isAccounting
+    ? buildSkuSummaryTableHtml(rows, effectiveSkuMap, totals.totalPacks, 'print', products)
+    : '';
 
   return `<!doctype html>
 <html lang="th">
@@ -556,7 +744,10 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    tbody tr:nth-child(even) {
+    tbody tr.order-odd {
+      background: #FFFFFF;
+    }
+    tbody tr.order-even {
       background: #F8FAFC;
     }
     tfoot td {
@@ -565,6 +756,35 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
       border-top: 1.5px solid #0F172A;
       padding: 3px 3.5px;
       white-space: nowrap;
+    }
+    .sku-summary-box {
+      margin-top: 6px;
+      border: 1px solid #CBD5E1;
+      border-radius: 5px;
+      overflow: hidden;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .sku-summary-title {
+      background: #F1F5F9;
+      border-bottom: 1px solid #CBD5E1;
+      padding: 3px 8px;
+      font-size: 8.5px;
+      font-weight: 700;
+      color: #0F172A;
+    }
+    .sku-summary-table th {
+      background: #E2E8F0;
+      color: #1E293B;
+      font-size: 8px;
+      padding: 2px 5px;
+    }
+    .sku-summary-table td {
+      font-size: 8.5px;
+      padding: 2px 5px;
+    }
+    .sku-total-row td {
+      background: #F1F5F9;
     }
     .c { text-align: center; }
     .l { text-align: left; }
@@ -664,7 +884,7 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
   </div>
 
   <table>
-    ${buildColGroupHtml()}
+    ${buildColGroupHtml(viewMode)}
     <thead>
       <tr>
         <th class="c">ลำดับ</th>
@@ -673,9 +893,15 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
         <th class="l">หมายเลขคำสั่งซื้อ</th>
         <th class="l">ชื่อลูกค้า</th>
         <th class="l">สถานที่</th>
-        <th class="r">350ML</th>
+        ${
+          isAccounting
+            ? `<th class="l">รหัสสินค้า</th>
+        <th class="l">ชื่อสินค้า</th>
+        <th class="r">จำนวน</th>`
+            : `<th class="r">350ML</th>
         <th class="r">600ml</th>
-        <th class="r">1500 ml</th>
+        <th class="r">1500 ml</th>`
+        }
         <th class="r">รวมแพ็ค</th>
         <th class="r">ค่าขนส่ง/แพ็ค</th>
         <th class="r">รวมค่าขนส่ง</th>
@@ -687,7 +913,18 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
       ${bodyRowsHtml}
     </tbody>
     <tfoot>
-      <tr>
+      ${
+        isAccounting
+          ? `<tr>
+        <td colspan="8" class="r">รวมทั้งสิ้น (${fmtInt(rows.length)} รายการ)</td>
+        <td class="r num">${fmtInt(totals.totalPacks)}</td>
+        <td class="r num">${fmtInt(totals.totalPacks)}</td>
+        <td class="r">-</td>
+        <td class="r num">${fmtMoney(totals.totalFreight)}</td>
+        <td class="r num amber">${fmtMoney(totals.whtAmount)}</td>
+        <td class="r num green">${fmtMoney(totals.netPayable)}</td>
+      </tr>`
+          : `<tr>
         <td colspan="6" class="r">รวมทั้งสิ้น (${fmtInt(rows.length)} รายการ)</td>
         <td class="r num">${fmtInt(totals.qty350ml)}</td>
         <td class="r num">${fmtInt(totals.qty600ml)}</td>
@@ -697,9 +934,12 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
         <td class="r num">${fmtMoney(totals.totalFreight)}</td>
         <td class="r num amber">${fmtMoney(totals.whtAmount)}</td>
         <td class="r num green">${fmtMoney(totals.netPayable)}</td>
-      </tr>
+      </tr>`
+      }
     </tfoot>
   </table>
+
+  ${skuSummaryHtml}
 
   <div class="summary-strip">
     <div class="summary-baht">
@@ -758,7 +998,13 @@ export async function exportCompletedJobsHiredDocumentPdf(
     preparedBy,
     bahtText,
     totals,
+    viewMode = 'size_columns',
+    skuMap,
+    products,
   } = params;
+
+  const isAccounting = viewMode === 'accounting_sku';
+  const effectiveSkuMap = skuMap || resolveHiredSkuMap(products);
 
   if (document.fonts?.ready) {
     await document.fonts.ready;
@@ -772,6 +1018,8 @@ export async function exportCompletedJobsHiredDocumentPdf(
   const isDriverVoucher = Boolean(driverTarget);
   const docTitle = isDriverVoucher
     ? `ใบสำคัญจ่าย / สรุปค่าขนส่งรถจ้าง — ${driverTarget!.assigneeName}`
+    : isAccounting
+    ? 'รายงานสรุปค่าใช้จ่ายรถจ้าง — รูปแบบบัญชี (SKU)'
     : 'รายงานสรุปค่าใช้จ่ายรถจ้าง (Completed_Jobs)';
   const printedAt = formatThaiNow();
 
@@ -779,16 +1027,67 @@ export async function exportCompletedJobsHiredDocumentPdf(
   const CANVAS_WIDTH_PX = 1122;
   const CANVAS_HEIGHT_PX = 793;
 
-  // With compact 1-line 15px rows: 42 rows fit on body pages, 35 rows + totals + summary + signatures fit on 1 single A4 landscape page
+  // With compact 1-line 15px rows: 42 visual lines fit on body pages;
+  // final page reserves space for totals + (SKU summary in accounting mode) + Baht text + signatures
   const ROWS_PER_PAGE = 42;
-  const MAX_ROWS_ON_FINAL_WITH_FOOTER = 35;
-  const pageChunks: CompletedJobExpenseRow[][] = [];
+  const MAX_ROWS_ON_FINAL_WITH_FOOTER = isAccounting ? 26 : 35;
+
+  type OrderChunkItem = {
+    row: CompletedJobExpenseRow;
+    lines: ExpandedAccountingLine[];
+  };
+
+  const pageChunks: OrderChunkItem[][] = [];
 
   if (rows.length === 0) {
     pageChunks.push([]);
+  } else if (isAccounting) {
+    // Group whole orders by visual line count so a multi-SKU order never splits across pages
+    const grouped: OrderChunkItem[] = rows.map((row) => ({
+      row,
+      lines: expandRowToAccountingLines(row, effectiveSkuMap, products),
+    }));
+
+    let currentPageItems: OrderChunkItem[] = [];
+    let currentLineCount = 0;
+
+    for (const item of grouped) {
+      const itemLines = item.lines.length;
+      if (currentPageItems.length > 0 && currentLineCount + itemLines > ROWS_PER_PAGE) {
+        pageChunks.push(currentPageItems);
+        currentPageItems = [];
+        currentLineCount = 0;
+      }
+      currentPageItems.push(item);
+      currentLineCount += itemLines;
+    }
+    if (currentPageItems.length > 0) {
+      pageChunks.push(currentPageItems);
+    }
+
+    // Ensure last page has enough vertical space for SKU Summary + Baht text + signatures
+    const lastChunk = pageChunks[pageChunks.length - 1];
+    const lastChunkLines = lastChunk.reduce((acc, it) => acc + it.lines.length, 0);
+    if (lastChunkLines > MAX_ROWS_ON_FINAL_WITH_FOOTER && lastChunk.length > 1) {
+      const keep: OrderChunkItem[] = [];
+      const overflow: OrderChunkItem[] = [];
+      let keptLines = 0;
+      for (const item of lastChunk) {
+        if (keep.length === 0 || keptLines + item.lines.length <= MAX_ROWS_ON_FINAL_WITH_FOOTER) {
+          keep.push(item);
+          keptLines += item.lines.length;
+        } else {
+          overflow.push(item);
+        }
+      }
+      if (overflow.length > 0) {
+        pageChunks[pageChunks.length - 1] = keep;
+        pageChunks.push(overflow);
+      }
+    }
   } else {
     for (let i = 0; i < rows.length; i += ROWS_PER_PAGE) {
-      pageChunks.push(rows.slice(i, i + ROWS_PER_PAGE));
+      pageChunks.push(rows.slice(i, i + ROWS_PER_PAGE).map((row) => ({ row, lines: [] })));
     }
     const lastChunk = pageChunks[pageChunks.length - 1];
     if (lastChunk.length > MAX_ROWS_ON_FINAL_WITH_FOOTER) {
@@ -833,14 +1132,57 @@ export async function exportCompletedJobsHiredDocumentPdf(
       const oneLineStyle =
         'display:block;width:100%;height:12px;line-height:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
 
-      const rowsHtml = chunk
-        .map((r, idx) => {
-          const safeAssignee = truncateSingleLineVisual(r.assigneeName, 19);
-          const safeCustomer = truncateSingleLineVisual(r.customerName, 24);
-          const safeOrder = truncateSingleLineVisual(r.orderNumber, 19);
-          const safeLocation = truncateSingleLineVisual(r.locationText, 30);
+      const rowsHtml = isAccounting
+        ? chunk
+            .map(({ row: r, lines }, orderIdx) => {
+              const bg = orderIdx % 2 === 1 ? '#F8FAFC' : '#FFFFFF';
+              const safeAssignee = truncateSingleLineVisual(r.assigneeName, 17);
+              const safeCustomer = truncateSingleLineVisual(r.customerName, 20);
+              const safeOrder = truncateSingleLineVisual(r.orderNumber, 17);
+              const safeLocation = truncateSingleLineVisual(r.locationText, 20);
+              const rs = lines.length > 1 ? ` rowspan="${lines.length}"` : '';
 
-          return `
+              return lines
+                .map((line) => {
+                  const safeSku = truncateSingleLineVisual(line.sku, 14);
+                  const safeProduct = truncateSingleLineVisual(line.productName, 25);
+                  if (line.isFirstLine) {
+                    return `
+          <tr style="background-color:${bg};height:15px;">
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 2px;text-align:center;color:#475569;white-space:nowrap;line-height:12px;vertical-align:middle;">${r.seq}</td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;white-space:nowrap;line-height:12px;vertical-align:middle;">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;font-weight:600;color:#0F172A;overflow:hidden;vertical-align:middle;"><div style="${oneLineStyle}">${escapeHtml(safeAssignee)}</div></td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;font-family:monospace;font-size:8px;color:#334155;overflow:hidden;vertical-align:middle;"><div style="${oneLineStyle}">${escapeHtml(safeOrder)}</div></td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;color:#1E293B;overflow:hidden;vertical-align:middle;"><div style="${oneLineStyle}">${escapeHtml(safeCustomer)}</div></td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;color:#475569;overflow:hidden;vertical-align:middle;"><div style="${oneLineStyle}">${escapeHtml(safeLocation)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;font-family:monospace;font-size:8px;font-weight:700;color:#1E293B;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeSku)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;color:#0F172A;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeProduct)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#0F172A;white-space:nowrap;line-height:12px;">${fmtInt(line.qty)}</td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;font-weight:700;color:#0F172A;white-space:nowrap;line-height:12px;vertical-align:middle;">${fmtInt(r.totalPacks)}</td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#334155;white-space:nowrap;line-height:12px;vertical-align:middle;">${fmtMoney(r.ratePerPack)}</td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;font-weight:600;color:#0F172A;white-space:nowrap;line-height:12px;vertical-align:middle;">${fmtMoney(r.totalFreight)}</td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#B45309;white-space:nowrap;line-height:12px;vertical-align:middle;">${fmtMoney(r.whtAmount)}</td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;font-weight:700;color:#047857;white-space:nowrap;line-height:12px;vertical-align:middle;">${fmtMoney(r.netPayable)}</td>
+          </tr>`;
+                  }
+                  return `
+          <tr style="background-color:${bg};height:15px;">
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;font-family:monospace;font-size:8px;font-weight:700;color:#1E293B;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeSku)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;color:#0F172A;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeProduct)}</div></td>
+            <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#0F172A;white-space:nowrap;line-height:12px;">${fmtInt(line.qty)}</td>
+          </tr>`;
+                })
+                .join('');
+            })
+            .join('')
+        : chunk
+            .map(({ row: r }, idx) => {
+              const safeAssignee = truncateSingleLineVisual(r.assigneeName, 19);
+              const safeCustomer = truncateSingleLineVisual(r.customerName, 24);
+              const safeOrder = truncateSingleLineVisual(r.orderNumber, 19);
+              const safeLocation = truncateSingleLineVisual(r.locationText, 30);
+
+              return `
           <tr style="background-color:${idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF'};height:15px;">
             <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:center;color:#475569;white-space:nowrap;line-height:12px;">${r.seq}</td>
             <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;white-space:nowrap;line-height:12px;">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
@@ -857,11 +1199,26 @@ export async function exportCompletedJobsHiredDocumentPdf(
             <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#B45309;white-space:nowrap;line-height:12px;">${fmtMoney(r.whtAmount)}</td>
             <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;font-weight:700;color:#047857;white-space:nowrap;line-height:12px;">${fmtMoney(r.netPayable)}</td>
           </tr>`;
-        })
-        .join('');
+            })
+            .join('');
 
       const totalsFooterHtml = isLastPage
-        ? `
+        ? isAccounting
+          ? `
+          <tfoot>
+            <tr style="background-color:#F1F5F9;font-weight:700;height:20px;">
+              <td colspan="8" style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 5px;text-align:right;color:#0F172A;white-space:nowrap;">
+                รวมทั้งสิ้น (${fmtInt(rows.length)} รายการ)
+              </td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.totalPacks)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.totalPacks)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#64748B;white-space:nowrap;">-</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtMoney(totals.totalFreight)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#B45309;white-space:nowrap;">${fmtMoney(totals.whtAmount)}</td>
+              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#047857;white-space:nowrap;">${fmtMoney(totals.netPayable)}</td>
+            </tr>
+          </tfoot>`
+          : `
           <tfoot>
             <tr style="background-color:#F1F5F9;font-weight:700;height:20px;">
               <td colspan="6" style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 5px;text-align:right;color:#0F172A;white-space:nowrap;">
@@ -879,8 +1236,14 @@ export async function exportCompletedJobsHiredDocumentPdf(
           </tfoot>`
         : '';
 
+      const lastPageSkuSummaryHtml =
+        isLastPage && isAccounting
+          ? buildSkuSummaryTableHtml(rows, effectiveSkuMap, totals.totalPacks, 'pdf', products)
+          : '';
+
       const lastPageFooterHtml = isLastPage
         ? `
+          ${lastPageSkuSummaryHtml}
           <div style="margin-top:5px;padding:4px 10px;background-color:#F8FAFC;border:1px solid #CBD5E1;border-radius:5px;display:flex;justify-content:space-between;align-items:center;">
             <div style="font-size:10px;color:#334155;">
               ยอดจ่ายสุทธิ (ตัวอักษร): <strong style="color:#0F172A;">(${escapeHtml(bahtText(totals.netPayable))})</strong>
@@ -950,7 +1313,7 @@ export async function exportCompletedJobsHiredDocumentPdf(
         </div>
 
         <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:8.5px;">
-          ${buildColGroupHtml()}
+          ${buildColGroupHtml(viewMode)}
           <thead>
             <tr style="background-color:#0F172A;color:#FFFFFF;height:20px;">
               <th style="border:1px solid #334155;padding:2px 2px;text-align:center;font-weight:600;white-space:nowrap;">ลำดับ</th>
@@ -959,9 +1322,15 @@ export async function exportCompletedJobsHiredDocumentPdf(
               <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">หมายเลขคำสั่งซื้อ</th>
               <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อลูกค้า</th>
               <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">สถานที่</th>
-              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">350ML</th>
+              ${
+                isAccounting
+                  ? `<th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">รหัสสินค้า</th>
+              <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อสินค้า</th>
+              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">จำนวน</th>`
+                  : `<th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">350ML</th>
               <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">600ml</th>
-              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">1500 ml</th>
+              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">1500 ml</th>`
+              }
               <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">รวมแพ็ค</th>
               <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">ค่าขนส่ง/แพ็ค</th>
               <th style="border:1px solid #334155;padding:2px 3px;text-align:right;font-weight:600;white-space:nowrap;">รวมค่าขนส่ง</th>
@@ -1005,9 +1374,10 @@ export async function exportCompletedJobsHiredDocumentPdf(
     const scopeTag = driverTarget
       ? sanitizeFileSegment(driverTarget.assigneeName)
       : sanitizeFileSegment(periodLabel) || 'ทั้งหมด';
+    const modeTag = isAccounting ? '_SKU' : '';
     const fileName = driverTarget
-      ? `ใบสรุปจ่ายรถจ้าง_${scopeTag}_${today}.pdf`
-      : `รายงานค่าใช้จ่ายรถจ้าง_14คอลัมน์_${scopeTag}_${today}.pdf`;
+      ? `ใบสรุปจ่ายรถจ้าง${modeTag}_${scopeTag}_${today}.pdf`
+      : `รายงานค่าใช้จ่ายรถจ้าง${modeTag}_${scopeTag}_${today}.pdf`;
 
     pdf.save(fileName);
   } finally {

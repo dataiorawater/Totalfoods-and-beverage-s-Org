@@ -5,12 +5,23 @@ import {
   CompletedJobWhtPercent,
   CompletedJobsRateConfig,
   FleetVehicle,
+  HiredSkuMappingConfig,
   OnlineDeliveryDataset,
   OnlineDeliveryRecord,
+  Product,
   SheetsConfig,
   StaffUser,
   VehicleOwnershipType,
+  WaterSizeKey,
 } from '../types';
+import {
+  autoMatchProductForWaterSize,
+  computeSkuSummaryRows,
+  expandRowToAccountingLines,
+  HiredTableViewMode,
+  resolveHiredSkuMap,
+  WATER_SIZE_KEYS,
+} from '../utils/hiredSkuMapping';
 import {
   DEFAULT_ONLINE_SPREADSHEET_ID,
   extractGoogleSheetId,
@@ -31,6 +42,7 @@ import {
 } from '../services/hiredVehicleDocumentExport';
 import {
   fetchHiredRateConfigFromSheet,
+  fetchProductsFromSheet,
   HiredRateConfigDisplayMeta,
   saveHiredRateConfigToSheet,
 } from '../services/googleSheets';
@@ -44,20 +56,26 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  FileSpreadsheet,
   FileText,
   Filter,
+  Layers,
   Loader2,
+  Package,
   Printer,
   RefreshCw,
   RotateCcw,
   Search,
   Settings2,
   SlidersHorizontal,
+  Sparkles,
+  Table2,
   Users,
   X,
 } from 'lucide-react';
 
 const RATE_CONFIG_STORAGE_KEY = 'iora_hired_completed_jobs_rate_config_v1';
+const VIEW_MODE_STORAGE_KEY = 'iora_hired_completed_jobs_view_mode_v1';
 
 const DEFAULT_RATE_CONFIG: CompletedJobsRateConfig = {
   globalRatePerPack: 0,
@@ -65,6 +83,7 @@ const DEFAULT_RATE_CONFIG: CompletedJobsRateConfig = {
   driverRates: {},
   driverWht: {},
   rowRateOverrides: {},
+  skuMapping: {},
 };
 
 const WHT_OPTIONS: CompletedJobWhtPercent[] = [0, 1, 3];
@@ -81,6 +100,7 @@ const FLEET_TYPE_LABELS: Record<VehicleOwnershipType, string> = {
 
 interface CompletedJobsHiredExpensesPanelProps {
   currentUser: StaffUser;
+  products?: Product[];
   fleetVehicles?: FleetVehicle[];
   sheetsConfig?: SheetsConfig;
   bahtText: (num: number) => string;
@@ -181,12 +201,23 @@ function loadRateConfig(): CompletedJobsRateConfig {
       return out;
     };
 
+    const cleanSkuMapping = (obj: unknown): HiredSkuMappingConfig => {
+      if (!obj || typeof obj !== 'object') return {};
+      const out: HiredSkuMappingConfig = {};
+      for (const sizeKey of WATER_SIZE_KEYS) {
+        const val = String((obj as Record<string, unknown>)[sizeKey] ?? '').trim();
+        if (val) out[sizeKey] = val;
+      }
+      return out;
+    };
+
     return {
       globalRatePerPack: globalRate,
       globalWhtPercent: globalWht,
       driverRates: cleanNumRecord(parsed.driverRates),
       driverWht: cleanWhtRecord(parsed.driverWht),
       rowRateOverrides: cleanNumRecord(parsed.rowRateOverrides),
+      skuMapping: cleanSkuMapping(parsed.skuMapping),
     };
   } catch {
     return DEFAULT_RATE_CONFIG;
@@ -196,6 +227,24 @@ function loadRateConfig(): CompletedJobsRateConfig {
 function saveRateConfig(config: CompletedJobsRateConfig): void {
   try {
     localStorage.setItem(RATE_CONFIG_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // ignore storage write failures
+  }
+}
+
+function loadViewMode(): HiredTableViewMode {
+  try {
+    const raw = localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    if (raw === 'size_columns' || raw === 'accounting_sku') return raw;
+  } catch {
+    // ignore storage read failures
+  }
+  return 'accounting_sku';
+}
+
+function saveViewMode(mode: HiredTableViewMode): void {
+  try {
+    localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode);
   } catch {
     // ignore storage write failures
   }
@@ -273,6 +322,7 @@ function formatLocationText(record: OnlineDeliveryRecord): string {
 
 export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpensesPanelProps> = ({
   currentUser,
+  products,
   fleetVehicles,
   sheetsConfig,
   bahtText,
@@ -323,13 +373,71 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   // UI Controls
+  const [viewMode, setViewMode] = useState<HiredTableViewMode>(() => loadViewMode());
   const [showDriverSummary, setShowDriverSummary] = useState<boolean>(true);
   const [isRateModalOpen, setIsRateModalOpen] = useState<boolean>(false);
+  const [isSkuModalOpen, setIsSkuModalOpen] = useState<boolean>(false);
+  const [draftSkuMapping, setDraftSkuMapping] = useState<HiredSkuMappingConfig>({});
+  const [sheetProductsOverride, setSheetProductsOverride] = useState<Product[] | null>(null);
+  const [isLoadingSheetProducts, setIsLoadingSheetProducts] = useState<boolean>(false);
+  const [skuProductSearch, setSkuProductSearch] = useState<string>('');
+  const [skuProductCategory, setSkuProductCategory] = useState<string>('all');
+  const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
   const [modalDriverSearch, setModalDriverSearch] = useState<string>('');
   const [editingRowUid, setEditingRowUid] = useState<string | null>(null);
   const [editingRowRateValue, setEditingRowRateValue] = useState<string>('');
   const [pageSize, setPageSize] = useState<number>(50);
   const [currentPage, setCurrentPage] = useState<number>(1);
+
+  const isAccountingView = viewMode === 'accounting_sku';
+
+  const handleChangeViewMode = useCallback((mode: HiredTableViewMode) => {
+    setViewMode(mode);
+    saveViewMode(mode);
+  }, []);
+
+  // Combined Products list (live-refreshed from Google Sheets `Products` tab or App prop)
+  const effectiveProducts = useMemo<Product[]>(
+    () => (sheetProductsOverride !== null ? sheetProductsOverride : products || []),
+    [sheetProductsOverride, products]
+  );
+
+  // Resolve SKU & Product Name from Google Sheets `Products` tab (1A: Auto-match + Manual Override)
+  const resolvedSkuMap = useMemo(
+    () => resolveHiredSkuMap(effectiveProducts, rateConfig.skuMapping),
+    [effectiveProducts, rateConfig.skuMapping]
+  );
+
+  const draftResolvedSkuMap = useMemo(
+    () => resolveHiredSkuMap(effectiveProducts, draftSkuMapping),
+    [effectiveProducts, draftSkuMapping]
+  );
+
+  const skuProductCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of effectiveProducts) {
+      const cat = String(p.category || '').trim();
+      if (cat) set.add(cat);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+  }, [effectiveProducts]);
+
+  const filteredSkuProducts = useMemo(() => {
+    const q = skuProductSearch.trim().toLowerCase();
+    return effectiveProducts.filter((p) => {
+      if (skuProductCategory !== 'all' && String(p.category || '').trim() !== skuProductCategory) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = `${p.sku || ''} ${p.id || ''} ${p.name || ''} ${p.category || ''} ${p.unit || ''}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [effectiveProducts, skuProductSearch, skuProductCategory]);
+
+  const manualSkuOverrideCount = useMemo(
+    () => WATER_SIZE_KEYS.filter((k) => Boolean(rateConfig.skuMapping?.[k])).length,
+    [rateConfig.skuMapping]
+  );
 
   // Print / PDF Modal State: null = closed, 'all' = full filtered report, or driverSummary for per-driver voucher
   const [printTarget, setPrintTarget] = useState<'all' | CompletedJobDriverSummary | null>(null);
@@ -585,6 +693,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       if (q) {
         const hay = [
           r.jobId,
+          r.sku,
           r.customerName,
           assigneeName,
           r.driverName,
@@ -808,6 +917,12 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     return calculatedRows.slice(start, start + pageSize);
   }, [calculatedRows, pageSize, safePage]);
 
+  // Aggregated SKU Summary across all filtered rows (2A)
+  const skuSummaryRows = useMemo(
+    () => computeSkuSummaryRows(calculatedRows, resolvedSkuMap, effectiveProducts),
+    [calculatedRows, resolvedSkuMap, effectiveProducts]
+  );
+
   // Period label for Excel / Print
   const activePeriodLabel = useMemo(() => {
     if (customStartDate && customEndDate) return `${customStartDate} ถึง ${customEndDate}`;
@@ -873,8 +988,15 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         plateNumber: row.driverPlate || '',
       };
     }
+    for (const sizeKey of WATER_SIZE_KEYS) {
+      const info = resolvedSkuMap[sizeKey];
+      map[`sku::${sizeKey}`] = {
+        displayName: info.productId || info.sku,
+        plateNumber: `${info.sku} - ${info.name}`,
+      };
+    }
     return map;
-  }, [allAssignees, calculatedRows]);
+  }, [allAssignees, calculatedRows, resolvedSkuMap]);
 
   const persistRateConfigToDb = useCallback(
     async (
@@ -1067,6 +1189,309 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     setIsRateModalOpen(false);
   };
 
+  // Fetch fresh Products list directly from Google Sheets `Products` tab
+  const handleRefreshSheetProducts = useCallback(
+    async (silent = false) => {
+      const candidates = Array.from(
+        new Set([dbSpreadsheetId, targetSpreadsheetId].filter(Boolean))
+      );
+      if (candidates.length === 0) {
+        if (!silent) {
+          onShowToast?.('ยังไม่ได้เชื่อมต่อ Google Sheets สำหรับดึงข้อมูลชีท Products', 'info');
+        }
+        return;
+      }
+      setIsLoadingSheetProducts(true);
+      try {
+        let loaded: Product[] = [];
+        for (const sheetId of candidates) {
+          try {
+            const list = await fetchProductsFromSheet(sheetId);
+            if (Array.isArray(list) && list.length > 0) {
+              loaded = list;
+              break;
+            }
+          } catch {
+            // try next candidate sheet
+          }
+        }
+        setSheetProductsOverride(loaded);
+        if (!silent) {
+          if (loaded.length > 0) {
+            onShowToast?.(`ดึงรายการสินค้าจากชีท Products แล้ว ${loaded.length} รายการ`, 'success');
+          } else {
+            onShowToast?.('ไม่พบข้อมูลสินค้าในชีท Products', 'info');
+          }
+        }
+      } catch (err: any) {
+        if (!silent) {
+          onShowToast?.(`ไม่สามารถดึงข้อมูลชีท Products ได้: ${err?.message || err}`, 'error');
+        }
+      } finally {
+        setIsLoadingSheetProducts(false);
+      }
+    },
+    [dbSpreadsheetId, targetSpreadsheetId, onShowToast]
+  );
+
+  // SKU Mapping Settings Modal (1A: Google Sheets `Products` tab)
+  const handleOpenSkuModal = () => {
+    setDraftSkuMapping({ ...(rateConfig.skuMapping || {}) });
+    setSkuProductSearch('');
+    setSkuProductCategory('all');
+    setIsSkuModalOpen(true);
+    if (effectiveProducts.length === 0 && (dbSpreadsheetId || targetSpreadsheetId)) {
+      void handleRefreshSheetProducts(true);
+    }
+  };
+
+  const handleSaveSkuModal = async () => {
+    if (!canEdit || isSavingRateConfig) return;
+    const cleaned: HiredSkuMappingConfig = {};
+    for (const sizeKey of WATER_SIZE_KEYS) {
+      const val = String(draftSkuMapping[sizeKey] || '').trim();
+      if (val) cleaned[sizeKey] = val;
+    }
+
+    if (rateSyncTimerRef.current !== null) {
+      window.clearTimeout(rateSyncTimerRef.current);
+      rateSyncTimerRef.current = null;
+    }
+
+    const nextConfig = updateRateConfig((prev) => ({
+      ...prev,
+      skuMapping: cleaned,
+    }));
+
+    const ok = await persistRateConfigToDb(nextConfig, { showSuccessToast: false });
+    if (ok) {
+      onShowToast?.('บันทึกการจับคู่รหัสสินค้า (Products) ลงฐานข้อมูลเรียบร้อยแล้ว', 'success');
+    } else if (!dbSpreadsheetId) {
+      onShowToast?.('บันทึกการจับคู่รหัสสินค้าไว้ในเครื่องเรียบร้อยแล้ว', 'info');
+    }
+    setIsSkuModalOpen(false);
+  };
+
+  // Excel Export (3A: Follows selected viewMode; accounting_sku writes clean line-items + SKU Summary sheet)
+  const handleExportExcel = useCallback(async () => {
+    if (calculatedRows.length === 0) {
+      onShowToast?.('ไม่มีข้อมูลสำหรับส่งออก Excel ตามตัวกรองที่เลือก', 'info');
+      return;
+    }
+    setIsExportingExcel(true);
+    try {
+      const XLSX = await import('xlsx');
+      const wb = XLSX.utils.book_new();
+      const today = new Date().toISOString().slice(0, 10);
+
+      if (viewMode === 'accounting_sku') {
+        const aoa: Array<Array<string | number>> = [
+          [
+            'ลำดับ',
+            'วันที่จัดส่ง',
+            'ชื่อผู้รับงาน',
+            'หมายเลขคำสั่งซื้อ',
+            'ชื่อลูกค้า',
+            'สถานที่',
+            'รหัสสินค้า (SKU)',
+            'ชื่อสินค้า',
+            'จำนวน (แพ็ค)',
+            'รวมแพ็ค',
+            'ค่าขนส่ง/แพ็ค',
+            'รวมค่าขนส่ง',
+            'หัก ณ ที่จ่าย',
+            'คงเหลือยอดจ่าย',
+          ],
+        ];
+
+        for (const row of calculatedRows) {
+          const lines = expandRowToAccountingLines(row, resolvedSkuMap, effectiveProducts);
+          for (const line of lines) {
+            if (line.isFirstLine) {
+              aoa.push([
+                row.seq,
+                row.deliveredDateDisplay || '-',
+                row.assigneeName,
+                row.orderNumber,
+                row.customerName,
+                row.locationText,
+                line.sku,
+                line.productName,
+                line.qty,
+                row.totalPacks,
+                row.ratePerPack,
+                row.totalFreight,
+                row.whtAmount,
+                row.netPayable,
+              ]);
+            } else {
+              // Continuation sub-row: leave order-level financials blank so SUM() never double-counts
+              aoa.push([
+                '',
+                '',
+                '',
+                '',
+                '',
+                '',
+                line.sku,
+                line.productName,
+                line.qty,
+                '',
+                '',
+                '',
+                '',
+                '',
+              ]);
+            }
+          }
+        }
+
+        aoa.push([
+          '',
+          '',
+          '',
+          '',
+          '',
+          `รวมทั้งสิ้น (${calculatedRows.length} รายการ)`,
+          '',
+          '',
+          totals.totalPacks,
+          totals.totalPacks,
+          '',
+          totals.totalFreight,
+          totals.whtAmount,
+          totals.netPayable,
+        ]);
+
+        const wsDetail = XLSX.utils.aoa_to_sheet(aoa);
+        wsDetail['!cols'] = [
+          { wch: 7 },
+          { wch: 13 },
+          { wch: 22 },
+          { wch: 18 },
+          { wch: 24 },
+          { wch: 18 },
+          { wch: 15 },
+          { wch: 28 },
+          { wch: 13 },
+          { wch: 11 },
+          { wch: 13 },
+          { wch: 14 },
+          { wch: 14 },
+          { wch: 16 },
+        ];
+        XLSX.utils.book_append_sheet(wb, wsDetail, 'รายละเอียดค่าขนส่ง (SKU)');
+
+        // Sheet 2: SKU Summary Breakdown
+        const skuAoa: Array<Array<string | number>> = [
+          ['รหัสสินค้า (SKU)', 'ชื่อสินค้า', 'ขนาดอ้างอิง', 'จำนวนออเดอร์', 'จำนวนรวม (แพ็ค)', 'สัดส่วน (%)'],
+          ...skuSummaryRows.map((s) => [
+            s.sku,
+            s.productName,
+            s.sizeLabel,
+            s.orderCount,
+            s.totalPacks,
+            s.percentage,
+          ]),
+          ['รวมทั้งหมด', `${skuSummaryRows.length} รหัสสินค้า`, '-', calculatedRows.length, totals.totalPacks, 100],
+        ];
+        const wsSummary = XLSX.utils.aoa_to_sheet(skuAoa);
+        wsSummary['!cols'] = [
+          { wch: 16 },
+          { wch: 32 },
+          { wch: 12 },
+          { wch: 14 },
+          { wch: 16 },
+          { wch: 12 },
+        ];
+        XLSX.utils.book_append_sheet(wb, wsSummary, 'สรุปตามรหัสสินค้า');
+
+        XLSX.writeFile(wb, `ค่าใช้จ่ายรถจ้าง_SKU_${today}.xlsx`);
+      } else {
+        const aoa: Array<Array<string | number>> = [
+          [
+            'ลำดับ',
+            'วันที่จัดส่ง',
+            'ชื่อผู้รับงาน',
+            'หมายเลขคำสั่งซื้อ',
+            'ชื่อลูกค้า',
+            'สถานที่',
+            '350ML',
+            '600ml',
+            '1500 ml',
+            'รวมแพ็ค',
+            'ค่าขนส่ง/แพ็ค',
+            'รวมค่าขนส่ง',
+            'หัก ณ ที่จ่าย',
+            'คงเหลือยอดจ่าย',
+          ],
+          ...calculatedRows.map((row) => [
+            row.seq,
+            row.deliveredDateDisplay || '-',
+            row.assigneeName,
+            row.orderNumber,
+            row.customerName,
+            row.locationText,
+            row.qty350ml,
+            row.qty600ml,
+            row.qty1500ml,
+            row.totalPacks,
+            row.ratePerPack,
+            row.totalFreight,
+            row.whtAmount,
+            row.netPayable,
+          ]),
+          [
+            '',
+            '',
+            '',
+            '',
+            '',
+            `รวมทั้งสิ้น (${calculatedRows.length} รายการ)`,
+            totals.qty350ml,
+            totals.qty600ml,
+            totals.qty1500ml,
+            totals.totalPacks,
+            '',
+            totals.totalFreight,
+            totals.whtAmount,
+            totals.netPayable,
+          ],
+        ];
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        ws['!cols'] = [
+          { wch: 7 },
+          { wch: 13 },
+          { wch: 22 },
+          { wch: 18 },
+          { wch: 24 },
+          { wch: 18 },
+          { wch: 10 },
+          { wch: 10 },
+          { wch: 10 },
+          { wch: 11 },
+          { wch: 13 },
+          { wch: 14 },
+          { wch: 14 },
+          { wch: 16 },
+        ];
+        XLSX.utils.book_append_sheet(wb, ws, 'รายละเอียดค่าขนส่งรถจ้าง');
+        XLSX.writeFile(wb, `ค่าใช้จ่ายรถจ้าง_${today}.xlsx`);
+      }
+
+      onShowToast?.(
+        `ส่งออกไฟล์ Excel (${calculatedRows.length.toLocaleString()} รายการ · ${
+          viewMode === 'accounting_sku' ? 'โหมดบัญชี SKU' : 'โหมดแยกขนาดน้ำ'
+        }) สำเร็จ`,
+        'success'
+      );
+    } catch (err: any) {
+      onShowToast?.(`ไม่สามารถส่งออกไฟล์ Excel ได้: ${err?.message || err}`, 'error');
+    } finally {
+      setIsExportingExcel(false);
+    }
+  }, [calculatedRows, viewMode, resolvedSkuMap, effectiveProducts, totals, skuSummaryRows, onShowToast]);
+
   const handleResetFilters = () => {
     setDeliveryStatusFilter('all');
     setCheckedFilter('all');
@@ -1110,6 +1535,11 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       netPayable: printTarget.netPayable,
     };
   }, [printTarget, totals]);
+
+  const printSkuSummaryRows = useMemo(
+    () => computeSkuSummaryRows(printRows, resolvedSkuMap, effectiveProducts),
+    [printRows, resolvedSkuMap, effectiveProducts]
+  );
 
   const printTargetBankInfo = useMemo(() => {
     if (!printTarget || printTarget === 'all') return null;
@@ -1163,6 +1593,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         checkedFilterLabel: combinedDocStatusLabel,
         preparedBy: currentUser.name || 'เจ้าหน้าที่',
         bahtText,
+        viewMode,
+        skuMap: resolvedSkuMap,
+        products: effectiveProducts,
         totals: targetTotals,
       };
     },
@@ -1174,6 +1607,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       combinedDocStatusLabel,
       currentUser.name,
       bahtText,
+      viewMode,
+      resolvedSkuMap,
+      effectiveProducts,
     ]
   );
 
@@ -1347,7 +1783,22 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
             คำนวณค่าใช้จ่ายรถจ้างจาก Completed_Jobs
           </h2>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleOpenSkuModal}
+              className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="ตั้งค่าการจับคู่รหัสสินค้า (SKU) จากชีท Products"
+            >
+              <Package className="w-3.5 h-3.5 text-indigo-600" />
+              <span>จับคู่สินค้า (Products)</span>
+              {manualSkuOverrideCount > 0 && (
+                <span className="text-[11px] font-bold text-indigo-600">
+                  ({manualSkuOverrideCount})
+                </span>
+              )}
+            </button>
+
             {canEdit && (
               <button
                 type="button"
@@ -1366,12 +1817,39 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
             <button
               type="button"
+              onClick={() => void handleExportExcel()}
+              disabled={isExportingExcel || calculatedRows.length === 0}
+              className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {isExportingExcel ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+              )}
+              <span>ส่งออก Excel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDocOutputMode('print');
+                setPrintTarget('all');
+              }}
+              disabled={calculatedRows.length === 0}
+              className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>พิมพ์ / PDF</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void loadData(true)}
               disabled={isRefreshing || isLoading}
               className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span>รีเฟรชข้อมูล</span>
+              <span>รีเฟรช</span>
             </button>
           </div>
         </div>
@@ -1442,8 +1920,10 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                 แพ็ค ({formatInt(totals.jobCount)} งาน)
               </span>
             </div>
-            <p className="mt-1.5 text-[11px] text-slate-500 tabular-nums">
-              350ml: {formatInt(totals.qty350ml)} · 600ml: {formatInt(totals.qty600ml)} · 1500ml: {formatInt(totals.qty1500ml)}
+            <p className="mt-1.5 text-[11px] text-slate-500 tabular-nums truncate">
+              {isAccountingView
+                ? `${resolvedSkuMap['350ml'].sku}: ${formatInt(totals.qty350ml)} · ${resolvedSkuMap['600ml'].sku}: ${formatInt(totals.qty600ml)} · ${resolvedSkuMap['1500ml'].sku}: ${formatInt(totals.qty1500ml)}`
+                : `350ml: ${formatInt(totals.qty350ml)} · 600ml: ${formatInt(totals.qty600ml)} · 1500ml: ${formatInt(totals.qty1500ml)}`}
             </p>
           </div>
 
@@ -1742,9 +2222,37 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
                     <th className="py-2.5 px-3 text-left font-semibold">ชื่อผู้รับงาน</th>
                     <th className="py-2.5 px-3 text-right font-semibold">งาน</th>
-                    <th className="py-2.5 px-3 text-right font-semibold">350ML</th>
-                    <th className="py-2.5 px-3 text-right font-semibold">600ml</th>
-                    <th className="py-2.5 px-3 text-right font-semibold">1500 ml</th>
+                    {isAccountingView ? (
+                      <>
+                        <th
+                          className="py-2.5 px-3 text-right font-semibold"
+                          title={resolvedSkuMap['350ml'].name}
+                        >
+                          <div className="font-mono text-[11px] text-slate-800">{resolvedSkuMap['350ml'].sku}</div>
+                          <div className="text-[10px] font-normal text-slate-400">350 ml</div>
+                        </th>
+                        <th
+                          className="py-2.5 px-3 text-right font-semibold"
+                          title={resolvedSkuMap['600ml'].name}
+                        >
+                          <div className="font-mono text-[11px] text-slate-800">{resolvedSkuMap['600ml'].sku}</div>
+                          <div className="text-[10px] font-normal text-slate-400">600 ml</div>
+                        </th>
+                        <th
+                          className="py-2.5 px-3 text-right font-semibold"
+                          title={resolvedSkuMap['1500ml'].name}
+                        >
+                          <div className="font-mono text-[11px] text-slate-800">{resolvedSkuMap['1500ml'].sku}</div>
+                          <div className="text-[10px] font-normal text-slate-400">1500 ml</div>
+                        </th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="py-2.5 px-3 text-right font-semibold">350ML</th>
+                        <th className="py-2.5 px-3 text-right font-semibold">600ml</th>
+                        <th className="py-2.5 px-3 text-right font-semibold">1500 ml</th>
+                      </>
+                    )}
                     <th className="py-2.5 px-3 text-right font-semibold">รวมแพ็ค</th>
                     <th className="py-2.5 px-3 text-right font-semibold">เรท / WHT</th>
                     <th className="py-2.5 px-3 text-right font-semibold">รวมค่าขนส่ง</th>
@@ -1844,29 +2352,61 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
       {/* 6. Main 14-Column Ledger Table (Desktop) + Card List (Mobile) */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="px-4 py-3 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 flex-wrap">
             <h3 className="text-sm font-bold text-slate-900">
-              ตารางคำนวณค่าขนส่งรถจ้าง (14 คอลัมน์)
+              {isAccountingView
+                ? 'ตารางคำนวณค่าขนส่งรถจ้าง — รูปแบบบัญชี (SKU)'
+                : 'ตารางคำนวณค่าขนส่งรถจ้าง (14 คอลัมน์)'}
             </h3>
             <span className="text-xs text-slate-500">
               {formatInt(calculatedRows.length)} รายการ
-              {canEdit ? ' · คลิกตัวเลขในคอลัมน์ "ค่าขนส่งต่อแพ็ค" เพื่อปรับรายแถวได้ทันที' : ''}
+              {canEdit ? ' · คลิกตัวเลขในคอลัมน์ "ค่าขนส่ง/แพ็ค" เพื่อปรับรายแถวได้ทันที' : ''}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 text-xs text-slate-600">
-            <span>แสดงต่อหน้า:</span>
-            <select
-              value={pageSize}
-              onChange={(e) => setPageSize(Number(e.target.value))}
-              className="h-7 px-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 focus:outline-none"
-            >
-              <option value={50}>50 แถว</option>
-              <option value={100}>100 แถว</option>
-              <option value={200}>200 แถว</option>
-              <option value={0}>ทั้งหมด</option>
-            </select>
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-600">
+            {/* Option 4: View Switcher (Accounting SKU vs Legacy Water Size Columns) */}
+            <div className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-xl">
+              <button
+                type="button"
+                onClick={() => handleChangeViewMode('accounting_sku')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  isAccountingView
+                    ? 'bg-slate-900 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Layers className="w-3 h-3" />
+                <span>โหมดบัญชี (SKU)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeViewMode('size_columns')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  !isAccountingView
+                    ? 'bg-slate-900 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Table2 className="w-3 h-3" />
+                <span>แยกไซส์ (350/600/1500)</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span>แสดงต่อหน้า:</span>
+              <select
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="h-7 px-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 focus:outline-none"
+              >
+                <option value={50}>50 แถว</option>
+                <option value={100}>100 แถว</option>
+                <option value={200}>200 แถว</option>
+                <option value={0}>ทั้งหมด</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -1902,22 +2442,41 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
             {/* Desktop 14-Column Ledger Table (Fits Screen Width Cleanly) */}
             <div className="hidden md:block">
               <table className="w-full table-fixed text-[11px] border-collapse">
-                <colgroup>
-                  <col style={{ width: '3.5%' }} />
-                  <col style={{ width: '7.5%' }} />
-                  <col style={{ width: '10.5%' }} />
-                  <col style={{ width: '9.5%' }} />
-                  <col style={{ width: '12.5%' }} />
-                  <col style={{ width: '8.5%' }} />
-                  <col style={{ width: '5.0%' }} />
-                  <col style={{ width: '5.0%' }} />
-                  <col style={{ width: '5.0%' }} />
-                  <col style={{ width: '5.5%' }} />
-                  <col style={{ width: '6.5%' }} />
-                  <col style={{ width: '7.0%' }} />
-                  <col style={{ width: '6.5%' }} />
-                  <col style={{ width: '7.5%' }} />
-                </colgroup>
+                {isAccountingView ? (
+                  <colgroup>
+                    <col style={{ width: '3.0%' }} />
+                    <col style={{ width: '6.6%' }} />
+                    <col style={{ width: '9.0%' }} />
+                    <col style={{ width: '8.8%' }} />
+                    <col style={{ width: '10.2%' }} />
+                    <col style={{ width: '7.6%' }} />
+                    <col style={{ width: '7.4%' }} />
+                    <col style={{ width: '12.6%' }} />
+                    <col style={{ width: '4.6%' }} />
+                    <col style={{ width: '4.8%' }} />
+                    <col style={{ width: '6.2%' }} />
+                    <col style={{ width: '6.4%' }} />
+                    <col style={{ width: '6.0%' }} />
+                    <col style={{ width: '6.8%' }} />
+                  </colgroup>
+                ) : (
+                  <colgroup>
+                    <col style={{ width: '3.5%' }} />
+                    <col style={{ width: '7.5%' }} />
+                    <col style={{ width: '10.5%' }} />
+                    <col style={{ width: '9.5%' }} />
+                    <col style={{ width: '12.5%' }} />
+                    <col style={{ width: '8.5%' }} />
+                    <col style={{ width: '5.0%' }} />
+                    <col style={{ width: '5.0%' }} />
+                    <col style={{ width: '5.0%' }} />
+                    <col style={{ width: '5.5%' }} />
+                    <col style={{ width: '6.5%' }} />
+                    <col style={{ width: '7.0%' }} />
+                    <col style={{ width: '6.5%' }} />
+                    <col style={{ width: '7.5%' }} />
+                  </colgroup>
+                )}
                 <thead>
                   <tr className="bg-slate-900 text-slate-100 text-[10px] leading-tight tracking-tight">
                     <th className="py-2 px-1 text-center font-semibold">ลำดับ</th>
@@ -1926,9 +2485,19 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     <th className="py-2 px-1.5 text-left font-semibold">หมายเลขคำสั่งซื้อ</th>
                     <th className="py-2 px-1.5 text-left font-semibold">ชื่อลูกค้า</th>
                     <th className="py-2 px-1.5 text-left font-semibold">สถานที่</th>
-                    <th className="py-2 px-1 text-right font-semibold">350ML</th>
-                    <th className="py-2 px-1 text-right font-semibold">600ml</th>
-                    <th className="py-2 px-1 text-right font-semibold">1500ml</th>
+                    {isAccountingView ? (
+                      <>
+                        <th className="py-2 px-1.5 text-left font-semibold">รหัสสินค้า</th>
+                        <th className="py-2 px-1.5 text-left font-semibold">ชื่อสินค้า</th>
+                        <th className="py-2 px-1 text-right font-semibold">จำนวน</th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="py-2 px-1 text-right font-semibold">350ML</th>
+                        <th className="py-2 px-1 text-right font-semibold">600ml</th>
+                        <th className="py-2 px-1 text-right font-semibold">1500ml</th>
+                      </>
+                    )}
                     <th className="py-2 px-1 text-right font-semibold">รวมแพ็ค</th>
                     <th className="py-2 px-1 text-right font-semibold">ค่าขนส่ง/แพ็ค</th>
                     <th className="py-2 px-1.5 text-right font-semibold">รวมค่าขนส่ง</th>
@@ -1936,8 +2505,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     <th className="py-2 px-1.5 text-right font-semibold">คงเหลือยอดจ่าย</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {paginatedRows.map((row) => {
+                <tbody>
+                  {paginatedRows.map((row, orderIdx) => {
                     const isEditingThis = editingRowUid === row.record.uid;
                     const rowDeliveryStatus = classifyCompletedJobStatus(row.record.status);
                     const rowTintClass =
@@ -1945,11 +2514,259 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         ? 'bg-rose-50/40 hover:bg-rose-50/70'
                         : rowDeliveryStatus === 'postponed'
                         ? 'bg-amber-50/40 hover:bg-amber-50/70'
-                        : 'hover:bg-slate-50/80';
+                        : orderIdx % 2 === 1
+                        ? 'bg-slate-50/40 hover:bg-slate-50/90'
+                        : 'bg-white hover:bg-slate-50/80';
+
+                    const renderRateCell = (span?: number) => (
+                      <td
+                        rowSpan={span}
+                        className="py-2 px-1 text-right tabular-nums align-middle"
+                      >
+                        {isEditingThis ? (
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.5"
+                            autoFocus
+                            value={editingRowRateValue}
+                            onChange={(e) => setEditingRowRateValue(e.target.value)}
+                            onBlur={() => handleCommitRowEdit(row)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleCommitRowEdit(row);
+                              if (e.key === 'Escape') setEditingRowUid(null);
+                            }}
+                            className="w-full max-w-[60px] h-6 px-1.5 text-right text-[11px] font-bold tabular-nums border border-blue-500 rounded-md bg-white text-slate-900 focus:outline-none"
+                          />
+                        ) : (
+                          <div className="inline-flex items-center justify-end gap-0.5 max-w-full">
+                            {canEdit ? (
+                              <button
+                                type="button"
+                                onClick={() => handleStartRowEdit(row)}
+                                title={
+                                  row.rateSource === 'row'
+                                    ? 'ปรับราคาเฉพาะแถว (คลิกเพื่อแก้ไข)'
+                                    : row.rateSource === 'driver'
+                                    ? 'ใช้เรทประจำผู้รับงาน (คลิกเพื่อปรับเฉพาะแถว)'
+                                    : 'ใช้เรทกลาง (คลิกเพื่อปรับเฉพาะแถว)'
+                                }
+                                className={`px-1.5 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums transition-colors cursor-pointer truncate ${
+                                  row.rateSource === 'row'
+                                    ? 'border-blue-300 bg-blue-50 text-blue-700'
+                                    : row.rateSource === 'driver'
+                                    ? 'border-indigo-200 bg-indigo-50/50 text-indigo-700 hover:border-indigo-300'
+                                    : 'border-transparent hover:border-slate-300 hover:bg-slate-100 text-slate-800'
+                                }`}
+                              >
+                                {formatMoney(row.ratePerPack)}
+                              </button>
+                            ) : (
+                              <span className="text-slate-800 font-medium">
+                                {formatMoney(row.ratePerPack)}
+                              </span>
+                            )}
+
+                            {canEdit && row.rateSource === 'row' && (
+                              <button
+                                type="button"
+                                onClick={() => handleResetRowOverride(row.record.uid)}
+                                title="คืนค่ากลับเป็นเรทมาตรฐาน"
+                                className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer shrink-0"
+                              >
+                                <RotateCcw className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    );
+
+                    if (isAccountingView) {
+                      const lines = expandRowToAccountingLines(row, resolvedSkuMap, effectiveProducts);
+                      const rs = lines.length > 1 ? lines.length : undefined;
+
+                      return (
+                        <React.Fragment key={row.record.uid}>
+                          {lines.map((line) => (
+                            <tr
+                              key={`${row.record.uid}-${line.lineIndex}`}
+                              className={`${rowTintClass} transition-colors align-middle ${
+                                line.isFirstLine ? 'border-t border-slate-200' : 'border-t border-slate-100/80'
+                              }`}
+                            >
+                              {line.isFirstLine && (
+                                <>
+                                  {/* 1. ลำดับ */}
+                                  <td
+                                    rowSpan={rs}
+                                    className="py-2 px-1 text-center tabular-nums text-slate-500 align-middle"
+                                  >
+                                    {row.seq}
+                                  </td>
+
+                                  {/* 2. วันที่จัดส่ง */}
+                                  <td rowSpan={rs} className="py-2 px-1.5 text-left align-middle">
+                                    <div
+                                      className="font-medium text-slate-800 tabular-nums truncate"
+                                      title={row.deliveredDateDisplay}
+                                    >
+                                      {row.deliveredDateDisplay}
+                                    </div>
+                                    {row.deliveredTimeOnly && (
+                                      <div className="text-[10px] text-slate-400 tabular-nums truncate">
+                                        {row.deliveredTimeOnly}
+                                      </div>
+                                    )}
+                                  </td>
+
+                                  {/* 3. ชื่อผู้รับงาน */}
+                                  <td rowSpan={rs} className="py-2 px-1.5 text-left align-middle">
+                                    <div
+                                      className="font-semibold text-slate-900 truncate"
+                                      title={row.assigneeName}
+                                    >
+                                      {row.assigneeName}
+                                    </div>
+                                    {row.driverPlate && row.driverPlate !== row.assigneeName && (
+                                      <div
+                                        className="text-[10px] text-slate-400 truncate"
+                                        title={row.driverPlate}
+                                      >
+                                        {row.driverPlate}
+                                      </div>
+                                    )}
+                                  </td>
+
+                                  {/* 4. หมายเลขคำสั่งซื้อ */}
+                                  <td rowSpan={rs} className="py-2 px-1.5 text-left align-middle">
+                                    <div
+                                      className="font-mono text-[10px] text-slate-700 truncate"
+                                      title={row.orderNumber}
+                                    >
+                                      {row.orderNumber}
+                                    </div>
+                                    {rowDeliveryStatus === 'postponed' && (
+                                      <div
+                                        className="text-[10px] font-semibold text-amber-700 truncate"
+                                        title={row.record.status || 'เลื่อนส่ง'}
+                                      >
+                                        {row.record.status || 'เลื่อนส่ง'}
+                                      </div>
+                                    )}
+                                    {rowDeliveryStatus === 'cancelled' && (
+                                      <div
+                                        className="text-[10px] font-semibold text-rose-700 truncate"
+                                        title={row.record.status || 'ยกเลิก'}
+                                      >
+                                        {row.record.status || 'ยกเลิก'}
+                                      </div>
+                                    )}
+                                  </td>
+
+                                  {/* 5. ชื่อลูกค้า */}
+                                  <td rowSpan={rs} className="py-2 px-1.5 text-left align-middle">
+                                    <div className="flex items-center gap-1 min-w-0">
+                                      <span
+                                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                          row.isChecked ? 'bg-emerald-500' : 'bg-amber-400'
+                                        }`}
+                                        title={row.isChecked ? 'เช็คแล้ว' : 'ยังไม่เช็ค'}
+                                      />
+                                      <span className="text-slate-800 truncate" title={row.customerName}>
+                                        {row.customerName}
+                                      </span>
+                                    </div>
+                                  </td>
+
+                                  {/* 6. สถานที่ */}
+                                  <td rowSpan={rs} className="py-2 px-1.5 text-left align-middle">
+                                    <div className="text-slate-600 truncate" title={row.locationText}>
+                                      {row.locationText}
+                                    </div>
+                                  </td>
+                                </>
+                              )}
+
+                              {/* 7. รหัสสินค้า (SKU) */}
+                              <td className="py-1.5 px-1.5 text-left border-l border-slate-100">
+                                <span
+                                  className="font-mono text-[10px] font-bold text-slate-800 bg-slate-100/90 px-1.5 py-0.5 rounded inline-block max-w-full truncate"
+                                  title={line.sku}
+                                >
+                                  {line.sku}
+                                </span>
+                              </td>
+
+                              {/* 8. ชื่อสินค้า */}
+                              <td className="py-1.5 px-1.5 text-left">
+                                <div className="text-slate-800 truncate" title={line.productName}>
+                                  {line.productName}
+                                </div>
+                              </td>
+
+                              {/* 9. จำนวน (ต่อ SKU) */}
+                              <td className="py-1.5 px-1 text-right tabular-nums font-semibold text-slate-800 border-r border-slate-100">
+                                {formatInt(line.qty)}
+                              </td>
+
+                              {line.isFirstLine && (
+                                <>
+                                  {/* 10. รวมแพ็ค (ระดับออเดอร์) */}
+                                  <td
+                                    rowSpan={rs}
+                                    className="py-2 px-1 text-right tabular-nums font-bold text-slate-900 align-middle"
+                                  >
+                                    {formatInt(row.totalPacks)}
+                                  </td>
+
+                                  {/* 11. ค่าขนส่งต่อแพ็ค */}
+                                  {renderRateCell(rs)}
+
+                                  {/* 12. รวมค่าขนส่ง */}
+                                  <td
+                                    rowSpan={rs}
+                                    className="py-2 px-1.5 text-right tabular-nums font-semibold text-slate-900 truncate align-middle"
+                                    title={formatMoney(row.totalFreight)}
+                                  >
+                                    {formatMoney(row.totalFreight)}
+                                  </td>
+
+                                  {/* 13. หัก ณ ที่จ่าย */}
+                                  <td
+                                    rowSpan={rs}
+                                    className="py-2 px-1.5 text-right tabular-nums truncate align-middle"
+                                  >
+                                    <span
+                                      className={
+                                        row.whtAmount > 0 ? 'text-amber-700 font-medium' : 'text-slate-400'
+                                      }
+                                      title={`หัก ณ ที่จ่าย ${row.whtPercent}%`}
+                                    >
+                                      {formatMoney(row.whtAmount)}
+                                    </span>
+                                  </td>
+
+                                  {/* 14. คงเหลือยอดจ่าย */}
+                                  <td
+                                    rowSpan={rs}
+                                    className="py-2 px-1.5 text-right tabular-nums font-bold text-emerald-700 truncate align-middle"
+                                    title={formatMoney(row.netPayable)}
+                                  >
+                                    {formatMoney(row.netPayable)}
+                                  </td>
+                                </>
+                              )}
+                            </tr>
+                          ))}
+                        </React.Fragment>
+                      );
+                    }
+
                     return (
                       <tr
                         key={row.record.uid}
-                        className={`${rowTintClass} transition-colors align-middle`}
+                        className={`${rowTintClass} border-t border-slate-100 transition-colors align-middle`}
                       >
                         {/* 1. ลำดับ */}
                         <td className="py-2 px-1 text-center tabular-nums text-slate-500">
@@ -2049,64 +2866,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         </td>
 
                         {/* 11. ค่าขนส่งต่อแพ็ค (Inline Editable) */}
-                        <td className="py-2 px-1 text-right tabular-nums">
-                          {isEditingThis ? (
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.5"
-                              autoFocus
-                              value={editingRowRateValue}
-                              onChange={(e) => setEditingRowRateValue(e.target.value)}
-                              onBlur={() => handleCommitRowEdit(row)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleCommitRowEdit(row);
-                                if (e.key === 'Escape') setEditingRowUid(null);
-                              }}
-                              className="w-full max-w-[60px] h-6 px-1.5 text-right text-[11px] font-bold tabular-nums border border-blue-500 rounded-md bg-white text-slate-900 focus:outline-none"
-                            />
-                          ) : (
-                            <div className="inline-flex items-center justify-end gap-0.5 max-w-full">
-                              {canEdit ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleStartRowEdit(row)}
-                                  title={
-                                    row.rateSource === 'row'
-                                      ? 'ปรับราคาเฉพาะแถว (คลิกเพื่อแก้ไข)'
-                                      : row.rateSource === 'driver'
-                                      ? 'ใช้เรทประจำผู้รับงาน (คลิกเพื่อปรับเฉพาะแถว)'
-                                      : 'ใช้เรทกลาง (คลิกเพื่อปรับเฉพาะแถว)'
-                                  }
-                                  className={`px-1.5 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums transition-colors cursor-pointer truncate ${
-                                    row.rateSource === 'row'
-                                      ? 'border-blue-300 bg-blue-50 text-blue-700'
-                                      : row.rateSource === 'driver'
-                                      ? 'border-indigo-200 bg-indigo-50/50 text-indigo-700 hover:border-indigo-300'
-                                      : 'border-transparent hover:border-slate-300 hover:bg-slate-100 text-slate-800'
-                                  }`}
-                                >
-                                  {formatMoney(row.ratePerPack)}
-                                </button>
-                              ) : (
-                                <span className="text-slate-800 font-medium">
-                                  {formatMoney(row.ratePerPack)}
-                                </span>
-                              )}
-
-                              {canEdit && row.rateSource === 'row' && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleResetRowOverride(row.record.uid)}
-                                  title="คืนค่ากลับเป็นเรทมาตรฐาน"
-                                  className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer shrink-0"
-                                >
-                                  <RotateCcw className="w-2.5 h-2.5" />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </td>
+                        {renderRateCell()}
 
                         {/* 12. รวมค่าขนส่ง */}
                         <td className="py-2 px-1.5 text-right tabular-nums font-semibold text-slate-900 truncate" title={formatMoney(row.totalFreight)}>
@@ -2132,23 +2892,41 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   })}
                 </tbody>
                 <tfoot>
-                  <tr className="bg-slate-100 border-t-2 border-slate-300 text-slate-900 font-bold text-[11px]">
-                    <td colSpan={6} className="py-2.5 px-2 text-right">
-                      รวมทั้งสิ้น ({formatInt(totals.jobCount)} รายการตามตัวกรอง)
-                    </td>
-                    <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.qty350ml)}</td>
-                    <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.qty600ml)}</td>
-                    <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.qty1500ml)}</td>
-                    <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.totalPacks)}</td>
-                    <td className="py-2.5 px-1 text-right text-slate-400">-</td>
-                    <td className="py-2.5 px-1.5 text-right tabular-nums truncate">{formatMoney(totals.totalFreight)}</td>
-                    <td className="py-2.5 px-1.5 text-right tabular-nums text-amber-700 truncate">
-                      {formatMoney(totals.whtAmount)}
-                    </td>
-                    <td className="py-2.5 px-1.5 text-right tabular-nums text-emerald-700 truncate">
-                      {formatMoney(totals.netPayable)}
-                    </td>
-                  </tr>
+                  {isAccountingView ? (
+                    <tr className="bg-slate-100 border-t-2 border-slate-300 text-slate-900 font-bold text-[11px]">
+                      <td colSpan={8} className="py-2.5 px-2 text-right">
+                        รวมทั้งสิ้น ({formatInt(totals.jobCount)} รายการตามตัวกรอง)
+                      </td>
+                      <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.totalPacks)}</td>
+                      <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.totalPacks)}</td>
+                      <td className="py-2.5 px-1 text-right text-slate-400">-</td>
+                      <td className="py-2.5 px-1.5 text-right tabular-nums truncate">{formatMoney(totals.totalFreight)}</td>
+                      <td className="py-2.5 px-1.5 text-right tabular-nums text-amber-700 truncate">
+                        {formatMoney(totals.whtAmount)}
+                      </td>
+                      <td className="py-2.5 px-1.5 text-right tabular-nums text-emerald-700 truncate">
+                        {formatMoney(totals.netPayable)}
+                      </td>
+                    </tr>
+                  ) : (
+                    <tr className="bg-slate-100 border-t-2 border-slate-300 text-slate-900 font-bold text-[11px]">
+                      <td colSpan={6} className="py-2.5 px-2 text-right">
+                        รวมทั้งสิ้น ({formatInt(totals.jobCount)} รายการตามตัวกรอง)
+                      </td>
+                      <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.qty350ml)}</td>
+                      <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.qty600ml)}</td>
+                      <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.qty1500ml)}</td>
+                      <td className="py-2.5 px-1 text-right tabular-nums">{formatInt(totals.totalPacks)}</td>
+                      <td className="py-2.5 px-1 text-right text-slate-400">-</td>
+                      <td className="py-2.5 px-1.5 text-right tabular-nums truncate">{formatMoney(totals.totalFreight)}</td>
+                      <td className="py-2.5 px-1.5 text-right tabular-nums text-amber-700 truncate">
+                        {formatMoney(totals.whtAmount)}
+                      </td>
+                      <td className="py-2.5 px-1.5 text-right tabular-nums text-emerald-700 truncate">
+                        {formatMoney(totals.netPayable)}
+                      </td>
+                    </tr>
+                  )}
                 </tfoot>
               </table>
             </div>
@@ -2201,24 +2979,49 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-2 text-center bg-slate-50 rounded-xl py-2 px-2 text-[11px] tabular-nums">
-                    <div>
-                      <div className="text-slate-400">350ML</div>
-                      <div className="font-bold text-slate-800">{formatInt(row.qty350ml)}</div>
+                  {isAccountingView ? (
+                    <div className="bg-slate-50 rounded-xl p-2.5 space-y-1.5 text-[11px]">
+                      {expandRowToAccountingLines(row, resolvedSkuMap, effectiveProducts).map((line) => (
+                        <div
+                          key={`${row.record.uid}-m-${line.lineIndex}`}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-mono text-[10px] font-bold text-slate-700 bg-white border border-slate-200 px-1.5 py-0.5 rounded shrink-0">
+                              {line.sku}
+                            </span>
+                            <span className="text-slate-700 truncate">{line.productName}</span>
+                          </div>
+                          <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                            {formatInt(line.qty)} {line.unit}
+                          </span>
+                        </div>
+                      ))}
+                      <div className="pt-1.5 mt-1 border-t border-slate-200/80 flex items-center justify-between text-[11px] font-bold text-slate-900">
+                        <span>รวมทั้งหมด</span>
+                        <span className="tabular-nums">{formatInt(row.totalPacks)} แพ็ค</span>
+                      </div>
                     </div>
-                    <div>
-                      <div className="text-slate-400">600ml</div>
-                      <div className="font-bold text-slate-800">{formatInt(row.qty600ml)}</div>
+                  ) : (
+                    <div className="grid grid-cols-4 gap-2 text-center bg-slate-50 rounded-xl py-2 px-2 text-[11px] tabular-nums">
+                      <div>
+                        <div className="text-slate-400">350ML</div>
+                        <div className="font-bold text-slate-800">{formatInt(row.qty350ml)}</div>
+                      </div>
+                      <div>
+                        <div className="text-slate-400">600ml</div>
+                        <div className="font-bold text-slate-800">{formatInt(row.qty600ml)}</div>
+                      </div>
+                      <div>
+                        <div className="text-slate-400">1500 ml</div>
+                        <div className="font-bold text-slate-800">{formatInt(row.qty1500ml)}</div>
+                      </div>
+                      <div>
+                        <div className="text-slate-400">รวมแพ็ค</div>
+                        <div className="font-bold text-slate-900">{formatInt(row.totalPacks)}</div>
+                      </div>
                     </div>
-                    <div>
-                      <div className="text-slate-400">1500 ml</div>
-                      <div className="font-bold text-slate-800">{formatInt(row.qty1500ml)}</div>
-                    </div>
-                    <div>
-                      <div className="text-slate-400">รวมแพ็ค</div>
-                      <div className="font-bold text-slate-900">{formatInt(row.totalPacks)}</div>
-                    </div>
-                  </div>
+                  )}
 
                   <div className="flex items-center justify-between gap-2 text-xs pt-1">
                     <div className="flex items-center gap-1.5">
@@ -2315,6 +3118,77 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
           </>
         )}
       </div>
+
+      {/* 6.5 SKU Summary Breakdown Table (2A — Shown in Accounting SKU Mode) */}
+      {isAccountingView && !isLoading && skuSummaryRows.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Package className="w-4 h-4 text-indigo-600 shrink-0" />
+              <h3 className="text-sm font-bold text-slate-900">
+                สรุปยอดรวมตามรหัสสินค้า (SKU Summary)
+              </h3>
+              <span className="text-xs text-slate-500">
+                รหัสสินค้าจากชีท Completed_Jobs (SKU) · ชื่อสินค้าจากชีท Products ({skuSummaryRows.length} รหัสสินค้า)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleOpenSkuModal}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <Settings2 className="w-3 h-3 text-indigo-600" />
+              <span>ปรับการจับคู่สินค้า (Products)</span>
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <th className="py-2.5 px-4 text-left font-semibold w-40">รหัสสินค้า (SKU)</th>
+                  <th className="py-2.5 px-4 text-left font-semibold">ชื่อสินค้า</th>
+                  <th className="py-2.5 px-4 text-left font-semibold w-28">ขนาดอ้างอิง</th>
+                  <th className="py-2.5 px-4 text-right font-semibold w-32">จำนวนออเดอร์</th>
+                  <th className="py-2.5 px-4 text-right font-semibold w-36">จำนวนรวม</th>
+                  <th className="py-2.5 px-4 text-right font-semibold w-28">สัดส่วน</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {skuSummaryRows.map((s) => (
+                  <tr key={s.key} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-4 font-mono font-bold text-slate-800">{s.sku}</td>
+                    <td className="py-2.5 px-4 font-medium text-slate-900">{s.productName}</td>
+                    <td className="py-2.5 px-4 text-slate-500">{s.sizeLabel}</td>
+                    <td className="py-2.5 px-4 text-right tabular-nums text-slate-700">
+                      {formatInt(s.orderCount)} รายการ
+                    </td>
+                    <td className="py-2.5 px-4 text-right tabular-nums font-bold text-slate-900">
+                      {formatInt(s.totalPacks)} {s.unit}
+                    </td>
+                    <td className="py-2.5 px-4 text-right tabular-nums text-slate-700">
+                      {s.percentage.toFixed(1)}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 border-t border-slate-300 font-bold text-slate-900">
+                  <td colSpan={3} className="py-2.5 px-4 text-right">
+                    รวมทั้งหมด ({skuSummaryRows.length} รหัสสินค้า)
+                  </td>
+                  <td className="py-2.5 px-4 text-right tabular-nums">
+                    {formatInt(totals.jobCount)} รายการ
+                  </td>
+                  <td className="py-2.5 px-4 text-right tabular-nums">
+                    {formatInt(totals.totalPacks)} แพ็ค
+                  </td>
+                  <td className="py-2.5 px-4 text-right tabular-nums">100.0%</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* 7. Rate & WHT Configuration Modal */}
       {isRateModalOpen && (
@@ -2532,6 +3406,346 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         </div>
       )}
 
+      {/* 7.5 SKU Mapping Configuration Modal (1A: Full Google Sheets `Products` Tab List) */}
+      {isSkuModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Package className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <span>ตั้งค่าการจับคู่รหัสสินค้า (SKU) จากชีท Products</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  แสดงรายการสินค้าทั้งหมดจากชีท Products ({formatInt(effectiveProducts.length)} รายการ) — กดปุ่ม 350ml / 600ml / 1500ml บนรายการสินค้าที่ต้องการเพื่อจับคู่ได้ทันที
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isLoadingSheetProducts}
+                  onClick={() => void handleRefreshSheetProducts(false)}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${isLoadingSheetProducts ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">ดึงข้อมูลชีท Products</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsSkuModalOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {/* Top Section: 3 Active Water Size Mapping Slots */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {WATER_SIZE_KEYS.map((sizeKey: WaterSizeKey) => {
+                  const previewInfo = draftResolvedSkuMap[sizeKey];
+                  const isManual = Boolean(draftSkuMapping[sizeKey]);
+
+                  return (
+                    <div
+                      key={sizeKey}
+                      className={`rounded-xl border p-3 space-y-1.5 transition-colors ${
+                        isManual
+                          ? 'border-indigo-300 bg-indigo-50/50'
+                          : 'border-slate-200 bg-slate-50/70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[11px] font-bold tabular-nums">
+                          ขนาด {previewInfo.sizeLabel}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`text-[10px] font-semibold inline-flex items-center gap-0.5 ${
+                              previewInfo.source === 'manual'
+                                ? 'text-indigo-700'
+                                : previewInfo.source === 'auto'
+                                ? 'text-emerald-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {previewInfo.source === 'auto' && <Sparkles className="w-2.5 h-2.5" />}
+                            {previewInfo.source === 'manual'
+                              ? 'กำหนดเอง'
+                              : previewInfo.source === 'auto'
+                              ? 'อัตโนมัติ'
+                              : 'ค่าเริ่มต้น'}
+                          </span>
+                          {canEdit && isManual && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraftSkuMapping((prev) => {
+                                  const next = { ...prev };
+                                  delete next[sizeKey];
+                                  return next;
+                                })
+                              }
+                              title="คืนค่ากลับเป็นจับคู่อัตโนมัติ"
+                              className="p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-white cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="font-mono text-xs font-bold text-slate-900 truncate" title={previewInfo.sku}>
+                        {previewInfo.sku}
+                      </div>
+                      <div className="text-[11px] text-slate-600 truncate" title={previewInfo.name}>
+                        {previewInfo.name}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Search & Filter Toolbar for Full Products Tab List */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+                <div className="flex flex-1 items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={skuProductSearch}
+                      onChange={(e) => setSkuProductSearch(e.target.value)}
+                      placeholder="ค้นหารหัสสินค้า (SKU), ชื่อสินค้า, หมวดหมู่..."
+                      className="w-full h-9 pl-8 pr-7 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500"
+                    />
+                    {skuProductSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setSkuProductSearch('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {skuProductCategories.length > 0 && (
+                    <select
+                      value={skuProductCategory}
+                      onChange={(e) => setSkuProductCategory(e.target.value)}
+                      className="h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="all">ทุกหมวดหมู่</option>
+                      {skuProductCategories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
+                  แสดง <strong className="text-slate-800">{formatInt(filteredSkuProducts.length)}</strong> จาก{' '}
+                  {formatInt(effectiveProducts.length)} รายการในชีท Products
+                </span>
+              </div>
+
+              {/* Full Interactive Products List Table */}
+              {isLoadingSheetProducts ? (
+                <div className="py-12 text-center text-xs text-slate-500 flex flex-col items-center gap-2 border border-slate-200 rounded-xl bg-slate-50/40">
+                  <Loader2 className="w-5 h-5 animate-spin text-indigo-600" />
+                  <span>กำลังดึงรายการสินค้าทั้งหมดจากชีท Products...</span>
+                </div>
+              ) : effectiveProducts.length === 0 ? (
+                <div className="px-4 py-8 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 text-center space-y-2">
+                  <AlertCircle className="w-5 h-5 text-amber-600 mx-auto" />
+                  <p className="font-semibold">
+                    ไม่พบรายการสินค้าในชีท <strong>Products</strong>
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    ระบบกำลังใช้รหัสค่าเริ่มต้น (W-350 / W-600 / W-1500) ชั่วคราว หรือกดปุ่มด้านบนเพื่อลองดึงข้อมูลจากชีท Products อีกครั้ง
+                  </p>
+                </div>
+              ) : filteredSkuProducts.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500 border border-slate-200 rounded-xl">
+                  ไม่พบสินค้าที่ตรงกับคำค้นหา "{skuProductSearch}"
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="max-h-[340px] overflow-y-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-slate-600">
+                        <tr>
+                          <th className="py-2 px-2.5 text-center font-semibold w-10">#</th>
+                          <th className="py-2 px-3 text-left font-semibold w-32">รหัสสินค้า (SKU)</th>
+                          <th className="py-2 px-3 text-left font-semibold">ชื่อสินค้า (ชีท Products)</th>
+                          <th className="py-2 px-2.5 text-left font-semibold w-28 hidden sm:table-cell">หมวดหมู่</th>
+                          <th className="py-2 px-2 text-center font-semibold w-16 hidden md:table-cell">หน่วย</th>
+                          <th className="py-2 px-3 text-right font-semibold w-52">ตั้งค่าจับคู่ขนาดน้ำ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredSkuProducts.map((p, idx) => {
+                          const displaySku = String(p.sku || '').trim() || String(p.id || '').trim() || '-';
+                          const isMappedToAny = WATER_SIZE_KEYS.some(
+                            (sz) => draftResolvedSkuMap[sz].productId === p.id
+                          );
+
+                          return (
+                            <tr
+                              key={`${p.id}-${idx}`}
+                              className={`transition-colors ${
+                                isMappedToAny ? 'bg-indigo-50/40 hover:bg-indigo-50/70' : 'hover:bg-slate-50/80'
+                              }`}
+                            >
+                              <td className="py-2 px-2.5 text-center tabular-nums text-slate-400">
+                                {idx + 1}
+                              </td>
+                              <td className="py-2 px-3 font-mono font-bold text-slate-800 whitespace-nowrap">
+                                {displaySku}
+                              </td>
+                              <td className="py-2 px-3">
+                                <div className="font-medium text-slate-900">{p.name || '-'}</div>
+                                <div className="text-[10px] text-slate-400 sm:hidden">
+                                  {p.category ? `${p.category} · ` : ''}
+                                  {p.unit || 'แพ็ค'}
+                                </div>
+                              </td>
+                              <td className="py-2 px-2.5 text-slate-500 hidden sm:table-cell">
+                                {p.category || '-'}
+                              </td>
+                              <td className="py-2 px-2 text-center text-slate-500 hidden md:table-cell">
+                                {p.unit || '-'}
+                              </td>
+                              <td className="py-2 px-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  {WATER_SIZE_KEYS.map((sizeKey) => {
+                                    const resolvedForSize = draftResolvedSkuMap[sizeKey];
+                                    const isActiveForSize = resolvedForSize.productId === p.id;
+                                    const isManualForSize =
+                                      isActiveForSize && resolvedForSize.source === 'manual';
+                                    const isAutoForSize =
+                                      isActiveForSize && resolvedForSize.source === 'auto';
+                                    const shortLabel =
+                                      sizeKey === '350ml'
+                                        ? '350'
+                                        : sizeKey === '600ml'
+                                        ? '600'
+                                        : '1500';
+
+                                    return (
+                                      <button
+                                        key={sizeKey}
+                                        type="button"
+                                        disabled={!canEdit}
+                                        onClick={() => {
+                                          if (!canEdit) return;
+                                          setDraftSkuMapping((prev) => {
+                                            const next = { ...prev };
+                                            if (isManualForSize) {
+                                              delete next[sizeKey];
+                                            } else {
+                                              next[sizeKey] = p.id;
+                                            }
+                                            return next;
+                                          });
+                                        }}
+                                        title={
+                                          isManualForSize
+                                            ? `กำลังจับคู่เป็น ${resolvedForSize.sizeLabel} (คลิกเพื่อยกเลิกกลับเป็นอัตโนมัติ)`
+                                            : isAutoForSize
+                                            ? `ระบบจับคู่อัตโนมัติเป็น ${resolvedForSize.sizeLabel} (คลิกเพื่อล็อกค่านี้)`
+                                            : `คลิกเพื่อจับคู่สินค้านี้กับขนาด ${resolvedForSize.sizeLabel}`
+                                        }
+                                        className={`px-2 py-1 rounded-lg border text-[11px] font-bold tabular-nums inline-flex items-center gap-0.5 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                                          isManualForSize
+                                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                            : isAutoForSize
+                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                                            : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-400 hover:text-indigo-700 hover:bg-indigo-50/40'
+                                        }`}
+                                      >
+                                        {isManualForSize && <CheckCircle2 className="w-2.5 h-2.5" />}
+                                        {isAutoForSize && <Sparkles className="w-2.5 h-2.5" />}
+                                        <span>{shortLabel}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Legend */}
+              <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-500">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-600 text-white font-bold text-[10px]">
+                    <CheckCircle2 className="w-2.5 h-2.5" />
+                    350
+                  </span>
+                  <span>เลือกกำหนดเอง</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-300 font-bold text-[10px]">
+                    <Sparkles className="w-2.5 h-2.5" />
+                    600
+                  </span>
+                  <span>จับคู่อัตโนมัติจากชีท Products</span>
+                </span>
+                <span className="text-slate-400">
+                  · การจับคู่จะบันทึกลงชีท HiredRateConfig โดยไม่แก้ไขข้อมูลเดิมใน Products หรือ Completed_Jobs
+                </span>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+              {canEdit ? (
+                <button
+                  type="button"
+                  onClick={() => setDraftSkuMapping({})}
+                  className="text-xs font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>รีเซ็ตเป็นจับคู่อัตโนมัติทั้งหมด</span>
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-500">สิทธิ์อ่านอย่างเดียว</span>
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingRateConfig}
+                  onClick={() => setIsSkuModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {canEdit ? 'ยกเลิก' : 'ปิด'}
+                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    disabled={isSavingRateConfig}
+                    onClick={() => void handleSaveSkuModal()}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    {isSavingRateConfig && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{isSavingRateConfig ? 'กำลังบันทึก...' : 'บันทึกการจับคู่'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 8. Print Preview Modal (Full 14-Column Report OR Per-Driver Payout Voucher) */}
       {printTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 print:static print:bg-white print:p-0">
@@ -2542,7 +3756,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                 <Printer className="w-4 h-4 text-blue-600 shrink-0" />
                 <span className="text-sm font-bold text-slate-900 truncate">
                   {printTarget === 'all'
-                    ? 'ออกเอกสาร: รายงานค่าใช้จ่ายรถจ้าง (14 คอลัมน์)'
+                    ? isAccountingView
+                      ? 'ออกเอกสาร: รายงานค่าใช้จ่ายรถจ้าง — รูปแบบบัญชี (SKU)'
+                      : 'ออกเอกสาร: รายงานค่าใช้จ่ายรถจ้าง (14 คอลัมน์)'
                     : `ออกเอกสาร: ใบสรุปจ่ายค่าขนส่ง — ${printTarget.assigneeName}`}
                 </span>
               </div>
@@ -2555,17 +3771,14 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
               </button>
             </div>
 
-            {/* Output Method Choice Bar (Print vs PDF) */}
-            <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3 print:hidden">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                <span className="text-xs font-bold text-slate-700 whitespace-nowrap">
-                  เลือกรูปแบบการออกเอกสาร:
-                </span>
+            {/* Output Method Choice Bar (Print vs PDF + Quick Pattern Switch) */}
+            <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <div className="inline-flex items-center p-1 bg-slate-200/80 rounded-xl">
                   <button
                     type="button"
                     onClick={() => setDocOutputMode('print')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                       docOutputMode === 'print'
                         ? 'bg-slate-900 text-white shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -2577,7 +3790,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   <button
                     type="button"
                     onClick={() => setDocOutputMode('pdf')}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                       docOutputMode === 'pdf'
                         ? 'bg-rose-600 text-white shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -2587,10 +3800,38 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     <span>ส่งออกเป็นไฟล์ PDF</span>
                   </button>
                 </div>
+
+                {/* Pattern Switcher synced with Main Table */}
+                <div className="inline-flex items-center p-1 bg-white border border-slate-200 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => handleChangeViewMode('accounting_sku')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                      isAccountingView
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Layers className="w-3 h-3" />
+                    <span>โหมดบัญชี (SKU)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeViewMode('size_columns')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                      !isAccountingView
+                        ? 'bg-slate-800 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Table2 className="w-3 h-3" />
+                    <span>แยกไซส์เดิม</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center gap-2">
-                <span className="text-[11px] text-slate-500 hidden lg:inline">
+                <span className="text-[11px] text-slate-500 hidden xl:inline">
                   {docOutputMode === 'print'
                     ? 'สั่งพิมพ์กระดาษ A4 แนวนอน ครบ 14 คอลัมน์'
                     : 'ดาวน์โหลดไฟล์ .pdf แบ่งหน้าอัตโนมัติ (A4 แนวนอน)'}
@@ -2634,7 +3875,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   <div>
                     <h2 className="text-base font-bold text-slate-900">
                       {printTarget === 'all'
-                        ? 'รายงานสรุปค่าใช้จ่ายรถจ้าง (Completed_Jobs)'
+                        ? isAccountingView
+                          ? 'รายงานสรุปค่าใช้จ่ายรถจ้าง — รูปแบบบัญชี (SKU)'
+                          : 'รายงานสรุปค่าใช้จ่ายรถจ้าง (Completed_Jobs)'
                         : 'ใบสำคัญจ่าย / สรุปค่าขนส่งรถจ้าง'}
                     </h2>
                     <p className="text-xs font-medium text-slate-700">
@@ -2675,22 +3918,41 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
               {/* Exact 14-Column Printable Table (A4 Landscape Proportions, 1-line cells) */}
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[1040px] table-fixed text-[10px] leading-tight border-collapse border border-slate-300">
-                  <colgroup>
-                    <col style={{ width: '3.0%' }} />
-                    <col style={{ width: '6.6%' }} />
-                    <col style={{ width: '9.8%' }} />
-                    <col style={{ width: '9.2%' }} />
-                    <col style={{ width: '12.0%' }} />
-                    <col style={{ width: '15.2%' }} />
-                    <col style={{ width: '4.4%' }} />
-                    <col style={{ width: '4.4%' }} />
-                    <col style={{ width: '4.6%' }} />
-                    <col style={{ width: '5.0%' }} />
-                    <col style={{ width: '5.8%' }} />
-                    <col style={{ width: '6.6%' }} />
-                    <col style={{ width: '6.4%' }} />
-                    <col style={{ width: '7.0%' }} />
-                  </colgroup>
+                  {isAccountingView ? (
+                    <colgroup>
+                      <col style={{ width: '2.8%' }} />
+                      <col style={{ width: '6.2%' }} />
+                      <col style={{ width: '8.8%' }} />
+                      <col style={{ width: '8.6%' }} />
+                      <col style={{ width: '10.2%' }} />
+                      <col style={{ width: '10.0%' }} />
+                      <col style={{ width: '7.2%' }} />
+                      <col style={{ width: '12.6%' }} />
+                      <col style={{ width: '4.6%' }} />
+                      <col style={{ width: '4.8%' }} />
+                      <col style={{ width: '5.4%' }} />
+                      <col style={{ width: '6.2%' }} />
+                      <col style={{ width: '5.8%' }} />
+                      <col style={{ width: '6.8%' }} />
+                    </colgroup>
+                  ) : (
+                    <colgroup>
+                      <col style={{ width: '3.0%' }} />
+                      <col style={{ width: '6.6%' }} />
+                      <col style={{ width: '9.8%' }} />
+                      <col style={{ width: '9.2%' }} />
+                      <col style={{ width: '12.0%' }} />
+                      <col style={{ width: '15.2%' }} />
+                      <col style={{ width: '4.4%' }} />
+                      <col style={{ width: '4.4%' }} />
+                      <col style={{ width: '4.6%' }} />
+                      <col style={{ width: '5.0%' }} />
+                      <col style={{ width: '5.8%' }} />
+                      <col style={{ width: '6.6%' }} />
+                      <col style={{ width: '6.4%' }} />
+                      <col style={{ width: '7.0%' }} />
+                    </colgroup>
+                  )}
                   <thead>
                     <tr className="bg-slate-900 text-white text-[9.5px]">
                       <th className="border border-slate-700 py-1 px-1 text-center whitespace-nowrap">ลำดับ</th>
@@ -2699,9 +3961,19 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                       <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">หมายเลขคำสั่งซื้อ</th>
                       <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">ชื่อลูกค้า</th>
                       <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">สถานที่</th>
-                      <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">350ML</th>
-                      <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">600ml</th>
-                      <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">1500 ml</th>
+                      {isAccountingView ? (
+                        <>
+                          <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">รหัสสินค้า</th>
+                          <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">ชื่อสินค้า</th>
+                          <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">จำนวน</th>
+                        </>
+                      ) : (
+                        <>
+                          <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">350ML</th>
+                          <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">600ml</th>
+                          <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">1500 ml</th>
+                        </>
+                      )}
                       <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">รวมแพ็ค</th>
                       <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">ค่าขนส่ง/แพ็ค</th>
                       <th className="border border-slate-700 py-1 px-1.5 text-right whitespace-nowrap">รวมค่าขนส่ง</th>
@@ -2710,92 +3982,267 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     </tr>
                   </thead>
                   <tbody>
-                    {printRows.map((r, idx) => (
-                      <tr key={r.record.uid} className={idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}>
-                        <td className="border border-slate-300 py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
-                          {r.seq}
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1.5 whitespace-nowrap tabular-nums">
-                          {r.deliveredDateDisplay}
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1.5">
-                          <div className="truncate" title={r.assigneeName}>
-                            {r.assigneeName}
-                          </div>
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1.5 font-mono text-[9.5px]">
-                          <div className="truncate" title={r.orderNumber}>
-                            {r.orderNumber}
-                          </div>
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1.5">
-                          <div className="truncate" title={r.customerName}>
-                            {r.customerName}
-                          </div>
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1.5">
-                          <div className="truncate" title={r.locationText}>
-                            {r.locationText}
-                          </div>
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
-                          {formatInt(r.qty350ml)}
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
-                          {formatInt(r.qty600ml)}
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
-                          {formatInt(r.qty1500ml)}
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1 text-right font-bold tabular-nums whitespace-nowrap">
-                          {formatInt(r.totalPacks)}
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
-                          {formatMoney(r.ratePerPack)}
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
-                          {formatMoney(r.totalFreight)}
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1.5 text-right tabular-nums text-amber-700 whitespace-nowrap">
-                          {formatMoney(r.whtAmount)}
-                        </td>
-                        <td className="border border-slate-300 py-0.5 px-1.5 text-right font-bold tabular-nums text-emerald-700 whitespace-nowrap">
-                          {formatMoney(r.netPayable)}
-                        </td>
-                      </tr>
-                    ))}
+                    {isAccountingView
+                      ? printRows.map((r, orderIdx) => {
+                          const lines = expandRowToAccountingLines(r, resolvedSkuMap, effectiveProducts);
+                          const rs = lines.length > 1 ? lines.length : undefined;
+                          const rowBg = orderIdx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white';
+                          return (
+                            <React.Fragment key={r.record.uid}>
+                              {lines.map((line) => (
+                                <tr key={`${r.record.uid}-p-${line.lineIndex}`} className={rowBg}>
+                                  {line.isFirstLine && (
+                                    <>
+                                      <td
+                                        rowSpan={rs}
+                                        className="border border-slate-300 py-0.5 px-1 text-center tabular-nums whitespace-nowrap align-middle"
+                                      >
+                                        {r.seq}
+                                      </td>
+                                      <td
+                                        rowSpan={rs}
+                                        className="border border-slate-300 py-0.5 px-1.5 whitespace-nowrap tabular-nums align-middle"
+                                      >
+                                        {r.deliveredDateDisplay}
+                                      </td>
+                                      <td rowSpan={rs} className="border border-slate-300 py-0.5 px-1.5 align-middle">
+                                        <div className="truncate" title={r.assigneeName}>
+                                          {r.assigneeName}
+                                        </div>
+                                      </td>
+                                      <td
+                                        rowSpan={rs}
+                                        className="border border-slate-300 py-0.5 px-1.5 font-mono text-[9.5px] align-middle"
+                                      >
+                                        <div className="truncate" title={r.orderNumber}>
+                                          {r.orderNumber}
+                                        </div>
+                                      </td>
+                                      <td rowSpan={rs} className="border border-slate-300 py-0.5 px-1.5 align-middle">
+                                        <div className="truncate" title={r.customerName}>
+                                          {r.customerName}
+                                        </div>
+                                      </td>
+                                      <td rowSpan={rs} className="border border-slate-300 py-0.5 px-1.5 align-middle">
+                                        <div className="truncate" title={r.locationText}>
+                                          {r.locationText}
+                                        </div>
+                                      </td>
+                                    </>
+                                  )}
+                                  <td className="border border-slate-300 py-0.5 px-1.5 font-mono font-bold text-slate-800">
+                                    <div className="truncate" title={line.sku}>
+                                      {line.sku}
+                                    </div>
+                                  </td>
+                                  <td className="border border-slate-300 py-0.5 px-1.5">
+                                    <div className="truncate" title={line.productName}>
+                                      {line.productName}
+                                    </div>
+                                  </td>
+                                  <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
+                                    {formatInt(line.qty)}
+                                  </td>
+                                  {line.isFirstLine && (
+                                    <>
+                                      <td
+                                        rowSpan={rs}
+                                        className="border border-slate-300 py-0.5 px-1 text-right font-bold tabular-nums whitespace-nowrap align-middle"
+                                      >
+                                        {formatInt(r.totalPacks)}
+                                      </td>
+                                      <td
+                                        rowSpan={rs}
+                                        className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap align-middle"
+                                      >
+                                        {formatMoney(r.ratePerPack)}
+                                      </td>
+                                      <td
+                                        rowSpan={rs}
+                                        className="border border-slate-300 py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap align-middle"
+                                      >
+                                        {formatMoney(r.totalFreight)}
+                                      </td>
+                                      <td
+                                        rowSpan={rs}
+                                        className="border border-slate-300 py-0.5 px-1.5 text-right tabular-nums text-amber-700 whitespace-nowrap align-middle"
+                                      >
+                                        {formatMoney(r.whtAmount)}
+                                      </td>
+                                      <td
+                                        rowSpan={rs}
+                                        className="border border-slate-300 py-0.5 px-1.5 text-right font-bold tabular-nums text-emerald-700 whitespace-nowrap align-middle"
+                                      >
+                                        {formatMoney(r.netPayable)}
+                                      </td>
+                                    </>
+                                  )}
+                                </tr>
+                              ))}
+                            </React.Fragment>
+                          );
+                        })
+                      : printRows.map((r, idx) => (
+                          <tr key={r.record.uid} className={idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}>
+                            <td className="border border-slate-300 py-0.5 px-1 text-center tabular-nums whitespace-nowrap">
+                              {r.seq}
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1.5 whitespace-nowrap tabular-nums">
+                              {r.deliveredDateDisplay}
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1.5">
+                              <div className="truncate" title={r.assigneeName}>
+                                {r.assigneeName}
+                              </div>
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1.5 font-mono text-[9.5px]">
+                              <div className="truncate" title={r.orderNumber}>
+                                {r.orderNumber}
+                              </div>
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1.5">
+                              <div className="truncate" title={r.customerName}>
+                                {r.customerName}
+                              </div>
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1.5">
+                              <div className="truncate" title={r.locationText}>
+                                {r.locationText}
+                              </div>
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
+                              {formatInt(r.qty350ml)}
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
+                              {formatInt(r.qty600ml)}
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
+                              {formatInt(r.qty1500ml)}
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1 text-right font-bold tabular-nums whitespace-nowrap">
+                              {formatInt(r.totalPacks)}
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap">
+                              {formatMoney(r.ratePerPack)}
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1.5 text-right tabular-nums whitespace-nowrap">
+                              {formatMoney(r.totalFreight)}
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1.5 text-right tabular-nums text-amber-700 whitespace-nowrap">
+                              {formatMoney(r.whtAmount)}
+                            </td>
+                            <td className="border border-slate-300 py-0.5 px-1.5 text-right font-bold tabular-nums text-emerald-700 whitespace-nowrap">
+                              {formatMoney(r.netPayable)}
+                            </td>
+                          </tr>
+                        ))}
                   </tbody>
                   <tfoot>
-                    <tr className="bg-slate-100 font-bold">
-                      <td colSpan={6} className="border border-slate-300 py-1 px-2 text-right whitespace-nowrap">
-                        รวมทั้งสิ้น ({formatInt(printRows.length)} รายการ)
-                      </td>
-                      <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
-                        {formatInt(printTotals.qty350ml)}
-                      </td>
-                      <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
-                        {formatInt(printTotals.qty600ml)}
-                      </td>
-                      <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
-                        {formatInt(printTotals.qty1500ml)}
-                      </td>
-                      <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
-                        {formatInt(printTotals.totalPacks)}
-                      </td>
-                      <td className="border border-slate-300 py-1 px-1 text-right whitespace-nowrap">-</td>
-                      <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums whitespace-nowrap">
-                        {formatMoney(printTotals.totalFreight)}
-                      </td>
-                      <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums text-amber-700 whitespace-nowrap">
-                        {formatMoney(printTotals.whtAmount)}
-                      </td>
-                      <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums text-emerald-700 whitespace-nowrap">
-                        {formatMoney(printTotals.netPayable)}
-                      </td>
-                    </tr>
+                    {isAccountingView ? (
+                      <tr className="bg-slate-100 font-bold">
+                        <td colSpan={8} className="border border-slate-300 py-1 px-2 text-right whitespace-nowrap">
+                          รวมทั้งสิ้น ({formatInt(printRows.length)} รายการ)
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                          {formatInt(printTotals.totalPacks)}
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                          {formatInt(printTotals.totalPacks)}
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1 text-right whitespace-nowrap">-</td>
+                        <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums whitespace-nowrap">
+                          {formatMoney(printTotals.totalFreight)}
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums text-amber-700 whitespace-nowrap">
+                          {formatMoney(printTotals.whtAmount)}
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums text-emerald-700 whitespace-nowrap">
+                          {formatMoney(printTotals.netPayable)}
+                        </td>
+                      </tr>
+                    ) : (
+                      <tr className="bg-slate-100 font-bold">
+                        <td colSpan={6} className="border border-slate-300 py-1 px-2 text-right whitespace-nowrap">
+                          รวมทั้งสิ้น ({formatInt(printRows.length)} รายการ)
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                          {formatInt(printTotals.qty350ml)}
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                          {formatInt(printTotals.qty600ml)}
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                          {formatInt(printTotals.qty1500ml)}
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
+                          {formatInt(printTotals.totalPacks)}
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1 text-right whitespace-nowrap">-</td>
+                        <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums whitespace-nowrap">
+                          {formatMoney(printTotals.totalFreight)}
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums text-amber-700 whitespace-nowrap">
+                          {formatMoney(printTotals.whtAmount)}
+                        </td>
+                        <td className="border border-slate-300 py-1 px-1.5 text-right tabular-nums text-emerald-700 whitespace-nowrap">
+                          {formatMoney(printTotals.netPayable)}
+                        </td>
+                      </tr>
+                    )}
                   </tfoot>
                 </table>
               </div>
+
+              {/* SKU Summary Table in Print Preview (2A) */}
+              {isAccountingView && printSkuSummaryRows.length > 0 && (
+                <div className="border border-slate-300 rounded-lg overflow-hidden">
+                  <div className="bg-slate-100 border-b border-slate-300 px-3 py-1.5 text-[11px] font-bold text-slate-900">
+                    สรุปยอดรวมตามรหัสสินค้า (SKU Summary)
+                  </div>
+                  <table className="w-full text-[10.5px] border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 text-slate-700">
+                        <th className="border border-slate-300 py-1 px-2 text-left font-semibold w-36">รหัสสินค้า (SKU)</th>
+                        <th className="border border-slate-300 py-1 px-2 text-left font-semibold">ชื่อสินค้า</th>
+                        <th className="border border-slate-300 py-1 px-2 text-right font-semibold w-28">จำนวนออเดอร์</th>
+                        <th className="border border-slate-300 py-1 px-2 text-right font-semibold w-32">จำนวนรวม</th>
+                        <th className="border border-slate-300 py-1 px-2 text-right font-semibold w-24">สัดส่วน</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {printSkuSummaryRows.map((s) => (
+                        <tr key={s.key}>
+                          <td className="border border-slate-300 py-1 px-2 font-mono font-bold text-slate-800">
+                            {s.sku}
+                          </td>
+                          <td className="border border-slate-300 py-1 px-2 text-slate-800">{s.productName}</td>
+                          <td className="border border-slate-300 py-1 px-2 text-right tabular-nums text-slate-600">
+                            {formatInt(s.orderCount)} รายการ
+                          </td>
+                          <td className="border border-slate-300 py-1 px-2 text-right tabular-nums font-bold text-slate-900">
+                            {formatInt(s.totalPacks)} {s.unit}
+                          </td>
+                          <td className="border border-slate-300 py-1 px-2 text-right tabular-nums text-slate-700">
+                            {s.percentage.toFixed(1)}%
+                          </td>
+                        </tr>
+                      ))}
+                      <tr className="bg-slate-100 font-bold text-slate-900">
+                        <td colSpan={2} className="border border-slate-300 py-1 px-2 text-right">
+                          รวมทั้งหมด ({printSkuSummaryRows.length} รหัสสินค้า)
+                        </td>
+                        <td className="border border-slate-300 py-1 px-2 text-right tabular-nums">
+                          {formatInt(printRows.length)} รายการ
+                        </td>
+                        <td className="border border-slate-300 py-1 px-2 text-right tabular-nums">
+                          {formatInt(printTotals.totalPacks)} แพ็ค
+                        </td>
+                        <td className="border border-slate-300 py-1 px-2 text-right tabular-nums">100.0%</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               {/* Net Payable Thai Baht Text & Signatures */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs">
