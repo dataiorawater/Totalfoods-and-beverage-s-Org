@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Order, OrderStatus, StaffUser, Route, FleetVehicle } from '../types';
+import { Order, OrderStatus, Product, StaffUser, Route, FleetVehicle } from '../types';
 import { normalizeThaiPhone, toTelHref } from '../utils/phoneUtils';
 import { parseDateRobust, formatThaiDateShort } from '../utils/dateUtils';
 import { getRoleShortDisplayName } from '../services/permissions';
@@ -76,6 +76,7 @@ function loadConfiguredDepotPoint(): LatLngPoint {
 
 interface LogisticsManagementViewProps {
   orders: Order[];
+  products?: Product[];
   currentUser: StaffUser;
   staffList: StaffUser[];
   routes: Route[];
@@ -101,6 +102,7 @@ function isSameDay(d1: Date, d2: Date): boolean {
 
 export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = ({
   orders,
+  products = [],
   currentUser,
   staffList,
   routes,
@@ -670,6 +672,7 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
           routes={routes}
           staffList={staffList}
           fleetVehicles={fleetVehicles}
+          products={products}
           spreadsheetId={spreadsheetId}
           sheetsConnected={sheetsConnected}
           onShowToast={onShowToast}

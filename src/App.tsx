@@ -3485,6 +3485,7 @@ export default function App() {
           ) : activeTab === 'logistics' ? (
             <LogisticsManagementView
               orders={orders}
+              products={products}
               currentUser={currentUser}
               staffList={staffList}
               routes={routes}
