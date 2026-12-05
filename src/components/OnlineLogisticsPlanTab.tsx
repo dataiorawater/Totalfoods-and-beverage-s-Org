@@ -35,6 +35,8 @@ import {
   Receipt,
   ChevronDown,
   ChevronUp,
+  MoreHorizontal,
+  Pencil,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { OnlineRouteMapView } from './OnlineRouteMapView';
@@ -424,6 +426,49 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     subtitle?: string;
     orders: OnlineGroupedOrder[];
   } | null>(null);
+
+  // 1A + 3C + 4A: Compact UI controls state
+  const [isToolsMenuOpen, setIsToolsMenuOpen] = useState<boolean>(false);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
+  const [editingLimitTripId, setEditingLimitTripId] = useState<string | null>(null);
+  const [openTripMenuId, setOpenTripMenuId] = useState<string | null>(null);
+  const [lastSecondaryView, setLastSecondaryView] = useState<
+    'held_excluded' | 'by_postal' | 'all_rows'
+  >('held_excluded');
+
+  useEffect(() => {
+    if (viewMode === 'held_excluded' || viewMode === 'by_postal' || viewMode === 'all_rows') {
+      setLastSecondaryView(viewMode);
+    }
+  }, [viewMode]);
+
+  useEffect(() => {
+    if (!isToolsMenuOpen && !openTripMenuId) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (isToolsMenuOpen && toolsMenuRef.current && !toolsMenuRef.current.contains(target)) {
+        setIsToolsMenuOpen(false);
+      }
+      if (
+        openTripMenuId &&
+        !(target instanceof Element && target.closest('[data-trip-menu-container]'))
+      ) {
+        setOpenTripMenuId(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsToolsMenuOpen(false);
+        setOpenTripMenuId(null);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isToolsMenuOpen, openTripMenuId]);
 
   const canUseSheets = Boolean(sheetsConnected && spreadsheetId);
 
@@ -2273,42 +2318,38 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           }}
         />
 
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
-              <Truck className="w-5 h-5" />
+        {/* 1A + 1B: Compact Header Bar with Primary Daily Actions + Tools Dropdown */}
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
+              <Truck className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
-                  แผนจัดส่งออนไลน์ (BigSeller Auto-Route)
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 tracking-tight truncate">
+                  แผนจัดส่งออนไลน์
                 </h2>
-                <span className="text-xs text-slate-500">
-                  {canUseSheets ? '· เชื่อมชีต OnlineDeliveryPlan' : '· โหมดออฟไลน์ในเครื่อง'}
+                <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                  {canUseSheets ? '· OnlineDeliveryPlan' : '· โหมดออฟไลน์'}
+                  {lastSyncedAt ? ` · ซิงค์ ${lastSyncedAt}` : ''}
                 </span>
                 {isSyncingInline && (
-                  <span className="text-xs font-medium text-blue-600 inline-flex items-center gap-1">
+                  <span className="text-[11px] font-medium text-blue-600 inline-flex items-center gap-1 whitespace-nowrap">
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>กำลังซิงค์...</span>
+                    <span>ซิงค์...</span>
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                นำเข้าไฟล์ BigSeller (.xlsx / .csv) คำนวณแพคจริงตาม SKU · เรียงความด่วน SLA 3–7 วันทำการ (จ.–ส.) · แตกคันอัตโนมัติตามลิมิตรถรายคัน
-                {lastSyncedAt && <span className="ml-1.5 text-slate-400">· ซิงค์ล่าสุด {lastSyncedAt} น.</span>}
-              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Delivery Plan Date Picker */}
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+            {/* Delivery Plan Date Picker + Inline Saved-Date Switcher */}
+            <div className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-xl bg-slate-50 border border-slate-200">
               <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-              <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
-                รอบวันส่ง:
-              </span>
               <input
                 type="date"
+                aria-label="รอบวันส่ง"
                 value={selectedPlanDate}
                 onChange={(e) => {
                   const nextDate = e.target.value || getTodayIsoLocal();
@@ -2319,24 +2360,54 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 }}
                 className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer tabular-nums"
               />
+              {savedDatesSummary.length > 0 && (
+                <>
+                  <span className="text-slate-300">|</span>
+                  <select
+                    aria-label="เลือกรอบวันที่บันทึกไว้"
+                    value={
+                      savedDatesSummary.some((d) => d.date === selectedPlanDate)
+                        ? selectedPlanDate
+                        : ''
+                    }
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      if (!nextDate) return;
+                      setSelectedPlanDate(nextDate);
+                      setSelectedPostalCode('ALL');
+                      setSelectedTripId('ALL');
+                      setOrderTripOverrides({});
+                    }}
+                    className="bg-transparent text-[11px] font-semibold text-slate-600 focus:outline-none cursor-pointer max-w-[116px] tabular-nums"
+                  >
+                    <option value="">รอบที่บันทึก ({savedDatesSummary.length})</option>
+                    {savedDatesSummary.slice(0, 14).map((d) => (
+                      <option key={d.date} value={d.date}>
+                        {formatThaiShortDate(d.date)} ({d.orderCount})
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
             </div>
 
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={isLoadingFile || isSavingToSheets}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>อัปโหลด BigSeller (.xlsx/.csv)</span>
+              <span>อัปโหลด BigSeller</span>
             </button>
 
+            {/* 1B: Keep Shopee Tax Invoice Upload directly accessible */}
             <button
               type="button"
               onClick={() => shopeeTaxFileInputRef.current?.click()}
               disabled={isLoadingShopeeTaxFile}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
-              title="อัปโหลดไฟล์คำสั่งซื้อจาก Shopee (.csv / .xlsx) เพื่อจับคู่ข้อมูลขอใบกำกับภาษีตามหมายเลขคำสั่งซื้อ"
+              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
+              title="อัปโหลดไฟล์คำสั่งซื้อจาก Shopee (.csv / .xlsx) เพื่อจับคู่ข้อมูลขอใบกำกับภาษี"
             >
               {isLoadingShopeeTaxFile ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-600" />
@@ -2346,7 +2417,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               <span>
                 ใบกำกับภาษี Shopee
                 {datasetSummary.totalPlanTaxMatched > 0
-                  ? ` (แมช ${datasetSummary.totalPlanTaxMatched})`
+                  ? ` (${datasetSummary.totalPlanTaxMatched})`
                   : taxInvoiceRecords.length > 0
                   ? ` (${taxInvoiceRecords.length})`
                   : ''}
@@ -2357,8 +2428,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               <button
                 type="button"
                 onClick={handleRunAutoRoute}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                title="จัดเรียงงานตาม SLA 3–7 วันทำการ จับคู่รถตามสายวิ่งประจำ และแตกคันอัตโนมัติตามลิมิตจุด/แพค"
+                className="h-9 inline-flex items-center gap-1.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title="จัดเรียงงานยกยอดและ SLA จับคู่รถประจำสาย และแตกคันอัตโนมัติ"
               >
                 <Wand2 className="w-3.5 h-3.5" />
                 <span>จัดรถอัตโนมัติ</span>
@@ -2369,65 +2440,110 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               <button
                 type="button"
                 onClick={() => setIsFleetAvailabilityOpen((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                className={`h-9 inline-flex items-center gap-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                   isFleetAvailabilityOpen
                     ? 'bg-blue-50 text-[#1D4ED8] border-blue-300'
                     : availableTodayCount < readyStatusFleetVehicles.length
                     ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100/70'
                     : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
                 }`}
-                title="ติ๊กเลือกรถที่พร้อมออกวิ่งในรอบวันที่เลือก (ข้ามรถที่คนขับลาหรือติดงานอื่น)"
+                title="ติ๊กเลือกรถที่พร้อมออกวิ่งในรอบวันที่เลือก"
               >
                 <Truck className="w-3.5 h-3.5 text-[#1D4ED8]" />
                 <span>
-                  รถที่วิ่งวันนี้ ({availableTodayCount}/{readyStatusFleetVehicles.length})
+                  รถวันนี้ ({availableTodayCount}/{readyStatusFleetVehicles.length})
                 </span>
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => setIsSkuModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
-              <span>ตัวคูณแพค SKU ({skuRules.length})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsMappingModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <BookmarkCheck className="w-3.5 h-3.5 text-blue-600" />
-              <span>สาย ปณ. ({postalMappings.length})</span>
-            </button>
 
             {canUseSheets && (
               <button
                 type="button"
                 onClick={() => loadFromGoogleSheets(false)}
                 disabled={isLoadingSheets}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-xl bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
                 title="ดึงข้อมูลล่าสุดจาก Google Sheets"
+                aria-label="รีเฟรชข้อมูล"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${isLoadingSheets ? 'animate-spin text-blue-600' : ''}`}
                 />
-                <span className="hidden sm:inline">รีเฟรช</span>
               </button>
             )}
 
-            {activeRows.length > 0 && (
+            {/* 1A: Secondary Settings & Export grouped into one compact dropdown */}
+            <div ref={toolsMenuRef} className="relative shrink-0">
               <button
                 type="button"
-                onClick={handleExportCsv}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                onClick={() => setIsToolsMenuOpen((prev) => !prev)}
+                aria-expanded={isToolsMenuOpen}
+                className={`h-9 inline-flex items-center gap-1.5 px-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  isToolsMenuOpen
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+                title="ตั้งค่าตัวคูณ SKU, สาย ปณ. และส่งออกข้อมูล"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">ส่งออก CSV</span>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>เครื่องมือ</span>
+                <ChevronDown className="w-3 h-3 opacity-70" />
               </button>
-            )}
+
+              {isToolsMenuOpen && (
+                <div className="absolute right-0 top-full mt-1.5 w-52 bg-white rounded-xl border border-slate-200 shadow-lg shadow-slate-900/10 py-1.5 z-30">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsToolsMenuOpen(false);
+                      setIsSkuModalOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
+                      <span>ตัวคูณแพค SKU</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      {skuRules.length}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsToolsMenuOpen(false);
+                      setIsMappingModalOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <BookmarkCheck className="w-3.5 h-3.5 text-blue-600" />
+                      <span>ตั้งค่าสาย ปณ.</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      {postalMappings.length}
+                    </span>
+                  </button>
+
+                  {activeRows.length > 0 && (
+                    <>
+                      <div className="my-1 border-t border-slate-100" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsToolsMenuOpen(false);
+                          handleExportCsv();
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 text-slate-500" />
+                        <span>ส่งออก CSV แผนวันนี้</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -2626,37 +2742,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           </div>
         )}
 
-        {/* Saved Dates Quick Switcher */}
-        {savedDatesSummary.length > 0 && (
-          <div className="pt-3 border-t border-slate-100 flex items-center gap-2 overflow-x-auto no-scrollbar">
-            <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
-              รอบวันที่บันทึกแล้วใน Sheets:
-            </span>
-            {savedDatesSummary.slice(0, 10).map((d) => {
-              const isSelected = d.date === selectedPlanDate;
-              return (
-                <button
-                  key={d.date}
-                  type="button"
-                  onClick={() => {
-                    setSelectedPlanDate(d.date);
-                    setSelectedPostalCode('ALL');
-                    setSelectedTripId('ALL');
-                    setOrderTripOverrides({});
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50/50'
-                  }`}
-                >
-                  <span>{formatThaiShortDate(d.date)}</span>
-                  <span className="font-mono tabular-nums text-[10px] opacity-80">({d.orderCount})</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+        {/* Saved Dates Quick Switcher moved inline into the Date Picker bar above (1A) */}
 
         {/* Pending Upload Review & Save to Google Sheets Bar */}
         {isPreviewingUpload && (
@@ -2882,164 +2968,148 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         </div>
       ) : (
         <>
-          {/* 2. 4-Column Single-Elevation KPI Strip */}
-          <div className="bg-white rounded-2xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 tabular-nums">
-            <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">น้ำดื่มพร้อมจัดรถ (ไม่รวม ****)</div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono text-slate-900">
+          {/* 2A: Compact 1-Line Summary Strip (replaces tall 4-column KPI grid) */}
+          <div className="bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-baseline gap-1.5">
+                <span className="text-slate-500">พร้อมส่ง</span>
+                <strong className="text-sm font-mono font-bold text-slate-900">
                   {datasetSummary.totalWaterStops}
-                </span>
-                <span className="text-xs text-slate-500">จุดส่ง</span>
+                </strong>
+                <span className="text-slate-500">จุด</span>
                 <span className="text-slate-300">·</span>
-                <span className="text-xl font-bold font-mono text-[#1D4ED8]">
+                <strong className="text-sm font-mono font-bold text-[#1D4ED8]">
                   {datasetSummary.totalWaterPacks.toLocaleString()}
-                </span>
-                <span className="text-xs text-slate-500">แพค</span>
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                รวม {datasetSummary.totalWaterUnits.toLocaleString()} ชุดตามใบสั่งซื้อ
-              </div>
-            </div>
+                </strong>
+                <span className="text-slate-500">แพค</span>
+              </span>
 
-            <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">
-                ความเร่งด่วน SLA (3–7 วันทำการ จ.–ส.)
-              </div>
-              <div className="mt-1.5 flex items-center flex-wrap gap-x-2.5 gap-y-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setSlaFilter(slaFilter === 'critical' ? 'ALL' : 'critical')}
-                  className={`cursor-pointer hover:underline ${
-                    slaFilter === 'critical' ? 'underline' : ''
-                  } text-[#DC2626] font-bold`}
-                >
-                  ด่วนวิกฤต {datasetSummary.criticalCount}
-                </button>
-                <span className="text-slate-300">·</span>
+              <span className="text-slate-200 hidden sm:inline">|</span>
+
+              <span className="inline-flex items-baseline gap-1.5">
+                <span className="text-slate-500">จัดรถ</span>
+                <strong className="text-sm font-mono font-bold text-slate-900">
+                  {datasetSummary.tripCount}
+                </strong>
+                <span className="text-slate-500">คัน</span>
+                {datasetSummary.overloadedTrips > 0 && (
+                  <span className="font-bold text-[#DC2626]">
+                    (เกินลิมิต {datasetSummary.overloadedTrips})
+                  </span>
+                )}
+              </span>
+
+              <span className="text-slate-200 hidden sm:inline">|</span>
+
+              <button
+                type="button"
+                onClick={() => setSlaFilter(slaFilter === 'critical' ? 'ALL' : 'critical')}
+                className={`cursor-pointer transition-colors whitespace-nowrap ${
+                  slaFilter === 'critical'
+                    ? 'text-[#DC2626] font-extrabold underline underline-offset-4'
+                    : datasetSummary.criticalCount > 0
+                    ? 'text-[#DC2626] font-bold hover:underline'
+                    : 'text-slate-400 font-medium'
+                }`}
+                title="คลิกเพื่อกรองเฉพาะออเดอร์ด่วนวิกฤต (5–7+ วันทำการ)"
+              >
+                ด่วน SLA {datasetSummary.criticalCount}
+              </button>
+
+              {datasetSummary.dueSoonCount > 0 && (
                 <button
                   type="button"
                   onClick={() => setSlaFilter(slaFilter === 'due_soon' ? 'ALL' : 'due_soon')}
-                  className={`cursor-pointer hover:underline ${
-                    slaFilter === 'due_soon' ? 'underline' : ''
-                  } text-[#D97706] font-bold`}
+                  className={`cursor-pointer transition-colors whitespace-nowrap ${
+                    slaFilter === 'due_soon'
+                      ? 'text-[#D97706] font-extrabold underline underline-offset-4'
+                      : 'text-[#D97706] font-semibold hover:underline'
+                  }`}
+                  title="คลิกเพื่อกรองเฉพาะออเดอร์ควรออกวันนี้ (3–4 วันทำการ)"
                 >
-                  ควรออกวันนี้ {datasetSummary.dueSoonCount}
+                  ควรออก {datasetSummary.dueSoonCount}
                 </button>
-                <span className="text-slate-300">·</span>
-                <button
-                  type="button"
-                  onClick={() => setSlaFilter(slaFilter === 'normal' ? 'ALL' : 'normal')}
-                  className={`cursor-pointer hover:underline ${
-                    slaFilter === 'normal' ? 'underline' : ''
-                  } text-[#16A34A] font-semibold`}
-                >
-                  ปกติ {datasetSummary.normalCount}
-                </button>
-              </div>
-              <div className="mt-1.5 text-[11px] text-slate-500">
-                ด่วน 5–7+ วัน · ควรออก 3–4 วัน · ปกติ 0–2 วัน
-              </div>
-            </div>
+              )}
 
-            <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">
-                แผนจัดรถวันนี้ (ลิมิต 45 จุด / 450 แพค)
-              </div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono text-slate-900">
-                  {datasetSummary.tripCount}
+              {datasetSummary.carryoverCount > 0 && (
+                <span className="text-indigo-700 font-semibold whitespace-nowrap">
+                  ยกยอด {datasetSummary.carryoverCount}
                 </span>
-                <span className="text-xs text-slate-500">คัน</span>
-                {datasetSummary.overloadedTrips > 0 ? (
-                  <span className="text-xs font-bold text-[#DC2626]">
-                    · เกินลิมิต {datasetSummary.overloadedTrips} คัน
-                  </span>
-                ) : (
-                  <span className="text-xs font-semibold text-[#16A34A]">· อยู่ในเกณฑ์ทุกคัน</span>
-                )}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500 flex items-center gap-x-2 gap-y-0.5 flex-wrap">
-                {datasetSummary.carryoverCount > 0 && (
-                  <span className="text-indigo-700 font-semibold">
-                    รวมยกยอด {datasetSummary.carryoverCount} จุด
-                  </span>
-                )}
-                {datasetSummary.deferredOrderCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('backlog')}
-                    className="text-[#D97706] font-bold hover:underline cursor-pointer"
-                  >
-                    {datasetSummary.carryoverCount > 0 ? '· ' : ''}
-                    งานค้าง {datasetSummary.deferredOrderCount} จุด
-                  </button>
-                )}
+              )}
+
+              {datasetSummary.taxInvoiceCount > 0 && (
                 <button
                   type="button"
                   onClick={() => setSlaFilter(slaFilter === 'tax_invoice' ? 'ALL' : 'tax_invoice')}
-                  className="text-blue-700 font-semibold hover:underline cursor-pointer"
+                  className={`cursor-pointer transition-colors whitespace-nowrap ${
+                    slaFilter === 'tax_invoice'
+                      ? 'text-blue-700 font-extrabold underline underline-offset-4'
+                      : 'text-blue-700 font-semibold hover:underline'
+                  }`}
+                  title="คลิกเพื่อกรองเฉพาะออเดอร์ขอใบกำกับภาษี"
                 >
-                  {datasetSummary.carryoverCount > 0 || datasetSummary.deferredOrderCount > 0 ? '· ' : ''}
-                  ขอใบกำกับภาษี {datasetSummary.taxInvoiceCount} ออเดอร์
-                  {datasetSummary.taxInvoiceMatchedCount > 0 && (
-                    <span className="text-emerald-700 font-semibold">
-                      {' '}
-                      (แมช Shopee {datasetSummary.taxInvoiceMatchedCount})
-                    </span>
-                  )}
+                  ใบกำกับภาษี {datasetSummary.taxInvoiceCount}
                 </button>
-                {datasetSummary.officeHoursCount > 0 && (
-                  <span>· ส่ง จ.–ศ./เวลาราชการ {datasetSummary.officeHoursCount}</span>
-                )}
-              </div>
-            </div>
+              )}
 
-            <div className="p-4">
-              <div className="text-xs font-medium text-slate-500">รายการที่แยกออกอัตโนมัติ</div>
-              <div className="mt-1 flex items-baseline gap-2">
+              {datasetSummary.deferredOrderCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('backlog')}
+                  className="text-amber-700 font-bold hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  งานค้าง {datasetSummary.deferredOrderCount}
+                </button>
+              )}
+
+              {datasetSummary.maskedOrderCount > 0 && (
                 <button
                   type="button"
                   onClick={() => setViewMode('held_excluded')}
-                  className="text-2xl font-bold font-mono text-amber-600 hover:underline cursor-pointer"
+                  className="text-amber-600 font-semibold hover:underline cursor-pointer whitespace-nowrap"
                 >
-                  {datasetSummary.maskedOrderCount}
+                  รอเปิดที่อยู่ {datasetSummary.maskedOrderCount}
                 </button>
-                <span className="text-xs text-slate-500">รอเปิดที่อยู่ (****)</span>
-                <span className="text-slate-300">·</span>
-                <span className="text-sm font-bold font-mono text-slate-700">
-                  {datasetSummary.nonWaterOrderCount}
-                </span>
-                <span className="text-xs text-slate-500">ไม่ใช่น้ำดื่ม</span>
-              </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                รอเปิดที่อยู่สะสม {datasetSummary.maskedPacks.toLocaleString()} แพค
-                {datasetSummary.maskedCritical > 0 && (
-                  <span className="text-[#DC2626] font-semibold">
-                    {' '}
-                    · ด่วน {datasetSummary.maskedCritical}
-                  </span>
-                )}
-              </div>
+              )}
             </div>
+
+            {slaFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => setSlaFilter('ALL')}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 hover:text-blue-900 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>
+                  กำลังกรอง:{' '}
+                  {slaFilter === 'critical'
+                    ? 'ด่วน SLA'
+                    : slaFilter === 'due_soon'
+                    ? 'ควรออกวันนี้'
+                    : slaFilter === 'tax_invoice'
+                    ? 'ขอใบกำกับภาษี'
+                    : 'ปกติ'}
+                </span>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
-          {/* 3. Workspace Toolbar: Segmented Views + Search & Filters */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4">
-            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-              {/* Segmented View Switcher */}
+          {/* 3A + 3C: Clean 4-Tab Switcher + Essential Search & Status Filter Only */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-2.5 sm:p-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              {/* 3C: 4 Main Tabs */}
               <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto no-scrollbar">
                 <button
                   type="button"
                   onClick={() => setViewMode('by_truck')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                     viewMode === 'by_truck'
                       ? 'bg-white text-[#1D4ED8] shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  <span>จัดแผนรถส่ง ({plannedTrips.length} คัน)</span>
+                  <span>จัดแผนรถ ({plannedTrips.length} คัน)</span>
                 </button>
                 <button
                   type="button"
@@ -3051,21 +3121,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   }`}
                 >
                   <Navigation className="w-3.5 h-3.5" />
-                  <span>แผนที่เส้นทาง ({plannedTrips.length} คัน)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('by_postal')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    viewMode === 'by_postal'
-                      ? 'bg-white text-[#1D4ED8] shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <MapPin className="w-3.5 h-3.5" />
-                  <span>
-                    แยกตามรหัส ปณ. ({filteredGrouped.postalGroups.filter((g) => !g.isMasked).length})
-                  </span>
+                  <span>แผนที่เส้นทาง</span>
                 </button>
                 <button
                   type="button"
@@ -3079,52 +3135,45 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   }`}
                 >
                   <History className="w-3.5 h-3.5" />
-                  <span>งานค้าง / เลื่อนส่ง ({datasetSummary.deferredOrderCount})</span>
+                  <span>งานค้าง ({datasetSummary.deferredOrderCount})</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setViewMode('held_excluded')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    viewMode === 'held_excluded'
-                      ? 'bg-white text-[#1D4ED8] shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Ban className="w-3.5 h-3.5" />
-                  <span>
-                    รอเปิดที่อยู่ / ไม่ใช่น้ำดื่ม (
-                    {datasetSummary.maskedOrderCount + datasetSummary.nonWaterOrderCount})
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('all_rows')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  onClick={() => setViewMode(lastSecondaryView)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                    viewMode === 'held_excluded' ||
+                    viewMode === 'by_postal' ||
                     viewMode === 'all_rows'
                       ? 'bg-white text-[#1D4ED8] shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <TableIcon className="w-3.5 h-3.5" />
-                  <span>ตารางทั้งหมด ({baseFilteredRows.length})</span>
+                  <span>
+                    ข้อมูลอื่น / ทั้งหมด
+                    {datasetSummary.maskedOrderCount + datasetSummary.nonWaterOrderCount > 0
+                      ? ` (${datasetSummary.maskedOrderCount + datasetSummary.nonWaterOrderCount})`
+                      : ''}
+                  </span>
                 </button>
               </div>
 
-              {/* Search + SLA + Platform + Status Filters */}
+              {/* 3A: Essential Filters Only (Search + Status) */}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                <div className="relative flex-1 sm:w-52">
+                <div className="relative flex-1 sm:w-64">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     placeholder="ค้นหาเลขออเดอร์, ผู้รับ, ปณ., SKU..."
-                    className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                    className="w-full h-8 pl-8 pr-7 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                   />
                   {searchTerm && (
                     <button
                       type="button"
                       onClick={() => setSearchTerm('')}
+                      aria-label="ล้างคำค้นหา"
                       className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -3132,36 +3181,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   )}
                 </div>
 
-                <select
-                  value={slaFilter}
-                  onChange={(e) => setSlaFilter(e.target.value as any)}
-                  className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
-                >
-                  <option value="ALL">SLA: ทุกระดับ</option>
-                  <option value="critical">ด่วนวิกฤต (5–7+ วัน)</option>
-                  <option value="due_soon">ควรออกวันนี้ (3–4 วัน)</option>
-                  <option value="normal">ปกติ (0–2 วัน)</option>
-                  <option value="tax_invoice">เฉพาะขอใบกำกับภาษี</option>
-                </select>
-
-                <select
-                  value={platformFilter}
-                  onChange={(e) => setPlatformFilter(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
-                >
-                  <option value="ALL">ทุกแพลตฟอร์ม</option>
-                  {platformsList.map((pf) => (
-                    <option key={pf} value={pf}>
-                      {pf}
-                    </option>
-                  ))}
-                </select>
-
                 {!isPreviewingUpload && (
                   <select
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
+                    aria-label="กรองตามสถานะการจัดส่ง"
+                    className="h-8 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
                   >
                     <option value="ALL">ทุกสถานะ</option>
                     <option value="pending">รอจัดส่ง</option>
@@ -3181,13 +3206,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
              ======================================================================== */}
           {viewMode === 'by_truck' && (
             <div className="space-y-4">
-              {/* Truck Selector Strip + Save Planned Trips to Sheets */}
+              {/* 4A: Compact Truck Filter + Action Controls */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                   <button
                     type="button"
                     onClick={() => setSelectedTripId('ALL')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`h-8 px-2.5 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
                       selectedTripId === 'ALL'
                         ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
                         : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -3198,6 +3223,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   {plannedTrips.map((trip) => {
                     const isOver = trip.isOverStops || trip.isOverPacks;
                     const isSelected = selectedTripId === trip.tripId;
+                    const shortTripName = trip.tripId.replace(/\s*\([^)]*\)/g, '').trim();
                     return (
                       <button
                         key={trip.tripId}
@@ -3206,7 +3232,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           setSelectedTripId(trip.tripId);
                           setExpandedTripIds((prev) => ({ ...prev, [trip.tripId]: true }));
                         }}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                        title={`${trip.tripId} · ${trip.stopCount}/${trip.maxStops} จุด · ${trip.totalPacks}/${trip.maxPacks} แพค`}
+                        className={`h-8 px-2.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
                           isSelected
                             ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
                             : isOver
@@ -3214,8 +3241,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                         }`}
                       >
-                        {trip.tripId} · {trip.stopCount}/{trip.maxStops} จุด · {trip.totalPacks}/
-                        {trip.maxPacks} แพค
+                        {shortTripName} ({trip.stopCount})
                       </button>
                     );
                   })}
@@ -3385,15 +3411,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               </div>
                             </button>
 
-                            {/* Per-Trip Vehicle Selector, Daily Limit Overrides, Split & Print */}
-                            <div className="flex flex-wrap items-center gap-2">
+                            {/* 4A: Streamlined Per-Trip Controls (Vehicle + Map + Print + Overflow Menu) */}
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <select
                                 value={trip.vehicleId}
                                 onChange={(e) => handleChangeTripVehicle(trip.tripId, e.target.value)}
                                 aria-label="เลือกรถจัดส่ง"
-                                className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-blue-500 max-w-[270px] cursor-pointer"
+                                className="h-8 px-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-blue-500 max-w-[215px] cursor-pointer"
                               >
-                                <option value="">เลือกรถจากกองรถ (ค่าเริ่มต้น 45/450)</option>
+                                <option value="">เลือกรถ (ค่าเริ่มต้น 45/450)</option>
                                 {activeFleetVehicles.map((v) => {
                                   const roleTag =
                                     v.routeRole === 'backup'
@@ -3403,9 +3429,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                       : '';
                                   const availTag =
                                     v.status === 'maintenance'
-                                      ? ' (กำลังซ่อม)'
+                                      ? ' (ซ่อม)'
                                       : todayUnavailableSet.has(v.id)
-                                      ? ' (หยุดวันนี้)'
+                                      ? ' (หยุด)'
                                       : '';
                                   return (
                                     <option key={v.id} value={v.id}>
@@ -3418,9 +3444,147 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 })}
                               </select>
 
-                              {/* Editable Daily Stop & Pack Limits for this specific trip */}
-                              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] tabular-nums">
-                                <span className="text-slate-500">ลิมิต:</span>
+                              {isOver && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSplitOverloadedTrip(trip)}
+                                  className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <Split className="w-3.5 h-3.5" />
+                                  <span>แตกคัน</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFocusedMapTripId(trip.tripId);
+                                  setViewMode('route_map');
+                                }}
+                                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                title="เปิดดูแผนที่ลำดับการวิ่งงานของคันนี้"
+                              >
+                                <Navigation className="w-3.5 h-3.5" />
+                                <span>แผนที่</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => openPrintForTrip(trip)}
+                                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                title="พิมพ์ใบเบิกสินค้าและใบจัดส่ง"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>ใบเบิก</span>
+                              </button>
+
+                              {/* Compact Overflow Menu for Secondary Per-Trip Actions */}
+                              {(() => {
+                                const tripUnfinished = trip.orders.filter((o) =>
+                                  isUnfinishedOnlineStatus(o.deliveryStatus)
+                                );
+                                const tripCompleted = trip.orders.length - tripUnfinished.length;
+                                const isMenuOpen = openTripMenuId === trip.tripId;
+                                const isEditingThisLimit = editingLimitTripId === trip.tripId;
+                                return (
+                                  <div
+                                    data-trip-menu-container
+                                    className="relative shrink-0"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setOpenTripMenuId(isMenuOpen ? null : trip.tripId)
+                                      }
+                                      aria-label="ตัวเลือกเพิ่มเติมของคันนี้"
+                                      title="แก้ไขลิมิต / ยกยอดงานที่ส่งไม่หมด"
+                                      className={`w-8 h-8 inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                                        isMenuOpen || isEditingThisLimit
+                                          ? 'bg-slate-900 text-white border-slate-900'
+                                          : 'bg-white hover:bg-slate-100 text-slate-600 border-slate-200'
+                                      }`}
+                                    >
+                                      <MoreHorizontal className="w-4 h-4" />
+                                    </button>
+
+                                    {isMenuOpen && (
+                                      <div className="absolute right-0 top-full mt-1.5 w-52 bg-white rounded-xl border border-slate-200 shadow-lg shadow-slate-900/10 py-1.5 z-30">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenTripMenuId(null);
+                                            setEditingLimitTripId(
+                                              isEditingThisLimit ? null : trip.tripId
+                                            );
+                                          }}
+                                          className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                                        >
+                                          <Pencil className="w-3.5 h-3.5 text-blue-600" />
+                                          <span>
+                                            {isEditingThisLimit
+                                              ? 'ซ่อนช่องแก้ลิมิต'
+                                              : 'แก้ไขลิมิตจุด/แพคคันนี้'}
+                                          </span>
+                                        </button>
+
+                                        {tripUnfinished.length > 0 && (
+                                          <button
+                                            type="button"
+                                            disabled={isSyncingInline || isRollingOver}
+                                            onClick={() => {
+                                              setOpenTripMenuId(null);
+                                              setRolloverModalState({
+                                                title: `ยกยอดงานที่ส่งไม่หมด · ${trip.tripId}`,
+                                                subtitle:
+                                                  tripCompleted > 0
+                                                    ? `คันนี้ส่งสำเร็จแล้ว ${tripCompleted} จุด · คงเหลือยังไม่สำเร็จ ${tripUnfinished.length} จุด`
+                                                    : `${
+                                                        trip.driverName
+                                                          ? `คนขับ: ${trip.driverName} · `
+                                                          : ''
+                                                      }ยกยอด ${tripUnfinished.length} จุดที่ยังไม่สำเร็จไปจัดแผนใหม่`,
+                                                orders: tripUnfinished,
+                                              });
+                                            }}
+                                            className="w-full px-3.5 py-2 text-left text-xs font-semibold text-amber-800 hover:bg-amber-50 flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                                          >
+                                            <ArrowRightCircle className="w-3.5 h-3.5 text-amber-600" />
+                                            <span>
+                                              {tripCompleted > 0
+                                                ? `ยกยอดส่งไม่หมด (${tripUnfinished.length}/${trip.orders.length})`
+                                                : `ยกยอด / เลื่อนทั้งคัน (${tripUnfinished.length})`}
+                                            </span>
+                                          </button>
+                                        )}
+
+                                        {isOver && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setOpenTripMenuId(null);
+                                              handleSplitOverloadedTrip(trip);
+                                            }}
+                                            className="w-full px-3.5 py-2 text-left text-xs font-semibold text-rose-700 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                                          >
+                                            <Split className="w-3.5 h-3.5 text-rose-600" />
+                                            <span>แตกคันอัตโนมัติ</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                          </div>
+
+                          {/* On-Demand Inline Limit Editor (shown only when user clicks edit limit) */}
+                          {editingLimitTripId === trip.tripId && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-blue-200 text-xs tabular-nums">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-slate-700">
+                                  ตั้งลิมิตเฉพาะคันนี้:
+                                </span>
                                 <input
                                   type="number"
                                   min={1}
@@ -3434,7 +3598,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     )
                                   }
                                   aria-label="ลิมิตจุดส่งต่อวัน"
-                                  className="w-11 text-center font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded px-1 py-0.5 focus:outline-none focus:border-blue-500"
+                                  className="w-14 text-center font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-1 focus:outline-none focus:border-blue-500"
                                 />
                                 <span className="text-slate-500">จุด</span>
                                 <span className="text-slate-300">/</span>
@@ -3452,100 +3616,48 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     )
                                   }
                                   aria-label="ลิมิตแพคต่อวัน"
-                                  className="w-14 text-center font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded px-1 py-0.5 focus:outline-none focus:border-blue-500"
+                                  className="w-16 text-center font-mono font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg px-1.5 py-1 focus:outline-none focus:border-blue-500"
                                 />
                                 <span className="text-slate-500">แพค</span>
                               </div>
+                              <button
+                                type="button"
+                                onClick={() => setEditingLimitTripId(null)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold hover:bg-slate-800 cursor-pointer"
+                              >
+                                เสร็จสิ้น
+                              </button>
+                            </div>
+                          )}
 
-                              {isOver && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleSplitOverloadedTrip(trip)}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-                                >
-                                  <Split className="w-3.5 h-3.5" />
-                                  <span>แตกคันอัตโนมัติ</span>
-                                </button>
-                              )}
-
-                              {(() => {
-                                const tripUnfinished = trip.orders.filter((o) =>
-                                  isUnfinishedOnlineStatus(o.deliveryStatus)
-                                );
-                                const tripCompleted = trip.orders.length - tripUnfinished.length;
-                                if (tripUnfinished.length === 0) return null;
-                                const label =
-                                  trip.matchReason === 'unassigned'
-                                    ? `ยกยอดไปวันถัดไป (${tripUnfinished.length})`
-                                    : tripCompleted > 0
-                                    ? `ยกยอดส่งไม่หมด (${tripUnfinished.length}/${trip.orders.length})`
-                                    : `ยกยอด / เลื่อนทั้งคัน (${tripUnfinished.length})`;
-                                return (
+                          {/* Compact Dual Capacity Progress Bars */}
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-0.5 tabular-nums">
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-slate-500 font-medium inline-flex items-center gap-1">
+                                  <span>จุดส่ง</span>
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      setRolloverModalState({
-                                        title: `ยกยอดงานที่ส่งไม่หมด · ${trip.tripId}`,
-                                        subtitle:
-                                          tripCompleted > 0
-                                            ? `คันนี้ส่งสำเร็จแล้ว ${tripCompleted} จุด · คงเหลือยังไม่สำเร็จ ${tripUnfinished.length} จุด`
-                                            : `${
-                                                trip.driverName ? `คนขับ: ${trip.driverName} · ` : ''
-                                              }ยกยอด ${tripUnfinished.length} จุดที่ยังไม่สำเร็จไปจัดแผนใหม่`,
-                                        orders: tripUnfinished,
-                                      })
+                                      setEditingLimitTripId(
+                                        editingLimitTripId === trip.tripId ? null : trip.tripId
+                                      )
                                     }
-                                    disabled={isSyncingInline || isRollingOver}
-                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 tabular-nums ${
-                                      trip.matchReason === 'unassigned' || tripCompleted > 0
-                                        ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 font-bold'
-                                        : 'bg-white hover:bg-amber-50 text-slate-600 hover:text-amber-800 border-slate-200 font-semibold'
-                                    }`}
-                                    title="ยกยอดเฉพาะออเดอร์ที่ยังจัดส่งไม่สำเร็จของคันนี้ไปจัดแผนวันถัดไป (ไม่แตะงานที่ส่งสำเร็จแล้ว)"
+                                    title="แก้ไขลิมิตจุด/แพคของคันนี้"
+                                    aria-label="แก้ไขลิมิตจุดส่ง"
+                                    className="text-slate-400 hover:text-blue-600 cursor-pointer"
                                   >
-                                    <ArrowRightCircle className="w-3.5 h-3.5" />
-                                    <span>{label}</span>
+                                    <Pencil className="w-3 h-3" />
                                   </button>
-                                );
-                              })()}
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setFocusedMapTripId(trip.tripId);
-                                  setViewMode('route_map');
-                                }}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                                title="เปิดดูแผนที่ลำดับการวิ่งงานของคันนี้"
-                              >
-                                <Navigation className="w-3.5 h-3.5" />
-                                <span>ดูแผนที่เส้นทาง</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => openPrintForTrip(trip)}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                              >
-                                <Printer className="w-3.5 h-3.5" />
-                                <span>ใบเบิก &amp; ใบจัดส่ง</span>
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Dual Capacity Progress Bars: Stops (45) + Packs (450) */}
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1 tabular-nums">
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between text-xs">
-                                <span className="text-slate-600 font-medium">ความจุจุดส่ง</span>
+                                </span>
                                 <span className={stopBar.textClass}>
-                                  <span className="font-mono">
-                                    {trip.stopCount} / {trip.maxStops}
+                                  <span className="font-mono font-bold">
+                                    {trip.stopCount}/{trip.maxStops}
                                   </span>{' '}
-                                  จุด ({stopPct}%) · {stopBar.statusWord}
+                                  ({stopPct}%)
                                 </span>
                               </div>
-                              <div className="h-2 w-full bg-slate-200/80 rounded-full overflow-hidden">
+                              <div className="h-1.5 w-full bg-slate-200/80 rounded-full overflow-hidden">
                                 <div
                                   className={`h-full rounded-full transition-all ${stopBar.barClass}`}
                                   style={{ width: `${Math.min(100, stopPct)}%` }}
@@ -3554,17 +3666,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             </div>
 
                             <div className="space-y-1">
-                              <div className="flex items-center justify-between text-xs">
-                                <span className="text-slate-600 font-medium">ความจุจำนวนแพคจริง</span>
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-slate-500 font-medium">จำนวนแพค</span>
                                 <span className={packBar.textClass}>
-                                  <span className="font-mono">
-                                    {trip.totalPacks.toLocaleString()} /{' '}
+                                  <span className="font-mono font-bold">
+                                    {trip.totalPacks.toLocaleString()}/
                                     {trip.maxPacks.toLocaleString()}
                                   </span>{' '}
-                                  แพค ({packPct}%) · {packBar.statusWord}
+                                  ({packPct}%)
                                 </span>
                               </div>
-                              <div className="h-2 w-full bg-slate-200/80 rounded-full overflow-hidden">
+                              <div className="h-1.5 w-full bg-slate-200/80 rounded-full overflow-hidden">
                                 <div
                                   className={`h-full rounded-full transition-all ${packBar.barClass}`}
                                   style={{ width: `${Math.min(100, packPct)}%` }}
@@ -3864,6 +3976,48 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               spreadsheetId={spreadsheetId}
               sheetsConnected={canUseSheets}
             />
+          )}
+
+          {/* 3C: Compact Inline Sub-View Switcher for Secondary Views */}
+          {(viewMode === 'held_excluded' ||
+            viewMode === 'by_postal' ||
+            viewMode === 'all_rows') && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setViewMode('held_excluded')}
+                className={`h-8 px-3 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                  viewMode === 'held_excluded'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                รอเปิดที่อยู่ / ไม่ใช่น้ำดื่ม (
+                {datasetSummary.maskedOrderCount + datasetSummary.nonWaterOrderCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('by_postal')}
+                className={`h-8 px-3 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                  viewMode === 'by_postal'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                แยกตาม ปณ. ({filteredGrouped.postalGroups.filter((g) => !g.isMasked).length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('all_rows')}
+                className={`h-8 px-3 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                  viewMode === 'all_rows'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                ตารางทั้งหมด ({baseFilteredRows.length})
+              </button>
+            </div>
           )}
 
           {/* ========================================================================
