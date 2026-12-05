@@ -548,6 +548,101 @@ export async function uploadHiredTransferSlipToDrive(
   };
 }
 
+export async function uploadOnlineDeliveryPhotoToDrive(
+  fileOrDataUrl: File | Blob | string,
+  options: {
+    orderNumber: string;
+    planDate: string; // YYYY-MM-DD
+    slot: 'product' | 'receipt' | 'location';
+    driverName?: string;
+    customFolderId?: string;
+  }
+): Promise<DriveUploadResult> {
+  // Compress to ~80-120KB for fast mobile uploads on 4G/5G while preserving legibility
+  const compressedDataUrl = await compressImageFile(fileOrDataUrl, 1080, 1080, 0.72);
+  const { gasUrl, spreadsheetId, storePhotoFolderId } = getConfiguredSheetsSettings();
+
+  const cleanPlanDate = /^\d{4}-\d{2}-\d{2}$/.test(options.planDate)
+    ? options.planDate
+    : new Date().toISOString().slice(0, 10);
+  const yearMonth = cleanPlanDate.slice(0, 7);
+  const subFolderName = `POD_${yearMonth}`;
+  const safeOrder = sanitizeFilenamePart(options.orderNumber || '', 'ORDER');
+  const safeDriver = sanitizeFilenamePart(options.driverName || '', 'driver');
+  const slotMap: Record<'product' | 'receipt' | 'location', string> = {
+    product: 'product',
+    receipt: 'receipt',
+    location: 'location',
+  };
+  const slotLabel = slotMap[options.slot] || 'photo';
+  const customFileName = `${cleanPlanDate}_${safeOrder}_${slotLabel}_${safeDriver}_${Date.now()}.jpg`;
+
+  const targetParentFolderId =
+    extractDriveFolderId(options.customFolderId) ||
+    DEFAULT_ONLINE_PHOTO_FOLDER_ID ||
+    storePhotoFolderId;
+
+  const mimeMatch = compressedDataUrl.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const base64Data = compressedDataUrl.replace(/^data:[a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+;base64,/, '');
+
+  const performPodUpload = (cfg: { gasUrl?: string; spreadsheetId: string }) =>
+    callDriveApiWithFallback(
+      '/api/drive/upload-store-photo',
+      {
+        category: 'checkin',
+        parentFolderId: targetParentFolderId,
+        useCheckInRootSubfolder: false,
+        subFolderName,
+        customFileName,
+        storeName: subFolderName,
+        imageDataUrl: compressedDataUrl,
+        gasUrl: cfg.gasUrl,
+        spreadsheetId: cfg.spreadsheetId,
+      },
+      {
+        action: 'uploadDrivePhoto',
+        spreadsheetId: cfg.spreadsheetId,
+        parentFolderId: targetParentFolderId,
+        category: 'checkin',
+        useCheckInRootSubfolder: false,
+        subFolderName,
+        customFileName,
+        storeName: subFolderName,
+        base64Data,
+        mimeType,
+      },
+      cfg.gasUrl
+    );
+
+  let data = await performPodUpload({ gasUrl, spreadsheetId });
+
+  if (!data?.success && isStaleGasActionError(data?.error)) {
+    const healed = await trySelfHealDriveSettingsFromCloud(spreadsheetId, gasUrl);
+    if (healed) {
+      data = await performPodUpload(healed);
+    }
+  }
+
+  if (!data?.success) {
+    throw new Error(data?.error || 'อัปโหลดรูปยืนยันการจัดส่งขึ้น Google Drive ไม่สำเร็จ');
+  }
+
+  const fileId = String(data.fileId || '');
+  const webViewLink =
+    data.webViewLink || (fileId ? `https://drive.google.com/file/d/${fileId}/view` : '');
+
+  return {
+    fileId,
+    fileName: String(data.fileName || customFileName),
+    folderId: data.folderId ? String(data.folderId) : undefined,
+    folderName: data.folderName ? String(data.folderName) : subFolderName,
+    webViewLink,
+    thumbnailUrl: getDriveImageDisplayUrl(fileId || webViewLink, 1200),
+  };
+}
+
+
 
 export async function uploadUserAvatarToDrive(
   fileOrDataUrl: File | Blob | string,

@@ -33,6 +33,8 @@ import {
   CornerUpLeft,
   Navigation,
   Receipt,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { OnlineRouteMapView } from './OnlineRouteMapView';
@@ -362,12 +364,22 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   }, [selectedPlanDate]);
   const [selectedPostalCode, setSelectedPostalCode] = useState<string>('ALL');
   const [selectedTripId, setSelectedTripId] = useState<string>('ALL');
+  const [expandedTripIds, setExpandedTripIds] = useState<Record<string, boolean>>({});
+  const [expandedPostalCodes, setExpandedPostalCodes] = useState<Record<string, boolean>>({});
   const [platformFilter, setPlatformFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [slaFilter, setSlaFilter] = useState<'ALL' | 'critical' | 'due_soon' | 'normal' | 'tax_invoice'>(
     'ALL'
   );
   const [searchTerm, setSearchTerm] = useState<string>('');
+
+  const toggleTripExpanded = useCallback((tripId: string) => {
+    setExpandedTripIds((prev) => ({ ...prev, [tripId]: !prev[tripId] }));
+  }, []);
+
+  const togglePostalExpanded = useCallback((postalCode: string) => {
+    setExpandedPostalCodes((prev) => ({ ...prev, [postalCode]: !prev[postalCode] }));
+  }, []);
 
   // Postal -> Base Route & Driver maps
   const [routeAssignments, setRouteAssignments] = useState<Record<string, string>>({});
@@ -3010,7 +3022,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                       <button
                         key={trip.tripId}
                         type="button"
-                        onClick={() => setSelectedTripId(trip.tripId)}
+                        onClick={() => {
+                          setSelectedTripId(trip.tripId);
+                          setExpandedTripIds((prev) => ({ ...prev, [trip.tripId]: true }));
+                        }}
                         className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
                           isSelected
                             ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
@@ -3026,21 +3041,52 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   })}
                 </div>
 
-                {!isPreviewingUpload && canUseSheets && plannedTrips.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleSyncPlannedTripsToSheets}
-                    disabled={isSyncingInline}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-                  >
-                    {isSyncingInline ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <CloudUpload className="w-3.5 h-3.5" />
-                    )}
-                    <span>บันทึกแผนรถชุดนี้ลง Sheets</span>
-                  </button>
-                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  {visibleTrips.length > 0 && (() => {
+                    const allExpanded = visibleTrips.every((t) => Boolean(expandedTripIds[t.tripId]));
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next: Record<string, boolean> = { ...expandedTripIds };
+                          visibleTrips.forEach((t) => {
+                            next[t.tripId] = !allExpanded;
+                          });
+                          setExpandedTripIds(next);
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {allExpanded ? (
+                          <>
+                            <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
+                            <span>ยุบออเดอร์ทั้งหมด</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="w-3.5 h-3.5 text-blue-600" />
+                            <span>ขยายดูออเดอร์ทั้งหมด</span>
+                          </>
+                        )}
+                      </button>
+                    );
+                  })()}
+
+                  {!isPreviewingUpload && canUseSheets && plannedTrips.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSyncPlannedTripsToSheets}
+                      disabled={isSyncingInline}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      {isSyncingInline ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CloudUpload className="w-3.5 h-3.5" />
+                      )}
+                      <span>บันทึกแผนรถชุดนี้ลง Sheets</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {visibleTrips.length === 0 ? (
@@ -3063,18 +3109,24 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     const tripTaxInvoiceCount = trip.orders.filter(
                       (o) => getOrderTaxStatus(o).needsTaxInvoice
                     ).length;
+                    const isTripExpanded = Boolean(expandedTripIds[trip.tripId]);
 
                     return (
                       <div
                         key={trip.tripId}
-                        className={`bg-white rounded-2xl border overflow-hidden ${
+                        className={`bg-white rounded-2xl border overflow-hidden transition-colors ${
                           isOver ? 'border-rose-300' : 'border-slate-200'
                         }`}
                       >
                         {/* Truck Card Header */}
                         <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70 space-y-3">
                           <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                            <div className="flex items-start gap-3 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => toggleTripExpanded(trip.tripId)}
+                              className="flex items-start gap-3 min-w-0 text-left group cursor-pointer"
+                              aria-expanded={isTripExpanded}
+                            >
                               <div
                                 className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                                   isOver ? 'bg-rose-600 text-white' : 'bg-[#1D4ED8] text-white'
@@ -3084,7 +3136,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               </div>
                               <div className="min-w-0">
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  <h3 className="text-sm font-bold text-slate-900">{trip.tripId}</h3>
+                                  <h3 className="text-sm font-bold text-slate-900 group-hover:text-[#1D4ED8] transition-colors">
+                                    {trip.tripId}
+                                  </h3>
                                   <span
                                     className={`text-xs ${getMatchReasonTextClasses(trip.matchReason)}`}
                                   >
@@ -3119,7 +3173,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                   )}
                                 </div>
                               </div>
-                            </div>
+                            </button>
 
                             {/* Per-Trip Vehicle Selector, Daily Limit Overrides, Split & Print */}
                             <div className="flex flex-wrap items-center gap-2">
@@ -3293,26 +3347,56 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           </div>
                         </div>
 
-                        {/* Warehouse SKU Load Summary */}
-                        <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs tabular-nums">
-                          <span className="font-semibold text-slate-700 inline-flex items-center gap-1.5">
-                            <Package className="w-3.5 h-3.5 text-slate-400" />
-                            <span>ยอดเบิกสินค้าขึ้นคันนี้:</span>
-                          </span>
-                          {trip.skuSummary.map((s) => (
-                            <span key={`${s.sku}-${s.productName}`} className="text-slate-600">
-                              <span className="font-mono text-[11px] font-semibold text-slate-700">
-                                {s.sku}
-                              </span>{' '}
-                              <strong className="font-mono text-[#1D4ED8]">
-                                {s.packs.toLocaleString()} แพค
-                              </strong>{' '}
-                              <span className="text-[11px] text-slate-400">({s.units} ชุด)</span>
+                        {/* Warehouse SKU Load Summary + Expand/Collapse Orders Toggle */}
+                        <div
+                          className={`px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs tabular-nums ${
+                            isTripExpanded ? 'border-b border-slate-100' : ''
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 min-w-0">
+                            <span className="font-semibold text-slate-700 inline-flex items-center gap-1.5">
+                              <Package className="w-3.5 h-3.5 text-slate-400" />
+                              <span>ยอดเบิกสินค้าขึ้นคันนี้:</span>
                             </span>
-                          ))}
+                            {trip.skuSummary.map((s) => (
+                              <span key={`${s.sku}-${s.productName}`} className="text-slate-600">
+                                <span className="font-mono text-[11px] font-semibold text-slate-700">
+                                  {s.sku}
+                                </span>{' '}
+                                <strong className="font-mono text-[#1D4ED8]">
+                                  {s.packs.toLocaleString()} แพค
+                                </strong>{' '}
+                                <span className="text-[11px] text-slate-400">({s.units} ชุด)</span>
+                              </span>
+                            ))}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleTripExpanded(trip.tripId)}
+                            aria-expanded={isTripExpanded}
+                            className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                              isTripExpanded
+                                ? 'bg-slate-100 hover:bg-slate-200/80 text-slate-700 border-slate-200'
+                                : 'bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border-blue-200'
+                            }`}
+                          >
+                            {isTripExpanded ? (
+                              <>
+                                <ChevronUp className="w-3.5 h-3.5" />
+                                <span>ซ่อนรายละเอียดออเดอร์</span>
+                              </>
+                            ) : (
+                              <>
+                                <ChevronDown className="w-3.5 h-3.5" />
+                                <span>ดูรายละเอียดออเดอร์ ({trip.stopCount} จุด)</span>
+                              </>
+                            )}
+                          </button>
                         </div>
 
-                        {/* Orders Table inside Truck */}
+                        {/* Orders Table inside Truck (Collapsible — hidden by default for quick route overview) */}
+                        {isTripExpanded && (
                         <div className="overflow-x-auto">
                           <table className="w-full text-left border-collapse">
                             <thead>
@@ -3517,6 +3601,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             </tbody>
                           </table>
                         </div>
+                        )}
                       </div>
                     );
                   })}
@@ -3579,7 +3664,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         <button
                           key={group.postalCode}
                           type="button"
-                          onClick={() => setSelectedPostalCode(group.postalCode)}
+                          onClick={() => {
+                            setSelectedPostalCode(group.postalCode);
+                            setExpandedPostalCodes((prev) => ({
+                              ...prev,
+                              [group.postalCode]: true,
+                            }));
+                          }}
                           className={`w-full px-4 py-2.5 text-left transition-colors cursor-pointer ${
                             isSelected ? 'bg-blue-50/90' : 'hover:bg-slate-50'
                           }`}
@@ -3620,6 +3711,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 {visiblePostalGroups.map((group) => {
                   const assignedRoute = getZoneForPostal(group.postalCode);
                   const assignedDriver = getDriverForPostal(group.postalCode);
+                  const isPostalExpanded = Boolean(expandedPostalCodes[group.postalCode]);
 
                   return (
                     <div
@@ -3627,13 +3719,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                       className="bg-white rounded-2xl border border-slate-200 overflow-hidden"
                     >
                       <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                        <div className="flex items-start gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => togglePostalExpanded(group.postalCode)}
+                          aria-expanded={isPostalExpanded}
+                          className="flex items-start gap-3 min-w-0 text-left group cursor-pointer"
+                        >
                           <div className="px-2.5 py-1.5 rounded-xl font-mono font-extrabold text-sm tabular-nums shrink-0 bg-[#1D4ED8] text-white">
                             {group.postalCode}
                           </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap tabular-nums">
-                              <h3 className="text-sm font-bold text-slate-900">
+                              <h3 className="text-sm font-bold text-slate-900 group-hover:text-[#1D4ED8] transition-colors">
                                 {group.districts.length > 0
                                   ? group.districts.join(' · ')
                                   : group.suggestedZone}
@@ -3657,7 +3754,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               </span>
                             </div>
                           </div>
-                        </div>
+                        </button>
 
                         <div className="flex flex-wrap items-center gap-2">
                           <select
@@ -3708,27 +3805,57 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         </div>
                       </div>
 
-                      <div className="px-4 py-2.5 bg-white border-b border-slate-100 flex items-start gap-2 text-xs tabular-nums">
-                        <Package className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600">
-                          <span className="font-semibold text-slate-700">สรุปสินค้า:</span>
-                          {group.skuSummary.map((item) => (
-                            <span
-                              key={`${item.sku}-${item.productName}`}
-                              className="inline-flex items-center gap-1"
-                            >
-                              <span className="font-mono text-[11px] text-slate-600">
-                                {item.sku}
+                      <div
+                        className={`px-4 py-2.5 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs tabular-nums ${
+                          isPostalExpanded ? 'border-b border-slate-100' : ''
+                        }`}
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <Package className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600">
+                            <span className="font-semibold text-slate-700">สรุปสินค้า:</span>
+                            {group.skuSummary.map((item) => (
+                              <span
+                                key={`${item.sku}-${item.productName}`}
+                                className="inline-flex items-center gap-1"
+                              >
+                                <span className="font-mono text-[11px] text-slate-600">
+                                  {item.sku}
+                                </span>
+                                <span className="font-bold text-[#1D4ED8] font-mono">
+                                  {item.packs} แพค
+                                </span>
+                                <span className="text-[11px] text-slate-400">({item.quantity} ชุด)</span>
                               </span>
-                              <span className="font-bold text-[#1D4ED8] font-mono">
-                                {item.packs} แพค
-                              </span>
-                              <span className="text-[11px] text-slate-400">({item.quantity} ชุด)</span>
-                            </span>
-                          ))}
+                            ))}
+                          </div>
                         </div>
+
+                        <button
+                          type="button"
+                          onClick={() => togglePostalExpanded(group.postalCode)}
+                          aria-expanded={isPostalExpanded}
+                          className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            isPostalExpanded
+                              ? 'bg-slate-100 hover:bg-slate-200/80 text-slate-700 border-slate-200'
+                              : 'bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] border-blue-200'
+                          }`}
+                        >
+                          {isPostalExpanded ? (
+                            <>
+                              <ChevronUp className="w-3.5 h-3.5" />
+                              <span>ซ่อนรายละเอียดออเดอร์</span>
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="w-3.5 h-3.5" />
+                              <span>ดูรายละเอียดออเดอร์ ({group.orders.length} จุด)</span>
+                            </>
+                          )}
+                        </button>
                       </div>
 
+                      {isPostalExpanded && (
                       <div className="overflow-x-auto">
                         <table className="w-full text-left border-collapse">
                           <thead>
@@ -3836,6 +3963,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           </tbody>
                         </table>
                       </div>
+                      )}
                     </div>
                   );
                 })}

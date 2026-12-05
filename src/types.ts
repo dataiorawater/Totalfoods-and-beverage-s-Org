@@ -162,6 +162,7 @@ export type BuiltInStaffRole =
   | 'manager'
   | 'sales'
   | 'delivery'
+  | 'driver'
   | 'online_admin'
   | 'accounting'
   | 'viewer';
@@ -211,6 +212,9 @@ export type PermissionKey =
   | 'logistics_dashboard:view'
   | 'logistics:view'
   | 'logistics:edit'
+  | 'driver_jobs:view'
+  | 'driver_jobs:submit'
+  | 'driver_jobs:view_all'
   | 'fleet_vehicles:view'
   | 'fleet_vehicles:edit'
   | 'fleet_vehicles:delete'
@@ -730,5 +734,50 @@ export interface OnlineCustomerCase {
   updatedAt: string;
   updatedBy: string;
 }
+
+export type OnlineDeliveryPodStatus = 'completed' | 'deferred' | 'cancelled';
+
+export interface OnlineDeliveryPodRecord {
+  id: string;
+  planDate: string; // YYYY-MM-DD
+  orderNumber: string;
+  orderGroupKey?: string;
+  platform: string;
+  recipientName: string;
+  phone: string;
+  address: string;
+  district: string;
+  postalCode: string;
+  skuSummary: string;
+  qty350ml: number;
+  qty600ml: number;
+  qty1500ml: number;
+  totalPacks: number;
+  itemsSummary: string;
+  customerNote: string;
+  needsTaxInvoice: boolean;
+  driverId: string;
+  driverUsername: string;
+  driverName: string;
+  driverPhone: string;
+  vehiclePlate: string;
+  assignedRoute: string;
+  status: OnlineDeliveryPodStatus;
+  statusLabel: string; // 'จัดส่งสำเร็จ' | 'เลื่อนส่ง' | 'ยกเลิก'
+  driverNote: string;
+  photoProductUrl: string;
+  photoReceiptUrl: string;
+  photoLocationUrl: string;
+  latitude?: number;
+  longitude?: number;
+  locationText: string; // "lat, lng"
+  deliveredAt: string; // ISO string
+  deliveredDateDisplay: string; // DD/MM/YYYY
+  deliveredTimeDisplay: string; // HH:mm:ss
+  syncedCompletedJobs: boolean;
+  updatedAt: string;
+  sheetsRowIndex?: number;
+}
+
 
 

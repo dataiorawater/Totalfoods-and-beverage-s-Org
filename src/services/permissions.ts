@@ -178,6 +178,26 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
           { key: 'maintenance:edit', label: 'เพิ่ม/แก้ไขบันทึก', shortLabel: 'แก้ไข' },
         ],
       },
+      {
+        id: 'driver_jobs',
+        label: 'งานจัดส่งของฉัน (คนขับออนไลน์)',
+        description: 'หน้าจอสำหรับคนขับดูออเดอร์เฉพาะสายของตนเอง นำทาง โทรหาลูกค้า และถ่ายรูปยืนยันการส่ง',
+        viewKey: 'driver_jobs:view',
+        actions: [
+          { key: 'driver_jobs:view', label: 'ดูรายการงานจัดส่งของตนเอง', shortLabel: 'ดูงานตนเอง' },
+          {
+            key: 'driver_jobs:submit',
+            label: 'ถ่ายรูปและบันทึกผลการจัดส่ง (POD)',
+            shortLabel: 'ส่งงาน/ถ่ายรูป',
+            tone: 'accent',
+          },
+          {
+            key: 'driver_jobs:view_all',
+            label: 'สลับดูงานของคนขับทุกสาย (หัวหน้า/แอดมิน)',
+            shortLabel: 'ดูทุกสาย',
+          },
+        ],
+      },
     ],
   },
   {
@@ -389,6 +409,9 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'logistics_dashboard:view',
       'logistics:view',
       'logistics:edit',
+      'driver_jobs:view',
+      'driver_jobs:submit',
+      'driver_jobs:view_all',
       'fleet_vehicles:view',
       'fleet_vehicles:edit',
       'deposits:view',
@@ -402,6 +425,19 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'maintenance:edit',
       'online_delivery:view',
       'online_customer_cases:view',
+    ],
+    scopes: { sales: 'own', expenses: 'own' },
+  },
+  {
+    id: 'driver',
+    name: 'พนักงานขับรถ (Driver)',
+    description: 'ล็อกอินดูเฉพาะรายการจัดส่งออนไลน์ในสายของตนเอง นำทาง โทรหาลูกค้า และถ่ายรูปยืนยันการจัดส่ง (POD)',
+    color: 'amber',
+    isSystem: true,
+    baseTeam: 'delivery',
+    permissions: [
+      'driver_jobs:view',
+      'driver_jobs:submit',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
@@ -420,6 +456,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'online_customer_cases:delete',
       'logistics_dashboard:view',
       'logistics:view',
+      'driver_jobs:view',
+      'driver_jobs:view_all',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'own' },
@@ -662,6 +700,13 @@ function migrateLegacyRolePermissions(
     next.add('online_customer_cases:view');
     next.add('online_customer_cases:edit');
     next.add('online_customer_cases:delete');
+    next.add('driver_jobs:view');
+    next.add('driver_jobs:view_all');
+  }
+  if (next.has('logistics:edit')) {
+    next.add('driver_jobs:view');
+    next.add('driver_jobs:submit');
+    next.add('driver_jobs:view_all');
   }
   return ALL_PERMISSION_KEYS.filter((k) => next.has(k));
 }
@@ -882,6 +927,7 @@ export type AppNavTabId =
   | 'new_order'
   | 'logistics_dashboard'
   | 'logistics'
+  | 'driver_jobs'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -900,6 +946,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   expenses: 'expenses:view',
   logistics_dashboard: 'logistics_dashboard:view',
   logistics: 'logistics:view',
+  driver_jobs: 'driver_jobs:view',
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
@@ -916,6 +963,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
 const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'dashboard',
   'logistics_dashboard',
+  'driver_jobs',
   'online_delivery',
   'online_customer_cases',
   'orders',
@@ -951,6 +999,11 @@ export function getDefaultLandingTab(
   if (!user) return 'dashboard';
   const access = computeEffectiveAccess(user, roles);
 
+  // Dedicated driver role always lands straight on their own mobile job list
+  if (access.roleDef.id === 'driver' && access.permissions.has('driver_jobs:view')) {
+    return 'driver_jobs';
+  }
+
   // Respect natural home tab by team when permitted
   if (access.teamGroup === 'online') {
     if (access.permissions.has('online_delivery:view')) return 'online_delivery';
@@ -962,6 +1015,14 @@ export function getDefaultLandingTab(
     access.permissions.has('logistics_dashboard:view')
   ) {
     return 'logistics_dashboard';
+  }
+  if (
+    access.teamGroup === 'delivery' &&
+    !access.permissions.has('dashboard:view') &&
+    !access.permissions.has('logistics_dashboard:view') &&
+    access.permissions.has('driver_jobs:view')
+  ) {
+    return 'driver_jobs';
   }
 
   for (const tab of LANDING_TAB_PRIORITY) {

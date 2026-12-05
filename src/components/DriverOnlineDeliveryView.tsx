@@ -1,0 +1,1940 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  Copy,
+  ExternalLink,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  MapPin,
+  Navigation,
+  Package,
+  Phone,
+  RefreshCw,
+  Search,
+  Share2,
+  Trash2,
+  Truck,
+  Upload,
+  UserCheck,
+  X,
+  XCircle,
+  AlertTriangle,
+  Calendar,
+} from 'lucide-react';
+import {
+  FleetVehicle,
+  OnlineDeliveryPodRecord,
+  OnlineDeliveryPodStatus,
+  RoleDefinition,
+  SheetsConfig,
+  StaffUser,
+} from '../types';
+import {
+  fetchOnlineDeliveryPlanFromSheet,
+  fetchOnlineDeliveryPodsFromSheet,
+  fetchOnlineTaxInvoicesFromSheet,
+  loadLocalOnlineDeliveryPods,
+  mergeOnlineDeliveryPods,
+  saveLocalOnlineDeliveryPods,
+  updateOnlinePlanRowsInSheet,
+  upsertOnlineDeliveryPodToSheet,
+} from '../services/googleSheets';
+import {
+  DEFAULT_ONLINE_SPREADSHEET_ID,
+  syncDriverPodToCompletedJobsSheet,
+} from '../services/onlineDeliverySheet';
+import {
+  DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+  getDriveImageDisplayUrl,
+  uploadOnlineDeliveryPhotoToDrive,
+} from '../services/googleDrive';
+import { hasPermission } from '../services/permissions';
+import {
+  OnlineDeliveryStatus,
+  OnlineGroupedOrder,
+  OnlineOrderRawRow,
+  groupOnlineOrdersByPostalCode,
+  loadSkuPackRules,
+} from '../utils/onlineOrderCsv';
+import {
+  ShopeeTaxInvoiceRecord,
+  loadLocalShopeeTaxInvoices,
+  mergeShopeeTaxInvoices,
+  normalizeShopeeOrderNumber,
+} from '../utils/shopeeTaxInvoice';
+import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
+import { compressImageFile } from '../utils/geoUtils';
+import { toTelHref } from '../utils/phoneUtils';
+
+interface DriverOnlineDeliveryViewProps {
+  currentUser: StaffUser;
+  roleList: RoleDefinition[];
+  fleetVehicles: FleetVehicle[];
+  sheetsConfig: SheetsConfig;
+  sheetsConnected: boolean;
+  onShowToast?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
+  onNavigateToOnlineDelivery?: () => void;
+}
+
+type FilterMode = 'all' | 'pending' | 'completed' | 'issue';
+type PhotoSlotKey = 'product' | 'receipt' | 'location';
+
+interface PhotoDraftState {
+  product: string; // dataUrl (new) OR remote Drive URL (existing)
+  receipt: string;
+  location: string;
+}
+
+const DEFERRED_QUICK_REASONS = [
+  'ติดต่อลูกค้าไม่ได้',
+  'ไม่มีผู้รับหน้างาน',
+  'ลูกค้าขอเลื่อนวันส่ง',
+  'นอกเวลาทำการ / ปิดทำการ',
+  'ที่อยู่ไม่ชัดเจน / หาไม่พบ',
+];
+
+const CANCELLED_QUICK_REASONS = [
+  'ลูกค้าปฏิเสธรับสินค้า',
+  'ลูกค้าขอยกเลิกออเดอร์',
+  'สินค้าชำรุดระหว่างขนส่ง',
+];
+
+function getTodayBangkokIso(): string {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  const bkk = new Date(utc + 7 * 3600000);
+  const y = bkk.getFullYear();
+  const m = String(bkk.getMonth() + 1).padStart(2, '0');
+  const d = String(bkk.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatThaiShortDate(isoDate: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+  return `${d} ${months[(m - 1) % 12]} ${y + 543}`;
+}
+
+function getBangkokDateTimeDisplays(date = new Date()): {
+  iso: string;
+  dateDisplay: string;
+  timeDisplay: string;
+} {
+  const utc = date.getTime() + date.getTimezoneOffset() * 60000;
+  const bkk = new Date(utc + 7 * 3600000);
+  const dd = String(bkk.getDate()).padStart(2, '0');
+  const mm = String(bkk.getMonth() + 1).padStart(2, '0');
+  const yyyy = bkk.getFullYear();
+  const hh = String(bkk.getHours()).padStart(2, '0');
+  const min = String(bkk.getMinutes()).padStart(2, '0');
+  const sec = String(bkk.getSeconds()).padStart(2, '0');
+  return {
+    iso: date.toISOString(),
+    dateDisplay: `${dd}/${mm}/${yyyy}`,
+    timeDisplay: `${hh}:${min}:${sec}`,
+  };
+}
+
+function normalizeMatchToken(raw?: string | null): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function computeWaterSizeBreakdown(order: OnlineGroupedOrder): {
+  qty350ml: number;
+  qty600ml: number;
+  qty1500ml: number;
+  totalPacks: number;
+  skuSummary: string;
+  itemsSummary: string;
+} {
+  let qty350ml = 0;
+  let qty600ml = 0;
+  let qty1500ml = 0;
+  const skuSet: string[] = [];
+  const itemParts: string[] = [];
+
+  for (const it of order.items) {
+    const skuUpper = String(it.sku || '').trim().toUpperCase();
+    const nameLower = String(it.productName || '').trim().toLowerCase();
+    if (skuUpper && !skuSet.includes(skuUpper)) skuSet.push(skuUpper);
+    itemParts.push(
+      `${skuUpper || it.productName} ×${it.quantity}${!it.isNonWater && it.totalPacks > 0 ? ` (${it.totalPacks} แพค)` : ''}`
+    );
+
+    if (it.isNonWater || it.totalPacks <= 0) continue;
+
+    if (
+      skuUpper.startsWith('IORA013') ||
+      nameLower.includes('คละ 3') ||
+      nameLower.includes('3 ไซส์') ||
+      nameLower.includes('คละขนาด')
+    ) {
+      const third = Math.floor(it.totalPacks / 3);
+      const rem = it.totalPacks - third * 3;
+      qty350ml += third;
+      qty600ml += third + rem;
+      qty1500ml += third;
+    } else if (skuUpper.startsWith('IORA001') || nameLower.includes('350')) {
+      qty350ml += it.totalPacks;
+    } else if (skuUpper.startsWith('IORA009') || nameLower.includes('1500') || nameLower.includes('1.5')) {
+      qty1500ml += it.totalPacks;
+    } else if (skuUpper.startsWith('IORA005') || nameLower.includes('600')) {
+      qty600ml += it.totalPacks;
+    } else {
+      qty600ml += it.totalPacks;
+    }
+  }
+
+  return {
+    qty350ml,
+    qty600ml,
+    qty1500ml,
+    totalPacks: qty350ml + qty600ml + qty1500ml || order.totalPacks,
+    skuSummary: skuSet.join(', '),
+    itemsSummary: itemParts.join(' | '),
+  };
+}
+
+function getPodStatusMeta(status: OnlineDeliveryStatus | OnlineDeliveryPodStatus) {
+  switch (status) {
+    case 'completed':
+      return {
+        label: 'จัดส่งสำเร็จ',
+        textClass: 'text-emerald-700',
+        dotClass: 'bg-emerald-500',
+        surfaceClass: 'bg-emerald-50/70 border-emerald-200/80',
+      };
+    case 'deferred':
+      return {
+        label: 'เลื่อนส่ง',
+        textClass: 'text-amber-700',
+        dotClass: 'bg-amber-500',
+        surfaceClass: 'bg-amber-50/70 border-amber-200/80',
+      };
+    case 'cancelled':
+      return {
+        label: 'ยกเลิก / ตีกลับ',
+        textClass: 'text-rose-700',
+        dotClass: 'bg-rose-500',
+        surfaceClass: 'bg-rose-50/70 border-rose-200/80',
+      };
+    case 'delivering':
+      return {
+        label: 'กำลังจัดส่ง',
+        textClass: 'text-blue-700',
+        dotClass: 'bg-blue-500',
+        surfaceClass: 'bg-blue-50/60 border-blue-200/80',
+      };
+    default:
+      return {
+        label: 'รอจัดส่ง',
+        textClass: 'text-slate-600',
+        dotClass: 'bg-slate-400',
+        surfaceClass: 'bg-white border-slate-200/80',
+      };
+  }
+}
+
+function resolvePreviewImageSrc(rawUrl: string): string {
+  if (!rawUrl) return '';
+  if (rawUrl.startsWith('data:')) return rawUrl;
+  return getDriveImageDisplayUrl(rawUrl, 800) || rawUrl;
+}
+
+export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> = ({
+  currentUser,
+  roleList,
+  fleetVehicles,
+  sheetsConfig,
+  sheetsConnected,
+  onShowToast,
+  onNavigateToOnlineDelivery,
+}) => {
+  const canViewAllDrivers = useMemo(
+    () => hasPermission(currentUser, 'driver_jobs:view_all', roleList),
+    [currentUser, roleList]
+  );
+  const canSubmitPod = useMemo(
+    () => hasPermission(currentUser, 'driver_jobs:submit', roleList),
+    [currentUser, roleList]
+  );
+  const canOpenOnlineDelivery = useMemo(
+    () => hasPermission(currentUser, 'online_delivery:view', roleList),
+    [currentUser, roleList]
+  );
+
+  // State
+  const [selectedDate, setSelectedDate] = useState<string>(getTodayBangkokIso);
+  const [allPlanRows, setAllPlanRows] = useState<OnlineOrderRawRow[]>([]);
+  const [podRecords, setPodRecords] = useState<OnlineDeliveryPodRecord[]>(() =>
+    loadLocalOnlineDeliveryPods()
+  );
+  const [taxInvoiceMap, setTaxInvoiceMap] = useState<Map<string, ShopeeTaxInvoiceRecord>>(() => {
+    const localList = loadLocalShopeeTaxInvoices();
+    const map = new Map<string, ShopeeTaxInvoiceRecord>();
+    localList.forEach((rec) => {
+      const k = normalizeShopeeOrderNumber(rec.orderNumber);
+      if (k) map.set(k, rec);
+    });
+    return map;
+  });
+
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string>('');
+
+  // Admin / Dispatcher driver preview selector ('__all__' or exact assignedDriver string)
+  const [adminDriverFilter, setAdminDriverFilter] = useState<string>('__all__');
+  const [filterMode, setFilterMode] = useState<FilterMode>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // POD Modal state
+  const [activeOrder, setActiveOrder] = useState<OnlineGroupedOrder | null>(null);
+  const [podStatus, setPodStatus] = useState<OnlineDeliveryPodStatus>('completed');
+  const [driverNote, setDriverNote] = useState<string>('');
+  const [photoDrafts, setPhotoDrafts] = useState<PhotoDraftState>({
+    product: '',
+    receipt: '',
+    location: '',
+  });
+  const [gpsCoords, setGpsCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
+  const [isCapturingGps, setIsCapturingGps] = useState<boolean>(false);
+  const [gpsError, setGpsError] = useState<string>('');
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [submitStepLabel, setSubmitStepLabel] = useState<string>('');
+  const [copiedTextFlag, setCopiedTextFlag] = useState<string | null>(null);
+
+  // Tax invoice & photo lightbox modals
+  const [viewingTaxOrder, setViewingTaxOrder] = useState<{
+    orderNumber: string;
+    record: ShopeeTaxInvoiceRecord;
+  } | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+
+  const cameraInputRefs = useRef<Record<PhotoSlotKey, HTMLInputElement | null>>({
+    product: null,
+    receipt: null,
+    location: null,
+  });
+  const galleryInputRefs = useRef<Record<PhotoSlotKey, HTMLInputElement | null>>({
+    product: null,
+    receipt: null,
+    location: null,
+  });
+
+  // Identity tokens for strict driver isolation (2A)
+  const driverIdentity = useMemo(() => {
+    const nameTok = normalizeMatchToken(currentUser.name);
+    const usernameTok = normalizeMatchToken(currentUser.username);
+    const matchedVehicles = fleetVehicles.filter((v) => {
+      const vDriver = normalizeMatchToken(v.driverName);
+      if (!vDriver) return false;
+      return (
+        (nameTok && (vDriver === nameTok || vDriver.includes(nameTok) || nameTok.includes(vDriver))) ||
+        (usernameTok && (vDriver === usernameTok || vDriver.includes(usernameTok)))
+      );
+    });
+
+    const tokens = new Set<string>();
+    if (nameTok) tokens.add(nameTok);
+    if (usernameTok) tokens.add(usernameTok);
+    matchedVehicles.forEach((v) => {
+      const plate = normalizeMatchToken(v.plateNumber);
+      const drv = normalizeMatchToken(v.driverName);
+      if (plate) tokens.add(plate);
+      if (drv) tokens.add(drv);
+    });
+
+    const primaryVehicle = matchedVehicles[0];
+    return {
+      tokens: Array.from(tokens),
+      primaryPlate: primaryVehicle?.plateNumber || '',
+      primaryPhone: primaryVehicle?.driverPhone || '',
+    };
+  }, [currentUser.name, currentUser.username, fleetVehicles]);
+
+  const matchesCurrentDriver = useCallback(
+    (assignedDriverRaw?: string): boolean => {
+      const assigned = normalizeMatchToken(assignedDriverRaw);
+      if (!assigned) return false;
+      for (const tok of driverIdentity.tokens) {
+        if (!tok) continue;
+        if (assigned === tok) return true;
+        if (tok.length >= 3 && (assigned.includes(tok) || tok.includes(assigned))) return true;
+      }
+      return false;
+    },
+    [driverIdentity.tokens]
+  );
+
+  // Load plan + PODs + tax invoices
+  const loadData = useCallback(
+    async (silent = false) => {
+      if (!sheetsConfig?.spreadsheetId) {
+        setLoadError('ยังไม่ได้เชื่อมต่อ Google Sheets หลัก กรุณาติดต่อผู้ดูแลระบบ');
+        return;
+      }
+      if (!silent) setIsLoading(true);
+      setLoadError(null);
+      try {
+        const [planRows, remotePods, remoteTax] = await Promise.all([
+          fetchOnlineDeliveryPlanFromSheet(sheetsConfig.spreadsheetId),
+          fetchOnlineDeliveryPodsFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
+          fetchOnlineTaxInvoicesFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
+        ]);
+
+        setAllPlanRows(planRows);
+
+        const mergedPods = mergeOnlineDeliveryPods(remotePods, loadLocalOnlineDeliveryPods());
+        setPodRecords(mergedPods);
+        saveLocalOnlineDeliveryPods(mergedPods);
+
+        if (remoteTax.length > 0) {
+          setTaxInvoiceMap((prev) => {
+            const mergedList = mergeShopeeTaxInvoices(Array.from(prev.values()), remoteTax);
+            const nextMap = new Map<string, ShopeeTaxInvoiceRecord>();
+            mergedList.forEach((rec) => {
+              const k = normalizeShopeeOrderNumber(rec.orderNumber);
+              if (k) nextMap.set(k, rec);
+            });
+            return nextMap;
+          });
+        }
+
+        // If selected date has no rows yet, gently jump to the latest date that has rows for this driver (or overall)
+        const todayIso = getTodayBangkokIso();
+        setSelectedDate((prevDate) => {
+          const hasRowsForPrev = planRows.some((r) => r.planDate === prevDate);
+          if (hasRowsForPrev) return prevDate;
+          const driverScoped = canViewAllDrivers
+            ? planRows
+            : planRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
+          const availableDates = Array.from(
+            new Set(driverScoped.map((r) => r.planDate).filter((d): d is string => Boolean(d)))
+          ).sort((a, b) => b.localeCompare(a));
+          if (availableDates.includes(todayIso)) return todayIso;
+          return availableDates[0] || prevDate;
+        });
+
+        setLastRefreshedAt(
+          new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })
+        );
+      } catch (err: any) {
+        setLoadError(err?.message || 'ไม่สามารถโหลดแผนจัดส่งออนไลน์จาก Google Sheets ได้');
+      } finally {
+        if (!silent) setIsLoading(false);
+      }
+    },
+    [sheetsConfig?.spreadsheetId, canViewAllDrivers, matchesCurrentDriver]
+  );
+
+  useEffect(() => {
+    loadData(false);
+  }, [loadData]);
+
+  // Distinct available dates for quick date picker
+  const availablePlanDates = useMemo(() => {
+    const scoped = canViewAllDrivers
+      ? allPlanRows
+      : allPlanRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
+    const dateCounts = new Map<string, number>();
+    for (const r of scoped) {
+      if (!r.planDate) continue;
+      dateCounts.set(r.planDate, (dateCounts.get(r.planDate) || 0) + 1);
+    }
+    return Array.from(dateCounts.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .slice(0, 7)
+      .map(([date, rowCount]) => ({ date, rowCount }));
+  }, [allPlanRows, canViewAllDrivers, matchesCurrentDriver]);
+
+  // Rows for selected date
+  const dateRows = useMemo(
+    () => allPlanRows.filter((r) => r.planDate === selectedDate),
+    [allPlanRows, selectedDate]
+  );
+
+  // Distinct drivers present on selected date (for admin switcher)
+  const dateDriverOptions = useMemo(() => {
+    const map = new Map<string, number>();
+    const seenOrders = new Set<string>();
+    for (const r of dateRows) {
+      const drv = String(r.assignedDriver || '').trim();
+      if (!drv) continue;
+      const ordKey = `${drv}::${String(r.orderNumber || '').toUpperCase()}`;
+      if (seenOrders.has(ordKey)) continue;
+      seenOrders.add(ordKey);
+      map.set(drv, (map.get(drv) || 0) + 1);
+    }
+    return Array.from(map.entries())
+      .map(([name, stopCount]) => ({ name, stopCount }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'th'));
+  }, [dateRows]);
+
+  // Scoped rows for current user (strictly locked to own orders unless canViewAllDrivers)
+  const scopedDateRows = useMemo(() => {
+    if (!canViewAllDrivers) {
+      return dateRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
+    }
+    if (adminDriverFilter === '__all__') {
+      return dateRows.filter((r) => Boolean(String(r.assignedDriver || '').trim()));
+    }
+    return dateRows.filter(
+      (r) => String(r.assignedDriver || '').trim() === adminDriverFilter
+    );
+  }, [dateRows, canViewAllDrivers, matchesCurrentDriver, adminDriverFilter]);
+
+  // Group multi-SKU rows into delivery stops using the same grouping logic as dispatcher plan
+  const groupedStops = useMemo(() => {
+    const skuRules = loadSkuPackRules();
+    const { groupedOrders } = groupOnlineOrdersByPostalCode(scopedDateRows, {
+      planDateIso: selectedDate,
+      skuRules,
+    });
+    // Sort by route -> postal code -> SLA priority -> orderNumber
+    return [...groupedOrders].sort((a, b) => {
+      const routeCmp = (a.assignedRoute || '').localeCompare(b.assignedRoute || '', 'th');
+      if (routeCmp !== 0) return routeCmp;
+      const zipCmp = (a.postalCode || '').localeCompare(b.postalCode || '');
+      if (zipCmp !== 0) return zipCmp;
+      const slaCmp = (a.sla?.priorityRank ?? 3) - (b.sla?.priorityRank ?? 3);
+      if (slaCmp !== 0) return slaCmp;
+      return a.orderNumber.localeCompare(b.orderNumber);
+    });
+  }, [scopedDateRows, selectedDate]);
+
+  // Map orderNumber -> latest POD for selectedDate
+  const podByOrderKey = useMemo(() => {
+    const map = new Map<string, OnlineDeliveryPodRecord>();
+    for (const p of podRecords) {
+      if (p.planDate && p.planDate !== selectedDate) continue;
+      const key = String(p.orderNumber || '').trim().toUpperCase();
+      if (!key) continue;
+      if (!map.has(key)) map.set(key, p);
+    }
+    return map;
+  }, [podRecords, selectedDate]);
+
+  // Effective status for each stop (POD wins if present, else OnlineDeliveryPlan deliveryStatus)
+  const getEffectiveStatus = useCallback(
+    (ord: OnlineGroupedOrder): OnlineDeliveryStatus => {
+      const pod = podByOrderKey.get(ord.orderNumber.trim().toUpperCase());
+      if (pod) return pod.status;
+      return ord.deliveryStatus || 'pending';
+    },
+    [podByOrderKey]
+  );
+
+  // Summary metrics
+  const stats = useMemo(() => {
+    let totalStops = groupedStops.length;
+    let completed = 0;
+    let deferred = 0;
+    let cancelled = 0;
+    let pending = 0;
+    let totalPacks = 0;
+    let completedPacks = 0;
+
+    for (const ord of groupedStops) {
+      const st = getEffectiveStatus(ord);
+      totalPacks += ord.totalPacks;
+      if (st === 'completed') {
+        completed++;
+        completedPacks += ord.totalPacks;
+      } else if (st === 'deferred') {
+        deferred++;
+      } else if (st === 'cancelled') {
+        cancelled++;
+      } else {
+        pending++;
+      }
+    }
+    const progressPct = totalStops > 0 ? Math.round((completed / totalStops) * 100) : 0;
+    return {
+      totalStops,
+      completed,
+      deferred,
+      cancelled,
+      issues: deferred + cancelled,
+      pending,
+      totalPacks,
+      completedPacks,
+      progressPct,
+    };
+  }, [groupedStops, getEffectiveStatus]);
+
+  // Filtered stops
+  const filteredStops = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return groupedStops.filter((ord) => {
+      const st = getEffectiveStatus(ord);
+      if (filterMode === 'pending' && st !== 'pending' && st !== 'delivering' && st !== 'carryover') {
+        return false;
+      }
+      if (filterMode === 'completed' && st !== 'completed') return false;
+      if (filterMode === 'issue' && st !== 'deferred' && st !== 'cancelled') return false;
+
+      if (q) {
+        const hay = [
+          ord.orderNumber,
+          ord.recipientName,
+          ord.phone,
+          ord.address,
+          ord.city,
+          ord.postalCode,
+          ord.platform,
+          ord.assignedDriver || '',
+          ord.assignedRoute || '',
+          ...ord.items.map((it) => `${it.sku} ${it.productName}`),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [groupedStops, filterMode, searchQuery, getEffectiveStatus]);
+
+  // GPS capture helper
+  const captureCurrentGps = useCallback(() => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsError('อุปกรณ์นี้ไม่รองรับการดึงพิกัด GPS');
+      return;
+    }
+    setIsCapturingGps(true);
+    setGpsError('');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGpsCoords({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          accuracy: Math.round(pos.coords.accuracy || 0),
+        });
+        setIsCapturingGps(false);
+      },
+      (err) => {
+        setIsCapturingGps(false);
+        if (err.code === 1) {
+          setGpsError('ไม่ได้อนุญาตสิทธิ์ตำแหน่ง GPS (ยังสามารถบันทึกส่งงานได้ปกติ)');
+        } else {
+          setGpsError('ดึงพิกัด GPS ไม่สำเร็จ กดลองใหม่อีกครั้งหรือบันทึกต่อได้');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+    );
+  }, []);
+
+  // Open POD modal for an order
+  const openPodModal = useCallback(
+    (ord: OnlineGroupedOrder) => {
+      const existingPod = podByOrderKey.get(ord.orderNumber.trim().toUpperCase());
+      setActiveOrder(ord);
+      setPodStatus(existingPod?.status || 'completed');
+      setDriverNote(existingPod?.driverNote || '');
+      setPhotoDrafts({
+        product: existingPod?.photoProductUrl || '',
+        receipt: existingPod?.photoReceiptUrl || '',
+        location: existingPod?.photoLocationUrl || '',
+      });
+      if (existingPod?.latitude !== undefined && existingPod?.longitude !== undefined) {
+        setGpsCoords({ lat: existingPod.latitude, lng: existingPod.longitude });
+        setGpsError('');
+      } else {
+        setGpsCoords(null);
+        captureCurrentGps();
+      }
+      setSubmitStepLabel('');
+    },
+    [podByOrderKey, captureCurrentGps]
+  );
+
+  // Handle photo file selection & client-side compression preview
+  const handleSelectPhoto = async (slot: PhotoSlotKey, file?: File | null) => {
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, 1080, 1080, 0.72);
+      setPhotoDrafts((prev) => ({ ...prev, [slot]: compressed }));
+    } catch {
+      onShowToast?.('error', 'อ่านไฟล์รูปไม่สำเร็จ', 'กรุณาลองถ่ายรูปหรือเลือกรูปใหม่อีกครั้ง');
+    }
+  };
+
+  // Resolve vehicle plate & phone for an order being submitted
+  const resolveOrderDriverMeta = useCallback(
+    (ord: OnlineGroupedOrder) => {
+      const assigned = String(ord.assignedDriver || '').trim();
+      const matchedVehicle = fleetVehicles.find((v) => {
+        const plate = normalizeMatchToken(v.plateNumber);
+        const drv = normalizeMatchToken(v.driverName);
+        const target = normalizeMatchToken(assigned);
+        return (
+          (plate && (target === plate || target.includes(plate))) ||
+          (drv && (target === drv || target.includes(drv)))
+        );
+      });
+      const vehiclePlate = matchedVehicle?.plateNumber || driverIdentity.primaryPlate || assigned;
+      const driverName = matchedVehicle?.driverName || assigned || currentUser.name;
+      const driverPhone = matchedVehicle?.driverPhone || driverIdentity.primaryPhone || '';
+      return { vehiclePlate, driverName, driverPhone };
+    },
+    [fleetVehicles, driverIdentity, currentUser.name]
+  );
+
+  // Submit POD: Upload Photos (4A) -> Save OnlineDeliveryPOD (1A) -> Update OnlineDeliveryPlan (1A) -> Sync Completed_Jobs (1C)
+  const handleSubmitPod = async () => {
+    if (!activeOrder) return;
+    if (!canSubmitPod) {
+      onShowToast?.('error', 'ไม่มีสิทธิ์บันทึกผลจัดส่ง', 'บัญชีนี้ได้รับสิทธิ์ดูข้อมูลอย่างเดียว');
+      return;
+    }
+
+    const hasAnyPhoto = Boolean(photoDrafts.product || photoDrafts.receipt || photoDrafts.location);
+    if (podStatus === 'completed' && !hasAnyPhoto) {
+      onShowToast?.(
+        'error',
+        'กรุณาถ่ายรูปยืนยันอย่างน้อย 1 รูป',
+        'ถ่ายรูปสินค้า รูปใบส่งของ หรือรูปหน้างานก่อนกดยืนยันจัดส่งสำเร็จ'
+      );
+      return;
+    }
+    if ((podStatus === 'deferred' || podStatus === 'cancelled') && !driverNote.trim()) {
+      onShowToast?.(
+        'error',
+        'กรุณาระบุสาเหตุ / หมายเหตุ',
+        'เลือกสาเหตุด่วนหรือพิมพ์หมายเหตุเพื่อให้แอดมินและแผนจัดส่งติดตามต่อได้'
+      );
+      return;
+    }
+
+    setIsSubmitting(true);
+    const { vehiclePlate, driverName, driverPhone } = resolveOrderDriverMeta(activeOrder);
+
+    try {
+      // 1. Upload newly captured dataURL photos to Google Drive
+      const uploadedUrls: PhotoDraftState = { ...photoDrafts };
+      const slots: Array<{ key: PhotoSlotKey; label: string }> = [
+        { key: 'product', label: 'รูปสินค้า' },
+        { key: 'receipt', label: 'รูปใบส่งของ' },
+        { key: 'location', label: 'รูปหน้างาน' },
+      ];
+
+      for (const s of slots) {
+        const val = photoDrafts[s.key];
+        if (val && val.startsWith('data:')) {
+          setSubmitStepLabel(`กำลังอัปโหลด${s.label}ขึ้น Google Drive...`);
+          const uploadRes = await uploadOnlineDeliveryPhotoToDrive(val, {
+            orderNumber: activeOrder.orderNumber,
+            planDate: selectedDate,
+            slot: s.key,
+            driverName,
+            customFolderId: sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+          });
+          uploadedUrls[s.key] = uploadRes.webViewLink || uploadRes.thumbnailUrl;
+        }
+      }
+
+      // 2. Build POD record
+      const nowMeta = getBangkokDateTimeDisplays(new Date());
+      const waterBreakdown = computeWaterSizeBreakdown(activeOrder);
+      const existingPod = podByOrderKey.get(activeOrder.orderNumber.trim().toUpperCase());
+      const matchedTax = taxInvoiceMap.get(normalizeShopeeOrderNumber(activeOrder.orderNumber));
+      const needsTax = Boolean(matchedTax || activeOrder.noteFlags?.needsTaxInvoice);
+
+      const statusLabel =
+        podStatus === 'completed'
+          ? 'จัดส่งสำเร็จ'
+          : podStatus === 'cancelled'
+          ? 'ยกเลิก'
+          : 'เลื่อนส่ง';
+
+      const locationText = gpsCoords ? `${gpsCoords.lat}, ${gpsCoords.lng}` : existingPod?.locationText || '';
+
+      const customerNoteParts = [
+        activeOrder.buyerNote,
+        activeOrder.sellerNote ? `[ร้าน] ${activeOrder.sellerNote}` : '',
+        needsTax ? '[ขอใบกำกับภาษี]' : '',
+      ].filter(Boolean);
+
+      let newPod: OnlineDeliveryPodRecord = {
+        id: existingPod?.id || `POD-${selectedDate.replace(/-/g, '')}-${activeOrder.orderNumber}`,
+        planDate: selectedDate,
+        orderNumber: activeOrder.orderNumber,
+        orderGroupKey: activeOrder.orderGroupKey,
+        platform: activeOrder.platform || 'ออนไลน์',
+        recipientName: activeOrder.recipientName,
+        phone: activeOrder.phone,
+        address: activeOrder.address,
+        district: activeOrder.city || activeOrder.postalCode,
+        postalCode: activeOrder.postalCode,
+        skuSummary: waterBreakdown.skuSummary,
+        qty350ml: waterBreakdown.qty350ml,
+        qty600ml: waterBreakdown.qty600ml,
+        qty1500ml: waterBreakdown.qty1500ml,
+        totalPacks: waterBreakdown.totalPacks,
+        itemsSummary: waterBreakdown.itemsSummary,
+        customerNote: customerNoteParts.join(' | '),
+        needsTaxInvoice: needsTax,
+        driverId: currentUser.id,
+        driverUsername: currentUser.username || '',
+        driverName,
+        driverPhone,
+        vehiclePlate,
+        assignedRoute: activeOrder.assignedRoute || '',
+        status: podStatus,
+        statusLabel,
+        driverNote: driverNote.trim(),
+        photoProductUrl: uploadedUrls.product,
+        photoReceiptUrl: uploadedUrls.receipt,
+        photoLocationUrl: uploadedUrls.location,
+        latitude: gpsCoords?.lat ?? existingPod?.latitude,
+        longitude: gpsCoords?.lng ?? existingPod?.longitude,
+        locationText,
+        deliveredAt: nowMeta.iso,
+        deliveredDateDisplay: nowMeta.dateDisplay,
+        deliveredTimeDisplay: nowMeta.timeDisplay,
+        syncedCompletedJobs: false,
+        updatedAt: nowMeta.iso,
+        sheetsRowIndex: existingPod?.sheetsRowIndex,
+      };
+
+      // 3. If completed, sync directly into Completed_Jobs (1C) first so we can record sync status accurately
+      let completedJobsSyncWarning = '';
+      if (podStatus === 'completed') {
+        setSubmitStepLabel('กำลังส่งข้อมูลเข้าเมนู ข้อมูลการจัดส่ง (Completed_Jobs)...');
+        const cjRes = await syncDriverPodToCompletedJobsSheet(newPod, {
+          spreadsheetId: sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID,
+          gasUrl: sheetsConfig?.gasUrl,
+        });
+        if (cjRes.success) {
+          newPod = { ...newPod, syncedCompletedJobs: true };
+        } else {
+          completedJobsSyncWarning = cjRes.error || 'ซิงก์ Completed_Jobs ไม่สำเร็จ';
+        }
+      }
+
+      // 4. Save complete POD audit record into OnlineDeliveryPOD (1A)
+      if (sheetsConfig?.spreadsheetId) {
+        setSubmitStepLabel('กำลังบันทึกหลักฐานลงฐานข้อมูล OnlineDeliveryPOD...');
+        newPod = await upsertOnlineDeliveryPodToSheet(sheetsConfig.spreadsheetId, newPod);
+      }
+
+      // 5. Update matching OnlineDeliveryPlan row status in-place (1A)
+      const targetKey = activeOrder.orderNumber.trim().toUpperCase();
+      const matchingPlanRows = allPlanRows
+        .filter(
+          (r) =>
+            r.planDate === selectedDate &&
+            String(r.orderNumber || '').trim().toUpperCase() === targetKey
+        )
+        .map((r) => ({
+          ...r,
+          deliveryStatus: podStatus as OnlineDeliveryStatus,
+        }));
+
+      if (sheetsConfig?.spreadsheetId && matchingPlanRows.length > 0) {
+        setSubmitStepLabel('กำลังอัปเดตสถานะในแผนงานจัดส่งออนไลน์...');
+        await updateOnlinePlanRowsInSheet(sheetsConfig.spreadsheetId, matchingPlanRows);
+      }
+
+      // Update local React + localStorage state immediately
+      setAllPlanRows((prev) =>
+        prev.map((r) =>
+          r.planDate === selectedDate &&
+          String(r.orderNumber || '').trim().toUpperCase() === targetKey
+            ? { ...r, deliveryStatus: podStatus as OnlineDeliveryStatus }
+            : r
+        )
+      );
+
+      setPodRecords((prev) => {
+        const next = mergeOnlineDeliveryPods([newPod], prev);
+        saveLocalOnlineDeliveryPods(next);
+        return next;
+      });
+
+      setActiveOrder(null);
+
+      if (completedJobsSyncWarning) {
+        onShowToast?.(
+          'info',
+          `บันทึก ${statusLabel} ลงระบบแล้ว (รอซิงก์ Completed_Jobs)`,
+          `บันทึกหลักฐานลง OnlineDeliveryPOD สำเร็จแล้ว แต่ซิงก์ Completed_Jobs ไม่สำเร็จ: ${completedJobsSyncWarning}`
+        );
+      } else if (podStatus === 'completed') {
+        onShowToast?.(
+          'success',
+          'บันทึกจัดส่งสำเร็จเรียบร้อย',
+          `อัปเดตแผนจัดส่ง บันทึกรูปหลักฐาน และส่งเข้าหน้า "ข้อมูลการจัดส่ง" เรียบร้อยแล้ว`
+        );
+      } else {
+        onShowToast?.(
+          'success',
+          `บันทึกสถานะ "${statusLabel}" เรียบร้อย`,
+          `บันทึกหลักฐานและหมายเหตุลงระบบเพื่อให้แอดมินติดตามต่อแล้ว`
+        );
+      }
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'บันทึกผลการจัดส่งไม่สำเร็จ',
+        err?.message || 'กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง'
+      );
+    } finally {
+      setIsSubmitting(false);
+      setSubmitStepLabel('');
+    }
+  };
+
+  // Free 1-tap Copy Summary for LINE
+  const handleCopyDaySummaryForLine = async () => {
+    const activeDriverTitle = canViewAllDrivers
+      ? adminDriverFilter === '__all__'
+        ? 'ทุกสายรถ'
+        : adminDriverFilter
+      : `${currentUser.name}${driverIdentity.primaryPlate ? ` (${driverIdentity.primaryPlate})` : ''}`;
+
+    const issueOrders = groupedStops.filter((o) => {
+      const st = getEffectiveStatus(o);
+      return st === 'deferred' || st === 'cancelled';
+    });
+
+    const lines = [
+      `สรุปงานจัดส่งออนไลน์ วันที่ ${formatThaiShortDate(selectedDate)}`,
+      `พนักงานขับรถ: ${activeDriverTitle}`,
+      `────────────────────`,
+      `ทั้งหมด: ${stats.totalStops} จุด (${stats.totalPacks} แพค)`,
+      `ส่งสำเร็จ: ${stats.completed} จุด (${stats.completedPacks} แพค)`,
+      `คงเหลือรอส่ง: ${stats.pending} จุด`,
+      `เลื่อนส่ง / ยกเลิก: ${stats.issues} จุด`,
+    ];
+
+    if (issueOrders.length > 0) {
+      lines.push(`────────────────────`, `รายการเลื่อนส่ง/มีปัญหา:`);
+      issueOrders.forEach((o, i) => {
+        const pod = podByOrderKey.get(o.orderNumber.trim().toUpperCase());
+        lines.push(
+          `${i + 1}. ${o.orderNumber} (${o.recipientName}) — ${pod?.statusLabel || 'เลื่อนส่ง'}${
+            pod?.driverNote ? `: ${pod.driverNote}` : ''
+          }`
+        );
+      });
+    }
+
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedTextFlag('summary');
+      setTimeout(() => setCopiedTextFlag(null), 2200);
+      onShowToast?.('success', 'คัดลอกสรุปส่ง LINE แล้ว', 'นำไปวางส่งในกลุ่ม LINE ได้ทันที');
+    } catch {
+      onShowToast?.('error', 'ไม่สามารถคัดลอกข้อความได้');
+    }
+  };
+
+  const handleCopySinglePodForLine = async (ord: OnlineGroupedOrder, pod?: OnlineDeliveryPodRecord) => {
+    const st = getPodStatusMeta(pod?.status || getEffectiveStatus(ord));
+    const lines = [
+      `[${st.label}] ออเดอร์ ${ord.orderNumber}`,
+      `ลูกค้า: ${ord.recipientName} (${ord.postalCode})`,
+      `สินค้า: ${ord.totalPacks} แพค (${ord.items.map((i) => i.sku || i.productName).join(', ')})`,
+      pod?.deliveredTimeDisplay ? `เวลา: ${pod.deliveredDateDisplay} ${pod.deliveredTimeDisplay}` : '',
+      pod?.driverNote ? `หมายเหตุ: ${pod.driverNote}` : '',
+      pod?.photoProductUrl ? `รูปสินค้า: ${pod.photoProductUrl}` : '',
+      pod?.photoReceiptUrl ? `รูปใบส่งของ: ${pod.photoReceiptUrl}` : '',
+      pod?.photoLocationUrl ? `รูปหน้างาน: ${pod.photoLocationUrl}` : '',
+    ].filter(Boolean);
+
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedTextFlag(ord.orderNumber);
+      setTimeout(() => setCopiedTextFlag(null), 2000);
+      onShowToast?.('success', 'คัดลอกรายงานจุดส่งแล้ว', 'พร้อมวางส่งเข้ากลุ่ม LINE');
+    } catch {
+      onShowToast?.('error', 'คัดลอกข้อความไม่สำเร็จ');
+    }
+  };
+
+  return (
+    <div id="driver-online-delivery-root" className="max-w-7xl mx-auto space-y-4 pb-10">
+      {/* Top Operational Header Card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 shrink-0">
+              <Truck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
+                งานจัดส่งของฉัน (ออนไลน์)
+              </h1>
+              <p className="text-xs text-slate-500 mt-0.5 truncate">
+                {canViewAllDrivers
+                  ? `ผู้ตรวจสอบ: ${currentUser.name} · เลือกดูงานรายสายคนขับได้`
+                  : `พนักงานขับรถ: ${currentUser.name}${
+                      driverIdentity.primaryPlate ? ` · ทะเบียน ${driverIdentity.primaryPlate}` : ''
+                    }`}
+                {lastRefreshedAt ? ` · อัปเดต ${lastRefreshedAt}` : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopyDaySummaryForLine}
+              disabled={groupedStops.length === 0}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+            >
+              {copiedTextFlag === 'summary' ? (
+                <Check className="w-4 h-4 text-emerald-600" />
+              ) : (
+                <Share2 className="w-4 h-4 text-slate-500" />
+              )}
+              <span>{copiedTextFlag === 'summary' ? 'คัดลอกแล้ว' : 'สรุปส่ง LINE'}</span>
+            </button>
+
+            {canOpenOnlineDelivery && onNavigateToOnlineDelivery && (
+              <button
+                type="button"
+                onClick={onNavigateToOnlineDelivery}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              >
+                <Package className="w-4 h-4 text-blue-600" />
+                <span>ข้อมูลการจัดส่ง</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => loadData(false)}
+              disabled={isLoading}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold shadow-sm shadow-blue-600/20 transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+              <span>รีเฟรช</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Date Selector + Admin Driver Switcher Row */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-3 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="relative inline-flex items-center">
+              <Calendar className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                aria-label="เลือกวันที่จัดส่ง"
+                className="min-h-[44px] pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              />
+            </label>
+
+            {availablePlanDates.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 max-w-full">
+                {availablePlanDates.map((d) => {
+                  const active = d.date === selectedDate;
+                  return (
+                    <button
+                      key={d.date}
+                      type="button"
+                      onClick={() => setSelectedDate(d.date)}
+                      className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {formatThaiShortDate(d.date)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {canViewAllDrivers && (
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs font-semibold text-slate-500 whitespace-nowrap flex items-center gap-1">
+                <UserCheck className="w-3.5 h-3.5 text-slate-400" />
+                มุมมองคนขับ:
+              </span>
+              <select
+                value={adminDriverFilter}
+                onChange={(e) => setAdminDriverFilter(e.target.value)}
+                aria-label="เลือกดูงานของคนขับ"
+                className="min-h-[44px] flex-1 sm:w-60 px-3 py-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              >
+                <option value="__all__">
+                  ทุกสายรถ ({dateDriverOptions.reduce((s, d) => s + d.stopCount, 0)} จุด)
+                </option>
+                {dateDriverOptions.map((d) => (
+                  <option key={d.name} value={d.name}>
+                    {d.name} ({d.stopCount} จุด)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Progress & Compact KPI Strip */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 tabular-nums">
+          <div className="flex items-baseline gap-2">
+            <span className="text-sm font-bold text-slate-900">
+              ความคืบหน้าวันที่ {formatThaiShortDate(selectedDate)}
+            </span>
+            <span className="text-xs text-slate-500">
+              รวม {stats.totalPacks.toLocaleString()} แพค
+            </span>
+          </div>
+          <span className="text-sm font-extrabold text-blue-700">
+            ส่งแล้ว {stats.completed}/{stats.totalStops} จุด ({stats.progressPct}%)
+          </span>
+        </div>
+
+        <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
+          <div
+            className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+            style={{ width: `${stats.progressPct}%` }}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 pt-1 tabular-nums">
+          <div className="rounded-xl bg-slate-50 border border-slate-200/60 px-3.5 py-2.5">
+            <p className="text-[11px] font-medium text-slate-500">รอจัดส่ง</p>
+            <p className="text-xl font-extrabold text-slate-900 mt-0.5">{stats.pending}</p>
+          </div>
+          <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/60 px-3.5 py-2.5">
+            <p className="text-[11px] font-medium text-emerald-700">จัดส่งสำเร็จ</p>
+            <p className="text-xl font-extrabold text-emerald-700 mt-0.5">{stats.completed}</p>
+          </div>
+          <div className="rounded-xl bg-amber-50/70 border border-amber-200/60 px-3.5 py-2.5">
+            <p className="text-[11px] font-medium text-amber-700">เลื่อนส่ง / ยกเลิก</p>
+            <p className="text-xl font-extrabold text-amber-700 mt-0.5">{stats.issues}</p>
+          </div>
+          <div className="rounded-xl bg-blue-50/70 border border-blue-200/60 px-3.5 py-2.5">
+            <p className="text-[11px] font-medium text-blue-700">แพคที่ส่งแล้ว</p>
+            <p className="text-xl font-extrabold text-blue-700 mt-0.5">
+              {stats.completedPacks.toLocaleString()}
+              <span className="text-xs font-semibold text-blue-500">/{stats.totalPacks.toLocaleString()}</span>
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Filter Segmented Bar + Search */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
+        <div
+          role="tablist"
+          aria-label="กรองสถานะจุดส่ง"
+          className="grid grid-cols-4 sm:inline-flex items-center bg-slate-100 p-1 rounded-xl gap-1 shrink-0"
+        >
+          {(
+            [
+              { id: 'all', label: `ทั้งหมด (${stats.totalStops})` },
+              { id: 'pending', label: `รอส่ง (${stats.pending})` },
+              { id: 'completed', label: `สำเร็จ (${stats.completed})` },
+              { id: 'issue', label: `ปัญหา (${stats.issues})` },
+            ] as Array<{ id: FilterMode; label: string }>
+          ).map((tab) => {
+            const active = filterMode === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilterMode(tab.id)}
+                className={`min-h-[40px] px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                  active
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative flex-1 min-w-0">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="ค้นหาเลขออเดอร์ ชื่อลูกค้า เบอร์โทร ที่อยู่ หรือรหัสไปรษณีย์..."
+            className="w-full min-h-[44px] pl-10 pr-9 py-2 rounded-xl border border-slate-200 bg-slate-50/60 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="ล้างคำค้นหา"
+              className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Error Banner */}
+      {loadError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 flex items-start gap-3 text-sm text-rose-800">
+          <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <p className="font-bold">ไม่สามารถโหลดแผนจัดส่งได้</p>
+            <p className="text-xs text-rose-700 mt-0.5">{loadError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadData(false)}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white border border-rose-200 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+          >
+            ลองใหม่
+          </button>
+        </div>
+      )}
+
+      {/* Loading Skeleton */}
+      {isLoading && groupedStops.length === 0 ? (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
+          {[0, 1, 2, 3].map((i) => (
+            <div
+              key={i}
+              className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 animate-pulse"
+            >
+              <div className="flex justify-between">
+                <div className="h-4 w-36 bg-slate-200 rounded" />
+                <div className="h-4 w-20 bg-slate-200 rounded" />
+              </div>
+              <div className="h-5 w-48 bg-slate-200 rounded" />
+              <div className="h-10 w-full bg-slate-100 rounded-xl" />
+              <div className="grid grid-cols-3 gap-2">
+                <div className="h-11 bg-slate-100 rounded-xl" />
+                <div className="h-11 bg-slate-100 rounded-xl" />
+                <div className="h-11 bg-slate-200 rounded-xl" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : filteredStops.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-8 sm:p-12 text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+            <Truck className="w-6 h-6" />
+          </div>
+          <div className="max-w-md mx-auto space-y-1">
+            <h3 className="text-base font-bold text-slate-900">
+              {groupedStops.length === 0
+                ? `ยังไม่มีรายการจัดส่งสำหรับวันที่ ${formatThaiShortDate(selectedDate)}`
+                : 'ไม่พบรายการที่ตรงกับตัวกรอง'}
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
+              {groupedStops.length === 0
+                ? !canViewAllDrivers
+                  ? `ระบบจะแสดงเฉพาะออเดอร์ที่ผู้จัดแผนมอบหมายให้ชื่อ "${currentUser.name}"${
+                      driverIdentity.primaryPlate ? ` หรือทะเบียน "${driverIdentity.primaryPlate}"` : ''
+                    } เท่านั้น`
+                  : 'ตรวจสอบว่าได้บันทึกแผนงานจัดส่งออนไลน์และจัดรถให้วันดังกล่าวเรียบร้อยแล้ว'
+                : 'ลองเปลี่ยนตัวกรองสถานะหรือล้างคำค้นหา'}
+            </p>
+          </div>
+          {!sheetsConnected && (
+            <p className="text-xs text-amber-700 font-medium">
+              สถานะ: ยังไม่ได้เชื่อมต่อ Google Sheets
+            </p>
+          )}
+        </div>
+      ) : (
+        /* Order Stop Cards Grid — 1 col mobile, 2 cols wide desktop */
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
+          {filteredStops.map((ord, idx) => {
+            const pod = podByOrderKey.get(ord.orderNumber.trim().toUpperCase());
+            const effectiveStatus = getEffectiveStatus(ord);
+            const statusMeta = getPodStatusMeta(effectiveStatus);
+            const matchedTax = taxInvoiceMap.get(normalizeShopeeOrderNumber(ord.orderNumber));
+            const needsTax = Boolean(matchedTax || ord.noteFlags?.needsTaxInvoice);
+            const telHref = ord.phone && !ord.phone.includes('*') ? toTelHref(ord.phone) : '';
+            const mapsQuery = encodeURIComponent(
+              [ord.address, ord.city, ord.postalCode !== 'MASKED' ? ord.postalCode : '']
+                .filter(Boolean)
+                .join(' ')
+            );
+            const mapsHref = `https://www.google.com/maps/search/?api=1&query=${mapsQuery}`;
+            const photos = [
+              { label: 'สินค้า', url: pod?.photoProductUrl || '' },
+              { label: 'ใบส่งของ', url: pod?.photoReceiptUrl || '' },
+              { label: 'หน้างาน', url: pod?.photoLocationUrl || '' },
+            ].filter((p) => Boolean(p.url));
+
+            return (
+              <article
+                key={ord.orderGroupKey}
+                className={`rounded-2xl border shadow-xs p-4 sm:p-5 flex flex-col justify-between gap-3.5 transition-colors ${statusMeta.surfaceClass}`}
+              >
+                {/* Top Metadata Row (Zero-Pill Clean Typography) */}
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums">
+                        <span className="font-extrabold text-slate-900">จุดที่ {idx + 1}</span>
+                        <span className="text-slate-300">·</span>
+                        <span className="font-mono font-semibold text-blue-700 break-all">
+                          {ord.orderNumber}
+                        </span>
+                        <span className="text-slate-300">·</span>
+                        <span className="font-semibold text-slate-600">{ord.platform}</span>
+                        {ord.postalCode && ord.postalCode !== 'MASKED' && (
+                          <>
+                            <span className="text-slate-300">·</span>
+                            <span className="font-mono font-semibold text-slate-700">
+                              {ord.postalCode}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <h2 className="text-base font-extrabold text-slate-900 mt-1 leading-snug">
+                        {ord.recipientName || 'ไม่ระบุชื่อผู้รับ'}
+                      </h2>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                      <span className={`w-2 h-2 rounded-full ${statusMeta.dotClass}`} />
+                      <span className={`text-xs font-bold whitespace-nowrap ${statusMeta.textClass}`}>
+                        {statusMeta.label}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Driver & Route metadata when viewing all drivers */}
+                  {canViewAllDrivers && (ord.assignedDriver || ord.assignedRoute) && (
+                    <p className="text-xs text-slate-500">
+                      สายรถ: <span className="font-semibold text-slate-700">{ord.assignedDriver || '-'}</span>
+                      {ord.assignedRoute ? ` · ${ord.assignedRoute}` : ''}
+                    </p>
+                  )}
+
+                  {/* Address */}
+                  <div className="flex items-start gap-2 text-xs sm:text-sm text-slate-700 leading-relaxed">
+                    <MapPin className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="break-words">{ord.address || 'ไม่ระบุที่อยู่'}</p>
+                      {ord.phone && (
+                        <p className="text-xs font-mono text-slate-500 mt-0.5">
+                          โทร: {ord.phone}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Items & Real Pack Count */}
+                  <div className="rounded-xl bg-white/80 border border-slate-200/70 px-3 py-2.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-500">รายการสินค้า</span>
+                      <span className="font-extrabold text-slate-900 tabular-nums">
+                        รวม {ord.totalPacks.toLocaleString()} แพค
+                      </span>
+                    </div>
+                    <ul className="space-y-0.5 text-xs text-slate-700">
+                      {ord.items.map((it, itemIdx) => (
+                        <li
+                          key={`${it.sku}-${itemIdx}`}
+                          className="flex items-baseline justify-between gap-2"
+                        >
+                          <span className="truncate">
+                            <span className="font-mono font-semibold text-slate-900">
+                              {it.sku || '-'}
+                            </span>{' '}
+                            <span className="text-slate-600">{it.productName}</span>
+                          </span>
+                          <span className="font-bold text-slate-800 whitespace-nowrap tabular-nums">
+                            ×{it.quantity}
+                            {!it.isNonWater && it.totalPacks > 0 ? ` (${it.totalPacks} แพค)` : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  {/* Special Alerts: Tax Invoice, Office Hours, Buyer/Seller Notes */}
+                  {(needsTax || ord.noteFlags?.weekdayOfficeHoursOnly || ord.buyerNote || ord.sellerNote) && (
+                    <div className="space-y-1.5 pt-0.5">
+                      {needsTax && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 border border-amber-200/80 px-3 py-2">
+                          <span className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                            <FileText className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                            ลูกค้าขอใบกำกับภาษี (แนบเอกสารด้วย)
+                          </span>
+                          {matchedTax && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setViewingTaxOrder({
+                                  orderNumber: ord.orderNumber,
+                                  record: matchedTax,
+                                })
+                              }
+                              className="min-h-[32px] px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                            >
+                              ดูข้อมูลใบกำกับภาษี
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {ord.noteFlags?.weekdayOfficeHoursOnly && (
+                        <p className="text-xs font-semibold text-indigo-700 flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                          ส่งเฉพาะวันจันทร์–ศุกร์ / เวลาราชการ
+                        </p>
+                      )}
+
+                      {(ord.buyerNote || ord.sellerNote) && (
+                        <div className="text-xs text-slate-600 space-y-0.5">
+                          {ord.buyerNote && (
+                            <p>
+                              <span className="font-semibold text-slate-700">หมายเหตุลูกค้า:</span>{' '}
+                              {ord.buyerNote}
+                            </p>
+                          )}
+                          {ord.sellerNote && (
+                            <p>
+                              <span className="font-semibold text-slate-700">หมายเหตุร้านค้า:</span>{' '}
+                              {ord.sellerNote}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Existing POD Evidence Preview */}
+                  {pod && (
+                    <div className="rounded-xl bg-white border border-slate-200/80 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          บันทึกเมื่อ {pod.deliveredDateDisplay} {pod.deliveredTimeDisplay}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {pod.syncedCompletedJobs && (
+                            <span className="text-[11px] font-semibold text-emerald-700">
+                              ซิงก์ข้อมูลจัดส่งแล้ว
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleCopySinglePodForLine(ord, pod)}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
+                          >
+                            {copiedTextFlag === ord.orderNumber ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" />
+                                คัดลอกแล้ว
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                ส่ง LINE
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {pod.driverNote && (
+                        <p className="text-xs text-slate-600">
+                          <span className="font-semibold text-slate-700">บันทึกคนขับ:</span>{' '}
+                          {pod.driverNote}
+                        </p>
+                      )}
+
+                      {pod.locationText && (
+                        <a
+                          href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                            pod.locationText
+                          )}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-mono text-blue-600 hover:underline"
+                        >
+                          <MapPin className="w-3 h-3" />
+                          พิกัด: {pod.locationText}
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+
+                      {photos.length > 0 && (
+                        <div className="flex items-center gap-2 pt-1 overflow-x-auto">
+                          {photos.map((ph) => (
+                            <button
+                              key={ph.label}
+                              type="button"
+                              onClick={() => setLightboxUrl(resolvePreviewImageSrc(ph.url))}
+                              className="group relative w-16 h-16 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 shrink-0 cursor-pointer"
+                            >
+                              <img
+                                src={resolvePreviewImageSrc(ph.url)}
+                                alt={ph.label}
+                                className="w-full h-full object-cover"
+                                loading="lazy"
+                              />
+                              <span className="absolute inset-x-0 bottom-0 bg-slate-900/70 text-white text-[10px] font-semibold text-center py-0.5">
+                                {ph.label}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Ergonomic Thumb-Zone Action Bar (>= 44px touch targets) */}
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200/70">
+                  {telHref ? (
+                    <a
+                      href={telHref}
+                      className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-bold transition-colors"
+                    >
+                      <Phone className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>โทรลูกค้า</span>
+                    </a>
+                  ) : (
+                    <span className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200/60 bg-slate-100/70 text-slate-400 text-xs font-semibold select-none">
+                      <Phone className="w-4 h-4 shrink-0" />
+                      <span>ไม่มีเบอร์</span>
+                    </span>
+                  )}
+
+                  <a
+                    href={mapsHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-bold transition-colors"
+                  >
+                    <Navigation className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>นำทาง</span>
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={() => openPodModal(ord)}
+                    disabled={!canSubmitPod}
+                    className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                      effectiveStatus === 'completed'
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                        : effectiveStatus === 'deferred' || effectiveStatus === 'cancelled'
+                        ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                        : 'bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-600/20'
+                    }`}
+                  >
+                    <Camera className="w-4 h-4 shrink-0" />
+                    <span>{pod ? 'แก้ไขผล' : 'ส่งงาน'}</span>
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* =====================================================================
+          Delivery Confirmation (POD) Bottom Sheet / Modal (3A + 4A)
+         ===================================================================== */}
+      {activeOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="บันทึกผลการจัดส่ง"
+        >
+          <div className="bg-white w-full sm:max-w-xl max-h-[92vh] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+            {/* Drag affordance on mobile */}
+            <div className="sm:hidden pt-2.5 pb-1 flex justify-center">
+              <div className="w-10 h-1.5 rounded-full bg-slate-300" />
+            </div>
+
+            {/* Modal Header */}
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-base font-extrabold text-slate-900 truncate">
+                  บันทึกผลการจัดส่ง (POD)
+                </h2>
+                <p className="text-xs text-slate-500 truncate mt-0.5">
+                  <span className="font-mono font-semibold text-blue-700">
+                    {activeOrder.orderNumber}
+                  </span>{' '}
+                  · {activeOrder.recipientName} ({activeOrder.totalPacks} แพค)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isSubmitting && setActiveOrder(null)}
+                disabled={isSubmitting}
+                aria-label="ปิดหน้าต่าง"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+              {/* 1. Status Selector */}
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-700">สถานะการจัดส่ง</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      {
+                        value: 'completed' as OnlineDeliveryPodStatus,
+                        label: 'จัดส่งสำเร็จ',
+                        icon: CheckCircle2,
+                        activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-sm',
+                        idleClass: 'bg-white text-slate-700 border-slate-200 hover:bg-emerald-50',
+                      },
+                      {
+                        value: 'deferred' as OnlineDeliveryPodStatus,
+                        label: 'เลื่อนส่ง',
+                        icon: Clock,
+                        activeClass: 'bg-amber-600 text-white border-amber-600 shadow-sm',
+                        idleClass: 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50',
+                      },
+                      {
+                        value: 'cancelled' as OnlineDeliveryPodStatus,
+                        label: 'ยกเลิก/ตีกลับ',
+                        icon: XCircle,
+                        activeClass: 'bg-rose-600 text-white border-rose-600 shadow-sm',
+                        idleClass: 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50',
+                      },
+                    ]
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const active = podStatus === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setPodStatus(opt.value)}
+                        className={`min-h-[48px] px-2 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex flex-col sm:flex-row items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                          active ? opt.activeClass : opt.idleClass
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {podStatus === 'completed' && (
+                  <p className="text-[11px] text-emerald-700">
+                    เมื่อบันทึก "จัดส่งสำเร็จ" ระบบจะส่งข้อมูลและรูปถ่ายเข้าเมนู ข้อมูลการจัดส่ง (Completed_Jobs) อัตโนมัติ
+                  </p>
+                )}
+              </div>
+
+              {/* 2. 3 Photo Upload Slots (Matches Completed_Jobs: Product / Receipt / Location) */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-700">
+                    รูปถ่ายยืนยันการจัดส่ง (อัปโหลดเข้า Google Drive อัตโนมัติ)
+                  </label>
+                  <span className="text-[11px] text-slate-500">
+                    {podStatus === 'completed' ? 'อย่างน้อย 1 รูป' : 'แนบเพิ่มได้'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      { key: 'product' as PhotoSlotKey, title: 'รูปสินค้า', hint: 'น้ำดื่มที่จัดส่ง' },
+                      {
+                        key: 'receipt' as PhotoSlotKey,
+                        title: 'รูปใบส่งของ',
+                        hint: 'ใบปะหน้า / ใบกำกับภาษี',
+                      },
+                      { key: 'location' as PhotoSlotKey, title: 'รูปหน้างาน', hint: 'หน้าบ้าน / จุดวาง' },
+                    ]
+                  ).map((slot) => {
+                    const currentVal = photoDrafts[slot.key];
+                    const previewSrc = resolvePreviewImageSrc(currentVal);
+                    return (
+                      <div
+                        key={slot.key}
+                        className="rounded-2xl border border-slate-200 bg-slate-50/70 p-2.5 flex flex-col gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div>
+                            <p className="text-xs font-bold text-slate-800">{slot.title}</p>
+                            <p className="text-[10px] text-slate-500">{slot.hint}</p>
+                          </div>
+                          {currentVal && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPhotoDrafts((prev) => ({ ...prev, [slot.key]: '' }))
+                              }
+                              aria-label={`ลบ${slot.title}`}
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-rose-500 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        {previewSrc ? (
+                          <button
+                            type="button"
+                            onClick={() => setLightboxUrl(previewSrc)}
+                            className="relative aspect-[4/3] w-full rounded-xl overflow-hidden border border-slate-200 bg-white cursor-pointer"
+                          >
+                            <img
+                              src={previewSrc}
+                              alt={slot.title}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute bottom-1 right-1 px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-semibold">
+                              {currentVal.startsWith('data:') ? 'พร้อมอัปโหลด' : 'บันทึกแล้ว'}
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="aspect-[4/3] w-full rounded-xl border border-dashed border-slate-300 bg-white flex flex-col items-center justify-center gap-1 text-slate-400">
+                            <ImageIcon className="w-6 h-6" />
+                            <span className="text-[11px]">ยังไม่มีรูป</span>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => cameraInputRefs.current[slot.key]?.click()}
+                            className="min-h-[40px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>ถ่ายรูป</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => galleryInputRefs.current[slot.key]?.click()}
+                            className="min-h-[40px] inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>คลังรูป</span>
+                          </button>
+                        </div>
+
+                        {/* Hidden file inputs: camera (environment) & gallery */}
+                        <input
+                          ref={(el) => {
+                            cameraInputRefs.current[slot.key] = el;
+                          }}
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            handleSelectPhoto(slot.key, f);
+                            e.target.value = '';
+                          }}
+                        />
+                        <input
+                          ref={(el) => {
+                            galleryInputRefs.current[slot.key] = el;
+                          }}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            handleSelectPhoto(slot.key, f);
+                            e.target.value = '';
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. Auto GPS Coordinates */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-blue-600 shrink-0" />
+                    พิกัด GPS จุดจัดส่ง
+                  </p>
+                  {isCapturingGps ? (
+                    <p className="text-xs text-blue-600 mt-0.5 flex items-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      กำลังจับพิกัดตำแหน่งปัจจุบัน...
+                    </p>
+                  ) : gpsCoords ? (
+                    <p className="text-xs font-mono text-emerald-700 mt-0.5">
+                      {gpsCoords.lat}, {gpsCoords.lng}
+                      {gpsCoords.accuracy ? ` (±${gpsCoords.accuracy} ม.)` : ''}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {gpsError || 'ยังไม่มีพิกัด GPS'}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={captureCurrentGps}
+                  disabled={isCapturingGps}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 shrink-0 cursor-pointer"
+                >
+                  จับพิกัดใหม่
+                </button>
+              </div>
+
+              {/* 4. Driver Note + Quick Preset Buttons for Deferred/Cancelled */}
+              <div className="space-y-2">
+                <label htmlFor="driver-pod-note" className="text-xs font-bold text-slate-700">
+                  หมายเหตุคนขับ{' '}
+                  {podStatus !== 'completed' && (
+                    <span className="text-rose-600 font-semibold">(จำเป็นเมื่อเลื่อนส่ง/ยกเลิก)</span>
+                  )}
+                </label>
+
+                {podStatus !== 'completed' && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {(podStatus === 'deferred'
+                      ? DEFERRED_QUICK_REASONS
+                      : CANCELLED_QUICK_REASONS
+                    ).map((reason) => (
+                      <button
+                        key={reason}
+                        type="button"
+                        onClick={() => setDriverNote(reason)}
+                        className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                          driverNote === reason
+                            ? 'bg-amber-600 text-white border-amber-600'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {reason}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <textarea
+                  id="driver-pod-note"
+                  rows={3}
+                  value={driverNote}
+                  onChange={(e) => setDriverNote(e.target.value)}
+                  placeholder={
+                    podStatus === 'completed'
+                      ? 'เช่น ฝาก รปภ. / วางหน้าบ้านตามลูกค้าแจ้ง (ไม่บังคับ)'
+                      : 'ระบุรายละเอียดเพิ่มเติม เช่น โทร 3 ครั้งไม่รับสาย / นัดส่งวันพรุ่งนี้...'
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+            </div>
+
+            {/* Sticky Bottom Submit CTA */}
+            <div className="px-5 py-3.5 border-t border-slate-100 bg-white shrink-0 space-y-2">
+              {isSubmitting && submitStepLabel && (
+                <p className="text-xs font-semibold text-blue-700 text-center flex items-center justify-center gap-1.5">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>{submitStepLabel}</span>
+                </p>
+              )}
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => !isSubmitting && setActiveOrder(null)}
+                  disabled={isSubmitting}
+                  className="min-h-[48px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-bold cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSubmitPod}
+                  disabled={isSubmitting}
+                  className={`flex-1 min-h-[48px] px-4 py-2.5 rounded-xl text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-60 ${
+                    podStatus === 'completed'
+                      ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
+                      : podStatus === 'deferred'
+                      ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/20'
+                      : 'bg-rose-600 hover:bg-rose-700 shadow-rose-600/20'
+                  }`}
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>กำลังบันทึก...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {podStatus === 'completed'
+                          ? 'ยืนยันจัดส่งสำเร็จ'
+                          : podStatus === 'deferred'
+                          ? 'บันทึกเลื่อนส่ง'
+                          : 'บันทึกยกเลิก / ตีกลับ'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shopee Tax Invoice Modal (Reused from Dispatcher View) */}
+      {viewingTaxOrder && (
+        <ShopeeTaxInvoiceModal
+          record={viewingTaxOrder.record}
+          orderNumber={viewingTaxOrder.orderNumber}
+          onClose={() => setViewingTaxOrder(null)}
+          onCopied={(label) => onShowToast?.('success', `คัดลอก${label}แล้ว`)}
+        />
+      )}
+
+      {/* Photo Lightbox Modal */}
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setLightboxUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxUrl(null)}
+            aria-label="ปิดภาพขยาย"
+            className="fixed top-4 right-4 min-h-[44px] min-w-[44px] rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-6 h-6" />
+          </button>
+          <img
+            src={lightboxUrl}
+            alt="หลักฐานการจัดส่ง"
+            className="max-w-full max-h-[85vh] rounded-2xl shadow-2xl object-contain"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+    </div>
+  );
+};

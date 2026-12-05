@@ -179,6 +179,7 @@ const FleetManagementView = lazyWithRetry(() => import('./components/FleetManage
 const VehicleMaintenanceView = lazyWithRetry(() => import('./components/VehicleMaintenanceView').then((m) => ({ default: m.VehicleMaintenanceView })), 'VehicleMaintenanceView');
 const OnlineDeliveryView = lazyWithRetry(() => import('./components/OnlineDeliveryView').then((m) => ({ default: m.OnlineDeliveryView })), 'OnlineDeliveryView');
 const OnlineCustomerCasesView = lazyWithRetry(() => import('./components/OnlineCustomerCasesView').then((m) => ({ default: m.OnlineCustomerCasesView })), 'OnlineCustomerCasesView');
+const DriverOnlineDeliveryView = lazyWithRetry(() => import('./components/DriverOnlineDeliveryView').then((m) => ({ default: m.DriverOnlineDeliveryView })), 'DriverOnlineDeliveryView');
 
 import {
   CheckCircle2,
@@ -233,6 +234,7 @@ type AppTab =
   | 'new_order'
   | 'logistics_dashboard'
   | 'logistics'
+  | 'driver_jobs'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -256,6 +258,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'new_order',
   'logistics_dashboard',
   'logistics',
+  'driver_jobs',
   'deposits',
   'hired_vehicles',
   'hired_transfer_slips',
@@ -3460,6 +3463,16 @@ export default function App() {
               currentUser={currentUser}
               roleList={roleList}
               onShowToast={showToast}
+            />
+          ) : activeTab === 'driver_jobs' ? (
+            <DriverOnlineDeliveryView
+              currentUser={currentUser}
+              roleList={roleList}
+              fleetVehicles={fleetVehicles}
+              sheetsConfig={sheetsConfig}
+              sheetsConnected={!!sheetsConfig?.spreadsheetId}
+              onShowToast={showToast}
+              onNavigateToOnlineDelivery={() => handleSelectTab('online_delivery')}
             />
           ) : activeTab === 'online_customer_cases' ? (
             <OnlineCustomerCasesView

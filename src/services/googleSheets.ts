@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
   normalizeCustomerNameKey,
@@ -4615,6 +4615,319 @@ export const saveOnlineTaxInvoicesBatchToSheet = async (
     updatedCount: updateIndices.length,
   };
 };
+
+// ============================================================================
+// OnlineDeliveryPOD — Driver Proof-of-Delivery Audit Log (Google Sheets + Local Cache)
+// ============================================================================
+
+export const ONLINE_DELIVERY_POD_TAB_NAME = 'OnlineDeliveryPOD';
+export const ONLINE_DELIVERY_POD_STORAGE_KEY = 'iora_online_delivery_pod_v1';
+
+export const ONLINE_DELIVERY_POD_HEADERS = [
+  'ID',
+  'PlanDate',
+  'OrderNumber',
+  'OrderGroupKey',
+  'Platform',
+  'RecipientName',
+  'Phone',
+  'Address',
+  'District',
+  'PostalCode',
+  'SkuSummary',
+  'Qty350ml',
+  'Qty600ml',
+  'Qty1500ml',
+  'TotalPacks',
+  'ItemsSummary',
+  'CustomerNote',
+  'NeedsTaxInvoice',
+  'DriverId',
+  'DriverUsername',
+  'DriverName',
+  'DriverPhone',
+  'VehiclePlate',
+  'AssignedRoute',
+  'Status',
+  'StatusLabel',
+  'DriverNote',
+  'PhotoProductUrl',
+  'PhotoReceiptUrl',
+  'PhotoLocationUrl',
+  'Latitude',
+  'Longitude',
+  'LocationText',
+  'DeliveredAt',
+  'DeliveredDateDisplay',
+  'DeliveredTimeDisplay',
+  'SyncedCompletedJobs',
+  'UpdatedAt',
+];
+
+export function loadLocalOnlineDeliveryPods(): OnlineDeliveryPodRecord[] {
+  try {
+    const raw = localStorage.getItem(ONLINE_DELIVERY_POD_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as OnlineDeliveryPodRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalOnlineDeliveryPods(pods: OnlineDeliveryPodRecord[]): void {
+  try {
+    // Keep latest 500 records in local cache to prevent quota overflow
+    const trimmed = [...pods]
+      .sort((a, b) => (b.deliveredAt || b.updatedAt || '').localeCompare(a.deliveredAt || a.updatedAt || ''))
+      .slice(0, 500);
+    localStorage.setItem(ONLINE_DELIVERY_POD_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function mergeOnlineDeliveryPods(
+  remotePods: OnlineDeliveryPodRecord[],
+  localPods: OnlineDeliveryPodRecord[]
+): OnlineDeliveryPodRecord[] {
+  const byKey = new Map<string, OnlineDeliveryPodRecord>();
+  const makeKey = (p: OnlineDeliveryPodRecord) =>
+    `${String(p.planDate || '').trim()}::${String(p.orderNumber || '').trim().toUpperCase()}`;
+
+  for (const p of localPods) {
+    if (!p?.orderNumber) continue;
+    byKey.set(makeKey(p), p);
+  }
+  for (const p of remotePods) {
+    if (!p?.orderNumber) continue;
+    const key = makeKey(p);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, p);
+    } else {
+      const existingTs = existing.updatedAt || existing.deliveredAt || '';
+      const remoteTs = p.updatedAt || p.deliveredAt || '';
+      byKey.set(key, remoteTs >= existingTs ? p : { ...p, ...existing, sheetsRowIndex: p.sheetsRowIndex });
+    }
+  }
+  return Array.from(byKey.values()).sort((a, b) =>
+    (b.deliveredAt || b.updatedAt || '').localeCompare(a.deliveredAt || a.updatedAt || '')
+  );
+}
+
+function sanitizePodStatus(raw: unknown): OnlineDeliveryPodStatus {
+  const s = String(raw ?? '').replace(/^'+/, '').trim().toLowerCase();
+  if (s === 'completed' || s.includes('สำเร็จ')) return 'completed';
+  if (s === 'cancelled' || s.includes('ยกเลิก') || s.includes('ตีกลับ')) return 'cancelled';
+  return 'deferred';
+}
+
+function parseOnlineDeliveryPodRows(values: any[][]): OnlineDeliveryPodRecord[] {
+  if (!Array.isArray(values) || values.length <= 1) return [];
+  const clean = (v: unknown) => String(v ?? '').replace(/^'+/, '').trim();
+  const toNum = (v: unknown): number => {
+    const n = Number(String(v ?? '').replace(/,/g, '').trim());
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const toCoord = (v: unknown): number | undefined => {
+    const s = clean(v);
+    if (!s) return undefined;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : undefined;
+  };
+
+  const result: OnlineDeliveryPodRecord[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i];
+    if (!Array.isArray(r)) continue;
+    const orderNumber = clean(r[2]);
+    if (!orderNumber) continue;
+    const status = sanitizePodStatus(r[24]);
+    const statusLabel =
+      clean(r[25]) ||
+      (status === 'completed' ? 'จัดส่งสำเร็จ' : status === 'cancelled' ? 'ยกเลิก' : 'เลื่อนส่ง');
+
+    result.push({
+      id: clean(r[0]) || `pod_${i + 1}`,
+      planDate: normalizeSheetsPlanDate(r[1]),
+      orderNumber,
+      orderGroupKey: clean(r[3]) || undefined,
+      platform: clean(r[4]) || 'ออนไลน์',
+      recipientName: clean(r[5]),
+      phone: normalizeThaiPhone(clean(r[6])),
+      address: clean(r[7]),
+      district: clean(r[8]),
+      postalCode: clean(r[9]),
+      skuSummary: clean(r[10]),
+      qty350ml: toNum(r[11]),
+      qty600ml: toNum(r[12]),
+      qty1500ml: toNum(r[13]),
+      totalPacks: toNum(r[14]),
+      itemsSummary: clean(r[15]),
+      customerNote: clean(r[16]),
+      needsTaxInvoice: clean(r[17]).toLowerCase() === 'true' || clean(r[17]) === '1' || clean(r[17]) === 'ขอใบกำกับภาษี',
+      driverId: clean(r[18]),
+      driverUsername: clean(r[19]),
+      driverName: clean(r[20]),
+      driverPhone: normalizeThaiPhone(clean(r[21])),
+      vehiclePlate: clean(r[22]),
+      assignedRoute: clean(r[23]),
+      status,
+      statusLabel,
+      driverNote: clean(r[26]),
+      photoProductUrl: clean(r[27]),
+      photoReceiptUrl: clean(r[28]),
+      photoLocationUrl: clean(r[29]),
+      latitude: toCoord(r[30]),
+      longitude: toCoord(r[31]),
+      locationText: clean(r[32]),
+      deliveredAt: clean(r[33]),
+      deliveredDateDisplay: clean(r[34]),
+      deliveredTimeDisplay: clean(r[35]),
+      syncedCompletedJobs: clean(r[36]).toLowerCase() === 'true' || clean(r[36]) === '1',
+      updatedAt: clean(r[37]) || clean(r[33]),
+      sheetsRowIndex: i + 1,
+    });
+  }
+  return result.sort((a, b) =>
+    (b.deliveredAt || b.updatedAt || '').localeCompare(a.deliveredAt || a.updatedAt || '')
+  );
+}
+
+function serializeOnlineDeliveryPodRow(pod: OnlineDeliveryPodRecord): any[] {
+  const cleanDate = normalizeSheetsPlanDate(pod.planDate);
+  const cleanOrder = String(pod.orderNumber || '').replace(/^'+/, '').trim();
+  const cleanPhone = String(pod.phone || '').replace(/^'+/, '').trim();
+  const cleanDriverPhone = String(pod.driverPhone || '').replace(/^'+/, '').trim();
+  return [
+    pod.id,
+    cleanDate ? `'${cleanDate}` : '',
+    cleanOrder ? `'${cleanOrder}` : '',
+    pod.orderGroupKey ? `'${pod.orderGroupKey}` : '',
+    pod.platform || 'ออนไลน์',
+    pod.recipientName || '',
+    cleanPhone ? `'${cleanPhone}` : '',
+    pod.address || '',
+    pod.district || '',
+    pod.postalCode ? `'${pod.postalCode}` : '',
+    pod.skuSummary || '',
+    Number(pod.qty350ml) || 0,
+    Number(pod.qty600ml) || 0,
+    Number(pod.qty1500ml) || 0,
+    Number(pod.totalPacks) || 0,
+    pod.itemsSummary || '',
+    pod.customerNote || '',
+    pod.needsTaxInvoice ? 'TRUE' : 'FALSE',
+    pod.driverId || '',
+    pod.driverUsername || '',
+    pod.driverName || '',
+    cleanDriverPhone ? `'${cleanDriverPhone}` : '',
+    pod.vehiclePlate || '',
+    pod.assignedRoute || '',
+    pod.status,
+    pod.statusLabel || '',
+    pod.driverNote || '',
+    pod.photoProductUrl || '',
+    pod.photoReceiptUrl || '',
+    pod.photoLocationUrl || '',
+    pod.latitude !== undefined && Number.isFinite(pod.latitude) ? pod.latitude : '',
+    pod.longitude !== undefined && Number.isFinite(pod.longitude) ? pod.longitude : '',
+    pod.locationText || '',
+    pod.deliveredAt || '',
+    pod.deliveredDateDisplay ? `'${pod.deliveredDateDisplay}` : '',
+    pod.deliveredTimeDisplay ? `'${pod.deliveredTimeDisplay}` : '',
+    pod.syncedCompletedJobs ? 'TRUE' : 'FALSE',
+    pod.updatedAt || new Date().toISOString(),
+  ];
+}
+
+async function ensureOnlineDeliveryPodTabReady(spreadsheetId: string): Promise<any[][]> {
+  let existingRows: any[][] = [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', ONLINE_DELIVERY_POD_TAB_NAME);
+    existingRows = Array.isArray(res?.values) ? res.values : [];
+  } catch {
+    existingRows = [];
+  }
+
+  if (existingRows.length === 0) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'createSheet',
+        ONLINE_DELIVERY_POD_TAB_NAME,
+        undefined,
+        ONLINE_DELIVERY_POD_HEADERS
+      );
+    } catch {
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        ONLINE_DELIVERY_POD_TAB_NAME,
+        undefined,
+        ONLINE_DELIVERY_POD_HEADERS
+      );
+    }
+    return [ONLINE_DELIVERY_POD_HEADERS];
+  }
+  return existingRows;
+}
+
+export const fetchOnlineDeliveryPodsFromSheet = async (
+  spreadsheetId: string
+): Promise<OnlineDeliveryPodRecord[]> => {
+  if (!spreadsheetId) return [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', ONLINE_DELIVERY_POD_TAB_NAME);
+    const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+    return parseOnlineDeliveryPodRows(values);
+  } catch {
+    return [];
+  }
+};
+
+export const upsertOnlineDeliveryPodToSheet = async (
+  spreadsheetId: string,
+  pod: OnlineDeliveryPodRecord
+): Promise<OnlineDeliveryPodRecord> => {
+  if (!spreadsheetId) return pod;
+  const existingRows = await ensureOnlineDeliveryPodTabReady(spreadsheetId);
+  const cleanPlanDate = normalizeSheetsPlanDate(pod.planDate);
+  const cleanOrderKey = String(pod.orderNumber || '').replace(/^'+/, '').trim().toUpperCase();
+
+  let matchedRowIndex = -1;
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (!Array.isArray(row)) continue;
+    const rowId = String(row[0] ?? '').replace(/^'+/, '').trim();
+    const rowDate = normalizeSheetsPlanDate(row[1]);
+    const rowOrder = String(row[2] ?? '').replace(/^'+/, '').trim().toUpperCase();
+    if (
+      (pod.id && rowId === pod.id) ||
+      (cleanPlanDate && cleanOrderKey && rowDate === cleanPlanDate && rowOrder === cleanOrderKey)
+    ) {
+      matchedRowIndex = i + 1;
+      break;
+    }
+  }
+
+  const serialized = serializeOnlineDeliveryPodRow(pod);
+  if (matchedRowIndex >= 2) {
+    await gasRequest(
+      spreadsheetId,
+      'updateRow',
+      ONLINE_DELIVERY_POD_TAB_NAME,
+      matchedRowIndex,
+      serialized
+    );
+    return { ...pod, sheetsRowIndex: matchedRowIndex };
+  }
+
+  await gasRequest(spreadsheetId, 'appendRow', ONLINE_DELIVERY_POD_TAB_NAME, undefined, serialized);
+  return { ...pod, sheetsRowIndex: existingRows.length + 1 };
+};
+
 
 
 

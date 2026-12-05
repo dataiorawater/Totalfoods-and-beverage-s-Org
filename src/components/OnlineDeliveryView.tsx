@@ -3,6 +3,7 @@ import {
   OnlineDeliveryDataset,
   OnlineDeliveryPhotoKey,
   OnlineDeliveryPhotoSlotResult,
+  OnlineDeliveryPodRecord,
   OnlineDeliveryRecord,
   ResolvedOnlineDeliveryPhotos,
   RoleDefinition,
@@ -10,6 +11,12 @@ import {
   StaffUser,
 } from '../types';
 import { hasPermission } from '../services/permissions';
+import {
+  fetchOnlineDeliveryPodsFromSheet,
+  loadLocalOnlineDeliveryPods,
+  mergeOnlineDeliveryPods,
+  saveLocalOnlineDeliveryPods,
+} from '../services/googleSheets';
 import {
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   DEFAULT_ONLINE_SPREADSHEET_ID,
@@ -222,6 +229,17 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
             { forceRefresh }
           );
           setDataset(data);
+          if (sheetsConfig?.spreadsheetId) {
+            fetchOnlineDeliveryPodsFromSheet(sheetsConfig.spreadsheetId)
+              .then((remotePods) => {
+                const merged = mergeOnlineDeliveryPods(remotePods, loadLocalOnlineDeliveryPods());
+                setDriverPods(merged);
+                saveLocalOnlineDeliveryPods(merged);
+              })
+              .catch(() => {
+                // Keep cached local POD records if remote fetch fails
+              });
+          }
           if (forceRefresh && onShowToast) {
             const tabSummaryText = data.tabs
               .map((t) => `${t.name} ${t.rowCount.toLocaleString()}`)
@@ -242,8 +260,31 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
           setIsLoading(false);
         }
       },
-      [effectiveSpreadsheetId, sheetsConfig?.gasUrl, onShowToast]
+      [effectiveSpreadsheetId, sheetsConfig?.gasUrl, sheetsConfig?.spreadsheetId, onShowToast]
     );
+
+    const [driverPods, setDriverPods] = useState<OnlineDeliveryPodRecord[]>(() =>
+      loadLocalOnlineDeliveryPods()
+    );
+
+    // Load Driver POD audit records from main Google Sheet on mount / spreadsheet change
+    useEffect(() => {
+      if (!sheetsConfig?.spreadsheetId) return;
+      let cancelled = false;
+      fetchOnlineDeliveryPodsFromSheet(sheetsConfig.spreadsheetId)
+        .then((remotePods) => {
+          if (cancelled) return;
+          const merged = mergeOnlineDeliveryPods(remotePods, loadLocalOnlineDeliveryPods());
+          setDriverPods(merged);
+          saveLocalOnlineDeliveryPods(merged);
+        })
+        .catch(() => {
+          // ignore
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [sheetsConfig?.spreadsheetId]);
 
     // Lazy-load ONLY when this view mounts (i.e. when user clicks into งานออนไลน์ -> ข้อมูลการจัดส่ง)
     // or when onlineSpreadsheetId changes in Settings
@@ -266,7 +307,12 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
 
     // Reset selectedTab if current tab no longer exists in loaded dataset
     useEffect(() => {
-      if (selectedTab !== 'all' && dataset && !dataset.tabs.some((t) => t.name === selectedTab)) {
+      if (
+        selectedTab !== 'all' &&
+        selectedTab !== 'Driver_POD' &&
+        dataset &&
+        !dataset.tabs.some((t) => t.name === selectedTab)
+      ) {
         setSelectedTab('all');
       }
     }, [dataset, selectedTab]);
@@ -654,8 +700,68 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
       }
     };
 
-    const allRecords = dataset?.records || [];
-    const tabs = dataset?.tabs || [];
+    // Convert Driver POD records (OnlineDeliveryPOD) into OnlineDeliveryRecord shape for unified inspection
+    const driverPodDeliveryRecords = useMemo<OnlineDeliveryRecord[]>(() => {
+      return driverPods.map((pod, idx) => ({
+        uid: `Driver_POD__${pod.id}__${idx}`,
+        sheetTab: 'Driver_POD',
+        rowNumber: pod.sheetsRowIndex || idx + 2,
+        jobId: pod.orderNumber,
+        jobType: pod.platform || 'ออนไลน์',
+        customerName: pod.recipientName || '-',
+        customerPhone: pod.phone || '',
+        deliveryAddress: pod.address || '',
+        district: pod.district || pod.postalCode || '',
+        customerNote: pod.customerNote || '',
+        sku: pod.skuSummary || '',
+        qty350ml: pod.qty350ml || 0,
+        qty600ml: pod.qty600ml || 0,
+        qty1500ml: pod.qty1500ml || 0,
+        totalQty:
+          pod.totalPacks || (pod.qty350ml || 0) + (pod.qty600ml || 0) + (pod.qty1500ml || 0),
+        purchaseDateRaw: pod.planDate || '',
+        purchaseDateDisplay: pod.planDate || '',
+        driver: pod.vehiclePlate || pod.driverName || '',
+        driverName: pod.driverName || '',
+        driverPhone: pod.driverPhone || '',
+        status: pod.statusLabel || (pod.status === 'completed' ? 'จัดส่งสำเร็จ' : pod.status === 'cancelled' ? 'ยกเลิก' : 'เลื่อนส่ง'),
+        driverNote: pod.driverNote || '',
+        deliveredTimeDisplay: [pod.deliveredDateDisplay, pod.deliveredTimeDisplay]
+          .filter(Boolean)
+          .join(' '),
+        deliveredDateDisplay: pod.deliveredDateDisplay || '',
+        deliveredDateIso: pod.planDate || '',
+        deliveryLocation: pod.locationText || '',
+        photoReceipt: pod.photoReceiptUrl || '',
+        photoProduct: pod.photoProductUrl || '',
+        photoLocation: pod.photoLocationUrl || '',
+        checkedStatus: pod.syncedCompletedJobs ? 'ซิงก์แล้ว' : '',
+      }));
+    }, [driverPods]);
+
+    const sheetRecords = dataset?.records || [];
+
+    // Deduplicate: in 'all' view include non-duplicated Driver_POD logs (postponed/cancelled/unsynced)
+    const allRecords = useMemo(() => {
+      const completedJobIds = new Set(
+        sheetRecords
+          .filter((r) => r.sheetTab === 'Completed_Jobs')
+          .map((r) => String(r.jobId || '').trim().toUpperCase())
+      );
+      const extraPods = driverPodDeliveryRecords.filter(
+        (p) => !completedJobIds.has(String(p.jobId || '').trim().toUpperCase())
+      );
+      return [...extraPods, ...sheetRecords];
+    }, [sheetRecords, driverPodDeliveryRecords]);
+
+    const tabs = useMemo(() => {
+      const base = dataset?.tabs || [];
+      if (driverPodDeliveryRecords.length === 0) return base;
+      return [
+        ...base,
+        { name: 'Driver_POD', rowCount: driverPodDeliveryRecords.length },
+      ];
+    }, [dataset?.tabs, driverPodDeliveryRecords.length]);
 
     // Dynamic filter options derived from loaded sheet records
     const distinctChannels = useMemo(() => {
@@ -695,8 +801,9 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
     // Scoped records by tab first
     const tabScopedRecords = useMemo(() => {
       if (selectedTab === 'all') return allRecords;
-      return allRecords.filter((r) => r.sheetTab === selectedTab);
-    }, [allRecords, selectedTab]);
+      if (selectedTab === 'Driver_POD') return driverPodDeliveryRecords;
+      return sheetRecords.filter((r) => r.sheetTab === selectedTab);
+    }, [allRecords, driverPodDeliveryRecords, sheetRecords, selectedTab]);
 
     // Full filtered records
     const filteredRecords = useMemo(() => {
@@ -1089,6 +1196,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                   </button>
                   {tabs.map((t) => {
                     const active = selectedTab === t.name;
+                    const tabLabel = t.name === 'Driver_POD' ? 'บันทึกคนขับ' : t.name;
                     return (
                       <button
                         key={t.name}
@@ -1102,7 +1210,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        {t.name} ({t.rowCount.toLocaleString()})
+                        {tabLabel} ({t.rowCount.toLocaleString()})
                       </button>
                     );
                   })}

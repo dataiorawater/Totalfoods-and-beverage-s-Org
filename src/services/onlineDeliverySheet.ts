@@ -2,6 +2,7 @@ import {
   OnlineDeliveryDataset,
   OnlineDeliveryPhotoKey,
   OnlineDeliveryPhotoSlotResult,
+  OnlineDeliveryPodRecord,
   OnlineDeliveryRecord,
   OnlineDeliveryTabSummary,
   ResolvedOnlineDeliveryPhotos,
@@ -1942,5 +1943,217 @@ export async function updateOnlineDeliveryCheckedStatus(
     };
   }
 }
+
+// ============================================================
+// Sync Completed Driver POD -> Completed_Jobs Tab (Dynamic Header Mapping)
+// ============================================================
+
+export interface SyncCompletedJobsResult {
+  success: boolean;
+  action?: 'appended' | 'updated';
+  rowIndex?: number;
+  error?: string;
+}
+
+const DEFAULT_COMPLETED_JOBS_HEADERS = [
+  'Job ID',
+  'Job Type',
+  'Customer Name',
+  'Customer Phone',
+  'Delivery Address',
+  'District',
+  'Customer Note',
+  'SKU',
+  'Quantity 350 ml',
+  'Quantity 600 ml',
+  'Quantity 1500 ml',
+  'Purchase Date',
+  'Driver',
+  'Status',
+  'Driver Note',
+  'Delivered Date',
+  'Delivered Time',
+  'Delivery Location',
+  'Photo Receipt',
+  'Photo Product',
+  'Photo Location',
+  'Checked',
+];
+
+function formatSheetsSafeText(val: string): string {
+  const s = String(val || '').replace(/^'+/, '').trim();
+  if (!s) return '';
+  // Preserve leading zeros (phones) and long numeric IDs (Shopee/Lazada/TikTok order IDs)
+  if (/^0\d+$/.test(s) || /^\d{11,}$/.test(s)) {
+    return `'${s}`;
+  }
+  return s;
+}
+
+export async function syncDriverPodToCompletedJobsSheet(
+  pod: OnlineDeliveryPodRecord,
+  options?: {
+    spreadsheetId?: string;
+    gasUrl?: string;
+  }
+): Promise<SyncCompletedJobsResult> {
+  const spreadsheetId =
+    extractGoogleSheetId(options?.spreadsheetId) || DEFAULT_ONLINE_SPREADSHEET_ID;
+  const targetGasUrl = resolveGasUrl(options?.gasUrl);
+
+  try {
+    // 1. Read Completed_Jobs headers & existing rows so we align dynamically with actual sheet columns
+    const tabRes = await fetchSingleOnlineTab(spreadsheetId, 'Completed_Jobs', targetGasUrl);
+    const values = tabRes.notFound ? [] : tabRes.values;
+
+    const headerRow =
+      values.length > 0 && Array.isArray(values[0]) && values[0].length > 0
+        ? values[0]
+        : DEFAULT_COMPLETED_JOBS_HEADERS;
+    const normalizedHeaders = headerRow.map(normalizeHeaderKey);
+
+    const colJobId = findColumnIndex(normalizedHeaders, ['job id', 'jobid', 'order id', 'เลขออเดอร์']);
+    const colJobType = findColumnIndex(normalizedHeaders, ['job type', 'channel', 'platform', 'ช่องทาง']);
+    const colCustomerName = findColumnIndex(normalizedHeaders, ['customer name', 'customer', 'ชื่อลูกค้า']);
+    const colCustomerPhone = findColumnIndex(normalizedHeaders, ['customer phone', 'phone', 'เบอร์โทร']);
+    const colAddress = findColumnIndex(normalizedHeaders, ['delivery address', 'address', 'ที่อยู่']);
+    const colDistrict = findColumnIndex(normalizedHeaders, ['district', 'เขต', 'อำเภอ']);
+    const colCustomerNote = findColumnIndex(normalizedHeaders, ['customer note', 'หมายเหตุลูกค้า']);
+    const colSku = findColumnIndex(normalizedHeaders, ['sku', 'รหัสสินค้า']);
+    const colQty350 = findColumnIndex(normalizedHeaders, ['quantity 350 ml', 'qty 350 ml', '350 ml', '350ml']);
+    const colQty600 = findColumnIndex(normalizedHeaders, ['quantity 600 ml', 'qty 600 ml', '600 ml', '600ml']);
+    const colQty1500 = findColumnIndex(normalizedHeaders, ['quantity 1500 ml', 'qty 1500 ml', '1500 ml', '1500ml']);
+    const colPurchaseDate = findColumnIndex(normalizedHeaders, ['purchase date', 'order date', 'วันที่สั่งซื้อ']);
+    const colDriver = findColumnIndex(normalizedHeaders, ['driver', 'คนขับ', 'ทะเบียนรถ']);
+    const colStatus = findColumnIndex(normalizedHeaders, ['status', 'สถานะ']);
+    const colDriverNote = findColumnIndex(normalizedHeaders, ['driver note', 'หมายเหตุคนขับ']);
+    const colDeliveredDate = findColumnIndex(normalizedHeaders, ['delivered date', 'วันที่จัดส่ง']);
+    const colDeliveredTime = findColumnIndex(normalizedHeaders, ['delivered time', 'เวลาจัดส่ง']);
+    const colDeliveryLocation = findColumnIndex(normalizedHeaders, ['delivery location', 'location', 'พิกัด']);
+    const colPhotoReceipt = findColumnIndex(normalizedHeaders, ['photo receipt', 'ใบเสร็จ']);
+    const colPhotoProduct = findColumnIndex(normalizedHeaders, ['photo product', 'รูปสินค้า']);
+    const colPhotoLocation = findColumnIndex(normalizedHeaders, ['photo location', 'รูปสถานที่']);
+    const colChecked = findColumnIndex(normalizedHeaders, ['checked', 'ตรวจสอบ']);
+
+    // Check if this Job ID already exists in Completed_Jobs (update in-place to avoid duplicate rows)
+    const targetOrderKey = String(pod.orderNumber || '').replace(/^'+/, '').trim().toUpperCase();
+    let existingRowIndex = -1;
+    let existingRowValues: any[] = [];
+    if (colJobId >= 0 && targetOrderKey) {
+      for (let i = 1; i < values.length; i++) {
+        const row = values[i];
+        if (!Array.isArray(row)) continue;
+        const cellJobId = String(row[colJobId] ?? '').replace(/^'+/, '').trim().toUpperCase();
+        if (cellJobId === targetOrderKey) {
+          existingRowIndex = i + 1; // 1-based Google Sheets row index
+          existingRowValues = [...row];
+          break;
+        }
+      }
+    }
+
+    const rowData: any[] = new Array(headerRow.length).fill('');
+    if (existingRowValues.length > 0) {
+      for (let c = 0; c < headerRow.length; c++) {
+        rowData[c] = existingRowValues[c] ?? '';
+      }
+    }
+
+    const setCol = (idx: number, val: any) => {
+      if (idx >= 0 && idx < rowData.length) {
+        rowData[idx] = val;
+      }
+    };
+
+    setCol(colJobId, formatSheetsSafeText(pod.orderNumber));
+    setCol(colJobType, pod.platform || 'ออนไลน์');
+    setCol(colCustomerName, pod.recipientName || '');
+    setCol(colCustomerPhone, formatSheetsSafeText(pod.phone));
+    setCol(colAddress, pod.address || '');
+    setCol(colDistrict, pod.district || pod.postalCode || '');
+    setCol(colCustomerNote, pod.customerNote || '');
+    setCol(colSku, pod.skuSummary || '');
+    setCol(colQty350, Number(pod.qty350ml) || 0);
+    setCol(colQty600, Number(pod.qty600ml) || 0);
+    setCol(colQty1500, Number(pod.qty1500ml) || 0);
+    setCol(colPurchaseDate, pod.planDate ? `'${pod.planDate}` : '');
+    setCol(colDriver, pod.vehiclePlate || pod.driverName || '');
+    setCol(colStatus, pod.statusLabel || 'จัดส่งสำเร็จ');
+    setCol(colDriverNote, pod.driverNote || '');
+    setCol(colDeliveredDate, pod.deliveredDateDisplay ? `'${pod.deliveredDateDisplay}` : '');
+    setCol(colDeliveredTime, pod.deliveredTimeDisplay ? `'${pod.deliveredTimeDisplay}` : '');
+    setCol(colDeliveryLocation, pod.locationText || '');
+    setCol(colPhotoReceipt, pod.photoReceiptUrl || '');
+    setCol(colPhotoProduct, pod.photoProductUrl || '');
+    setCol(colPhotoLocation, pod.photoLocationUrl || '');
+    if (colChecked >= 0 && existingRowIndex === -1) {
+      rowData[colChecked] = '';
+    }
+
+    const payload: Record<string, any> =
+      existingRowIndex >= 2
+        ? {
+            action: 'updateRow',
+            spreadsheetId,
+            sheet: 'Completed_Jobs',
+            rowIndex: existingRowIndex,
+            rowData,
+          }
+        : {
+            action: 'appendRow',
+            spreadsheetId,
+            sheet: 'Completed_Jobs',
+            rowData,
+          };
+
+    const res = await fetch(targetGasUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+    });
+
+    const text = await res.text();
+    if (text.includes('<!DOCTYPE html>') || text.includes('<html')) {
+      return {
+        success: false,
+        error: 'ไม่สามารถเชื่อมต่อ Google Apps Script เพื่อบันทึกลงชีท Completed_Jobs ได้',
+      };
+    }
+
+    let json: Record<string, any> = {};
+    try {
+      json = JSON.parse(text);
+    } catch {
+      return {
+        success: false,
+        error: `การตอบกลับจาก Completed_Jobs ไม่ถูกต้อง (${res.status})`,
+      };
+    }
+
+    if (json?.error) {
+      return { success: false, error: String(json.error) };
+    }
+
+    // Invalidate OnlineDelivery cache so "ข้อมูลการจัดส่ง" immediately reflects the new record
+    memoryCache.delete(spreadsheetId);
+    try {
+      localStorage.removeItem(ONLINE_DELIVERY_CACHE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+
+    return {
+      success: true,
+      action: existingRowIndex >= 2 ? 'updated' : 'appended',
+      rowIndex: existingRowIndex >= 2 ? existingRowIndex : values.length + 1,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'เกิดข้อผิดพลาดขณะซิงก์ข้อมูลเข้า Completed_Jobs',
+    };
+  }
+}
+
 
 

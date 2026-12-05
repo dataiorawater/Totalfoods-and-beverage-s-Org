@@ -22,6 +22,7 @@ import {
   ChevronRight,
   Package,
   ClipboardList,
+  ClipboardCheck,
   Receipt,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
@@ -43,6 +44,7 @@ export type NavTabId =
   | 'new_order'
   | 'logistics_dashboard'
   | 'logistics'
+  | 'driver_jobs'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -241,6 +243,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         alertTone: deliveryCount > 0 ? 'amber' : 'neutral',
       },
       {
+        key: 'driver_jobs',
+        sidebarId: 'sidebar-tab-driver-jobs',
+        tab: 'driver_jobs',
+        icon: ClipboardCheck,
+        title: 'งานจัดส่งของฉัน (สำหรับคนขับออนไลน์)',
+        label: 'งานจัดส่งของฉัน',
+      },
+      {
         key: 'fleet_vehicles',
         sidebarId: 'sidebar-tab-fleet-vehicles',
         tab: 'fleet_vehicles',
@@ -434,6 +444,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     expenses: 'ค่าใช้จ่าย',
     logistics_dashboard: 'สรุปจัดส่ง',
     logistics: 'แผนจัดส่ง',
+    driver_jobs: 'งานของฉัน',
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',
     hired_vehicles: 'รถจ้าง',
