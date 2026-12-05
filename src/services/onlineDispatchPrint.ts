@@ -51,6 +51,64 @@ export interface OnlineDispatchLandscapePrintParams {
   orders: PrintableDispatchOrderRow[];
 }
 
+/**
+ * Compacts verbose Thai shipping addresses into a concise, 100% legible format
+ * without cutting off house numbers, buildings, sois, or streets.
+ */
+export function compactThaiAddress(
+  address?: string,
+  districtLabel?: string,
+  postalCode?: string
+): string {
+  let text = String(address || '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/,+/g, ' ')
+    .trim();
+
+  if (!text || text === '-') {
+    return [districtLabel, postalCode && postalCode !== 'MASKED' ? postalCode : '']
+      .filter(Boolean)
+      .join(' ') || '-';
+  }
+
+  // Strip country boilerplate
+  text = text
+    .replace(/\bThailand\b/gi, '')
+    .replace(/ประเทศไทย/g, '')
+    // Unambiguous standard Thai address abbreviations
+    .replace(/กรุงเทพมหานคร/g, 'กทม.')
+    .replace(/กรุงเทพฯ/g, 'กทม.')
+    .replace(/จังหวัด\s*/g, 'จ.')
+    .replace(/อำเภอ\s*/g, 'อ.')
+    .replace(/ตำบล\s*/g, 'ต.')
+    .replace(/ถนน\s*/g, 'ถ.')
+    .replace(/ซอย\s*/g, 'ซ.')
+    .replace(/หมู่บ้าน\s*/g, 'มบ.')
+    .replace(/หมู่ที่\s*/g, 'ม.')
+    .replace(/อาคาร\s*/g, 'อาค.')
+    .replace(/คอนโดมิเนียม\s*/g, 'คอนโด')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const cleanDistrict = String(districtLabel || '')
+    .replace(/กรุงเทพมหานคร/g, 'กทม.')
+    .replace(/อำเภอ\s*/g, 'อ.')
+    .replace(/เขต\s*/g, '')
+    .trim();
+
+  if (cleanDistrict && !text.includes(cleanDistrict)) {
+    text = `${text} ${cleanDistrict}`;
+  }
+
+  const cleanZip = String(postalCode || '').trim();
+  if (cleanZip && cleanZip !== 'MASKED' && /^\d{5}$/.test(cleanZip) && !text.includes(cleanZip)) {
+    text = `${text} ${cleanZip}`;
+  }
+
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 function escapeHtml(value: unknown): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -60,124 +118,157 @@ function escapeHtml(value: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
-function getSlaColor(priority: PrintableDispatchOrderRow['slaPriority']): string {
-  switch (priority) {
-    case 'critical':
-      return '#DC2626';
-    case 'due_soon':
-      return '#D97706';
-    case 'normal':
-      return '#16A34A';
-    default:
-      return '#64748B';
-  }
+function getDensityTier(orderCount: number): 'comfort' | 'compact' | 'ultra' {
+  if (orderCount >= 31) return 'ultra';
+  if (orderCount >= 23) return 'compact';
+  return 'comfort';
 }
 
 function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintParams): string {
   const printedAt = new Date().toLocaleString('th-TH', {
     day: '2-digit',
     month: '2-digit',
-    year: 'numeric',
+    year: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
   });
 
-  const productCardsHtml = params.productSummary
+  const density = getDensityTier(params.orders.length);
+
+  // Ultra-compact inline pick-list chips (grouped by product name)
+  const productChipsHtml = params.productSummary
     .map(
       (p) => `
-      <div class="sku-item">
-        <div class="sku-left">
-          <span class="check-box check-box-sm"></span>
-          <span class="sku-name">${escapeHtml(p.displayName)}</span>
-        </div>
-        <div class="sku-qty">
-          <strong>${p.packs.toLocaleString()} แพค</strong>
-          <span class="muted">(${p.units} ชุด)</span>
-        </div>
-      </div>`
+      <span class="sku-chip">
+        <span class="check-box check-box-xs"></span>
+        <span class="sku-name">${escapeHtml(p.displayName)}</span>
+        <strong class="sku-packs">${p.packs.toLocaleString()} แพค</strong>
+      </span>`
     )
     .join('');
 
   const rowsHtml = params.orders
     .map((ord, idx) => {
-      const slaColor = getSlaColor(ord.slaPriority);
+      // Single-line compact product summary (joins multiple products with " + ")
       const multiProduct = ord.items.length > 1;
-      const itemsHtml = ord.items
-        .map(
-          (it) => `
-          <div class="prod-row">
-            <span class="prod-name">${escapeHtml(it.displayName)}</span>
-            ${
-              multiProduct
-                ? `<span class="prod-subqty">${it.totalPacks.toLocaleString()} แพค</span>`
-                : ''
-            }
-          </div>`
-        )
-        .join('');
+      const itemsInlineHtml =
+        ord.items.length > 0
+          ? ord.items
+              .map((it) =>
+                multiProduct
+                  ? `<span class="prod-seg">${escapeHtml(it.displayName)} <b>(${it.totalPacks.toLocaleString()})</b></span>`
+                  : `<span class="prod-seg">${escapeHtml(it.displayName)}</span>`
+              )
+              .join('<span class="prod-plus"> + </span>')
+          : '<span class="muted-dash">-</span>';
 
-      const noteBlocks: string[] = [];
+      // Single-line flowing inline notes + tax invoice
+      const noteSpans: string[] = [];
       if (ord.taxInvoiceSummary) {
-        noteBlocks.push(`<div class="tag-tax">${escapeHtml(ord.taxInvoiceSummary)}</div>`);
+        noteSpans.push(`<span class="tag-tax">${escapeHtml(ord.taxInvoiceSummary)}</span>`);
       }
       if (ord.weekdayOfficeHoursOnly) {
-        noteBlocks.push(`<div class="tag-office">[ส่ง จ.–ศ. / เวลาราชการ]</div>`);
+        noteSpans.push(`<span class="tag-office">[จ-ศ]</span>`);
       }
       if (ord.carryoverReason) {
-        noteBlocks.push(`<div class="tag-carry">${escapeHtml(ord.carryoverReason)}</div>`);
+        noteSpans.push(`<span class="tag-carry">${escapeHtml(ord.carryoverReason)}</span>`);
       }
       if (ord.combinedNote) {
-        noteBlocks.push(`<div class="tag-note">${escapeHtml(ord.combinedNote)}</div>`);
+        noteSpans.push(`<span class="tag-note">${escapeHtml(ord.combinedNote)}</span>`);
       }
 
-      const fullAddress = [ord.address, ord.districtLabel].filter(Boolean).join(' ');
+      // Concise inline urgency/carryover tag next to order number (only when actionable)
+      const orderFlags: string[] = [];
+      if (ord.slaPriority === 'critical') {
+        orderFlags.push(`<span class="flag-crit">ด่วน</span>`);
+      }
+      if (ord.carryoverLabel) {
+        orderFlags.push(
+          `<span class="${ord.carryoverRepeated ? 'flag-crit' : 'flag-carry'}">${escapeHtml(
+            ord.carryoverLabel
+          )}</span>`
+        );
+      }
+
+      const compactAddr = compactThaiAddress(ord.address, ord.districtLabel, ord.postalCode);
 
       return `
       <tr>
         <td class="col-idx">${idx + 1}</td>
         <td class="col-order">
-          <div class="order-no">${escapeHtml(ord.orderNumber)}</div>
-          <div class="order-sub">
-            <span class="zip-inline">${escapeHtml(ord.postalCode || '-')}</span>
-            <span class="sep">·</span>
-            <span>${escapeHtml(ord.platform)}</span>
-            <span class="sep">·</span>
-            <span style="color:${slaColor};font-weight:700;">${escapeHtml(ord.slaShortLabel)}</span>
-          </div>
-          <div class="order-meta">
-            <span>${escapeHtml(ord.compactOrderTime)}</span>
-            ${
-              ord.carryoverLabel
-                ? `<span class="sep">·</span><span style="color:${
-                    ord.carryoverRepeated ? '#DC2626' : '#4338CA'
-                  };font-weight:700;">${escapeHtml(ord.carryoverLabel)}</span>`
-                : ''
-            }
-          </div>
+          <span class="order-no">${escapeHtml(ord.orderNumber)}</span>${
+            orderFlags.length > 0 ? ` ${orderFlags.join(' ')}` : ''
+          }
         </td>
-        <td class="col-recipient">
-          <div class="rec-name">${escapeHtml(ord.recipientName || '-')}</div>
-        </td>
-        <td class="col-phone">
-          <div class="rec-phone">${escapeHtml(ord.phone || '-')}</div>
-        </td>
-        <td class="col-address">
-          <div class="rec-addr">${escapeHtml(fullAddress || '-')}</div>
-        </td>
-        <td class="col-items">${itemsHtml || '-'}</td>
-        <td class="col-packs">
-          <div class="packs-main">${ord.totalPacks.toLocaleString()} แพค</div>
-          <div class="packs-sub">${ord.totalQuantity} ชุด</div>
-        </td>
-        <td class="col-notes">
-          ${noteBlocks.length > 0 ? noteBlocks.join('') : '<span class="muted-dash">-</span>'}
-        </td>
-        <td class="col-done">
-          <span class="check-box">${ord.isCompleted ? '✓' : ''}</span>
-        </td>
+        <td class="col-recipient">${escapeHtml(ord.recipientName || '-')}</td>
+        <td class="col-phone">${escapeHtml(ord.phone || '-')}</td>
+        <td class="col-address">${escapeHtml(compactAddr)}</td>
+        <td class="col-items">${itemsInlineHtml}</td>
+        <td class="col-packs">${ord.totalPacks.toLocaleString()}</td>
+        <td class="col-notes">${
+          noteSpans.length > 0 ? noteSpans.join('<span class="sep"> · </span>') : '<span class="muted-dash">-</span>'
+        }</td>
+        <td class="col-done"><span class="check-box">${ord.isCompleted ? '✓' : ''}</span></td>
       </tr>`;
     })
     .join('');
+
+  // Dynamic density tokens calibrated for 35 orders on 1 single A4 landscape page (297x210mm)
+  const densityCss =
+    density === 'ultra'
+      ? `
+      @page { size: A4 landscape; margin: 4.5mm 5.5mm; }
+      html, body { font-size: 7.4px; line-height: 1.1; }
+      .doc-header { padding-bottom: 3px; margin-bottom: 3.5px; }
+      .doc-title { font-size: 11px; }
+      .doc-meta-line { font-size: 8px; }
+      .sku-strip { padding: 3px 5px; margin-bottom: 3.5px; gap: 2px 6px; }
+      .sku-chip { font-size: 7.5px; }
+      table.dispatch-table th { font-size: 7.4px; padding: 2px 2.5px; }
+      table.dispatch-table td { font-size: 7.4px; padding: 1.4px 2.5px; line-height: 1.1; }
+      .order-no, .col-phone { font-size: 7.2px; }
+      .col-packs { font-size: 8px; }
+      .check-box { width: 10px; height: 10px; font-size: 7.5px; }
+      .check-box-xs { width: 8px; height: 8px; }
+      .doc-footer { margin-top: 4px; padding-top: 6px; font-size: 7.5px; }
+    `
+      : density === 'compact'
+      ? `
+      @page { size: A4 landscape; margin: 5mm 6mm; }
+      html, body { font-size: 8px; line-height: 1.15; }
+      .doc-header { padding-bottom: 3.5px; margin-bottom: 4px; }
+      .doc-title { font-size: 11.5px; }
+      .doc-meta-line { font-size: 8.5px; }
+      .sku-strip { padding: 3.5px 6px; margin-bottom: 4px; gap: 3px 7px; }
+      .sku-chip { font-size: 8px; }
+      table.dispatch-table th { font-size: 8px; padding: 2.5px 3px; }
+      table.dispatch-table td { font-size: 8px; padding: 2px 3px; line-height: 1.15; }
+      .order-no, .col-phone { font-size: 7.8px; }
+      .col-packs { font-size: 8.5px; }
+      .check-box { width: 11px; height: 11px; font-size: 8px; }
+      .check-box-xs { width: 9px; height: 9px; }
+      .doc-footer { margin-top: 5px; padding-top: 8px; font-size: 8px; }
+    `
+      : `
+      @page { size: A4 landscape; margin: 5.5mm 6.5mm; }
+      html, body { font-size: 8.6px; line-height: 1.2; }
+      .doc-header { padding-bottom: 4px; margin-bottom: 5px; }
+      .doc-title { font-size: 12px; }
+      .doc-meta-line { font-size: 9px; }
+      .sku-strip { padding: 4px 7px; margin-bottom: 5px; gap: 3px 8px; }
+      .sku-chip { font-size: 8.5px; }
+      table.dispatch-table th { font-size: 8.4px; padding: 3px 4px; }
+      table.dispatch-table td { font-size: 8.5px; padding: 2.5px 4px; line-height: 1.2; }
+      .order-no, .col-phone { font-size: 8.3px; }
+      .col-packs { font-size: 9px; }
+      .check-box { width: 12px; height: 12px; font-size: 8.5px; }
+      .check-box-xs { width: 9.5px; height: 9.5px; }
+      .doc-footer { margin-top: 7px; padding-top: 10px; font-size: 8.5px; }
+    `;
+
+  const vehicleInfoParts: string[] = [];
+  if (params.vehiclePlate) vehicleInfoParts.push(`รถ: ${params.vehiclePlate}`);
+  if (params.driverName) vehicleInfoParts.push(`คนขับ: ${params.driverName}`);
 
   return `<!DOCTYPE html>
 <html lang="th">
@@ -188,11 +279,6 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
-    @page {
-      size: A4 landscape;
-      margin: 8mm 9mm;
-    }
-
     * {
       box-sizing: border-box;
     }
@@ -203,48 +289,46 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       background: #ffffff;
       color: #0F172A;
       font-family: 'Prompt', 'Sarabun', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      font-size: 10px;
-      line-height: 1.32;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
 
+    /* Compact 1-row Document Header */
     .doc-header {
       display: flex;
-      align-items: flex-start;
+      align-items: baseline;
       justify-content: space-between;
-      gap: 12px;
-      border-bottom: 1.5px solid #0F172A;
-      padding-bottom: 6px;
-      margin-bottom: 8px;
+      gap: 10px;
+      border-bottom: 1.4px solid #0F172A;
+    }
+
+    .doc-left {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 0 7px;
+      min-width: 0;
     }
 
     .doc-title {
-      font-size: 13.5px;
       font-weight: 700;
       color: #0F172A;
-      line-height: 1.25;
+      white-space: nowrap;
     }
 
-    .doc-sub {
-      font-size: 10px;
-      color: #475569;
-      margin-top: 2px;
-    }
-
-    .doc-vehicle {
-      font-size: 10px;
-      font-weight: 600;
-      color: #1E293B;
-      margin-top: 2px;
+    .doc-meta-line {
+      color: #334155;
+      font-weight: 500;
     }
 
     .doc-metrics {
-      text-align: right;
-      font-variant-numeric: tabular-nums;
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
       white-space: nowrap;
-      font-size: 10px;
+      font-variant-numeric: tabular-nums;
       color: #334155;
+      flex-shrink: 0;
     }
 
     .doc-metrics strong {
@@ -253,90 +337,56 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
 
     .doc-metrics .accent {
       color: #1D4ED8;
-      font-size: 11px;
     }
 
     .doc-metrics .tax-alert {
       color: #1D4ED8;
       font-weight: 700;
-      margin-top: 1px;
     }
 
-    .sku-box {
+    /* Compact Inline Pick-List Strip */
+    .sku-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
       background: #F8FAFC;
       border: 1px solid #CBD5E1;
-      border-radius: 6px;
-      padding: 6px 8px;
-      margin-bottom: 8px;
+      border-radius: 4px;
       break-inside: avoid;
       page-break-inside: avoid;
     }
 
-    .sku-box-title {
-      font-size: 10px;
+    .sku-strip-label {
       font-weight: 700;
       color: #1E293B;
-      margin-bottom: 5px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
+      white-space: nowrap;
+      margin-right: 2px;
     }
 
-    .sku-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 4px 8px;
-    }
-
-    .sku-item {
-      display: flex;
+    .sku-chip {
+      display: inline-flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      background: #FFFFFF;
-      border: 1px solid #E2E8F0;
-      border-radius: 4px;
-      padding: 3.5px 6px;
-      min-width: 0;
-    }
-
-    .sku-left {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      min-width: 0;
-      flex: 1;
+      gap: 3px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
 
     .sku-name {
-      font-size: 10px;
-      font-weight: 600;
       color: #0F172A;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      font-weight: 500;
     }
 
-    .sku-qty {
+    .sku-packs {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-      flex-shrink: 0;
-      font-size: 10px;
       color: #1D4ED8;
+      font-weight: 700;
     }
 
-    .sku-qty .muted {
-      color: #64748B;
-      font-weight: 400;
-      font-size: 9px;
-      margin-left: 2px;
-    }
-
+    /* High-Density Single-Line Dispatch Table */
     table.dispatch-table {
       width: 100%;
       border-collapse: collapse;
-      border: 1px solid #CBD5E1;
+      border: 1px solid #94A3B8;
       table-layout: fixed;
       font-variant-numeric: tabular-nums;
     }
@@ -347,14 +397,14 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
 
     table.dispatch-table th {
       background: #F1F5F9;
-      color: #334155;
-      font-size: 9.8px;
+      color: #1E293B;
       font-weight: 700;
       text-align: left;
-      padding: 4.5px 5px;
-      border-bottom: 1px solid #94A3B8;
+      border-bottom: 1px solid #64748B;
       border-right: 1px solid #CBD5E1;
       white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     table.dispatch-table th:last-child,
@@ -368,178 +418,126 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     table.dispatch-table td {
-      padding: 4px 5px;
       border-bottom: 1px solid #E2E8F0;
       border-right: 1px solid #E2E8F0;
-      vertical-align: top;
-      word-wrap: break-word;
-      overflow-wrap: anywhere;
+      vertical-align: middle;
+      color: #0F172A;
     }
 
     table.dispatch-table tbody tr:nth-child(even) {
-      background: #FAFAFC;
+      background: #F8FAFC;
     }
 
+    /* Calibrated 9-Column Proportions = 100% of 286mm printable width */
     .col-idx {
-      width: 24px;
+      width: 2.2%;
       text-align: center !important;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      color: #64748B;
-      font-size: 9.5px;
+      color: #64748B !important;
     }
 
     .col-order {
-      width: 126px;
+      width: 12.8%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .order-no {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 9.8px;
       font-weight: 700;
       color: #0F172A;
-      line-height: 1.2;
     }
 
-    .order-sub {
-      font-size: 9px;
-      color: #475569;
-      margin-top: 1px;
-      line-height: 1.2;
-    }
-
-    .zip-inline {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    .flag-crit {
+      color: #DC2626;
       font-weight: 700;
-      color: #1D4ED8;
+      font-size: 0.9em;
     }
 
-    .order-meta {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 8.8px;
-      color: #64748B;
-      margin-top: 1px;
-      line-height: 1.2;
-    }
-
-    .sep {
-      color: #CBD5E1;
-      margin: 0 2px;
+    .flag-carry {
+      color: #4338CA;
+      font-weight: 700;
+      font-size: 0.9em;
     }
 
     .col-recipient {
-      width: 11%;
-    }
-
-    .rec-name {
+      width: 10.5%;
       font-weight: 600;
-      color: #0F172A;
-      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .col-phone {
-      width: 82px;
-      white-space: nowrap;
-    }
-
-    .rec-phone {
+      width: 7.5%;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 9.5px;
       font-weight: 600;
-      color: #1D4ED8;
+      color: #1D4ED8 !important;
       white-space: nowrap;
+      overflow: hidden;
     }
 
     .col-address {
-      width: 25%;
-    }
-
-    .rec-addr {
-      font-size: 9.5px;
-      color: #334155;
-      line-height: 1.28;
+      width: 33.5%;
+      color: #1E293B !important;
+      word-wrap: break-word;
+      overflow-wrap: anywhere;
     }
 
     .col-items {
-      width: 17%;
+      width: 14.0%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
-    .prod-row {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 4px;
-      line-height: 1.28;
-      margin-bottom: 1.5px;
-    }
-
-    .prod-row:last-child {
-      margin-bottom: 0;
-    }
-
-    .prod-name {
-      font-size: 9.8px;
+    .prod-seg {
       font-weight: 500;
       color: #0F172A;
     }
 
-    .prod-subqty {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 9px;
+    .prod-plus {
+      color: #94A3B8;
       font-weight: 700;
-      color: #475569;
-      flex-shrink: 0;
-      white-space: nowrap;
     }
 
     .col-packs {
-      width: 56px;
+      width: 4.5%;
       text-align: right !important;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-weight: 700;
+      color: #1D4ED8 !important;
       white-space: nowrap;
     }
 
-    .packs-main {
-      font-weight: 700;
-      color: #1D4ED8;
-      font-size: 10px;
-      line-height: 1.2;
-    }
-
-    .packs-sub {
-      font-size: 8.8px;
-      color: #64748B;
-      margin-top: 1px;
-    }
-
     .col-notes {
-      width: 16%;
-      font-size: 9px;
-      line-height: 1.26;
+      width: 12.0%;
+      word-wrap: break-word;
+      overflow-wrap: anywhere;
     }
 
     .tag-tax {
       color: #1D4ED8;
       font-weight: 700;
-      margin-bottom: 1.5px;
     }
 
     .tag-office {
       color: #B45309;
       font-weight: 700;
-      margin-bottom: 1.5px;
     }
 
     .tag-carry {
       color: #4338CA;
       font-weight: 600;
-      margin-bottom: 1.5px;
     }
 
     .tag-note {
       color: #92400E;
-      background: #FFFBEB;
-      padding: 1px 4px;
-      border-radius: 3px;
+    }
+
+    .sep {
+      color: #CBD5E1;
     }
 
     .muted-dash {
@@ -547,7 +545,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-done {
-      width: 52px;
+      width: 3.0%;
       text-align: center !important;
       vertical-align: middle !important;
     }
@@ -556,88 +554,73 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 14px;
-      height: 14px;
-      border: 1.2px solid #64748B;
-      border-radius: 3px;
-      font-size: 10px;
+      border: 1.1px solid #475569;
+      border-radius: 2px;
       font-weight: 700;
       color: #16A34A;
       background: #FFFFFF;
+      vertical-align: middle;
     }
 
-    .check-box-sm {
-      width: 11px;
-      height: 11px;
-      border-color: #94A3B8;
+    .check-box-xs {
+      border-color: #64748B;
       flex-shrink: 0;
     }
 
+    /* Ultra-Slim 1-Row Signature Footer */
     .doc-footer {
-      margin-top: 14px;
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 24px;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      color: #334155;
       break-inside: avoid;
       page-break-inside: avoid;
+      white-space: nowrap;
     }
 
-    .sig-col {
-      text-align: center;
-      padding-top: 22px;
-    }
-
-    .sig-line {
-      border-top: 1px solid #94A3B8;
-      padding-top: 4px;
-      font-size: 10px;
+    .sig-inline {
       font-weight: 600;
-      color: #334155;
     }
 
-    .sig-meta {
-      font-size: 9px;
+    .sig-dots {
+      font-weight: 400;
       color: #64748B;
-      margin-top: 2px;
     }
 
     .print-stamp {
-      margin-top: 8px;
-      text-align: right;
-      font-size: 8.8px;
       color: #94A3B8;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.92em;
     }
+
+    ${densityCss}
   </style>
 </head>
 <body>
   <div class="doc-header">
-    <div>
-      <div class="doc-title">${escapeHtml(params.title)}</div>
-      <div class="doc-sub">รอบวันที่: ${escapeHtml(params.planDateLabel)} · ${escapeHtml(params.subtitle)}</div>
-      ${
-        params.vehiclePlate || params.driverName
-          ? `<div class="doc-vehicle">รถจัดส่ง: ${escapeHtml(params.vehiclePlate || '-')} · พนักงานขับรถ: ${escapeHtml(params.driverName || '-')}</div>`
-          : ''
-      }
+    <div class="doc-left">
+      <span class="doc-title">${escapeHtml(params.title)}</span>
+      <span class="doc-meta-line">วันที่ ${escapeHtml(params.planDateLabel)} · ${escapeHtml(params.subtitle)}${
+        vehicleInfoParts.length > 0 ? ` · ${escapeHtml(vehicleInfoParts.join(' · '))}` : ''
+      }</span>
     </div>
     <div class="doc-metrics">
-      <div>จุดส่ง: <strong>${params.stopCount}${params.maxStops ? ` / ${params.maxStops}` : ''}</strong> จุด</div>
-      <div>รวมแพคจริง: <strong class="accent">${params.totalPacks.toLocaleString()}${params.maxPacks ? ` / ${params.maxPacks.toLocaleString()}` : ''}</strong> แพค (${params.totalUnits} ชุด)</div>
+      <span>จุดส่ง <strong>${params.stopCount}${params.maxStops ? `/${params.maxStops}` : ''}</strong></span>
+      <span>แพคจริง <strong class="accent">${params.totalPacks.toLocaleString()}${
+        params.maxPacks ? `/${params.maxPacks.toLocaleString()}` : ''
+      }</strong></span>
       ${
         params.taxInvoiceCount > 0
-          ? `<div class="tax-alert">ต้องแนบใบกำกับภาษี ${params.taxInvoiceCount} ชุด</div>`
+          ? `<span class="tax-alert">ใบกำกับ ${params.taxInvoiceCount} ชุด</span>`
           : ''
       }
     </div>
   </div>
 
-  <div class="sku-box">
-    <div class="sku-box-title">
-      <span>ใบเบิกสินค้าขึ้นรถรวมตามชื่อสินค้า (ยอดแพคจริง)</span>
-      <span style="font-weight:500;color:#64748B;font-size:9.2px;">ติ๊กช่องหน้ารายการเมื่อขึ้นของครบ</span>
-    </div>
-    <div class="sku-grid">${productCardsHtml}</div>
+  <div class="sku-strip">
+    <span class="sku-strip-label">ใบเบิกขึ้นรถ:</span>
+    ${productChipsHtml}
   </div>
 
   <table class="dispatch-table">
@@ -649,9 +632,9 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
         <th class="col-phone">เบอร์โทร</th>
         <th class="col-address">ที่อยู่จัดส่ง</th>
         <th class="col-items">ชื่อสินค้า</th>
-        <th class="col-packs">จำนวนแพค</th>
+        <th class="col-packs">แพค</th>
         <th class="col-notes">หมายเหตุ / ใบกำกับภาษี</th>
-        <th class="col-done">จัดส่งสำเร็จ</th>
+        <th class="col-done">สำเร็จ</th>
       </tr>
     </thead>
     <tbody>
@@ -660,28 +643,18 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
   </table>
 
   <div class="doc-footer">
-    <div class="sig-col">
-      <div class="sig-line">ผู้เบิกสินค้า / พนักงานขับรถ</div>
-      <div class="sig-meta">วันที่ ......../......../........</div>
-    </div>
-    <div class="sig-col">
-      <div class="sig-line">ผู้จัดเตรียม / จ่ายสินค้า (คลัง)</div>
-      <div class="sig-meta">วันที่ ......../......../........</div>
-    </div>
-    <div class="sig-col">
-      <div class="sig-line">ผู้ตรวจสอบ / ปล่อยรถ</div>
-      <div class="sig-meta">วันที่ ......../......../........</div>
-    </div>
+    <span class="sig-inline">ผู้เบิก/คนขับ: <span class="sig-dots">........................</span></span>
+    <span class="sig-inline">ผู้จ่ายสินค้า(คลัง): <span class="sig-dots">........................</span></span>
+    <span class="sig-inline">ผู้ปล่อยรถ: <span class="sig-dots">........................</span></span>
+    <span class="print-stamp">พิมพ์ ${escapeHtml(printedAt)} · A4 แนวนอน</span>
   </div>
-
-  <div class="print-stamp">พิมพ์เมื่อ ${escapeHtml(printedAt)} · A4 แนวนอน</div>
 </body>
 </html>`;
 }
 
 /**
  * Prints the online warehouse pick-list & truck dispatch sheet in A4 Landscape
- * using an isolated hidden iframe so only the document prints (safe inside sandboxed iframes).
+ * calibrated to fit up to 35 orders on a single A4 page cleanly via hidden iframe.
  */
 export async function printOnlineDispatchSheetLandscape(
   params: OnlineDispatchLandscapePrintParams
