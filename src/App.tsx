@@ -3144,8 +3144,16 @@ export default function App() {
     );
   }
 
+  const isFullViewportMapTab = activeTab === 'driver_map';
+
   return (
-    <div className="min-h-screen bg-[#F1F5F9] text-[#0F172A] font-sans flex flex-col lg:flex-row selection:bg-[#1D4ED8] selection:text-white pb-20 lg:pb-0">
+    <div
+      className={`${
+        isFullViewportMapTab
+          ? 'h-[100dvh] overflow-hidden pb-[60px] lg:pb-0'
+          : 'min-h-screen pb-20 lg:pb-0'
+      } bg-[#F1F5F9] text-[#0F172A] font-sans flex flex-col lg:flex-row selection:bg-[#1D4ED8] selection:text-white`}
+    >
       {/* Toast Notification Alert */}
       {toast && (
         <div
@@ -3211,7 +3219,11 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col min-h-screen">
+      <div
+        className={`flex-1 min-w-0 flex flex-col ${
+          isFullViewportMapTab ? 'h-full min-h-0 overflow-hidden' : 'min-h-screen'
+        }`}
+      >
         {/* Top Header Bar (Mobile: Dark Obsidian #0F172A matching bottom menubar | Desktop: Crisp White) */}
         <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-3 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-3 w-full max-w-full">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
@@ -3266,7 +3278,11 @@ export default function App() {
 
         <main
           ref={mainContentRef}
-          className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7"
+          className={
+            isFullViewportMapTab
+              ? 'flex-1 min-h-0 flex flex-col w-full max-w-[1600px] mx-auto px-2.5 sm:px-4 lg:px-6 py-2 sm:py-2.5 overflow-hidden'
+              : 'flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7'
+          }
         >
           <Suspense fallback={<ViewLoadingFallback />}>
           {activeTab === 'orders' ? (
