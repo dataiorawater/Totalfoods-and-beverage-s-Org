@@ -36,10 +36,43 @@ import {
   CalendarDays,
   Globe,
   Gift,
+  Sparkles,
+  Loader2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { TotalEmblem } from './TotalLogo';
 import { OnlineLogisticsPlanTab } from './OnlineLogisticsPlanTab';
+import {
+  computeOsrmRouteDirect,
+  geocodeThaiAddressDirect,
+  LatLngPoint,
+} from '../utils/freeMapsCore';
+
+const STANDARD_DEPOT_FALLBACK: LatLngPoint = {
+  lat: 13.6319965,
+  lng: 100.6026683,
+};
+
+function loadConfiguredDepotPoint(): LatLngPoint {
+  try {
+    const raw = localStorage.getItem('iora_online_depot_config_v2');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (
+        parsed &&
+        typeof parsed.lat === 'number' &&
+        typeof parsed.lng === 'number' &&
+        Number.isFinite(parsed.lat) &&
+        Number.isFinite(parsed.lng)
+      ) {
+        return { lat: parsed.lat, lng: parsed.lng };
+      }
+    }
+  } catch {
+    // fallback to default depot
+  }
+  return STANDARD_DEPOT_FALLBACK;
+}
 
 interface LogisticsManagementViewProps {
   orders: Order[];
@@ -113,6 +146,12 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
 
   // Local ordering overrides for stops
   const [sequenceMap, setSequenceMap] = useState<Record<string, number>>({});
+  const [isOptimizingRoute, setIsOptimizingRoute] = useState(false);
+  const [optimizedRouteMeta, setOptimizedRouteMeta] = useState<{
+    distanceMeters: number;
+    durationSeconds: number;
+    stopCount: number;
+  } | null>(null);
 
   // List of delivery drivers and sales staff
   const deliveryStaff = useMemo(() => {
@@ -275,6 +314,183 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
       [currentOrder.id]: targetSeq,
       [targetOrder.id]: currentSeq,
     }));
+    setOptimizedRouteMeta(null);
+  };
+
+  // Optimize active stops for the shortest total trip distance (Depot -> all stops -> Depot)
+  const handleOptimizeStandardRoute = async () => {
+    const activeOrders = filteredOrders.filter(
+      (o) => o.status !== 'completed' && o.status !== 'cancelled'
+    );
+    if (activeOrders.length < 2) {
+      onShowToast?.(
+        'info',
+        'ต้องมีจุดรอส่งอย่างน้อย 2 จุด',
+        'เลือกช่วงวันที่หรือตัวกรองที่มีออเดอร์รอส่งตั้งแต่ 2 จุดขึ้นไป'
+      );
+      return;
+    }
+
+    setIsOptimizingRoute(true);
+    try {
+      const depotPt = loadConfiguredDepotPoint();
+
+      // Load shared geocode cache for orders missing explicit lat/lng
+      let geoCache: Record<string, { lat: number; lng: number }> = {};
+      try {
+        const rawCache = localStorage.getItem('iora_online_osm_geocode_cache_v3');
+        if (rawCache) {
+          const parsed = JSON.parse(rawCache);
+          if (parsed && typeof parsed === 'object') geoCache = parsed;
+        }
+      } catch {
+        // ignore cache error
+      }
+
+      const resolvedCoords = new Map<string, LatLngPoint>();
+      const toGeocode: Array<{ key: string; address: string }> = [];
+
+      for (const ord of activeOrders) {
+        const lat = Number(ord.location?.latitude);
+        const lng = Number(ord.location?.longitude);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && (Math.abs(lat) > 0.01 || Math.abs(lng) > 0.01)) {
+          resolvedCoords.set(ord.id, { lat, lng });
+          continue;
+        }
+        const addr = (ord.location?.address || '').trim();
+        if (!addr) continue;
+        const cached = geoCache[addr];
+        if (cached && typeof cached.lat === 'number' && typeof cached.lng === 'number') {
+          resolvedCoords.set(ord.id, { lat: cached.lat, lng: cached.lng });
+        } else {
+          toGeocode.push({ key: ord.id, address: addr });
+        }
+      }
+
+      // Resolve missing coordinates via /api/maps/geocode or direct fallback
+      if (toGeocode.length > 0) {
+        let serverResolved = false;
+        try {
+          const res = await fetch('/api/maps/geocode', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ addresses: toGeocode }),
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (data?.success && data?.results) {
+              serverResolved = true;
+              for (const item of toGeocode) {
+                const hit = data.results[item.key];
+                if (hit?.found && typeof hit.lat === 'number' && typeof hit.lng === 'number') {
+                  resolvedCoords.set(item.key, { lat: hit.lat, lng: hit.lng });
+                }
+              }
+            }
+          }
+        } catch {
+          // fallback below
+        }
+
+        if (!serverResolved) {
+          for (let i = 0; i < toGeocode.length; i += 4) {
+            const slice = toGeocode.slice(i, i + 4);
+            await Promise.all(
+              slice.map(async (item) => {
+                const hit = await geocodeThaiAddressDirect(item.address, undefined, {
+                  isServer: false,
+                });
+                if (hit) {
+                  resolvedCoords.set(item.key, { lat: hit.lat, lng: hit.lng });
+                }
+              })
+            );
+          }
+        }
+      }
+
+      const pinnedOrders = activeOrders.filter((o) => resolvedCoords.has(o.id));
+      if (pinnedOrders.length < 2) {
+        onShowToast?.(
+          'info',
+          'พบพิกัดไม่เพียงพอสำหรับการจัดลำดับ',
+          'กรุณาตรวจสอบว่าออเดอร์มีพิกัด GPS หรือที่อยู่จัดส่งอย่างน้อย 2 จุด'
+        );
+        return;
+      }
+
+      const intermediates = pinnedOrders.map((o) => resolvedCoords.get(o.id)!);
+
+      let routeData: any = null;
+      try {
+        const res = await fetch('/api/maps/compute-route', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            origin: depotPt,
+            destination: depotPt,
+            intermediates,
+            optimizeWaypointOrder: true,
+          }),
+        });
+        if (res.ok) {
+          const parsed = await res.json().catch(() => null);
+          if (parsed?.success) routeData = parsed;
+        }
+      } catch {
+        // fallback below
+      }
+
+      if (!routeData) {
+        routeData = await computeOsrmRouteDirect(depotPt, depotPt, intermediates, true, {
+          isServer: false,
+        });
+      }
+
+      if (
+        !routeData?.success ||
+        !Array.isArray(routeData.optimizedIntermediateWaypointIndex) ||
+        routeData.optimizedIntermediateWaypointIndex.length !== pinnedOrders.length
+      ) {
+        onShowToast?.('error', 'จัดลำดับเส้นทางไม่สำเร็จ', 'กรุณาลองใหม่อีกครั้ง');
+        return;
+      }
+
+      const orderedPinned = routeData.optimizedIntermediateWaypointIndex.map(
+        (idx: number) => pinnedOrders[idx]
+      );
+      const pinnedIds = new Set(orderedPinned.map((o: Order) => o.id));
+      const remainingOrders = filteredOrders.filter((o) => !pinnedIds.has(o.id));
+      const finalOrders: Order[] = [...orderedPinned, ...remainingOrders];
+
+      const nextSeqMap: Record<string, number> = { ...sequenceMap };
+      finalOrders.forEach((ord, idx) => {
+        nextSeqMap[ord.id] = idx + 1;
+      });
+      setSequenceMap(nextSeqMap);
+
+      const distMeters = Number(routeData.distanceMeters || 0);
+      const durSeconds = Number(routeData.durationSeconds || 0);
+      setOptimizedRouteMeta({
+        distanceMeters: distMeters,
+        durationSeconds: durSeconds,
+        stopCount: orderedPinned.length,
+      });
+
+      const distKm = (distMeters / 1000).toFixed(1);
+      const mins = Math.round(durSeconds / 60);
+      const durText = mins >= 60 ? `${Math.floor(mins / 60)} ชม. ${mins % 60} นาที` : `${mins} นาที`;
+      onShowToast?.(
+        'success',
+        'เรียงลำดับเส้นทางระยะสั้นสุดแล้ว',
+        `${orderedPinned.length} จุดส่ง · ระยะทางรวมตลอดทริปประมาณ ${distKm} กม. (${durText})`
+      );
+    } catch (err) {
+      console.error('Standard route optimization failed:', err);
+      onShowToast?.('error', 'จัดลำดับเส้นทางไม่สำเร็จ', 'กรุณาลองใหม่อีกครั้ง');
+    } finally {
+      setIsOptimizingRoute(false);
+    }
   };
 
   // Multi-stop route URL generation for Google Maps
@@ -287,7 +503,7 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
     );
 
     if (validStops.length === 0) {
-      alert('ไม่พบจุดส่งสินค้าที่ต้องเดินทางในตัวกรองนี้');
+      onShowToast?.('info', 'ไม่พบจุดส่งสินค้าที่ต้องเดินทาง', 'ลองเปลี่ยนตัวกรองวันที่หรือสถานะ');
       return;
     }
 
@@ -481,11 +697,32 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
+            {/* Shortest-Trip-Distance Auto-Sequence Button */}
+            <button
+              id="btn-optimize-standard-route"
+              type="button"
+              onClick={handleOptimizeStandardRoute}
+              disabled={
+                isOptimizingRoute ||
+                filteredOrders.filter((o) => o.status !== 'completed' && o.status !== 'cancelled')
+                  .length < 2
+              }
+              className="px-3.5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:bg-emerald-600 disabled:opacity-50 text-slate-950 font-bold text-xs sm:text-sm shadow-md transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+              title="เรียงลำดับจุดส่งอัตโนมัติโดยคำนวณระยะทางถนนจริงให้ระยะทางรวมตลอดทริปสั้นที่สุด"
+            >
+              {isOptimizingRoute ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Sparkles className="w-4 h-4 shrink-0" />
+              )}
+              <span>เรียงเส้นทางสั้นสุด</span>
+            </button>
+
             {/* Multi-stop Route Button */}
             <button
               id="btn-multi-stop-route"
               onClick={handleOpenMultiStopRoute}
-              className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-950 font-bold text-xs sm:text-sm shadow-md transition-all flex items-center gap-2 cursor-pointer"
+              className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-950 font-bold text-xs sm:text-sm shadow-md transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
               title="เปิด Google Maps นำทางเส้นทางหลายจุดส่งต่อเนื่อง"
             >
               <BrandLogo brand="google-maps" className="w-4 h-4 shrink-0" />
@@ -767,14 +1004,21 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
 
       {/* 4. Delivery Stops List */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="flex items-center gap-2 flex-wrap">
             <h3 className="font-bold text-sm sm:text-base text-slate-900">
               ลำดับจุดส่งสินค้าประจำเที่ยว ({filteredOrders.length} จุด)
             </h3>
-            <span className="text-[11px] text-slate-400 font-medium">
-              (สามารถกดปุ่มลูกศรเพื่อปรับลำดับการเดินทางได้)
-            </span>
+            {optimizedRouteMeta ? (
+              <span className="text-xs font-bold text-emerald-700 tabular-nums">
+                · ระยะทางรวมตลอดทริป ~{(optimizedRouteMeta.distanceMeters / 1000).toFixed(1)} กม. (
+                {Math.round(optimizedRouteMeta.durationSeconds / 60)} นาที)
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-400 font-medium">
+                (กด "เรียงเส้นทางสั้นสุด" หรือปุ่มลูกศรเพื่อปรับลำดับได้)
+              </span>
+            )}
           </div>
 
           <div className="text-xs text-slate-500 font-semibold">

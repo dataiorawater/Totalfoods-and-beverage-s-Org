@@ -2084,6 +2084,7 @@ async function startServer() {
       const wantOptimize = Boolean(optimizeWaypointOrder) && validIntermediates.length >= 2;
 
       const cacheSig = JSON.stringify({
+        v: 'dist-v2',
         o: [Number(origin.lat.toFixed(5)), Number(origin.lng.toFixed(5))],
         d: [Number(destination.lat.toFixed(5)), Number(destination.lng.toFixed(5))],
         i: validIntermediates.map((p) => [Number(p.lat.toFixed(5)), Number(p.lng.toFixed(5))]),

@@ -69,6 +69,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       : [];
 
     const routeCacheKey = JSON.stringify({
+      v: 'dist-v2',
       o: [origin.lat.toFixed(5), origin.lng.toFixed(5)],
       d: [destination.lat.toFixed(5), destination.lng.toFixed(5)],
       m: safeIntermediates.map((p) => [p.lat.toFixed(5), p.lng.toFixed(5)]),

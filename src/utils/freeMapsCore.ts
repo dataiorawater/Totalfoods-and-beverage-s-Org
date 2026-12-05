@@ -362,10 +362,425 @@ export async function geocodeThaiAddressDirect(
   return hit;
 }
 
+const ROAD_DISTANCE_FALLBACK_FACTOR = 1.32;
+const AVG_URBAN_SPEED_MPS = 8.33; // ~30 km/h urban Thai traffic
+
 /**
- * Computes road route & optional round-trip TSP stop optimization via free public OSRM
- * (supports both server-side fetch and direct browser CORS fetch), with a guaranteed
- * local Nearest-Neighbor + 2-opt Haversine fallback if OSRM is temporarily unreachable.
+ * Evaluates exact total trip distance for a permutation `order` (indices into `0..n-1`)
+ * using a full pairwise distance matrix where:
+ *   - index 0 = origin
+ *   - indices 1..n = intermediates (intermediate k is matrix index k + 1)
+ *   - index destIdx = destination (0 if round-trip, n + 1 if one-way)
+ */
+function computeTripMatrixDistance(
+  order: number[],
+  distMatrix: number[][],
+  destIdx: number
+): number {
+  if (order.length === 0) return distMatrix[0][destIdx];
+  let total = distMatrix[0][order[0] + 1];
+  for (let i = 0; i < order.length - 1; i++) {
+    total += distMatrix[order[i] + 1][order[i + 1] + 1];
+  }
+  total += distMatrix[order[order.length - 1] + 1][destIdx];
+  return total;
+}
+
+/**
+ * Exact Held-Karp Dynamic Programming solver for Asymmetric Open/Closed TSP
+ * minimizing total trip distance: origin -> stops[p_0] -> ... -> stops[p_{n-1}] -> destination.
+ * Optimal for n <= 12 (12 * 4096 = 49,152 states, < 5ms in JS).
+ */
+function solveHeldKarpShortestDistance(
+  n: number,
+  distMatrix: number[][],
+  destIdx: number
+): number[] {
+  const numMasks = 1 << n;
+  const dp = new Float64Array(numMasks * n);
+  dp.fill(Number.POSITIVE_INFINITY);
+  const parent = new Int16Array(numMasks * n);
+  parent.fill(-1);
+
+  for (let i = 0; i < n; i++) {
+    dp[(1 << i) * n + i] = distMatrix[0][i + 1];
+  }
+
+  for (let mask = 1; mask < numMasks; mask++) {
+    for (let last = 0; last < n; last++) {
+      if ((mask & (1 << last)) === 0) continue;
+      const curCost = dp[mask * n + last];
+      if (!Number.isFinite(curCost)) continue;
+      const row = distMatrix[last + 1];
+
+      for (let next = 0; next < n; next++) {
+        if (mask & (1 << next)) continue;
+        const nextMask = mask | (1 << next);
+        const nextIdx = nextMask * n + next;
+        const candCost = curCost + row[next + 1];
+        if (candCost < dp[nextIdx]) {
+          dp[nextIdx] = candCost;
+          parent[nextIdx] = last;
+        }
+      }
+    }
+  }
+
+  const fullMask = numMasks - 1;
+  let bestLast = 0;
+  let bestTotal = Number.POSITIVE_INFINITY;
+  for (let last = 0; last < n; last++) {
+    const total = dp[fullMask * n + last] + distMatrix[last + 1][destIdx];
+    if (total < bestTotal) {
+      bestTotal = total;
+      bestLast = last;
+    }
+  }
+
+  const order = new Array<number>(n);
+  let curMask = fullMask;
+  let cur = bestLast;
+  for (let pos = n - 1; pos >= 0; pos--) {
+    order[pos] = cur;
+    const prev = parent[curMask * n + cur];
+    curMask ^= 1 << cur;
+    cur = prev;
+  }
+  return order;
+}
+
+/**
+ * Builds a Nearest-Neighbor tour starting from origin (optionally forcing a specific first stop).
+ */
+function buildNearestNeighborOrder(
+  n: number,
+  distMatrix: number[][],
+  forcedFirst?: number
+): number[] {
+  const used = new Uint8Array(n);
+  const order: number[] = [];
+  let curNode = 0; // origin
+
+  if (forcedFirst !== undefined && forcedFirst >= 0 && forcedFirst < n) {
+    order.push(forcedFirst);
+    used[forcedFirst] = 1;
+    curNode = forcedFirst + 1;
+  }
+
+  while (order.length < n) {
+    let bestStop = -1;
+    let bestDist = Number.POSITIVE_INFINITY;
+    const row = distMatrix[curNode];
+    for (let s = 0; s < n; s++) {
+      if (used[s]) continue;
+      const d = row[s + 1];
+      if (d < bestDist) {
+        bestDist = d;
+        bestStop = s;
+      }
+    }
+    if (bestStop === -1) break;
+    order.push(bestStop);
+    used[bestStop] = 1;
+    curNode = bestStop + 1;
+  }
+  return order;
+}
+
+/**
+ * Builds a Cheapest-Insertion tour minimizing total trip distance delta at every insertion.
+ * Significantly better than greedy Nearest Neighbor for global round-trip & corridor tours.
+ */
+function buildCheapestInsertionOrder(
+  n: number,
+  distMatrix: number[][],
+  destIdx: number,
+  seedStop: number
+): number[] {
+  const used = new Uint8Array(n);
+  const order: number[] = [seedStop];
+  used[seedStop] = 1;
+
+  while (order.length < n) {
+    let bestStop = -1;
+    let bestPos = 0;
+    let bestDelta = Number.POSITIVE_INFINITY;
+
+    for (let s = 0; s < n; s++) {
+      if (used[s]) continue;
+      const sNode = s + 1;
+      for (let pos = 0; pos <= order.length; pos++) {
+        const prevNode = pos === 0 ? 0 : order[pos - 1] + 1;
+        const nextNode = pos === order.length ? destIdx : order[pos] + 1;
+        const delta =
+          distMatrix[prevNode][sNode] +
+          distMatrix[sNode][nextNode] -
+          distMatrix[prevNode][nextNode];
+        if (delta < bestDelta) {
+          bestDelta = delta;
+          bestStop = s;
+          bestPos = pos;
+        }
+      }
+    }
+
+    if (bestStop === -1) break;
+    order.splice(bestPos, 0, bestStop);
+    used[bestStop] = 1;
+  }
+
+  return order;
+}
+
+/**
+ * Asymmetric shortest-distance local search combining:
+ *  - 2-opt segment reversals (with exact asymmetric full-path evaluation)
+ *  - Or-opt block relocations (block sizes 1, 2, 3 — ideal for asymmetric city road networks)
+ *  - Pairwise 2-swap
+ */
+function improveOrderLocalSearch(
+  initialOrder: number[],
+  distMatrix: number[][],
+  destIdx: number
+): { order: number[]; cost: number } {
+  let order = [...initialOrder];
+  const n = order.length;
+  let bestCost = computeTripMatrixDistance(order, distMatrix, destIdx);
+  const EPS = 0.5; // 0.5 meter minimum improvement to avoid floating-point cycling
+
+  let improved = true;
+  let iterations = 0;
+  const maxIterations = 60;
+
+  while (improved && iterations < maxIterations) {
+    improved = false;
+    iterations++;
+
+    // 1. 2-opt (asymmetric-safe full-segment delta)
+    for (let i = 0; i < n - 1; i++) {
+      for (let k = i + 1; k < n; k++) {
+        const candidate = [...order];
+        let l = i;
+        let r = k;
+        while (l < r) {
+          const tmp = candidate[l];
+          candidate[l] = candidate[r];
+          candidate[r] = tmp;
+          l++;
+          r--;
+        }
+        const candCost = computeTripMatrixDistance(candidate, distMatrix, destIdx);
+        if (candCost + EPS < bestCost) {
+          order = candidate;
+          bestCost = candCost;
+          improved = true;
+        }
+      }
+    }
+
+    // 2. Or-opt (relocate contiguous block of size 1, 2, or 3 to best slot)
+    for (const blockLen of [1, 2, 3]) {
+      if (n <= blockLen) continue;
+      for (let i = 0; i <= n - blockLen; i++) {
+        const prevBefore = i === 0 ? 0 : order[i - 1] + 1;
+        const firstInBlock = order[i] + 1;
+        const lastInBlock = order[i + blockLen - 1] + 1;
+        const nextAfter = i + blockLen === n ? destIdx : order[i + blockLen] + 1;
+
+        const removeDelta =
+          distMatrix[prevBefore][nextAfter] -
+          distMatrix[prevBefore][firstInBlock] -
+          distMatrix[lastInBlock][nextAfter];
+
+        let bestInsertPos = -1;
+        let bestNetDelta = -EPS;
+
+        // Remaining array length after removing block is (n - blockLen)
+        // We scan insertion positions relative to original array indices outside [i, i + blockLen]
+        for (let j = 0; j <= n; j++) {
+          if (j >= i && j <= i + blockLen) continue;
+          const insPrev = j === 0 ? 0 : order[j - 1] + 1;
+          const insNext = j === n ? destIdx : order[j] + 1;
+          const insertDelta =
+            distMatrix[insPrev][firstInBlock] +
+            distMatrix[lastInBlock][insNext] -
+            distMatrix[insPrev][insNext];
+          const netDelta = removeDelta + insertDelta;
+          if (netDelta < bestNetDelta) {
+            bestNetDelta = netDelta;
+            bestInsertPos = j;
+          }
+        }
+
+        if (bestInsertPos !== -1) {
+          const block = order.slice(i, i + blockLen);
+          const remaining = [...order.slice(0, i), ...order.slice(i + blockLen)];
+          const adjustedPos = bestInsertPos > i ? bestInsertPos - blockLen : bestInsertPos;
+          remaining.splice(adjustedPos, 0, ...block);
+          const newCost = computeTripMatrixDistance(remaining, distMatrix, destIdx);
+          if (newCost + EPS < bestCost) {
+            order = remaining;
+            bestCost = newCost;
+            improved = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // 3. Pairwise swap
+    for (let i = 0; i < n - 1; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const tmp = order[i];
+        order[i] = order[j];
+        order[j] = tmp;
+        const candCost = computeTripMatrixDistance(order, distMatrix, destIdx);
+        if (candCost + EPS < bestCost) {
+          bestCost = candCost;
+          improved = true;
+        } else {
+          // revert swap
+          order[j] = order[i];
+          order[i] = tmp;
+        }
+      }
+    }
+  }
+
+  return { order, cost: bestCost };
+}
+
+/**
+ * Solves for the stop sequence minimizing total trip distance:
+ *   origin -> stops[order[0]] -> ... -> stops[order[n-1]] -> destination
+ * Uses Exact Held-Karp DP for <= 12 stops and Multi-Start Cheapest Insertion +
+ * Nearest Neighbor + Asymmetric 2-opt / Or-opt / Swap local search for > 12 stops.
+ */
+export function solveShortestTripDistanceOrder(
+  n: number,
+  distMatrix: number[][],
+  destIdx: number
+): number[] {
+  if (n <= 1) return n === 1 ? [0] : [];
+
+  if (n <= 12) {
+    return solveHeldKarpShortestDistance(n, distMatrix, destIdx);
+  }
+
+  // Build diverse candidate starting orders
+  const baseline = Array.from({ length: n }, (_, i) => i);
+  const candidates: number[][] = [baseline];
+
+  // Nearest-neighbor from origin
+  candidates.push(buildNearestNeighborOrder(n, distMatrix));
+
+  // Pick representative seeds (closest to origin, farthest from origin, spread by distance)
+  const stopsByOriginDist = baseline
+    .map((s) => ({ s, d: distMatrix[0][s + 1] }))
+    .sort((a, b) => a.d - b.d);
+
+  const seedIndices = new Set<number>();
+  seedIndices.add(stopsByOriginDist[0].s);
+  seedIndices.add(stopsByOriginDist[n - 1].s);
+  const sampleCount = Math.min(8, n);
+  for (let k = 0; k < sampleCount; k++) {
+    const pickIdx = Math.floor((k * (n - 1)) / Math.max(1, sampleCount - 1));
+    seedIndices.add(stopsByOriginDist[pickIdx].s);
+  }
+
+  for (const seed of seedIndices) {
+    candidates.push(buildCheapestInsertionOrder(n, distMatrix, destIdx, seed));
+  }
+
+  // Multi-start Nearest-Neighbor for medium-sized trips
+  const nnStarts = Math.min(n, 16);
+  for (let k = 0; k < nnStarts; k++) {
+    const pickIdx = Math.floor((k * (n - 1)) / Math.max(1, nnStarts - 1));
+    candidates.push(buildNearestNeighborOrder(n, distMatrix, stopsByOriginDist[pickIdx].s));
+  }
+
+  let bestOrder = baseline;
+  let bestCost = computeTripMatrixDistance(baseline, distMatrix, destIdx);
+
+  for (const cand of candidates) {
+    const refined = improveOrderLocalSearch(cand, distMatrix, destIdx);
+    if (refined.cost < bestCost) {
+      bestCost = refined.cost;
+      bestOrder = refined.order;
+    }
+  }
+
+  return bestOrder;
+}
+
+/**
+ * Fetches an exact pairwise road-distance matrix (in meters) via free OSRM Table API.
+ * Falls back per-cell (or entirely) to Haversine * 1.32 if OSRM Table is unavailable.
+ */
+async function buildRoadDistanceMatrix(
+  nodes: LatLngPoint[],
+  headers: Record<string, string>
+): Promise<{ matrix: number[][]; usedRoadNetwork: boolean }> {
+  const count = nodes.length;
+  const fallbackMatrix: number[][] = Array.from({ length: count }, (_, i) =>
+    Array.from({ length: count }, (_, j) =>
+      i === j ? 0 : haversineMeters(nodes[i], nodes[j]) * ROAD_DISTANCE_FALLBACK_FACTOR
+    )
+  );
+
+  // Public OSRM Table API supports up to 100 coordinates per request
+  if (count > 95 || count < 2) {
+    return { matrix: fallbackMatrix, usedRoadNetwork: false };
+  }
+
+  try {
+    const coordStr = nodes.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+    const tableUrl = `https://router.project-osrm.org/table/v1/driving/${coordStr}?annotations=distance`;
+    const res = await fetchWithTimeout(tableUrl, { method: 'GET', headers }, 12000);
+    if (!res.ok) {
+      return { matrix: fallbackMatrix, usedRoadNetwork: false };
+    }
+    const json = (await res.json()) as any;
+    const rawDistances = json?.distances;
+    if (!Array.isArray(rawDistances) || rawDistances.length !== count) {
+      return { matrix: fallbackMatrix, usedRoadNetwork: false };
+    }
+
+    let validCells = 0;
+    const matrix: number[][] = Array.from({ length: count }, (_, i) => {
+      const row = Array.isArray(rawDistances[i]) ? rawDistances[i] : [];
+      return Array.from({ length: count }, (_, j) => {
+        if (i === j) return 0;
+        const val = row[j];
+        if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+          validCells++;
+          return val;
+        }
+        return fallbackMatrix[i][j];
+      });
+    });
+
+    const totalOffDiag = count * (count - 1);
+    return {
+      matrix,
+      usedRoadNetwork: validCells >= totalOffDiag * 0.5,
+    };
+  } catch {
+    return { matrix: fallbackMatrix, usedRoadNetwork: false };
+  }
+}
+
+/**
+ * Computes road route & optional shortest-total-trip-distance TSP optimization via free public OSRM
+ * (supports both server-side fetch and direct browser CORS fetch).
+ *
+ * When `optimizeWaypointOrder = true`:
+ *   1. Builds real pairwise road-distance matrix via OSRM Table API (`annotations=distance`)
+ *      with automatic Haversine fallback.
+ *   2. Solves for the stop sequence minimizing total trip distance (origin -> stops -> destination)
+ *      using Exact Held-Karp DP (<= 12 stops) or Multi-start Cheapest Insertion + Asymmetric
+ *      2-opt / Or-opt / Swap (> 12 stops).
+ *   3. Fetches exact road geometry & leg distances for that shortest-distance sequence via OSRM Route.
  */
 export async function computeOsrmRouteDirect(
   origin: LatLngPoint,
@@ -384,59 +799,26 @@ export async function computeOsrmRouteDirect(
     ? { 'User-Agent': 'IORA-Delivery-Route-Planner/1.0' }
     : {};
 
-  // 1. OSRM Trip API (Round-trip TSP optimization returning to Depot)
-  if (optimizeWaypointOrder && isRoundTrip && safeIntermediates.length >= 2) {
-    try {
-      const tripPts = [origin, ...safeIntermediates];
-      const coordStr = tripPts.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
-      const tripUrl = `https://router.project-osrm.org/trip/v1/driving/${coordStr}?source=first&roundtrip=true&overview=full&geometries=geojson`;
+  let orderIndices = safeIntermediates.map((_, idx) => idx);
+  let usedRoadDistanceMatrix = false;
 
-      const tRes = await fetchWithTimeout(tripUrl, { method: 'GET', headers }, 14000);
-      if (tRes.ok) {
-        const tJson = (await tRes.json()) as any;
-        const trip = Array.isArray(tJson?.trips) ? tJson.trips[0] : null;
-        const waypoints = Array.isArray(tJson?.waypoints) ? tJson.waypoints : [];
-        if (trip && Array.isArray(trip.geometry?.coordinates) && waypoints.length === tripPts.length) {
-          const orderedStops = waypoints
-            .map((wp: any, origIdx: number) => ({
-              origIdx,
-              tripIdx: Number(wp?.waypoint_index ?? origIdx),
-            }))
-            .filter((x: { origIdx: number }) => x.origIdx > 0)
-            .sort((a: { tripIdx: number }, b: { tripIdx: number }) => a.tripIdx - b.tripIdx)
-            .map((x: { origIdx: number }) => x.origIdx - 1);
+  // 1. Shortest-Total-Trip-Distance Optimization (works for both round-trip and one-way trips!)
+  if (optimizeWaypointOrder && safeIntermediates.length >= 2) {
+    const nodes: LatLngPoint[] = isRoundTrip
+      ? [origin, ...safeIntermediates]
+      : [origin, ...safeIntermediates, destination];
+    const destIdx = isRoundTrip ? 0 : nodes.length - 1;
 
-          const coordinates: Array<[number, number]> = trip.geometry.coordinates.map(
-            (c: [number, number]) => [Number(c[1]), Number(c[0])]
-          );
-          const legs = Array.isArray(trip.legs)
-            ? trip.legs.map((leg: any) => ({
-                distanceMeters: Math.round(Number(leg?.distance || 0)),
-                durationSeconds: Math.round(Number(leg?.duration || 0)),
-              }))
-            : [];
-
-          return {
-            success: true,
-            provider: 'osrm-trip',
-            isFallbackStraightLine: false,
-            distanceMeters: Math.round(Number(trip.distance || 0)),
-            durationSeconds: Math.round(Number(trip.duration || 0)),
-            coordinates,
-            legs,
-            optimizedIntermediateWaypointIndex:
-              orderedStops.length === safeIntermediates.length ? orderedStops : null,
-          };
-        }
-      }
-    } catch {
-      // fall through to OSRM route or local fallback
-    }
+    const { matrix, usedRoadNetwork } = await buildRoadDistanceMatrix(nodes, headers);
+    usedRoadDistanceMatrix = usedRoadNetwork;
+    orderIndices = solveShortestTripDistanceOrder(safeIntermediates.length, matrix, destIdx);
   }
 
-  // 2. OSRM Route API (Follows exact stop sequence)
+  const orderedIntermediates = orderIndices.map((i) => safeIntermediates[i]);
+
+  // 2. OSRM Route API (Exact road geometry, distance & duration for the chosen sequence)
   try {
-    const routePts = [origin, ...safeIntermediates, destination];
+    const routePts = [origin, ...orderedIntermediates, destination];
     const coordStr = routePts.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
     const routeUrl = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=false`;
 
@@ -457,13 +839,17 @@ export async function computeOsrmRouteDirect(
 
         return {
           success: true,
-          provider: 'osrm-route',
+          provider: optimizeWaypointOrder
+            ? usedRoadDistanceMatrix
+              ? 'osrm-distance-tsp'
+              : 'osrm-route-haversine-tsp'
+            : 'osrm-route',
           isFallbackStraightLine: false,
           distanceMeters: Math.round(Number(route.distance || 0)),
           durationSeconds: Math.round(Number(route.duration || 0)),
           coordinates,
           legs,
-          optimizedIntermediateWaypointIndex: null,
+          optimizedIntermediateWaypointIndex: optimizeWaypointOrder ? orderIndices : null,
         };
       }
     }
@@ -471,65 +857,17 @@ export async function computeOsrmRouteDirect(
     // fall through to local Haversine fallback
   }
 
-  // 3. Resilient Local Fallback (Nearest-Neighbor + 2-opt TSP + Haversine road factor 1.32x)
-  let orderIndices = safeIntermediates.map((_, idx) => idx);
-  if (optimizeWaypointOrder && safeIntermediates.length >= 2) {
-    const remaining = new Set(orderIndices);
-    const ordered: number[] = [];
-    let current = origin;
-    while (remaining.size > 0) {
-      let bestIdx = -1;
-      let bestDist = Infinity;
-      for (const idx of remaining) {
-        const d = haversineMeters(current, safeIntermediates[idx]);
-        if (d < bestDist) {
-          bestDist = d;
-          bestIdx = idx;
-        }
-      }
-      ordered.push(bestIdx);
-      remaining.delete(bestIdx);
-      current = safeIntermediates[bestIdx];
-    }
-
-    // 2-opt local improvement for round-trip
-    let improved = true;
-    let guard = 0;
-    while (improved && guard < 40) {
-      improved = false;
-      guard++;
-      for (let i = 0; i < ordered.length - 1; i++) {
-        for (let k = i + 1; k < ordered.length; k++) {
-          const prevPt = i === 0 ? origin : safeIntermediates[ordered[i - 1]];
-          const nextPt =
-            k === ordered.length - 1 ? destination : safeIntermediates[ordered[k + 1]];
-          const currDist =
-            haversineMeters(prevPt, safeIntermediates[ordered[i]]) +
-            haversineMeters(safeIntermediates[ordered[k]], nextPt);
-          const swapDist =
-            haversineMeters(prevPt, safeIntermediates[ordered[k]]) +
-            haversineMeters(safeIntermediates[ordered[i]], nextPt);
-          if (swapDist + 50 < currDist) {
-            const rev = ordered.slice(i, k + 1).reverse();
-            ordered.splice(i, k - i + 1, ...rev);
-            improved = true;
-          }
-        }
-      }
-    }
-    orderIndices = ordered;
-  }
-
-  const orderedPts = [origin, ...orderIndices.map((i) => safeIntermediates[i]), destination];
-  const ROAD_FACTOR = 1.32;
-  const AVG_SPEED_MPS = 8.33; // ~30 km/h urban Thai traffic
+  // 3. Resilient Local Fallback (using already-optimized shortest-distance orderIndices)
+  const orderedPts = [origin, ...orderedIntermediates, destination];
   const legs: Array<{ distanceMeters: number; durationSeconds: number }> = [];
   let totalDist = 0;
   let totalDur = 0;
 
   for (let i = 0; i < orderedPts.length - 1; i++) {
-    const d = Math.round(haversineMeters(orderedPts[i], orderedPts[i + 1]) * ROAD_FACTOR);
-    const dur = Math.round(d / AVG_SPEED_MPS);
+    const d = Math.round(
+      haversineMeters(orderedPts[i], orderedPts[i + 1]) * ROAD_DISTANCE_FALLBACK_FACTOR
+    );
+    const dur = Math.round(d / AVG_URBAN_SPEED_MPS);
     legs.push({ distanceMeters: d, durationSeconds: dur });
     totalDist += d;
     totalDur += dur;

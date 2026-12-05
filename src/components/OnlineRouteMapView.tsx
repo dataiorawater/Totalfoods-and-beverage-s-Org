@@ -457,7 +457,8 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   const [routesByTripId, setRoutesByTripId] = useState<Record<string, ComputedRouteData>>({});
   const [computingTripIds, setComputingTripIds] = useState<Record<string, boolean>>({});
   const [optimizingTripId, setOptimizingTripId] = useState<string | null>(null);
-  const [routeNotice, setRouteNotice] = useState<string | null>(null);
+  const [isOptimizingAll, setIsOptimizingAll] = useState<boolean>(false);
+  const [routeNotice, setRouteNotice] = useState<{ type: 'info' | 'warn'; text: string } | null>(null);
 
   // Interactive selection & manual pin-drop mode
   const [activeStopKey, setActiveStopKey] = useState<string | null>(null);
@@ -849,9 +850,10 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         if (apiFailedCount > 0 && isMountedRef.current) {
           const anyResolved = uncachedItems.some((it) => !failedGeocodeKeysRef.current[it.key]);
           if (!anyResolved) {
-            setRouteNotice(
-              'ไม่สามารถเชื่อมต่อทั้งเซิร์ฟเวอร์ API และบริการแผนที่สาธารณะได้ชั่วคราว กรุณาลองกด "คำนวณใหม่" หรือปักหมุดบนแผนที่ด้วยตนเอง'
-            );
+            setRouteNotice({
+              type: 'warn',
+              text: 'ไม่สามารถเชื่อมต่อทั้งเซิร์ฟเวอร์ API และบริการแผนที่สาธารณะได้ชั่วคราว กรุณาลองกด "คำนวณใหม่" หรือปักหมุดบนแผนที่ด้วยตนเอง',
+            });
           }
         }
       } catch (err) {
@@ -878,6 +880,8 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         .filter((x): x is { stop: DeliveryStop; geo: CachedGeocodeEntry } => Boolean(x.geo));
 
       if (geocodedStops.length === 0) return;
+
+      const previousDistanceMeters = routesByTripId[tripId]?.distanceMeters || 0;
 
       setRouteNotice(null);
       if (optimize) {
@@ -914,7 +918,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
           // Fall through to Layer 2 direct browser OSRM fallback
         }
 
-        // Layer 2: Automatic Direct Browser CORS Fallback (OSRM + local 2-opt TSP)
+        // Layer 2: Automatic Direct Browser CORS Fallback (OSRM Distance Matrix + Shortest-Distance TSP)
         if (!data) {
           data = await computeOsrmRouteDirect(originPt, destPt, intermediatePts, optimize, {
             isServer: false,
@@ -922,40 +926,73 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         }
 
         if (!data?.success) {
-          setRouteNotice(data?.error || 'ไม่สามารถคำนวณเส้นทางถนนสำหรับคันนี้ได้');
+          setRouteNotice({
+            type: 'warn',
+            text: data?.error || 'ไม่สามารถคำนวณเส้นทางถนนสำหรับคันนี้ได้',
+          });
           return;
         }
 
-        if (data.isFallbackStraightLine) {
-          setRouteNotice(
-            'เซิร์ฟเวอร์เส้นทางถนนสาธารณะ (OSRM) ตอบสนองช้าชั่วคราว จึงแสดงเส้นทางประมาณการให้ก่อน — กด "คำนวณใหม่" อีกครั้งเพื่อดึงเส้นถนนจริง'
-          );
-        }
+        const newDistanceMeters = Number(data.distanceMeters || 0);
 
         if (
           optimize &&
           Array.isArray(data.optimizedIntermediateWaypointIndex) &&
           data.optimizedIntermediateWaypointIndex.length === geocodedStops.length
         ) {
-          const reorderedGeocodedKeys = data.optimizedIntermediateWaypointIndex
-            .map((origIdx: number) => geocodedStops[origIdx]?.stop.stopKey)
-            .filter(Boolean) as string[];
+          const reorderedGeocodedStops = data.optimizedIntermediateWaypointIndex
+            .map((origIdx: number) => geocodedStops[origIdx])
+            .filter(Boolean) as Array<{ stop: DeliveryStop; geo: CachedGeocodeEntry }>;
+          const reorderedGeocodedKeys = reorderedGeocodedStops.map((x) => x.stop.stopKey);
           const ungeocodedKeys = stops
             .filter((s) => !geocodeCache[s.addressQuery])
             .map((s) => s.stopKey);
           const finalOrder = [...reorderedGeocodedKeys, ...ungeocodedKeys];
           const savedKey = `${planDate}::${tripId}`;
+
+          // Pre-sync auto-route signature so saving the optimized order does not trigger a duplicate fetch
+          lastAutoRouteSigRef.current = `${tripId}|${depot.lat.toFixed(5)},${depot.lng.toFixed(5)}|${reorderedGeocodedStops
+            .map((x) => `${x.stop.stopKey}:${x.geo.lat.toFixed(5)},${x.geo.lng.toFixed(5)}`)
+            .join(';')}`;
+
           setSavedOrdersByTrip((prev) => {
             const next = { ...prev, [savedKey]: finalOrder };
             saveRouteOrders(next);
             return next;
+          });
+
+          if (!data.isFallbackStraightLine) {
+            const savedMeters =
+              previousDistanceMeters > 0 ? previousDistanceMeters - newDistanceMeters : 0;
+            if (savedMeters >= 100) {
+              setRouteNotice({
+                type: 'info',
+                text: `จัดลำดับเส้นทางสั้นสุดแล้ว · ระยะทางรวมตลอดทริป ${formatDistanceKm(
+                  newDistanceMeters
+                )} (ประหยัดระยะทาง ${formatDistanceKm(savedMeters)})`,
+              });
+            } else {
+              setRouteNotice({
+                type: 'info',
+                text: `จัดลำดับเส้นทางสั้นสุดแล้ว · ระยะทางรวมตลอดทริป ${formatDistanceKm(
+                  newDistanceMeters
+                )}`,
+              });
+            }
+          }
+        }
+
+        if (data.isFallbackStraightLine) {
+          setRouteNotice({
+            type: 'warn',
+            text: 'เซิร์ฟเวอร์เส้นทางถนนสาธารณะ (OSRM) ตอบสนองช้าชั่วคราว จึงจัดลำดับระยะทางสั้นสุดและแสดงเส้นทางประมาณการให้ก่อน — กด "คำนวณใหม่" อีกครั้งเพื่อดึงเส้นถนนจริง',
           });
         }
 
         setRoutesByTripId((prev) => ({
           ...prev,
           [tripId]: {
-            distanceMeters: Number(data.distanceMeters || 0),
+            distanceMeters: newDistanceMeters,
             durationSeconds: Number(data.durationSeconds || 0),
             coordinates: Array.isArray(data.coordinates) ? data.coordinates : [],
             legs: Array.isArray(data.legs) ? data.legs : [],
@@ -965,7 +1002,10 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         }));
       } catch (err: any) {
         console.error('Compute OSRM route error:', err);
-        setRouteNotice(err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อระบบคำนวณเส้นทาง');
+        setRouteNotice({
+          type: 'warn',
+          text: err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อระบบคำนวณเส้นทาง',
+        });
       } finally {
         if (optimize) {
           setOptimizingTripId(null);
@@ -974,7 +1014,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         }
       }
     },
-    [stopsByTripId, geocodeCache, depot.lat, depot.lng, planDate]
+    [stopsByTripId, geocodeCache, depot.lat, depot.lng, planDate, routesByTripId]
   );
 
   // Auto-compute OSRM route for active truck whenever its stops, dragged pins, or Depot change
@@ -1506,6 +1546,24 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
     }
   };
 
+  const handleOptimizeAllVisibleRoutes = async () => {
+    if (isOptimizingAll || visibleTrips.length === 0) return;
+    setIsOptimizingAll(true);
+    try {
+      for (const trip of visibleTrips) {
+        const stops = stopsByTripId[trip.tripId] || [];
+        const pinnedCount = stops.filter((s) => Boolean(geocodeCache[s.addressQuery])).length;
+        if (pinnedCount >= 2) {
+          await computeRouteForTrip(trip.tripId, true);
+        } else if (pinnedCount === 1) {
+          await computeRouteForTrip(trip.tripId, false);
+        }
+      }
+    } finally {
+      setIsOptimizingAll(false);
+    }
+  };
+
   // Active single-truck stops & Free Google Maps Navigation Deep Links
   const activeTripStops = activeTrip ? stopsByTripId[activeTrip.tripId] || [] : [];
   const activeTripRoute = activeTrip ? routesByTripId[activeTrip.tripId] || null : null;
@@ -1621,19 +1679,35 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
             )}
 
             {mapMode === 'all' && (
-              <button
-                type="button"
-                onClick={handleComputeAllVisibleRoutes}
-                disabled={Object.values(computingTripIds).some(Boolean)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {Object.values(computingTripIds).some(Boolean) ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <RouteIcon className="w-3.5 h-3.5" />
-                )}
-                <span>ลากเส้นถนนทุกคัน ({visibleTrips.length})</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleOptimizeAllVisibleRoutes}
+                  disabled={isOptimizingAll || Object.values(computingTripIds).some(Boolean)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title="จัดลำดับจุดส่งทุกคันให้มีระยะทางวิ่งรวมตลอดทริปสั้นที่สุด"
+                >
+                  {isOptimizingAll ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>เรียงสั้นสุดทุกคัน ({visibleTrips.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleComputeAllVisibleRoutes}
+                  disabled={isOptimizingAll || Object.values(computingTripIds).some(Boolean)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {Object.values(computingTripIds).some(Boolean) ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RouteIcon className="w-3.5 h-3.5" />
+                  )}
+                  <span>ลากเส้นถนนทุกคัน</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -1887,15 +1961,29 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
       )}
 
       {routeNotice && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-900">
+        <div
+          className={`rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs border ${
+            routeNotice.type === 'info'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>{routeNotice}</span>
+            {routeNotice.type === 'info' ? (
+              <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            )}
+            <span className="font-medium">{routeNotice.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setRouteNotice(null)}
-            className="text-amber-700 hover:text-amber-950 font-bold text-[11px] cursor-pointer"
+            className={`font-bold text-[11px] cursor-pointer ${
+              routeNotice.type === 'info'
+                ? 'text-emerald-700 hover:text-emerald-950'
+                : 'text-amber-700 hover:text-amber-950'
+            }`}
           >
             ปิด
           </button>
@@ -2012,6 +2100,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                     optimizingTripId === activeTrip.tripId ||
                     activeTripStops.filter((s) => Boolean(geocodeCache[s.addressQuery])).length < 2
                   }
+                  title="จัดลำดับจุดส่งทั้งหมดโดยคำนวณระยะทางถนนจริงให้ระยะทางรวมตลอดทริป (ไป–กลับคลัง) สั้นที่สุด"
                   className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {optimizingTripId === activeTrip.tripId ? (
@@ -2019,7 +2108,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                   ) : (
                     <Sparkles className="w-3.5 h-3.5" />
                   )}
-                  <span>จัดลำดับเส้นทางอัตโนมัติ</span>
+                  <span>เรียงเส้นทางสั้นสุด</span>
                 </button>
                 <button
                   type="button"
