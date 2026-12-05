@@ -75,6 +75,18 @@ export const CarryoverPullBanner: React.FC<CarryoverPullBannerProps> = ({
     return { stops, packs, repeatedCount };
   }, [priorDateGroups]);
 
+  const selectedSummary = useMemo(() => {
+    let count = 0;
+    let packs = 0;
+    for (const item of allItems) {
+      if (selectedKeys.has(item.compositeKey)) {
+        count += 1;
+        packs += item.order.totalPacks;
+      }
+    }
+    return { count, packs };
+  }, [allItems, selectedKeys]);
+
   if (priorDateGroups.length === 0 || totals.stops === 0) {
     return null;
   }
@@ -125,18 +137,6 @@ export const CarryoverPullBanner: React.FC<CarryoverPullBannerProps> = ({
       undefined
     );
   };
-
-  const selectedSummary = useMemo(() => {
-    let count = 0;
-    let packs = 0;
-    for (const item of allItems) {
-      if (selectedKeys.has(item.compositeKey)) {
-        count += 1;
-        packs += item.order.totalPacks;
-      }
-    }
-    return { count, packs };
-  }, [allItems, selectedKeys]);
 
   return (
     <>
