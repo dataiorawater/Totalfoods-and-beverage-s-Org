@@ -33,6 +33,23 @@ export const playNotificationChime = (type: 'success' | 'alert' = 'success') => 
       osc2.start(now + 0.1);
       osc1.stop(now + 0.4);
       osc2.stop(now + 0.4);
+    } else if (type === 'alert') {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(660, now);
+      osc.frequency.setValueAtTime(520, now + 0.14);
+
+      gain.gain.setValueAtTime(0.16, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.38);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(now);
+      osc.stop(now + 0.38);
     }
   } catch (e) {
     // AudioContext autoplay restrictions are handled gracefully

@@ -118,6 +118,9 @@ import { TotalEmblem } from './components/TotalLogo';
 import { LoginScreen } from './components/LoginScreen';
 import { ConfirmModal } from './components/ConfirmModal';
 import { UserAvatar } from './components/UserAvatar';
+import { NotificationBellPanel } from './components/NotificationBellPanel';
+import { useRealtimeNotifications } from './hooks/useRealtimeNotifications';
+import { AppNotificationItem } from './utils/realtimeNotifications';
 
 // Resilient lazy loader: retries once on transient network/Vite dep re-opt error,
 // and reloads the page once (guarded by sessionStorage) if a stale chunk hash fails to load.
@@ -908,6 +911,65 @@ export default function App() {
       setToast((prev) => (prev?.id === id ? null : prev));
     }, 5000);
   }, []);
+
+  const handleFreshOrdersFromNotif = useCallback((freshOrders: Order[]) => {
+    if (!Array.isArray(freshOrders) || freshOrders.length === 0) return;
+    setOrders(sanitizeOrderData(freshOrders));
+  }, []);
+
+  const handleFreshCheckInsFromNotif = useCallback((freshCheckIns: StoreCheckIn[]) => {
+    if (!Array.isArray(freshCheckIns)) return;
+    setCheckIns((prev) => {
+      const freshIds = new Set(freshCheckIns.map((c) => c.id));
+      const pendingLocal = prev.filter((c) => c.syncedToSheets === false && !freshIds.has(c.id));
+      return [...pendingLocal, ...freshCheckIns];
+    });
+  }, []);
+
+  const realtimeNotifications = useRealtimeNotifications({
+    isLoggedIn,
+    currentUser,
+    roleList,
+    sheetsConfig,
+    orders,
+    checkIns,
+    onFreshOrders: handleFreshOrdersFromNotif,
+    onFreshCheckIns: handleFreshCheckInsFromNotif,
+    onShowToast: showToast,
+  });
+
+  const handleSelectNotification = useCallback(
+    (item: AppNotificationItem) => {
+      realtimeNotifications.markAsRead(item.id);
+      if (item.targetTab === 'orders') {
+        handleSelectTab('orders');
+        if (item.referenceId) {
+          const refKey = item.referenceId.trim().toUpperCase();
+          const matched = orders.find(
+            (o) =>
+              o.id === item.referenceId ||
+              String(o.orderNumber || '').trim().toUpperCase() === refKey
+          );
+          if (matched) {
+            setSelectedOrderForDetail(matched);
+          }
+        }
+        return;
+      }
+      if (item.targetTab === 'online_delivery') {
+        if (canAccessTab(currentUser, 'online_delivery', roleList)) {
+          handleSelectTab('online_delivery');
+        } else if (canAccessTab(currentUser, 'driver_jobs', roleList)) {
+          handleSelectTab('driver_jobs');
+        }
+        return;
+      }
+      if (item.targetTab === 'checkin') {
+        handleSelectTab('checkin');
+      }
+    },
+    [realtimeNotifications, handleSelectTab, orders, currentUser, roleList]
+  );
 
   // Skip initial mount re-serialization; flush pending debounced writes before page unload
   const hasMountedRef = useRef(false);
@@ -2007,6 +2069,7 @@ export default function App() {
     };
 
     setCheckIns((prev) => [optimisticCheckIn, ...prev]);
+    realtimeNotifications.markCheckInSeenLocally(optimisticCheckIn);
     playNotificationChime('success');
     showToast(
       'success',
@@ -2069,6 +2132,9 @@ export default function App() {
 
     // Update in Google Sheets if connected
     const ord = orders.find((o) => o.id === orderId);
+    if (ord && newStatus === 'completed') {
+      realtimeNotifications.markOrderSeenLocally({ ...ord, status: 'completed' });
+    }
     if (ord && sheetsConfig?.spreadsheetId) {
       updateOrderStatusInSheet(sheetsConfig, ord.orderNumber, newStatus).catch((e) =>
         console.warn('Update status in sheet failed:', e)
@@ -3251,6 +3317,27 @@ export default function App() {
           </div>
 
           <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 min-w-0">
+            <NotificationBellPanel
+              subscriptions={realtimeNotifications.subscriptions}
+              items={realtimeNotifications.items}
+              unreadCount={realtimeNotifications.unreadCount}
+              prefs={realtimeNotifications.prefs}
+              browserPermission={realtimeNotifications.browserPermission}
+              isChecking={realtimeNotifications.isChecking}
+              lastCheckedAt={realtimeNotifications.lastCheckedAt}
+              onCheckNow={() => {
+                void realtimeNotifications.checkNow();
+              }}
+              onSelectNotification={handleSelectNotification}
+              onMarkAllAsRead={realtimeNotifications.markAllAsRead}
+              onClearAll={realtimeNotifications.clearAll}
+              onToggleSound={realtimeNotifications.toggleSound}
+              onToggleAutoSync={realtimeNotifications.toggleAutoSync}
+              onToggleBrowserNotif={() => {
+                void realtimeNotifications.toggleBrowserNotif();
+              }}
+            />
+
             <button
               id="desktop-header-user-badge"
               onClick={handleOpenRoleSwitcherModal}
