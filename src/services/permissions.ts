@@ -928,6 +928,7 @@ export type AppNavTabId =
   | 'logistics_dashboard'
   | 'logistics'
   | 'driver_jobs'
+  | 'driver_map'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -947,6 +948,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   logistics_dashboard: 'logistics_dashboard:view',
   logistics: 'logistics:view',
   driver_jobs: 'driver_jobs:view',
+  driver_map: 'driver_jobs:view',
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
@@ -964,6 +966,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'dashboard',
   'logistics_dashboard',
   'driver_jobs',
+  'driver_map',
   'online_delivery',
   'online_customer_cases',
   'orders',

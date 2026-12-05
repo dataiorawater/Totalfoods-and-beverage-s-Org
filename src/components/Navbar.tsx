@@ -23,6 +23,7 @@ import {
   Package,
   ClipboardList,
   ClipboardCheck,
+  Map as MapIcon,
   Receipt,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
@@ -45,6 +46,7 @@ export type NavTabId =
   | 'logistics_dashboard'
   | 'logistics'
   | 'driver_jobs'
+  | 'driver_map'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -243,14 +245,6 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         alertTone: deliveryCount > 0 ? 'amber' : 'neutral',
       },
       {
-        key: 'driver_jobs',
-        sidebarId: 'sidebar-tab-driver-jobs',
-        tab: 'driver_jobs',
-        icon: ClipboardCheck,
-        title: 'งานจัดส่งของฉัน (สำหรับคนขับออนไลน์)',
-        label: 'งานจัดส่งของฉัน',
-      },
-      {
         key: 'fleet_vehicles',
         sidebarId: 'sidebar-tab-fleet-vehicles',
         tab: 'fleet_vehicles',
@@ -311,6 +305,25 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         countText: maintenanceCount > 0 ? maintenanceCount.toLocaleString() : undefined,
         badgeCount: maintenanceCount,
         alertTone: 'neutral',
+      },
+    ];
+
+    const allDriverItems: NavItemConfig[] = [
+      {
+        key: 'driver_jobs',
+        sidebarId: 'sidebar-tab-driver-jobs',
+        tab: 'driver_jobs',
+        icon: ClipboardCheck,
+        title: 'งานจัดส่งของฉัน (สำหรับคนขับออนไลน์)',
+        label: 'งานจัดส่งของฉัน',
+      },
+      {
+        key: 'driver_map',
+        sidebarId: 'sidebar-tab-driver-map',
+        tab: 'driver_map',
+        icon: MapIcon,
+        title: 'แผนที่จัดส่งและลำดับจุดส่ง (สำหรับคนขับออนไลน์)',
+        label: 'แผนที่',
       },
     ];
 
@@ -376,6 +389,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
     const salesItems = allSalesItems.filter(isItemPermitted);
     const logisticsItems = allLogisticsItems.filter(isItemPermitted);
+    const driverItems = allDriverItems.filter(isItemPermitted);
     const onlineItems = allOnlineItems.filter(isItemPermitted);
     const toolItems = allToolItems.filter(isItemPermitted);
 
@@ -392,6 +406,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
     pushGroup('sales', 'เมนูงานขาย', salesItems);
     pushGroup('logistics', 'เมนูโลจิสติกส์', logisticsItems);
+    pushGroup('driver', 'เมนูพนักงานขับรถ', driverItems);
     pushGroup('online', 'งานออนไลน์', onlineItems);
     pushGroup('tools', 'การจัดการ', toolItems);
 
@@ -445,6 +460,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     logistics_dashboard: 'สรุปจัดส่ง',
     logistics: 'แผนจัดส่ง',
     driver_jobs: 'งานของฉัน',
+    driver_map: 'แผนที่',
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',
     hired_vehicles: 'รถจ้าง',
