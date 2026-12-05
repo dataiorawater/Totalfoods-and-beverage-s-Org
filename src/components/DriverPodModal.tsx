@@ -37,6 +37,7 @@ import {
   OnlineOrderRawRow,
 } from '../utils/onlineOrderCsv';
 import { compressImageFile } from '../utils/geoUtils';
+import { stampDeferredReasonSellerNote } from '../utils/carryoverUtils';
 
 type PhotoSlotKey = 'product' | 'receipt' | 'location';
 
@@ -417,6 +418,10 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
         .map((r) => ({
           ...r,
           deliveryStatus: podStatus as OnlineDeliveryStatus,
+          sellerNote:
+            podStatus === 'deferred' && driverNote.trim()
+              ? stampDeferredReasonSellerNote(r.sellerNote, driverNote.trim())
+              : r.sellerNote,
         }));
 
       if (sheetsConfig?.spreadsheetId && matchingPlanRows.length > 0) {

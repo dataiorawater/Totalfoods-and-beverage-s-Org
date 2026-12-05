@@ -1,6 +1,7 @@
 // Online order CSV & Excel parsing, SKU pack multiplier, Mon-Sat SLA, and Auto-Routing utilities
 import { FleetVehicle } from '../types';
 import { normalizeThaiPhone } from './phoneUtils';
+import { CarryoverMeta, parseCarryoverMeta } from './carryoverUtils';
 
 export type OnlineDeliveryStatus =
   | 'pending'
@@ -235,6 +236,7 @@ export interface OnlineGroupedOrder {
   assignedRoute?: string;
   assignedDriver?: string;
   deliveryStatus: OnlineDeliveryStatus;
+  carryoverMeta: CarryoverMeta;
   missingFromLatestUpload: boolean;
   sheetsRowIndices: number[];
   isSavedToSheets: boolean;
@@ -1166,6 +1168,7 @@ export function groupOnlineOrdersByPostalCode(
         assignedRoute: row.assignedRoute,
         assignedDriver: row.assignedDriver,
         deliveryStatus: row.deliveryStatus || 'pending',
+        carryoverMeta: parseCarryoverMeta(row.sellerNote, row.deliveryStatus || 'pending'),
         missingFromLatestUpload: Boolean(row.missingFromLatestUpload),
         sheetsRowIndices: row.sheetsRowIndex ? [row.sheetsRowIndex] : [],
         isSavedToSheets: Boolean(row.sheetsRowIndex),
@@ -1194,7 +1197,11 @@ export function groupOnlineOrdersByPostalCode(
       }
       if (!existing.buyerNote && row.buyerNote) existing.buyerNote = row.buyerNote;
       if (!existing.sellerNote && row.sellerNote) existing.sellerNote = row.sellerNote;
+      else if (row.sellerNote && row.sellerNote.includes('[ยกยอด#') && !existing.sellerNote.includes('[ยกยอด#')) {
+        existing.sellerNote = row.sellerNote;
+      }
       existing.noteFlags = extractOrderNoteFlags(existing.buyerNote, existing.sellerNote);
+      existing.carryoverMeta = parseCarryoverMeta(existing.sellerNote, existing.deliveryStatus);
       if (!existing.assignedRoute && row.assignedRoute) existing.assignedRoute = row.assignedRoute;
       if (!existing.assignedDriver && row.assignedDriver) existing.assignedDriver = row.assignedDriver;
     }
@@ -1205,14 +1212,17 @@ export function groupOnlineOrdersByPostalCode(
   }
 
   const allGroupedOrders = Array.from(orderMap.values()).sort((a, b) => {
+    // 2A + 3A: Repeated carryover (round >= 2) & carryover orders take priority ahead of regular orders
+    const carryTierA = a.carryoverMeta.isRepeated ? 0 : a.carryoverMeta.isCarryover ? 1 : 2;
+    const carryTierB = b.carryoverMeta.isRepeated ? 0 : b.carryoverMeta.isCarryover ? 1 : 2;
+    if (carryTierA !== carryTierB) return carryTierA - carryTierB;
+    if (b.carryoverMeta.round !== a.carryoverMeta.round) {
+      return b.carryoverMeta.round - a.carryoverMeta.round;
+    }
     if (a.sla.priorityRank !== b.sla.priorityRank) return a.sla.priorityRank - b.sla.priorityRank;
     const daysA = a.sla.businessDaysElapsed ?? -1;
     const daysB = b.sla.businessDaysElapsed ?? -1;
     if (daysB !== daysA) return daysB - daysA;
-    // Carryover orders from previous day get priority over same-SLA brand-new orders
-    const carryA = a.deliveryStatus === 'carryover' ? 0 : 1;
-    const carryB = b.deliveryStatus === 'carryover' ? 0 : 1;
-    if (carryA !== carryB) return carryA - carryB;
     if (a.postalCode !== b.postalCode) return a.postalCode.localeCompare(b.postalCode);
     return a.orderNumber.localeCompare(b.orderNumber);
   });
@@ -1385,13 +1395,17 @@ export function autoPlanOnlineTruckTrips(params: {
 
   const sortOrdersBySla = (list: OnlineGroupedOrder[]): OnlineGroupedOrder[] =>
     [...list].sort((a, b) => {
+      // 2A + 3A: Carryover orders (especially round >= 2) claim truck capacity first so they never overflow twice
+      const carryTierA = a.carryoverMeta.isRepeated ? 0 : a.carryoverMeta.isCarryover ? 1 : 2;
+      const carryTierB = b.carryoverMeta.isRepeated ? 0 : b.carryoverMeta.isCarryover ? 1 : 2;
+      if (carryTierA !== carryTierB) return carryTierA - carryTierB;
+      if (b.carryoverMeta.round !== a.carryoverMeta.round) {
+        return b.carryoverMeta.round - a.carryoverMeta.round;
+      }
       if (a.sla.priorityRank !== b.sla.priorityRank) return a.sla.priorityRank - b.sla.priorityRank;
       const dA = a.sla.businessDaysElapsed ?? -1;
       const dB = b.sla.businessDaysElapsed ?? -1;
       if (dB !== dA) return dB - dA;
-      const carryA = a.deliveryStatus === 'carryover' ? 0 : 1;
-      const carryB = b.deliveryStatus === 'carryover' ? 0 : 1;
-      if (carryA !== carryB) return carryA - carryB;
       if (a.postalCode !== b.postalCode) return a.postalCode.localeCompare(b.postalCode);
       return a.orderNumber.localeCompare(b.orderNumber);
     });
@@ -1523,11 +1537,18 @@ export function autoPlanOnlineTruckTrips(params: {
     zoneBuckets.set(zone, list);
   }
 
-  // Sort zones by most critical orders first, then total packs desc
+  // Sort zones by most repeated carryover & critical orders first, then carryover count, then total packs desc
   const sortedZones = Array.from(zoneBuckets.entries()).sort((a, b) => {
-    const critA = a[1].filter((o) => o.sla.priority === 'critical').length;
-    const critB = b[1].filter((o) => o.sla.priority === 'critical').length;
-    if (critB !== critA) return critB - critA;
+    const urgentA = a[1].filter(
+      (o) => o.carryoverMeta.isRepeated || o.sla.priority === 'critical'
+    ).length;
+    const urgentB = b[1].filter(
+      (o) => o.carryoverMeta.isRepeated || o.sla.priority === 'critical'
+    ).length;
+    if (urgentB !== urgentA) return urgentB - urgentA;
+    const carryA = a[1].filter((o) => o.carryoverMeta.isCarryover).length;
+    const carryB = b[1].filter((o) => o.carryoverMeta.isCarryover).length;
+    if (carryB !== carryA) return carryB - carryA;
     const packsA = a[1].reduce((s, o) => s + o.totalPacks, 0);
     const packsB = b[1].reduce((s, o) => s + o.totalPacks, 0);
     return packsB - packsA;

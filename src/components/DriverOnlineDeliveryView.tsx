@@ -62,6 +62,10 @@ import {
   loadSkuPackRules,
 } from '../utils/onlineOrderCsv';
 import {
+  CARRYOVER_REASON_PRESETS,
+  stampDeferredReasonSellerNote,
+} from '../utils/carryoverUtils';
+import {
   ShopeeTaxInvoiceRecord,
   loadLocalShopeeTaxInvoices,
   mergeShopeeTaxInvoices,
@@ -574,6 +578,29 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     };
   }, [groupedStops, getEffectiveStatus]);
 
+  // 1C: Remaining unfinished stops eligible for end-of-shift bulk defer
+  const pendingStops = useMemo(
+    () =>
+      groupedStops.filter((ord) => {
+        const st = getEffectiveStatus(ord);
+        return st === 'pending' || st === 'delivering' || st === 'carryover';
+      }),
+    [groupedStops, getEffectiveStatus]
+  );
+
+  const pendingPacksTotal = useMemo(
+    () => pendingStops.reduce((sum, ord) => sum + ord.totalPacks, 0),
+    [pendingStops]
+  );
+
+  const [isBulkDeferOpen, setIsBulkDeferOpen] = useState(false);
+  const [bulkDeferReasonPreset, setBulkDeferReasonPreset] = useState<string>(
+    CARRYOVER_REASON_PRESETS[0]
+  );
+  const [bulkDeferCustomNote, setBulkDeferCustomNote] = useState('');
+  const [isBulkDeferSubmitting, setIsBulkDeferSubmitting] = useState(false);
+  const [bulkDeferProgressText, setBulkDeferProgressText] = useState('');
+
   // Filtered stops
   const filteredStops = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -829,18 +856,24 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         newPod = await upsertOnlineDeliveryPodToSheet(sheetsConfig.spreadsheetId, newPod);
       }
 
-      // 5. Update matching OnlineDeliveryPlan row status in-place (1A)
+      // 5. Update matching OnlineDeliveryPlan row status in-place (1A) + stamp defer reason into sellerNote (3A)
       const targetKey = activeOrder.orderNumber.trim().toUpperCase();
+      const applyPlanUpdate = (r: OnlineOrderRawRow): OnlineOrderRawRow => ({
+        ...r,
+        deliveryStatus: podStatus as OnlineDeliveryStatus,
+        sellerNote:
+          podStatus === 'deferred' && driverNote.trim()
+            ? stampDeferredReasonSellerNote(r.sellerNote, driverNote.trim())
+            : r.sellerNote,
+      });
+
       const matchingPlanRows = allPlanRows
         .filter(
           (r) =>
             r.planDate === selectedDate &&
             String(r.orderNumber || '').trim().toUpperCase() === targetKey
         )
-        .map((r) => ({
-          ...r,
-          deliveryStatus: podStatus as OnlineDeliveryStatus,
-        }));
+        .map(applyPlanUpdate);
 
       if (sheetsConfig?.spreadsheetId && matchingPlanRows.length > 0) {
         setSubmitStepLabel('กำลังอัปเดตสถานะในแผนงานจัดส่งออนไลน์...');
@@ -852,7 +885,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         prev.map((r) =>
           r.planDate === selectedDate &&
           String(r.orderNumber || '').trim().toUpperCase() === targetKey
-            ? { ...r, deliveryStatus: podStatus as OnlineDeliveryStatus }
+            ? applyPlanUpdate(r)
             : r
         )
       );
@@ -893,6 +926,167 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     } finally {
       setIsSubmitting(false);
       setSubmitStepLabel('');
+    }
+  };
+
+  // 1C: End-of-Shift Bulk Defer for all remaining pending stops on selectedDate
+  const handleConfirmBulkDefer = async () => {
+    if (!canSubmitPod) {
+      onShowToast?.('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีนี้ได้รับสิทธิ์ดูข้อมูลอย่างเดียว');
+      return;
+    }
+    if (pendingStops.length === 0) {
+      setIsBulkDeferOpen(false);
+      return;
+    }
+
+    const effectiveReason = bulkDeferCustomNote.trim() || bulkDeferReasonPreset.trim();
+    if (!effectiveReason) {
+      onShowToast?.(
+        'error',
+        'กรุณาเลือกหรือระบุสาเหตุ',
+        'ระบุเหตุผลที่ส่งไม่หมดเพื่อให้แอดมินจัดแผนต่อในวันถัดไป'
+      );
+      return;
+    }
+
+    setIsBulkDeferSubmitting(true);
+    setBulkDeferProgressText(`กำลังอัปเดตสถานะแผนจัดส่ง ${pendingStops.length} จุด...`);
+
+    try {
+      const targetOrderKeys = new Set(
+        pendingStops.map((ord) => ord.orderNumber.trim().toUpperCase())
+      );
+
+      const applyDeferToPlanRow = (r: OnlineOrderRawRow): OnlineOrderRawRow => ({
+        ...r,
+        deliveryStatus: 'deferred' as OnlineDeliveryStatus,
+        sellerNote: stampDeferredReasonSellerNote(r.sellerNote, effectiveReason),
+      });
+
+      const matchingPlanRows = allPlanRows
+        .filter(
+          (r) =>
+            r.planDate === selectedDate &&
+            targetOrderKeys.has(String(r.orderNumber || '').trim().toUpperCase())
+        )
+        .map(applyDeferToPlanRow);
+
+      // 1) Batch update OnlineDeliveryPlan in Google Sheets in a single call
+      if (sheetsConfig?.spreadsheetId && matchingPlanRows.length > 0) {
+        await updateOnlinePlanRowsInSheet(sheetsConfig.spreadsheetId, matchingPlanRows);
+      }
+
+      // 2) Build & save deferred POD audit records (also triggers 3C realtime notification for admin)
+      const nowMeta = getBangkokDateTimeDisplays(new Date());
+      const builtPods: OnlineDeliveryPodRecord[] = pendingStops.map((ord) => {
+        const { vehiclePlate, driverName, driverPhone } = resolveOrderDriverMeta(ord);
+        const waterBreakdown = computeWaterSizeBreakdown(ord);
+        const existingPod = podByOrderKey.get(ord.orderNumber.trim().toUpperCase());
+        const matchedTax = taxInvoiceMap.get(normalizeShopeeOrderNumber(ord.orderNumber));
+        const needsTax = Boolean(matchedTax || ord.noteFlags?.needsTaxInvoice);
+        const customerNoteParts = [
+          ord.buyerNote,
+          ord.sellerNote ? `[ร้าน] ${ord.sellerNote}` : '',
+          needsTax ? '[ขอใบกำกับภาษี]' : '',
+        ].filter(Boolean);
+
+        return {
+          id: existingPod?.id || `POD-${selectedDate.replace(/-/g, '')}-${ord.orderNumber}`,
+          planDate: selectedDate,
+          orderNumber: ord.orderNumber,
+          orderGroupKey: ord.orderGroupKey,
+          platform: ord.platform || 'ออนไลน์',
+          recipientName: ord.recipientName,
+          phone: ord.phone,
+          address: ord.address,
+          district: ord.city || ord.postalCode,
+          postalCode: ord.postalCode,
+          skuSummary: waterBreakdown.skuSummary,
+          qty350ml: waterBreakdown.qty350ml,
+          qty600ml: waterBreakdown.qty600ml,
+          qty1500ml: waterBreakdown.qty1500ml,
+          totalPacks: waterBreakdown.totalPacks,
+          itemsSummary: waterBreakdown.itemsSummary,
+          customerNote: customerNoteParts.join(' | '),
+          needsTaxInvoice: needsTax,
+          driverId: currentUser.id,
+          driverUsername: currentUser.email || '',
+          driverName,
+          driverPhone,
+          vehiclePlate,
+          assignedRoute: ord.assignedRoute || '',
+          status: 'deferred',
+          statusLabel: 'เลื่อนส่ง',
+          driverNote: effectiveReason,
+          photoProductUrl: existingPod?.photoProductUrl || '',
+          photoReceiptUrl: existingPod?.photoReceiptUrl || '',
+          photoLocationUrl: existingPod?.photoLocationUrl || '',
+          latitude: existingPod?.latitude,
+          longitude: existingPod?.longitude,
+          locationText: existingPod?.locationText || '',
+          deliveredAt: nowMeta.iso,
+          deliveredDateDisplay: nowMeta.dateDisplay,
+          deliveredTimeDisplay: nowMeta.timeDisplay,
+          syncedCompletedJobs: false,
+          updatedAt: nowMeta.iso,
+          sheetsRowIndex: existingPod?.sheetsRowIndex,
+        };
+      });
+
+      const savedPods: OnlineDeliveryPodRecord[] = [];
+      if (sheetsConfig?.spreadsheetId) {
+        const CHUNK = 3;
+        for (let i = 0; i < builtPods.length; i += CHUNK) {
+          const slice = builtPods.slice(i, i + CHUNK);
+          setBulkDeferProgressText(
+            `กำลังบันทึกงานเลื่อนส่ง ${Math.min(i + slice.length, builtPods.length)}/${
+              builtPods.length
+            } จุด...`
+          );
+          const chunkRes = await Promise.all(
+            slice.map((pod) =>
+              upsertOnlineDeliveryPodToSheet(sheetsConfig.spreadsheetId!, pod).catch(() => pod)
+            )
+          );
+          savedPods.push(...chunkRes);
+        }
+      } else {
+        savedPods.push(...builtPods);
+      }
+
+      // 3) Update local React & localStorage immediately
+      setAllPlanRows((prev) =>
+        prev.map((r) =>
+          r.planDate === selectedDate &&
+          targetOrderKeys.has(String(r.orderNumber || '').trim().toUpperCase())
+            ? applyDeferToPlanRow(r)
+            : r
+        )
+      );
+
+      setPodRecords((prev) => {
+        const next = mergeOnlineDeliveryPods(prev, savedPods);
+        saveLocalOnlineDeliveryPods(next);
+        return next;
+      });
+
+      setIsBulkDeferOpen(false);
+      setBulkDeferCustomNote('');
+      onShowToast?.(
+        'success',
+        `ปิดรอบวันสำเร็จ · เลื่อนส่ง ${pendingStops.length} จุด`,
+        `เหตุผล: ${effectiveReason} — แอดมินสามารถดึงไปจัดแผนวันถัดไปได้ทันที`
+      );
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'บันทึกปิดรอบวันไม่สำเร็จ',
+        err?.message || 'กรุณาตรวจสอบสัญญาณอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง'
+      );
+    } finally {
+      setIsBulkDeferSubmitting(false);
+      setBulkDeferProgressText('');
     }
   };
 
@@ -1123,6 +1317,29 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
             style={{ width: `${stats.progressPct}%` }}
           />
         </div>
+
+        {/* 1C: Shift-End Bulk Defer Action Row (shown only when driver has remaining pending stops) */}
+        {canSubmitPod && pendingStops.length > 0 && (
+          <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100">
+            <span className="text-[11px] sm:text-xs text-slate-500 tabular-nums">
+              คงเหลือรอส่ง{' '}
+              <strong className="text-slate-800">{pendingStops.length} จุด</strong> (
+              {pendingPacksTotal.toLocaleString()} แพค)
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setBulkDeferReasonPreset(CARRYOVER_REASON_PRESETS[0]);
+                setBulkDeferCustomNote('');
+                setIsBulkDeferOpen(true);
+              }}
+              className="min-h-[36px] px-3 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 active:bg-amber-200/70 text-amber-900 border border-amber-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+            >
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>ปิดรอบ / เลื่อนที่เหลือ ({pendingStops.length})</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Filter Segmented Bar + Search */}
@@ -1288,6 +1505,21 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                         </span>
                         <span className="text-slate-300">·</span>
                         <span className="font-semibold text-slate-600">{ord.platform}</span>
+                        {ord.carryoverMeta.isCarryover && (
+                          <>
+                            <span className="text-slate-300">·</span>
+                            <span
+                              className={
+                                ord.carryoverMeta.isRepeated
+                                  ? 'font-bold text-rose-600'
+                                  : 'font-bold text-indigo-700'
+                              }
+                              title={ord.carryoverMeta.detailLabel}
+                            >
+                              {ord.carryoverMeta.shortBadgeLabel}
+                            </span>
+                          </>
+                        )}
                         {ord.postalCode && ord.postalCode !== 'MASKED' && (
                           <>
                             <span className="text-slate-300">·</span>
@@ -1925,6 +2157,128 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
             className="max-w-full max-h-[85vh] rounded-2xl shadow-2xl object-contain"
             onClick={(e) => e.stopPropagation()}
           />
+        </div>
+      )}
+
+      {/* 1C: Driver Shift-End Bulk Defer Modal (Bottom-Sheet on Mobile) */}
+      {isBulkDeferOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => !isBulkDeferSubmitting && setIsBulkDeferOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="ปิดรอบวัน เลื่อนส่งงานที่เหลือทั้งหมด"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-2xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[88dvh]"
+          >
+            <div className="px-4 py-3.5 border-b border-slate-100 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                  ปิดรอบวัน · เลื่อนส่งงานที่เหลือ
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  วันที่ {formatThaiShortDate(selectedDate)} · ระบบจะแจ้งเตือนแอดมินให้นำไปจัดแผนวันถัดไป
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isBulkDeferSubmitting && setIsBulkDeferOpen(false)}
+                aria-label="ปิดหน้าต่าง"
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4 overflow-y-auto">
+              <div className="rounded-xl bg-amber-50 border border-amber-200/80 p-3.5 tabular-nums">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-amber-900">งานรอส่งที่จะเปลี่ยนเป็นเลื่อนส่ง</span>
+                  <span className="text-sm font-extrabold text-amber-950">
+                    {pendingStops.length} จุด · {pendingPacksTotal.toLocaleString()} แพค
+                  </span>
+                </div>
+                <p className="text-[11px] text-amber-900/80 mt-1">
+                  งานที่จัดส่งสำเร็จแล้ว ({stats.completed} จุด) จะคงสถานะสำเร็จไว้ตามเดิม
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-700 block">
+                  เลือกสาเหตุที่ส่งไม่หมด
+                </label>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {CARRYOVER_REASON_PRESETS.map((preset) => {
+                    const active = bulkDeferReasonPreset === preset && !bulkDeferCustomNote.trim();
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setBulkDeferReasonPreset(preset);
+                          setBulkDeferCustomNote('');
+                        }}
+                        className={`min-h-[42px] px-3.5 rounded-xl text-left text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span>{preset}</span>
+                        {active && <Check className="w-4 h-4 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 block">
+                  หมายเหตุเพิ่มเติม (ถ้ามี)
+                </label>
+                <textarea
+                  rows={2}
+                  value={bulkDeferCustomNote}
+                  onChange={(e) => setBulkDeferCustomNote(e.target.value)}
+                  placeholder="เช่น ฝนตกหนักช่วงเย็น ส่งไม่ทันก่อนร้านปิด..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500 resize-none"
+                />
+              </div>
+
+              {isBulkDeferSubmitting && bulkDeferProgressText && (
+                <div className="flex items-center gap-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-xl px-3 py-2.5">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>{bulkDeferProgressText}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-100 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsBulkDeferOpen(false)}
+                disabled={isBulkDeferSubmitting}
+                className="min-h-[44px] px-4 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap disabled:opacity-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmBulkDefer()}
+                disabled={isBulkDeferSubmitting}
+                className="flex-1 min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50 tabular-nums"
+              >
+                {isBulkDeferSubmitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Clock className="w-4 h-4" />
+                )}
+                <span>ยืนยันเลื่อนส่งที่เหลือ ({pendingStops.length} จุด)</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

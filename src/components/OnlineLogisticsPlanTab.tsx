@@ -87,6 +87,14 @@ import {
   saveOnlineTaxInvoicesBatchToSheet,
   updateOnlinePlanRowsInSheet,
 } from '../services/googleSheets';
+import { CarryoverPullBanner, PriorDayCarryoverGroup } from './CarryoverPullBanner';
+import { OnlineRolloverModal } from './OnlineRolloverModal';
+import {
+  isPriorDateWithinWindow,
+  isUnfinishedOnlineStatus,
+  stampCarryoverSellerNote,
+  stampDeferredReasonSellerNote,
+} from '../utils/carryoverUtils';
 
 interface OnlineLogisticsPlanTabProps {
   routes: Route[];
@@ -410,6 +418,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   );
   const [isFleetAvailabilityOpen, setIsFleetAvailabilityOpen] = useState<boolean>(false);
 
+  // 1B: Rollover modal for per-truck or whole-day unfinished orders
+  const [rolloverModalState, setRolloverModalState] = useState<{
+    title: string;
+    subtitle?: string;
+    orders: OnlineGroupedOrder[];
+  } | null>(null);
+
   const canUseSheets = Boolean(sheetsConnected && spreadsheetId);
 
   const activeFleetVehicles = useMemo(
@@ -513,6 +528,57 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return sourceRows
       .filter((r) => r.planDate === selectedPlanDate)
       .map((r) => enrichOnlineOrderRow(r, skuRules));
+  }, [sheetAllRows, localCarryoverRows, canUseSheets, selectedPlanDate, skuRules]);
+
+  // 1A: Scan past 7 days before selectedPlanDate for unfinished / deferred water orders
+  const priorDayCarryoverGroups = useMemo<PriorDayCarryoverGroup[]>(() => {
+    const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
+    const byDate = new Map<string, OnlineOrderRawRow[]>();
+
+    for (const r of sourceRows) {
+      if (!r.planDate) continue;
+      if (!isPriorDateWithinWindow(r.planDate, selectedPlanDate, 7)) continue;
+      if (!isUnfinishedOnlineStatus(r.deliveryStatus)) continue;
+      const enriched = enrichOnlineOrderRow(r, skuRules);
+      if (enriched.isNonWater || enriched.isMasked) continue;
+      const list = byDate.get(r.planDate) || [];
+      list.push(enriched);
+      byDate.set(r.planDate, list);
+    }
+
+    const groups: PriorDayCarryoverGroup[] = [];
+    const sortedDates = Array.from(byDate.keys()).sort((a, b) => b.localeCompare(a));
+
+    for (const dateIso of sortedDates) {
+      const rowsForDate = byDate.get(dateIso) || [];
+      const grouped = groupOnlineOrdersByPostalCode(rowsForDate, {
+        planDateIso: dateIso,
+        skuRules,
+      });
+      const unfinishedOrders = [...grouped.deferredOrders, ...grouped.waterOrders].filter((o) =>
+        isUnfinishedOnlineStatus(o.deliveryStatus)
+      );
+      if (unfinishedOrders.length === 0) continue;
+
+      let deferredCount = 0;
+      let unfinishedActiveCount = 0;
+      let totalPacks = 0;
+      for (const ord of unfinishedOrders) {
+        totalPacks += ord.totalPacks;
+        if (ord.deliveryStatus === 'deferred') deferredCount += 1;
+        else unfinishedActiveCount += 1;
+      }
+
+      groups.push({
+        planDate: dateIso,
+        orders: unfinishedOrders,
+        totalPacks,
+        deferredCount,
+        unfinishedActiveCount,
+      });
+    }
+
+    return groups;
   }, [sheetAllRows, localCarryoverRows, canUseSheets, selectedPlanDate, skuRules]);
 
   const enrichedPendingRows = useMemo(() => {
@@ -1557,9 +1623,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   // Send 1 or more orders (or an entire unassigned/overflow trip) into Backlog (deferred)
   const handleDeferOrdersToBacklog = async (
     orders: OnlineGroupedOrder[],
-    contextLabel?: string
+    contextLabel?: string,
+    reason?: string
   ) => {
     if (orders.length === 0) return;
+
+    const applyDeferToRow = (r: OnlineOrderRawRow): OnlineOrderRawRow => ({
+      ...r,
+      deliveryStatus: 'deferred' as OnlineDeliveryStatus,
+      assignedRoute: '',
+      assignedDriver: '',
+      sellerNote: reason ? stampDeferredReasonSellerNote(r.sellerNote, reason) : r.sellerNote,
+    });
 
     // Remove manual trip overrides for deferred orders
     setOrderTripOverrides((prev) => {
@@ -1573,20 +1648,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     // Update staged upload rows if present
     if (pendingRows.length > 0) {
       setPendingRows((prev) =>
-        prev.map((r) =>
-          doesRowMatchOrders(r, orders)
-            ? { ...r, deliveryStatus: 'deferred', assignedRoute: '', assignedDriver: '' }
-            : r
-        )
+        prev.map((r) => (doesRowMatchOrders(r, orders) ? applyDeferToRow(r) : r))
       );
     }
 
     // Update local carryover rows if Sheets is not connected
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map((r) =>
-        r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders)
-          ? { ...r, deliveryStatus: 'deferred' as OnlineDeliveryStatus, assignedRoute: '', assignedDriver: '' }
-          : r
+        r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders) ? applyDeferToRow(r) : r
       );
       setLocalCarryoverRows(nextLocal);
       saveLocalCarryoverRows(nextLocal);
@@ -1601,19 +1670,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     // Update saved Google Sheets rows belonging to these orders on selectedPlanDate
     const affectedSavedRows = savedRowsForSelectedDate
       .filter((r) => doesRowMatchOrders(r, orders))
-      .map((r) => ({
-        ...r,
-        deliveryStatus: 'deferred' as OnlineDeliveryStatus,
-        assignedRoute: '',
-        assignedDriver: '',
-      }));
+      .map(applyDeferToRow);
 
     if (affectedSavedRows.length > 0 && spreadsheetId) {
       setSheetAllRows((prev) =>
         prev.map((r) =>
-          r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders)
-            ? { ...r, deliveryStatus: 'deferred', assignedRoute: '', assignedDriver: '' }
-            : r
+          r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders) ? applyDeferToRow(r) : r
         )
       );
       setIsSyncingInline(true);
@@ -1696,10 +1758,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     );
   };
 
-  // Rollover deferred backlog orders to next working day (Mon-Sat) in Google Sheets or local storage
+  // Rollover deferred/unfinished orders to next working day (Mon-Sat) in Google Sheets or local storage (2A + 3A)
   const handleRolloverBacklogToDate = async (
     orders: OnlineGroupedOrder[],
-    targetDate: string
+    targetDate: string,
+    reason?: string
   ) => {
     if (orders.length === 0 || !targetDate) return;
     if (targetDate === selectedPlanDate) {
@@ -1717,7 +1780,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     setIsRollingOver(true);
     try {
       if (canUseSheets && spreadsheetId) {
-        const res = await rolloverOnlineOrdersToDateInSheet(spreadsheetId, targetDate, matchingRows);
+        const res = await rolloverOnlineOrdersToDateInSheet(spreadsheetId, targetDate, matchingRows, {
+          reason,
+        });
         // Remove any staged pending rows that just got rolled over to targetDate
         if (pendingRows.length > 0) {
           setPendingRows((prev) => prev.filter((r) => !doesRowMatchOrders(r, orders)));
@@ -1727,9 +1792,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         onShowToast?.(
           'success',
           `ยกยอดไปวันที่ ${formatThaiShortDate(targetDate)} สำเร็จ`,
-          `ยกยอด ${orders.length} ออเดอร์ (${totalMoved} แถว) ไปรอรวมจัดรถกับไฟล์ BigSeller ของวัน${getThaiWeekdayLabel(
+          `ยกยอด ${orders.length} ออเดอร์ (${totalMoved} แถว) ไปรอรวมจัดรถวัน${getThaiWeekdayLabel(
             targetDate
-          )}แล้ว`
+          )}พร้อมบันทึกประวัติยกยอดแล้ว`
         );
       } else {
         // Offline / sample CSV local persistence so rollover still works end-to-end
@@ -1768,6 +1833,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             assignedRoute: '',
             assignedDriver: '',
             deliveryStatus: 'carryover',
+            sellerNote: stampCarryoverSellerNote(r.sellerNote, {
+              fromDateIso: r.planDate || selectedPlanDate,
+              fromRoute: r.assignedRoute,
+              fromDriver: r.assignedDriver,
+              reason,
+              deliveryStatus: r.deliveryStatus,
+            }),
             source: 'local_carryover',
           });
         }
@@ -1782,7 +1854,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           `ยกยอดไปวันที่ ${formatThaiShortDate(targetDate)} แล้ว`,
           `ยกยอด ${orders.length} ออเดอร์ไปเก็บไว้ในรอบวันที่ ${formatThaiShortDate(
             targetDate
-          )} — เมื่อสลับไปวันนั้นแล้วอัปโหลดไฟล์ใหม่ ระบบจะนำมารวมจัดรถให้อัตโนมัติ`
+          )} พร้อมจัดลำดับความสำคัญก่อนงานใหม่แล้ว`
         );
       }
     } catch (err: any) {
@@ -1790,6 +1862,105 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         'error',
         'ยกยอดงานค้างไม่สำเร็จ',
         err?.message || 'เกิดข้อผิดพลาดขณะย้ายวันจัดส่ง'
+      );
+    } finally {
+      setIsRollingOver(false);
+    }
+  };
+
+  // 1A: Pull unfinished / deferred orders from prior days directly into selectedPlanDate
+  const handlePullPriorDayOrders = async (
+    items: Array<{ planDate: string; order: OnlineGroupedOrder }>,
+    reason?: string
+  ) => {
+    if (items.length === 0) return;
+
+    const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
+    const byDateOrders = new Map<string, OnlineGroupedOrder[]>();
+    for (const item of items) {
+      const list = byDateOrders.get(item.planDate) || [];
+      list.push(item.order);
+      byDateOrders.set(item.planDate, list);
+    }
+
+    const matchingRows = sourceRows.filter((r) => {
+      if (!r.planDate) return false;
+      const targetOrders = byDateOrders.get(r.planDate);
+      if (!targetOrders || targetOrders.length === 0) return false;
+      return doesRowMatchOrders(r, targetOrders);
+    });
+
+    if (matchingRows.length === 0) return;
+
+    setIsRollingOver(true);
+    try {
+      if (canUseSheets && spreadsheetId) {
+        await rolloverOnlineOrdersToDateInSheet(spreadsheetId, selectedPlanDate, matchingRows, {
+          reason,
+        });
+        await loadFromGoogleSheets(true);
+      } else {
+        const movedRowSet = new Set(matchingRows);
+        const existingTargetKeys = new Set<string>(
+          localCarryoverRows
+            .filter((r) => r.planDate === selectedPlanDate)
+            .map((r) =>
+              buildOnlineRowDedupKey(
+                selectedPlanDate,
+                r.orderNumber,
+                r.sku,
+                r.productName,
+                r.recipientName,
+                r.postalCode
+              )
+            )
+        );
+        const retained = localCarryoverRows.filter((r) => !movedRowSet.has(r));
+        const moved: OnlineOrderRawRow[] = [];
+        for (const r of matchingRows) {
+          const dedupKey = buildOnlineRowDedupKey(
+            selectedPlanDate,
+            r.orderNumber,
+            r.sku,
+            r.productName,
+            r.recipientName,
+            r.postalCode
+          );
+          if (existingTargetKeys.has(dedupKey)) continue;
+          existingTargetKeys.add(dedupKey);
+          moved.push({
+            ...r,
+            planDate: selectedPlanDate,
+            assignedRoute: '',
+            assignedDriver: '',
+            deliveryStatus: 'carryover',
+            sellerNote: stampCarryoverSellerNote(r.sellerNote, {
+              fromDateIso: r.planDate,
+              fromRoute: r.assignedRoute,
+              fromDriver: r.assignedDriver,
+              reason,
+              deliveryStatus: r.deliveryStatus,
+            }),
+            source: 'local_carryover',
+          });
+        }
+        const nextLocal = [...retained, ...moved];
+        setLocalCarryoverRows(nextLocal);
+        saveLocalCarryoverRows(nextLocal);
+      }
+
+      onShowToast?.(
+        'success',
+        `ดึงงานค้าง ${items.length} จุดเข้าแผนวันนี้แล้ว`,
+        `นำออเดอร์ส่งไม่หมดจากวันก่อนหน้ามารวมจัดรถวันที่ ${formatThaiShortDate(
+          selectedPlanDate
+        )} พร้อมให้สิทธิ์ขึ้นรถก่อนงานใหม่แล้ว`
+      );
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'ดึงงานค้างไม่สำเร็จ',
+        err?.message || 'เกิดข้อผิดพลาดขณะดึงงานค้างจากวันก่อนหน้า'
       );
     } finally {
       setIsRollingOver(false);
@@ -2659,6 +2830,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         )}
       </div>
 
+      {/* 1A: Prior-Day Unfinished & Deferred Orders Auto-Detection Banner */}
+      <CarryoverPullBanner
+        selectedPlanDate={selectedPlanDate}
+        priorDateGroups={priorDayCarryoverGroups}
+        isPulling={isRollingOver}
+        formatThaiShortDate={formatThaiShortDate}
+        onPullOrders={handlePullPriorDayOrders}
+      />
+
       {/* Empty State when no data on selected date and no staged upload */}
       {activeRows.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-12 text-center space-y-4">
@@ -3071,6 +3251,36 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     );
                   })()}
 
+                  {(() => {
+                    const allUnfinishedToday = [
+                      ...plannedTrips.flatMap((t) =>
+                        t.orders.filter((o) => isUnfinishedOnlineStatus(o.deliveryStatus))
+                      ),
+                      ...fullGroupedDataset.deferredOrders,
+                    ];
+                    if (allUnfinishedToday.length === 0) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRolloverModalState({
+                            title: `ปิดรอบวันที่ ${formatThaiShortDate(selectedPlanDate)} · ยกยอดงานที่ส่งไม่หมด`,
+                            subtitle: `รวมงานค้างและออเดอร์ที่ยังไม่ได้จัดส่งสำเร็จทุกคันในวันที่ ${formatThaiShortDate(
+                              selectedPlanDate
+                            )}`,
+                            orders: allUnfinishedToday,
+                          })
+                        }
+                        disabled={isRollingOver || isSyncingInline}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
+                        title="ยกยอดเฉพาะออเดอร์ที่ยังจัดส่งไม่สำเร็จทั้งหมดของวันนี้ไปจัดแผนวันถัดไป"
+                      >
+                        <ArrowRightCircle className="w-3.5 h-3.5" />
+                        <span>ปิดรอบวัน · ยกยอดไม่สำเร็จ ({allUnfinishedToday.length})</span>
+                      </button>
+                    );
+                  })()}
+
                   {!isPreviewingUpload && canUseSheets && plannedTrips.length > 0 && (
                     <button
                       type="button"
@@ -3258,29 +3468,46 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 </button>
                               )}
 
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleDeferOrdersToBacklog(
-                                    trip.orders,
-                                    `ทั้งคัน ${trip.tripId} (${trip.stopCount} จุด)`
-                                  )
-                                }
-                                disabled={isSyncingInline}
-                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                              {(() => {
+                                const tripUnfinished = trip.orders.filter((o) =>
+                                  isUnfinishedOnlineStatus(o.deliveryStatus)
+                                );
+                                const tripCompleted = trip.orders.length - tripUnfinished.length;
+                                if (tripUnfinished.length === 0) return null;
+                                const label =
                                   trip.matchReason === 'unassigned'
-                                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 font-bold'
-                                    : 'bg-white hover:bg-amber-50 text-slate-600 hover:text-amber-800 border-slate-200 font-semibold'
-                                }`}
-                                title="ย้ายออเดอร์ทั้งคันนี้ไปแท็บงานค้าง เพื่อยกยอดไปจัดเส้นทางใหม่วันถัดไป"
-                              >
-                                <ArrowRightCircle className="w-3.5 h-3.5" />
-                                <span>
-                                  {trip.matchReason === 'unassigned'
-                                    ? 'ส่งเข้างานค้าง / เลื่อนไปพรุ่งนี้'
-                                    : 'เลื่อนทั้งคัน'}
-                                </span>
-                              </button>
+                                    ? `ยกยอดไปวันถัดไป (${tripUnfinished.length})`
+                                    : tripCompleted > 0
+                                    ? `ยกยอดส่งไม่หมด (${tripUnfinished.length}/${trip.orders.length})`
+                                    : `ยกยอด / เลื่อนทั้งคัน (${tripUnfinished.length})`;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRolloverModalState({
+                                        title: `ยกยอดงานที่ส่งไม่หมด · ${trip.tripId}`,
+                                        subtitle:
+                                          tripCompleted > 0
+                                            ? `คันนี้ส่งสำเร็จแล้ว ${tripCompleted} จุด · คงเหลือยังไม่สำเร็จ ${tripUnfinished.length} จุด`
+                                            : `${
+                                                trip.driverName ? `คนขับ: ${trip.driverName} · ` : ''
+                                              }ยกยอด ${tripUnfinished.length} จุดที่ยังไม่สำเร็จไปจัดแผนใหม่`,
+                                        orders: tripUnfinished,
+                                      })
+                                    }
+                                    disabled={isSyncingInline || isRollingOver}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 tabular-nums ${
+                                      trip.matchReason === 'unassigned' || tripCompleted > 0
+                                        ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 font-bold'
+                                        : 'bg-white hover:bg-amber-50 text-slate-600 hover:text-amber-800 border-slate-200 font-semibold'
+                                    }`}
+                                    title="ยกยอดเฉพาะออเดอร์ที่ยังจัดส่งไม่สำเร็จของคันนี้ไปจัดแผนวันถัดไป (ไม่แตะงานที่ส่งสำเร็จแล้ว)"
+                                  >
+                                    <ArrowRightCircle className="w-3.5 h-3.5" />
+                                    <span>{label}</span>
+                                  </button>
+                                );
+                              })()}
 
                               <button
                                 type="button"
@@ -3451,9 +3678,24 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                       </div>
                                       <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1">
                                         <span>{ord.platform}</span>
-                                        {ord.deliveryStatus === 'carryover' && (
-                                          <span className="text-indigo-700 font-semibold">
-                                            · ยกยอดจากวันก่อน
+                                        {ord.carryoverMeta.isCarryover && (
+                                          <span
+                                            className={
+                                              ord.carryoverMeta.isRepeated
+                                                ? 'text-[#DC2626] font-bold'
+                                                : 'text-indigo-700 font-semibold'
+                                            }
+                                            title={ord.carryoverMeta.detailLabel || 'งานยกยอดจากวันก่อน'}
+                                          >
+                                            · {ord.carryoverMeta.shortBadgeLabel}
+                                          </span>
+                                        )}
+                                        {ord.carryoverMeta.reason && (
+                                          <span
+                                            className="text-slate-500 truncate max-w-[180px]"
+                                            title={ord.carryoverMeta.detailLabel}
+                                          >
+                                            · {ord.carryoverMeta.reason}
                                           </span>
                                         )}
                                         {ord.missingFromLatestUpload && (
@@ -4123,7 +4365,26 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               <div className="font-mono font-semibold text-slate-900 text-[11px]">
                                 {ord.orderNumber}
                               </div>
-                              <div className="text-[11px] text-slate-500 mt-0.5">{ord.platform}</div>
+                              <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1">
+                                <span>{ord.platform}</span>
+                                {ord.carryoverMeta.isCarryover && (
+                                  <span
+                                    className={
+                                      ord.carryoverMeta.isRepeated
+                                        ? 'text-[#DC2626] font-bold'
+                                        : 'text-indigo-700 font-semibold'
+                                    }
+                                    title={ord.carryoverMeta.detailLabel}
+                                  >
+                                    · {ord.carryoverMeta.shortBadgeLabel}
+                                  </span>
+                                )}
+                              </div>
+                              {ord.carryoverMeta.deferredReason && (
+                                <div className="text-[11px] text-amber-800 font-medium mt-0.5 max-w-[200px] truncate" title={ord.carryoverMeta.deferredReason}>
+                                  เหตุผล: {ord.carryoverMeta.deferredReason}
+                                </div>
+                              )}
                               {getOrderTaxStatus(ord).needsTaxInvoice && (
                                 <div className="mt-1">{renderOrderTaxInvoiceBadge(ord)}</div>
                               )}
@@ -5049,6 +5310,36 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           onTriggerUploadShopee={() => shopeeTaxFileInputRef.current?.click()}
         />
       )}
+
+      {/* ========================================================================
+          MODAL 5: 1B PER-TRUCK & END-OF-DAY UNFINISHED ORDERS ROLLOVER
+         ======================================================================== */}
+      <OnlineRolloverModal
+        isOpen={Boolean(rolloverModalState)}
+        title={rolloverModalState?.title || ''}
+        subtitle={rolloverModalState?.subtitle}
+        orders={rolloverModalState?.orders || []}
+        defaultTargetDate={rolloverTargetDate}
+        selectedPlanDate={selectedPlanDate}
+        isSubmitting={isRollingOver || isSyncingInline}
+        formatThaiShortDate={formatThaiShortDate}
+        getThaiWeekdayLabel={getThaiWeekdayLabel}
+        onClose={() => setRolloverModalState(null)}
+        onRolloverToDate={async (targetDate, reason) => {
+          if (!rolloverModalState) return;
+          await handleRolloverBacklogToDate(rolloverModalState.orders, targetDate, reason);
+          setRolloverModalState(null);
+        }}
+        onDeferOnly={async (reason) => {
+          if (!rolloverModalState) return;
+          await handleDeferOrdersToBacklog(
+            rolloverModalState.orders,
+            rolloverModalState.title,
+            reason
+          );
+          setRolloverModalState(null);
+        }}
+      />
     </div>
   );
 };

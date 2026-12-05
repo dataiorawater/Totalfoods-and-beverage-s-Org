@@ -12,6 +12,7 @@ import {
   getOnlineStatusLabelThai,
   parseOnlineStatusFromThai,
 } from '../utils/onlineOrderCsv';
+import { stampCarryoverSellerNote } from '../utils/carryoverUtils';
 import {
   ShopeeTaxInvoiceItem,
   ShopeeTaxInvoiceRecord,
@@ -2609,7 +2610,8 @@ export const updateOnlinePlanRowsInSheet = async (
 export const rolloverOnlineOrdersToDateInSheet = async (
   spreadsheetId: string,
   targetDate: string,
-  rows: OnlineOrderRawRow[]
+  rows: OnlineOrderRawRow[],
+  options?: { reason?: string }
 ): Promise<{ movedExistingCount: number; appendedNewCount: number; skippedDuplicateCount: number }> => {
   if (!targetDate || rows.length === 0) {
     return { movedExistingCount: 0, appendedNewCount: 0, skippedDuplicateCount: 0 };
@@ -2639,12 +2641,21 @@ export const rolloverOnlineOrdersToDateInSheet = async (
   let skippedDuplicateCount = 0;
 
   for (const row of rows) {
+    const stampedSellerNote = stampCarryoverSellerNote(row.sellerNote, {
+      fromDateIso: row.planDate,
+      fromRoute: row.assignedRoute,
+      fromDriver: row.assignedDriver,
+      reason: options?.reason,
+      deliveryStatus: row.deliveryStatus,
+    });
+
     const carriedRow: OnlineOrderRawRow = {
       ...row,
       planDate: targetDate,
       assignedRoute: '',
       assignedDriver: '',
       deliveryStatus: 'carryover',
+      sellerNote: stampedSellerNote,
     };
 
     if (typeof row.sheetsRowIndex === 'number' && row.sheetsRowIndex >= 2) {
