@@ -47,6 +47,7 @@ export type NavTabId =
   | 'logistics'
   | 'driver_jobs'
   | 'driver_map'
+  | 'driver_summary'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -325,6 +326,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         title: 'แผนที่จัดส่งและลำดับจุดส่ง (สำหรับคนขับออนไลน์)',
         label: 'แผนที่',
       },
+      {
+        key: 'driver_summary',
+        sidebarId: 'sidebar-tab-driver-summary',
+        tab: 'driver_summary',
+        icon: BarChart3,
+        title: 'สรุปผลการจัดส่งรายวัน (สำหรับคนขับออนไลน์)',
+        label: 'สรุปผลการจัดส่ง',
+      },
     ];
 
     const allOnlineItems: NavItemConfig[] = [
@@ -461,6 +470,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     logistics: 'แผนจัดส่ง',
     driver_jobs: 'งานของฉัน',
     driver_map: 'แผนที่',
+    driver_summary: 'สรุปผล',
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',
     hired_vehicles: 'รถจ้าง',

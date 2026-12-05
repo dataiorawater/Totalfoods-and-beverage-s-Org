@@ -181,6 +181,7 @@ const OnlineDeliveryView = lazyWithRetry(() => import('./components/OnlineDelive
 const OnlineCustomerCasesView = lazyWithRetry(() => import('./components/OnlineCustomerCasesView').then((m) => ({ default: m.OnlineCustomerCasesView })), 'OnlineCustomerCasesView');
 const DriverOnlineDeliveryView = lazyWithRetry(() => import('./components/DriverOnlineDeliveryView').then((m) => ({ default: m.DriverOnlineDeliveryView })), 'DriverOnlineDeliveryView');
 const DriverDeliveryMapView = lazyWithRetry(() => import('./components/DriverDeliveryMapView').then((m) => ({ default: m.DriverDeliveryMapView })), 'DriverDeliveryMapView');
+const DriverDeliverySummaryView = lazyWithRetry(() => import('./components/DriverDeliverySummaryView').then((m) => ({ default: m.DriverDeliverySummaryView })), 'DriverDeliverySummaryView');
 
 import {
   CheckCircle2,
@@ -237,6 +238,7 @@ type AppTab =
   | 'logistics'
   | 'driver_jobs'
   | 'driver_map'
+  | 'driver_summary'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -262,6 +264,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'logistics',
   'driver_jobs',
   'driver_map',
+  'driver_summary',
   'deposits',
   'hired_vehicles',
   'hired_transfer_slips',
@@ -3476,6 +3479,7 @@ export default function App() {
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
               onNavigateToOnlineDelivery={() => handleSelectTab('online_delivery')}
+              onNavigateToSummary={() => handleSelectTab('driver_summary')}
             />
           ) : activeTab === 'driver_map' ? (
             <DriverDeliveryMapView
@@ -3485,6 +3489,17 @@ export default function App() {
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
+            />
+          ) : activeTab === 'driver_summary' ? (
+            <DriverDeliverySummaryView
+              currentUser={currentUser}
+              roleList={roleList}
+              fleetVehicles={fleetVehicles}
+              sheetsConfig={sheetsConfig}
+              sheetsConnected={!!sheetsConfig?.spreadsheetId}
+              onShowToast={showToast}
+              onNavigateToDriverJobs={() => handleSelectTab('driver_jobs')}
+              onNavigateToOnlineDelivery={() => handleSelectTab('online_delivery')}
             />
           ) : activeTab === 'online_customer_cases' ? (
             <OnlineCustomerCasesView
