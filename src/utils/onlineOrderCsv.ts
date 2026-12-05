@@ -260,6 +260,42 @@ export function buildOrderGroupKey(
   return cleanOrder;
 }
 
+/**
+ * Normalized cross-date identity key for an online order line item.
+ * Uses OrderNumber + SKU (ignoring fragile productName whitespace/punctuation diffs when SKU exists),
+ * with recipient+postalCode disambiguation for Excel-truncated scientific-notation IDs (E+17).
+ */
+export function buildCrossDateOrderSkuKey(
+  orderNumber: string,
+  sku: string,
+  productName: string,
+  recipientName?: string,
+  postalCode?: string
+): string {
+  const cleanOrder = String(orderNumber || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+  const cleanSku = String(sku || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+  const itemPart =
+    cleanSku ||
+    String(productName || '')
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .slice(0, 60);
+
+  const base = [cleanOrder, itemPart];
+  if (isScientificNotationOrderId(cleanOrder)) {
+    base.push(String(recipientName || '').trim().toLowerCase().replace(/\s+/g, ' '));
+    base.push(String(postalCode || '').trim().toUpperCase());
+  }
+  return base.join('|');
+}
+
 export function buildOnlineRowDedupKey(
   planDate: string,
   orderNumber: string,
@@ -268,18 +304,125 @@ export function buildOnlineRowDedupKey(
   recipientName?: string,
   postalCode?: string
 ): string {
-  const cleanOrder = String(orderNumber || '').trim().toUpperCase();
-  const base = [
-    String(planDate || '').trim(),
-    cleanOrder,
-    String(sku || '').trim().toUpperCase(),
-    String(productName || '').trim().toLowerCase().slice(0, 60),
-  ];
-  if (isScientificNotationOrderId(cleanOrder)) {
-    base.push(String(recipientName || '').trim().toLowerCase());
-    base.push(String(postalCode || '').trim().toUpperCase());
+  const datePart = String(planDate || '').trim();
+  const itemKey = buildCrossDateOrderSkuKey(
+    orderNumber,
+    sku,
+    productName,
+    recipientName,
+    postalCode
+  );
+  return `${datePart}|${itemKey}`;
+}
+
+const DELIVERY_STATUS_KEEPER_RANK: Record<OnlineDeliveryStatus, number> = {
+  completed: 5,
+  delivering: 4,
+  cancelled: 3,
+  carryover: 2,
+  deferred: 1,
+  pending: 0,
+};
+
+export interface DuplicateOnlinePlanScanResult {
+  keeperUpdates: OnlineOrderRawRow[];
+  duplicateRowsToDelete: OnlineOrderRawRow[];
+  duplicateGroupCount: number;
+}
+
+/**
+ * Scans a list of saved OnlineOrderRawRow records for exact same-date duplicate order+SKU lines.
+ * Picks the highest-value keeper row per group, merges any carryover note / unmasked info into the keeper,
+ * and returns redundant rows that can be safely deleted.
+ */
+export function findDuplicateOnlinePlanRows(
+  rows: OnlineOrderRawRow[]
+): DuplicateOnlinePlanScanResult {
+  const groups = new Map<string, OnlineOrderRawRow[]>();
+  for (const row of rows) {
+    const key = buildOnlineRowDedupKey(
+      row.planDate || '',
+      row.orderNumber,
+      row.sku,
+      row.productName,
+      row.recipientName,
+      row.postalCode
+    );
+    const list = groups.get(key) || [];
+    list.push(row);
+    groups.set(key, list);
   }
-  return base.join('|');
+
+  const keeperUpdates: OnlineOrderRawRow[] = [];
+  const duplicateRowsToDelete: OnlineOrderRawRow[] = [];
+  let duplicateGroupCount = 0;
+
+  for (const groupRows of groups.values()) {
+    if (groupRows.length <= 1) continue;
+    duplicateGroupCount += 1;
+
+    const sorted = [...groupRows].sort((a, b) => {
+      const rankA = DELIVERY_STATUS_KEEPER_RANK[a.deliveryStatus || 'pending'] ?? 0;
+      const rankB = DELIVERY_STATUS_KEEPER_RANK[b.deliveryStatus || 'pending'] ?? 0;
+      if (rankB !== rankA) return rankB - rankA;
+      if (a.isMasked !== b.isMasked) return a.isMasked ? 1 : -1;
+      const hasRouteA = a.assignedRoute ? 1 : 0;
+      const hasRouteB = b.assignedRoute ? 1 : 0;
+      if (hasRouteB !== hasRouteA) return hasRouteB - hasRouteA;
+      const roundA = parseCarryoverMeta(a.sellerNote, a.deliveryStatus).round;
+      const roundB = parseCarryoverMeta(b.sellerNote, b.deliveryStatus).round;
+      if (roundB !== roundA) return roundB - roundA;
+      return (a.sheetsRowIndex ?? 999999) - (b.sheetsRowIndex ?? 999999);
+    });
+
+    const keeper = { ...sorted[0] };
+    const extras = sorted.slice(1);
+    let keeperChanged = false;
+
+    for (const dup of extras) {
+      duplicateRowsToDelete.push(dup);
+
+      // Merge useful fields from duplicate into keeper so no info is lost
+      if (keeper.isMasked && !dup.isMasked) {
+        keeper.recipientName = dup.recipientName || keeper.recipientName;
+        keeper.phone = dup.phone || keeper.phone;
+        keeper.rawPhone = dup.rawPhone || keeper.rawPhone;
+        keeper.address = dup.address || keeper.address;
+        keeper.city = dup.city || keeper.city;
+        keeper.postalCode = dup.postalCode;
+        keeper.rawPostalCode = dup.rawPostalCode;
+        keeper.isMasked = false;
+        keeperChanged = true;
+      }
+      if (!keeper.assignedRoute && dup.assignedRoute) {
+        keeper.assignedRoute = dup.assignedRoute;
+        keeperChanged = true;
+      }
+      if (!keeper.assignedDriver && dup.assignedDriver) {
+        keeper.assignedDriver = dup.assignedDriver;
+        keeperChanged = true;
+      }
+      const keeperMeta = parseCarryoverMeta(keeper.sellerNote, keeper.deliveryStatus);
+      const dupMeta = parseCarryoverMeta(dup.sellerNote, dup.deliveryStatus);
+      if (dupMeta.round > keeperMeta.round && dup.sellerNote) {
+        keeper.sellerNote = dup.sellerNote;
+        if (keeper.deliveryStatus === 'pending' && dup.deliveryStatus === 'carryover') {
+          keeper.deliveryStatus = 'carryover';
+        }
+        keeperChanged = true;
+      }
+      if (!keeper.buyerNote && dup.buyerNote) {
+        keeper.buyerNote = dup.buyerNote;
+        keeperChanged = true;
+      }
+    }
+
+    if (keeperChanged && typeof keeper.sheetsRowIndex === 'number' && keeper.sheetsRowIndex >= 2) {
+      keeperUpdates.push(keeper);
+    }
+  }
+
+  return { keeperUpdates, duplicateRowsToDelete, duplicateGroupCount };
 }
 
 export function parseBigSellerOrderDateIso(orderTime?: string): string | null {
@@ -1121,13 +1264,21 @@ export function groupOnlineOrdersByPostalCode(
   const planDateIso =
     options.planDateIso || new Date().toISOString().slice(0, 10);
 
-  // 1. Merge multi-SKU rows under collision-safe orderGroupKey
+  // 1. Merge multi-SKU rows under collision-safe orderGroupKey (while deduplicating exact repeated order+SKU rows!)
   const orderMap = new Map<string, OnlineGroupedOrder>();
+  const seenItemKeysByGroup = new Map<string, Set<string>>();
   const rowCountByZip = new Map<string, number>();
 
   for (const rawRow of rows) {
     const row = enrichOnlineOrderRow(rawRow, rules);
     const groupKey = row.orderGroupKey || buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+    const itemDedupKey = buildCrossDateOrderSkuKey(
+      row.orderNumber,
+      row.sku,
+      row.productName,
+      row.recipientName,
+      row.postalCode
+    );
     const packsPerUnit = row.packsPerUnit ?? 1;
     const itemPacks = row.totalPacks ?? (row.isNonWater ? 0 : row.quantity * packsPerUnit);
     const isNonWater = Boolean(row.isNonWater);
@@ -1144,6 +1295,7 @@ export function groupOnlineOrdersByPostalCode(
     };
 
     if (!existing) {
+      seenItemKeysByGroup.set(groupKey, new Set([itemDedupKey]));
       orderMap.set(groupKey, {
         orderGroupKey: groupKey,
         orderNumber: row.orderNumber,
@@ -1174,30 +1326,48 @@ export function groupOnlineOrdersByPostalCode(
         isSavedToSheets: Boolean(row.sheetsRowIndex),
       });
     } else {
-      existing.items.push(itemEntry);
-      existing.totalQuantity += row.quantity;
-      existing.totalPacks += itemPacks;
+      const seenItems = seenItemKeysByGroup.get(groupKey) || new Set<string>();
+      const isDuplicateLine = seenItems.has(itemDedupKey);
+
+      if (!isDuplicateLine) {
+        seenItems.add(itemDedupKey);
+        seenItemKeysByGroup.set(groupKey, seenItems);
+        existing.items.push(itemEntry);
+        existing.totalQuantity += row.quantity;
+        existing.totalPacks += itemPacks;
+      }
+
       if (!isNonWater) {
         existing.isNonWaterOnly = false;
       }
-      if (row.sheetsRowIndex) {
+      if (row.sheetsRowIndex && !existing.sheetsRowIndices.includes(row.sheetsRowIndex)) {
         existing.sheetsRowIndices.push(row.sheetsRowIndex);
         existing.isSavedToSheets = true;
       }
-      if (row.missingFromLatestUpload) {
+      if (row.missingFromLatestUpload && !isDuplicateLine) {
         existing.missingFromLatestUpload = true;
       }
-      if (row.deliveryStatus && existing.deliveryStatus === 'pending' && row.deliveryStatus !== 'pending') {
+      // Keep the highest-priority delivery status across duplicate/multi-SKU lines
+      const curRank = DELIVERY_STATUS_KEEPER_RANK[existing.deliveryStatus || 'pending'] ?? 0;
+      const nextRank = DELIVERY_STATUS_KEEPER_RANK[row.deliveryStatus || 'pending'] ?? 0;
+      if (row.deliveryStatus && nextRank > curRank) {
         existing.deliveryStatus = row.deliveryStatus;
       }
       if (existing.isMasked && !row.isMasked) {
+        existing.recipientName = row.recipientName || existing.recipientName;
+        existing.phone = row.phone || existing.phone;
+        existing.address = row.address || existing.address;
+        existing.city = row.city || existing.city;
         existing.postalCode = row.postalCode;
         existing.rawPostalCode = row.rawPostalCode;
         existing.isMasked = false;
       }
       if (!existing.buyerNote && row.buyerNote) existing.buyerNote = row.buyerNote;
-      if (!existing.sellerNote && row.sellerNote) existing.sellerNote = row.sellerNote;
-      else if (row.sellerNote && row.sellerNote.includes('[ยกยอด#') && !existing.sellerNote.includes('[ยกยอด#')) {
+      const existingCarry = parseCarryoverMeta(existing.sellerNote, existing.deliveryStatus);
+      const rowCarry = parseCarryoverMeta(row.sellerNote, row.deliveryStatus);
+      if (!existing.sellerNote && row.sellerNote) {
+        existing.sellerNote = row.sellerNote;
+      } else if (rowCarry.round > existingCarry.round && row.sellerNote) {
         existing.sellerNote = row.sellerNote;
       }
       existing.noteFlags = extractOrderNoteFlags(existing.buyerNote, existing.sellerNote);
