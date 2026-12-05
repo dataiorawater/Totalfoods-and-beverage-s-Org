@@ -309,6 +309,70 @@ function buildProductTooltip(info: ResolvedProductDisplay, sku?: string, extra?:
   return lines.join('\n');
 }
 
+interface AggregatedProductPackItem {
+  displayName: string;
+  skus: string[];
+  rawNames: string[];
+  packs: number;
+  units: number;
+}
+
+function aggregateItemsByProductName(
+  entries: Array<{ sku?: string; productName?: string; packs: number; units: number }>,
+  lookup: ProductSkuLookupIndex
+): AggregatedProductPackItem[] {
+  const byName = new Map<string, AggregatedProductPackItem>();
+
+  for (const entry of entries) {
+    const resolved = resolveProductDisplayInfo(entry.sku, entry.productName, lookup);
+    const displayName = resolved.displayName.trim() || '-';
+    const normKey = displayName.replace(/\s+/g, ' ').toLowerCase();
+    const cleanSku = String(entry.sku || '').trim();
+
+    const existing = byName.get(normKey);
+    if (existing) {
+      existing.packs += entry.packs;
+      existing.units += entry.units;
+      if (cleanSku && cleanSku !== '-' && !existing.skus.includes(cleanSku)) {
+        existing.skus.push(cleanSku);
+      }
+      if (
+        resolved.rawName &&
+        resolved.rawName !== existing.displayName &&
+        !existing.rawNames.includes(resolved.rawName)
+      ) {
+        existing.rawNames.push(resolved.rawName);
+      }
+    } else {
+      byName.set(normKey, {
+        displayName,
+        skus: cleanSku && cleanSku !== '-' ? [cleanSku] : [],
+        rawNames:
+          resolved.rawName && resolved.rawName !== displayName ? [resolved.rawName] : [],
+        packs: entry.packs,
+        units: entry.units,
+      });
+    }
+  }
+
+  return Array.from(byName.values()).sort(
+    (a, b) => b.packs - a.packs || a.displayName.localeCompare(b.displayName, 'th')
+  );
+}
+
+function buildAggregatedProductTooltip(item: AggregatedProductPackItem): string {
+  const lines: string[] = [
+    `${item.displayName} · ${item.packs.toLocaleString()} แพค (${item.units} ชุด)`,
+  ];
+  if (item.skus.length > 0) {
+    lines.push(`SKU: ${item.skus.join(', ')}`);
+  }
+  if (item.rawNames.length > 0) {
+    lines.push(`ชื่อเดิมในไฟล์: ${item.rawNames.join(' / ')}`);
+  }
+  return lines.join('\n');
+}
+
 function getDefaultTruckAssignment(postalCode: string): string {
   if (postalCode === 'MASKED') return 'รอตรวจสอบรหัสไปรษณีย์';
   if (['10240', '10250', '10520', '10260'].includes(postalCode)) {
@@ -433,6 +497,26 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const resolveProductName = useCallback(
     (sku?: string, fallbackProductName?: string) =>
       resolveProductDisplayInfo(sku, fallbackProductName, productSkuLookup),
+    [productSkuLookup]
+  );
+  const aggregateSummaryByProductName = useCallback(
+    (entries: Array<{ sku?: string; productName?: string; packs: number; units: number }>) =>
+      aggregateItemsByProductName(entries, productSkuLookup),
+    [productSkuLookup]
+  );
+  const aggregateOrderItemsByProductName = useCallback(
+    (ord: OnlineGroupedOrder) =>
+      aggregateItemsByProductName(
+        ord.items
+          .filter((it) => !it.isNonWater)
+          .map((it) => ({
+            sku: it.sku,
+            productName: it.productName,
+            packs: it.totalPacks,
+            units: it.quantity,
+          })),
+        productSkuLookup
+      ),
     [productSkuLookup]
   );
 
@@ -2546,6 +2630,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const handlePrintDispatchSheet = useCallback(async () => {
     if (!printSheet) return;
     try {
+      const aggregatedSummary = aggregateSummaryByProductName(printSheet.skuSummary);
       await printOnlineDispatchSheetLandscape({
         title: printSheet.title,
         planDateLabel: formatThaiShortDate(selectedPlanDate),
@@ -2558,11 +2643,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         maxPacks: printSheet.maxPacks,
         totalUnits: printSheet.totalUnits,
         taxInvoiceCount: printSheet.taxInvoiceCount,
-        skuSummary: printSheet.skuSummary.map((s) => ({
-          sku: s.sku,
-          displayName: resolveProductName(s.sku, s.productName).displayName,
-          units: s.units,
-          packs: s.packs,
+        productSummary: aggregatedSummary.map((p) => ({
+          displayName: p.displayName,
+          skus: p.skus,
+          units: p.units,
+          packs: p.packs,
         })),
         orders: printSheet.orders.map((ord) => {
           const { matchedRecord, hasNoteRequest } = getOrderTaxStatus(ord);
@@ -2581,6 +2666,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           const districtLabel =
             ord.city && !/^\*+$/.test(ord.city) ? ord.city.split('/')[0].trim() : '';
           const combinedNote = [ord.buyerNote, ord.sellerNote].filter(Boolean).join(' / ');
+          const consolidatedProducts = aggregateOrderItemsByProductName(ord);
 
           return {
             postalCode: ord.postalCode,
@@ -2593,6 +2679,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               ? ord.carryoverMeta.shortBadgeLabel
               : undefined,
             carryoverRepeated: ord.carryoverMeta.isRepeated,
+            carryoverReason: ord.carryoverMeta.reason || undefined,
             recipientName: ord.recipientName || '-',
             phone: ord.phone || '-',
             districtLabel,
@@ -2600,14 +2687,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             taxInvoiceSummary: taxInvoiceSummary || undefined,
             weekdayOfficeHoursOnly: ord.noteFlags.weekdayOfficeHoursOnly,
             combinedNote: combinedNote || undefined,
-            items: ord.items
-              .filter((it) => !it.isNonWater)
-              .map((it) => ({
-                sku: it.sku || '-',
-                displayName: resolveProductName(it.sku, it.productName).displayName,
-                quantity: it.quantity,
-                totalPacks: it.totalPacks,
-              })),
+            items: consolidatedProducts.map((p) => ({
+              displayName: p.displayName,
+              skus: p.skus,
+              quantity: p.units,
+              totalPacks: p.packs,
+            })),
             totalPacks: ord.totalPacks,
             totalQuantity: ord.totalQuantity,
             isCompleted: ord.deliveryStatus === 'completed',
@@ -2621,7 +2706,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         err?.message || 'กรุณาลองกดพิมพ์อีกครั้ง'
       );
     }
-  }, [printSheet, selectedPlanDate, resolveProductName, getOrderTaxStatus, onShowToast]);
+  }, [
+    printSheet,
+    selectedPlanDate,
+    aggregateSummaryByProductName,
+    aggregateOrderItemsByProductName,
+    getOrderTaxStatus,
+    onShowToast,
+  ]);
 
   // Reusable clickable tax invoice trigger across all views (compact, single-line)
   const renderOrderTaxInvoiceBadge = (ord: OnlineGroupedOrder) => {
@@ -4143,7 +4235,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           </div>
                         </div>
 
-                        {/* Warehouse SKU Load Summary + Expand/Collapse Orders Toggle */}
+                        {/* Warehouse Load Summary (Aggregated by Product Name) + Expand/Collapse Orders Toggle */}
                         <div
                           className={`px-4 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs tabular-nums ${
                             isTripExpanded ? 'border-b border-slate-100' : ''
@@ -4154,40 +4246,28 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               <Package className="w-3.5 h-3.5 text-slate-400" />
                               <span>ยอดเบิก:</span>
                             </span>
-                            {trip.skuSummary.map((s, sIdx) => {
-                              const prodInfo = resolveProductName(s.sku, s.productName);
-                              return (
-                                <span
-                                  key={`${s.sku}-${s.productName}`}
-                                  title={buildProductTooltip(
-                                    prodInfo,
-                                    s.sku,
-                                    `${s.packs.toLocaleString()} แพค (${s.units} ชุด)`
-                                  )}
-                                  className="inline-flex items-baseline gap-1 text-slate-600 max-w-[260px]"
-                                >
-                                  {sIdx > 0 && (
-                                    <span className="text-slate-300 mr-1" aria-hidden="true">
-                                      ·
-                                    </span>
-                                  )}
-                                  <span className="font-mono text-[11px] font-semibold text-slate-500 shrink-0">
-                                    {s.sku}
+                            {aggregateSummaryByProductName(trip.skuSummary).map((prod, pIdx) => (
+                              <span
+                                key={prod.displayName}
+                                title={buildAggregatedProductTooltip(prod)}
+                                className="inline-flex items-baseline gap-1 text-slate-600 max-w-[260px]"
+                              >
+                                {pIdx > 0 && (
+                                  <span className="text-slate-300 mr-1" aria-hidden="true">
+                                    ·
                                   </span>
-                                  {prodInfo.matchedFromCatalog && (
-                                    <span className="text-[11px] text-slate-700 truncate">
-                                      {prodInfo.displayName}
-                                    </span>
-                                  )}
-                                  <strong className="font-mono text-[#1D4ED8] shrink-0">
-                                    {s.packs.toLocaleString()} แพค
-                                  </strong>
-                                  <span className="text-[10px] text-slate-400 shrink-0">
-                                    ({s.units})
-                                  </span>
+                                )}
+                                <span className="text-[11px] font-medium text-slate-800 truncate">
+                                  {prod.displayName}
                                 </span>
-                              );
-                            })}
+                                <strong className="font-mono text-[#1D4ED8] shrink-0">
+                                  {prod.packs.toLocaleString()} แพค
+                                </strong>
+                                <span className="text-[10px] text-slate-400 shrink-0">
+                                  ({prod.units})
+                                </span>
+                              </span>
+                            ))}
                           </div>
 
                           <button
@@ -4214,19 +4294,22 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           </button>
                         </div>
 
-                        {/* Orders Table inside Truck (Compact 7-column scannable layout) */}
+                        {/* Orders Table inside Truck */}
                         {isTripExpanded && (
                         <div className="overflow-x-auto">
                           <table className="w-full text-left border-collapse">
                             <thead>
                               <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 bg-slate-50/50">
-                                <th className="py-2 pl-3.5 pr-1.5 w-8 text-center">#</th>
-                                <th className="py-2 px-1.5 w-14 whitespace-nowrap">ปณ.</th>
-                                <th className="py-2 px-2 w-[168px] whitespace-nowrap">ออเดอร์ / SLA</th>
-                                <th className="py-2 px-2">ผู้รับ / ที่อยู่จัดส่ง</th>
-                                <th className="py-2 px-2 min-w-[205px]">สินค้า</th>
-                                <th className="py-2 px-2 w-[72px] text-right whitespace-nowrap">แพค</th>
-                                <th className="py-2 pl-2 pr-3.5 w-[144px] text-right whitespace-nowrap">สถานะ / ย้ายคัน</th>
+                                <th className="py-2 pl-3 pr-1 w-7 text-center">#</th>
+                                <th className="py-2 px-2 w-[148px] whitespace-nowrap">เลขออเดอร์</th>
+                                <th className="py-2 px-2 min-w-[108px] whitespace-nowrap">ผู้รับ</th>
+                                <th className="py-2 px-2 whitespace-nowrap">เบอร์โทร</th>
+                                <th className="py-2 px-2 min-w-[185px]">ที่อยู่จัดส่ง</th>
+                                <th className="py-2 px-2 min-w-[155px]">ชื่อสินค้า</th>
+                                <th className="py-2 px-2 w-[72px] text-right whitespace-nowrap">จำนวนแพค</th>
+                                <th className="py-2 px-2 min-w-[130px]">หมายเหตุ / ใบกำกับภาษี</th>
+                                <th className="py-2 px-2 w-[134px] text-right whitespace-nowrap">สถานะ / ย้ายคัน</th>
+                                <th className="py-2 pl-1.5 pr-3 w-[64px] text-center whitespace-nowrap">จัดส่งสำเร็จ</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100 text-xs">
@@ -4245,27 +4328,40 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                   ord.city && !/^\*+$/.test(ord.city)
                                     ? ord.city.split('/')[0].trim()
                                     : '';
-                                const waterItems = ord.items.filter((it) => !it.isNonWater);
+                                const consolidatedProducts = aggregateOrderItemsByProductName(ord);
+                                const hasMultipleProducts = consolidatedProducts.length > 1;
+                                const isCompleted = ord.deliveryStatus === 'completed';
+                                const hasAnyNoteOrTax =
+                                  getOrderTaxStatus(ord).needsTaxInvoice ||
+                                  ord.noteFlags.weekdayOfficeHoursOnly ||
+                                  Boolean(combinedNote) ||
+                                  Boolean(ord.carryoverMeta.reason);
 
                                 return (
                                   <tr
                                     key={ord.orderGroupKey}
-                                    className="hover:bg-slate-50/70 align-top"
+                                    className={`align-top transition-colors ${
+                                      isCompleted
+                                        ? 'bg-emerald-50/35 hover:bg-emerald-50/60'
+                                        : 'hover:bg-slate-50/70'
+                                    }`}
                                   >
-                                    <td className="py-2 pl-3.5 pr-1.5 text-center font-mono tabular-nums text-[11px] text-slate-400">
+                                    <td className="py-2 pl-3 pr-1 text-center font-mono tabular-nums text-[11px] text-slate-400">
                                       {idx + 1}
                                     </td>
-                                    <td className="py-2 px-1.5 font-mono font-bold text-[#1D4ED8] text-xs whitespace-nowrap tabular-nums">
-                                      {ord.postalCode}
-                                    </td>
+                                    {/* 1. เลขออเดอร์ */}
                                     <td className="py-2 px-2 whitespace-nowrap tabular-nums">
                                       <div className="font-mono font-semibold text-slate-900 text-[11px] leading-tight">
                                         {ord.orderNumber}
                                       </div>
                                       <div
-                                        className="mt-0.5 flex items-center gap-1 text-[11px] leading-tight"
+                                        className="mt-0.5 flex items-center gap-1 text-[10px] leading-tight"
                                         title={`${ord.sla.detailLabel}${ord.orderTime ? ` · สั่ง ${ord.orderTime}` : ''}`}
                                       >
+                                        <span className="font-mono font-bold text-[#1D4ED8]">
+                                          {ord.postalCode}
+                                        </span>
+                                        <span className="text-slate-300" aria-hidden="true">·</span>
                                         <span className="text-slate-500">{ord.platform}</span>
                                         <span className="text-slate-300" aria-hidden="true">·</span>
                                         <span className={getSlaTextClasses(ord.sla.priority)}>
@@ -4306,112 +4402,84 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         )}
                                       </div>
                                     </td>
-                                    <td className="py-2 px-2 min-w-[220px] max-w-[320px]">
-                                      <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5 leading-tight">
-                                        <span className="font-semibold text-slate-900 truncate max-w-[165px]" title={ord.recipientName || '-'}>
-                                          {ord.recipientName || '-'}
-                                        </span>
-                                        {ord.phone &&
-                                        !/^\*+$/.test(ord.phone) &&
-                                        !/e\+/i.test(ord.phone) ? (
-                                          <a
-                                            href={telHref}
-                                            className="inline-flex items-center gap-0.5 text-[11px] font-mono text-blue-700 hover:underline whitespace-nowrap shrink-0"
-                                          >
-                                            <Phone className="w-2.5 h-2.5" />
-                                            <span>{ord.phone}</span>
-                                          </a>
-                                        ) : (
-                                          <span className="text-[11px] font-mono text-amber-700 whitespace-nowrap shrink-0">
-                                            {ord.phone || '-'}
-                                          </span>
-                                        )}
-                                        {districtLabel && (
-                                          <span className="text-[11px] text-slate-400 truncate max-w-[110px]">
-                                            {districtLabel}
-                                          </span>
-                                        )}
+                                    {/* 2. ผู้รับ */}
+                                    <td className="py-2 px-2 max-w-[140px]">
+                                      <div
+                                        className="font-semibold text-slate-900 leading-snug line-clamp-2"
+                                        title={ord.recipientName || '-'}
+                                      >
+                                        {ord.recipientName || '-'}
                                       </div>
-                                      <div className="mt-0.5 flex items-center gap-1.5 min-w-0 text-[11px] leading-snug">
-                                        <span
-                                          className="text-slate-600 truncate min-w-0"
-                                          title={ord.address || '-'}
+                                    </td>
+                                    {/* 3. เบอร์โทร */}
+                                    <td className="py-2 px-2 whitespace-nowrap tabular-nums">
+                                      {ord.phone &&
+                                      !/^\*+$/.test(ord.phone) &&
+                                      !/e\+/i.test(ord.phone) ? (
+                                        <a
+                                          href={telHref}
+                                          className="inline-flex items-center gap-1 text-[11px] font-mono text-blue-700 hover:underline whitespace-nowrap"
                                         >
-                                          {ord.address || '-'}
+                                          <Phone className="w-2.5 h-2.5 shrink-0" />
+                                          <span>{ord.phone}</span>
+                                        </a>
+                                      ) : (
+                                        <span className="text-[11px] font-mono text-amber-700 whitespace-nowrap">
+                                          {ord.phone || '-'}
                                         </span>
-                                        {mapsQuery && (
-                                          <a
-                                            href={mapsQuery}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="inline-flex items-center gap-0.5 font-semibold text-blue-600 hover:underline whitespace-nowrap shrink-0"
-                                          >
-                                            <span>แผนที่</span>
-                                            <ExternalLink className="w-2.5 h-2.5" />
-                                          </a>
-                                        )}
+                                      )}
+                                    </td>
+                                    {/* 4. ที่อยู่จัดส่ง */}
+                                    <td className="py-2 px-2 min-w-[185px] max-w-[260px]">
+                                      <div
+                                        className="text-[11px] text-slate-700 leading-snug line-clamp-2"
+                                        title={ord.address || '-'}
+                                      >
+                                        {ord.address || '-'}
                                       </div>
-                                      {(getOrderTaxStatus(ord).needsTaxInvoice ||
-                                        ord.noteFlags.weekdayOfficeHoursOnly ||
-                                        combinedNote ||
-                                        ord.carryoverMeta.reason) && (
-                                        <div className="mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[10px]">
-                                          {renderOrderTaxInvoiceBadge(ord)}
-                                          {ord.noteFlags.weekdayOfficeHoursOnly && (
-                                            <span className="inline-flex items-center gap-0.5 font-semibold text-[#D97706] whitespace-nowrap">
-                                              <Clock className="w-2.5 h-2.5" />
-                                              <span>จ.–ศ.</span>
+                                      {(districtLabel || mapsQuery) && (
+                                        <div className="mt-0.5 flex items-center gap-2 text-[10px]">
+                                          {districtLabel && (
+                                            <span className="text-slate-400 truncate max-w-[130px]">
+                                              {districtLabel}
                                             </span>
                                           )}
-                                          {ord.carryoverMeta.reason && (
-                                            <span
-                                              className="text-indigo-700 font-medium truncate max-w-[180px]"
-                                              title={ord.carryoverMeta.detailLabel}
+                                          {mapsQuery && (
+                                            <a
+                                              href={mapsQuery}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="inline-flex items-center gap-0.5 font-semibold text-blue-600 hover:underline whitespace-nowrap shrink-0"
                                             >
-                                              {ord.carryoverMeta.reason}
-                                            </span>
-                                          )}
-                                          {combinedNote && (
-                                            <span
-                                              className="text-amber-800 bg-amber-50/80 px-1.5 py-0.5 rounded truncate max-w-[240px]"
-                                              title={`หมายเหตุ: ${combinedNote}`}
-                                            >
-                                              หมายเหตุ: {combinedNote}
-                                            </span>
+                                              <span>แผนที่</span>
+                                              <ExternalLink className="w-2.5 h-2.5" />
+                                            </a>
                                           )}
                                         </div>
                                       )}
                                     </td>
-                                    <td className="py-2 px-2 min-w-[205px] max-w-[270px]">
+                                    {/* 5. ชื่อสินค้า (รวมตามชื่อสินค้าจากชีท Products) */}
+                                    <td className="py-2 px-2 min-w-[155px] max-w-[215px]">
                                       <div className="space-y-0.5">
-                                        {waterItems.map((it, i) => {
-                                          const prodInfo = resolveProductName(it.sku, it.productName);
-                                          return (
-                                            <div
-                                              key={i}
-                                              title={buildProductTooltip(
-                                                prodInfo,
-                                                it.sku,
-                                                `${it.quantity} ชุด (${it.totalPacks} แพค)`
-                                              )}
-                                              className="flex items-baseline justify-between gap-2 leading-snug min-w-0"
-                                            >
-                                              <div className="flex items-baseline gap-1.5 min-w-0">
-                                                <span className="font-mono text-[10px] font-semibold text-slate-500 shrink-0">
-                                                  {it.sku || '-'}
-                                                </span>
-                                                <span className="text-slate-800 font-medium truncate">
-                                                  {prodInfo.displayName}
-                                                </span>
-                                              </div>
-                                              <span className="font-mono text-[11px] font-bold text-slate-700 tabular-nums shrink-0 whitespace-nowrap">
-                                                ×{it.quantity}
+                                        {consolidatedProducts.map((prod) => (
+                                          <div
+                                            key={prod.displayName}
+                                            title={buildAggregatedProductTooltip(prod)}
+                                            className="flex items-baseline justify-between gap-1.5 leading-snug min-w-0"
+                                          >
+                                            <span className="text-slate-800 font-medium truncate">
+                                              {prod.displayName}
+                                            </span>
+                                            {hasMultipleProducts && (
+                                              <span className="font-mono text-[10px] font-semibold text-slate-500 tabular-nums shrink-0 whitespace-nowrap">
+                                                {prod.packs} แพค
                                               </span>
-                                            </div>
-                                          );
-                                        })}
+                                            )}
+                                          </div>
+                                        ))}
                                       </div>
                                     </td>
+                                    {/* 6. จำนวนแพค */}
                                     <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
                                       <div className="font-bold text-[#1D4ED8] leading-tight">
                                         {ord.totalPacks} แพค
@@ -4420,7 +4488,40 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         {ord.totalQuantity} ชุด
                                       </div>
                                     </td>
-                                    <td className="py-2 pl-2 pr-3.5 text-right whitespace-nowrap">
+                                    {/* 7. หมายเหตุ และใบกำกับภาษี */}
+                                    <td className="py-2 px-2 min-w-[130px] max-w-[195px]">
+                                      {hasAnyNoteOrTax ? (
+                                        <div className="flex flex-col items-start gap-1 text-[10px]">
+                                          {renderOrderTaxInvoiceBadge(ord)}
+                                          {ord.noteFlags.weekdayOfficeHoursOnly && (
+                                            <span className="inline-flex items-center gap-0.5 font-semibold text-[#D97706] whitespace-nowrap">
+                                              <Clock className="w-2.5 h-2.5" />
+                                              <span>ส่ง จ.–ศ.</span>
+                                            </span>
+                                          )}
+                                          {ord.carryoverMeta.reason && (
+                                            <span
+                                              className="text-indigo-700 font-medium line-clamp-1"
+                                              title={ord.carryoverMeta.detailLabel}
+                                            >
+                                              {ord.carryoverMeta.reason}
+                                            </span>
+                                          )}
+                                          {combinedNote && (
+                                            <span
+                                              className="text-amber-800 bg-amber-50/80 px-1.5 py-0.5 rounded leading-snug line-clamp-2 max-w-full"
+                                              title={combinedNote}
+                                            >
+                                              {combinedNote}
+                                            </span>
+                                          )}
+                                        </div>
+                                      ) : (
+                                        <span className="text-slate-300">-</span>
+                                      )}
+                                    </td>
+                                    {/* Card-only: สถานะ / ย้ายคัน */}
+                                    <td className="py-2 px-2 text-right whitespace-nowrap">
                                       <div className="flex flex-col gap-1 items-end">
                                         <select
                                           value={ord.deliveryStatus}
@@ -4431,7 +4532,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                             )
                                           }
                                           aria-label={`สถานะจัดส่ง ${ord.orderNumber}`}
-                                          className={`w-full px-2 py-0.5 rounded-md text-[11px] font-bold border cursor-pointer focus:outline-none ${getStatusSelectClasses(
+                                          className={`w-full px-1.5 py-0.5 rounded-md text-[11px] font-bold border cursor-pointer focus:outline-none ${getStatusSelectClasses(
                                             ord.deliveryStatus
                                           )}`}
                                         >
@@ -4446,7 +4547,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                           value={trip.tripId}
                                           onChange={(e) => handleMoveOrderToTrip(ord, e.target.value)}
                                           aria-label={`ย้ายคัน ${ord.orderNumber}`}
-                                          className="w-full px-2 py-0.5 text-[10px] bg-slate-50 border border-slate-200 rounded-md text-slate-600 focus:outline-none focus:border-blue-500 cursor-pointer"
+                                          className="w-full px-1.5 py-0.5 text-[10px] bg-slate-50 border border-slate-200 rounded-md text-slate-600 focus:outline-none focus:border-blue-500 cursor-pointer"
                                         >
                                           {plannedTrips.map((t) => (
                                             <option key={t.tripId} value={t.tripId}>
@@ -4459,6 +4560,38 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                           </option>
                                         </select>
                                       </div>
+                                    </td>
+                                    {/* จัดส่งสำเร็จ (Quick Toggle Checkbox) */}
+                                    <td className="py-2 pl-1.5 pr-3 text-center align-middle">
+                                      <button
+                                        type="button"
+                                        role="checkbox"
+                                        aria-checked={isCompleted}
+                                        aria-label={`ติ๊กจัดส่งสำเร็จ ${ord.orderNumber}`}
+                                        disabled={isSyncingInline}
+                                        onClick={() =>
+                                          void handleUpdateOrderDeliveryStatus(
+                                            ord,
+                                            isCompleted
+                                              ? ord.carryoverMeta.isCarryover
+                                                ? 'carryover'
+                                                : 'pending'
+                                              : 'completed'
+                                          )
+                                        }
+                                        title={
+                                          isCompleted
+                                            ? 'จัดส่งสำเร็จแล้ว (คลิกเพื่อยกเลิกติ๊ก)'
+                                            : 'คลิกเพื่อติ๊กจัดส่งสำเร็จ'
+                                        }
+                                        className={`w-6 h-6 rounded-md border inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 ${
+                                          isCompleted
+                                            ? 'bg-[#16A34A] border-[#16A34A] text-white'
+                                            : 'bg-white border-slate-300 hover:border-[#16A34A] text-transparent'
+                                        }`}
+                                      >
+                                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                      </button>
                                     </td>
                                   </tr>
                                 );
@@ -4721,40 +4854,35 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           <Package className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-600">
                             <span className="font-semibold text-slate-700">สรุปสินค้า:</span>
-                            {group.skuSummary.map((item, sIdx) => {
-                              const prodInfo = resolveProductName(item.sku, item.productName);
-                              return (
-                                <span
-                                  key={`${item.sku}-${item.productName}`}
-                                  title={buildProductTooltip(
-                                    prodInfo,
-                                    item.sku,
-                                    `${item.packs} แพค (${item.quantity} ชุด)`
-                                  )}
-                                  className="inline-flex items-baseline gap-1 max-w-[260px]"
-                                >
-                                  {sIdx > 0 && (
-                                    <span className="text-slate-300 mr-1" aria-hidden="true">
-                                      ·
-                                    </span>
-                                  )}
-                                  <span className="font-mono text-[11px] text-slate-500 shrink-0">
-                                    {item.sku}
+                            {aggregateSummaryByProductName(
+                              group.skuSummary.map((item) => ({
+                                sku: item.sku,
+                                productName: item.productName,
+                                packs: item.packs,
+                                units: item.quantity,
+                              }))
+                            ).map((prod, pIdx) => (
+                              <span
+                                key={prod.displayName}
+                                title={buildAggregatedProductTooltip(prod)}
+                                className="inline-flex items-baseline gap-1 max-w-[260px]"
+                              >
+                                {pIdx > 0 && (
+                                  <span className="text-slate-300 mr-1" aria-hidden="true">
+                                    ·
                                   </span>
-                                  {prodInfo.matchedFromCatalog && (
-                                    <span className="text-[11px] text-slate-700 truncate">
-                                      {prodInfo.displayName}
-                                    </span>
-                                  )}
-                                  <span className="font-bold text-[#1D4ED8] font-mono shrink-0">
-                                    {item.packs} แพค
-                                  </span>
-                                  <span className="text-[10px] text-slate-400 shrink-0">
-                                    ({item.quantity})
-                                  </span>
+                                )}
+                                <span className="text-[11px] font-medium text-slate-800 truncate">
+                                  {prod.displayName}
                                 </span>
-                              );
-                            })}
+                                <span className="font-bold text-[#1D4ED8] font-mono shrink-0">
+                                  {prod.packs} แพค
+                                </span>
+                                <span className="text-[10px] text-slate-400 shrink-0">
+                                  ({prod.units})
+                                </span>
+                              </span>
+                            ))}
                           </div>
                         </div>
 
@@ -4787,12 +4915,16 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         <table className="w-full text-left border-collapse">
                           <thead>
                             <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 bg-slate-50/50">
-                              <th className="py-2 pl-3.5 pr-1.5 w-8 text-center">#</th>
-                              <th className="py-2 px-2 w-[170px] whitespace-nowrap">ออเดอร์ / SLA</th>
-                              <th className="py-2 px-2">ผู้รับ / ที่อยู่จัดส่ง</th>
-                              <th className="py-2 px-2 min-w-[205px]">สินค้า</th>
-                              <th className="py-2 px-2 w-[72px] text-right whitespace-nowrap">แพค</th>
-                              <th className="py-2 pl-2 pr-3.5 w-[132px] text-right whitespace-nowrap">สถานะ</th>
+                              <th className="py-2 pl-3 pr-1 w-7 text-center">#</th>
+                              <th className="py-2 px-2 w-[148px] whitespace-nowrap">เลขออเดอร์</th>
+                              <th className="py-2 px-2 min-w-[108px] whitespace-nowrap">ผู้รับ</th>
+                              <th className="py-2 px-2 whitespace-nowrap">เบอร์โทร</th>
+                              <th className="py-2 px-2 min-w-[185px]">ที่อยู่จัดส่ง</th>
+                              <th className="py-2 px-2 min-w-[155px]">ชื่อสินค้า</th>
+                              <th className="py-2 px-2 w-[72px] text-right whitespace-nowrap">จำนวนแพค</th>
+                              <th className="py-2 px-2 min-w-[130px]">หมายเหตุ / ใบกำกับภาษี</th>
+                              <th className="py-2 px-2 w-[124px] text-right whitespace-nowrap">สถานะ</th>
+                              <th className="py-2 pl-1.5 pr-3 w-[64px] text-center whitespace-nowrap">จัดส่งสำเร็จ</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 text-xs">
@@ -4800,9 +4932,24 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               const combinedNote = [ord.buyerNote, ord.sellerNote]
                                 .filter(Boolean)
                                 .join(' / ');
+                              const consolidatedProducts = aggregateOrderItemsByProductName(ord);
+                              const hasMultipleProducts = consolidatedProducts.length > 1;
+                              const isCompleted = ord.deliveryStatus === 'completed';
+                              const hasAnyNoteOrTax =
+                                getOrderTaxStatus(ord).needsTaxInvoice ||
+                                ord.noteFlags.weekdayOfficeHoursOnly ||
+                                Boolean(combinedNote);
+
                               return (
-                              <tr key={ord.orderGroupKey} className="hover:bg-slate-50/70 align-top">
-                                <td className="py-2 pl-3.5 pr-1.5 text-center font-mono tabular-nums text-[11px] text-slate-400">
+                              <tr
+                                key={ord.orderGroupKey}
+                                className={`align-top transition-colors ${
+                                  isCompleted
+                                    ? 'bg-emerald-50/35 hover:bg-emerald-50/60'
+                                    : 'hover:bg-slate-50/70'
+                                }`}
+                              >
+                                <td className="py-2 pl-3 pr-1 text-center font-mono tabular-nums text-[11px] text-slate-400">
                                   {idx + 1}
                                 </td>
                                 <td className="py-2 px-2 whitespace-nowrap tabular-nums">
@@ -4810,7 +4957,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     {ord.orderNumber}
                                   </div>
                                   <div
-                                    className="mt-0.5 flex items-center gap-1 text-[11px] leading-tight"
+                                    className="mt-0.5 flex items-center gap-1 text-[10px] leading-tight"
                                     title={`${ord.sla.detailLabel}${ord.orderTime ? ` · สั่ง ${ord.orderTime}` : ''}`}
                                   >
                                     <span className="text-slate-500">{ord.platform}</span>
@@ -4823,75 +4970,55 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     {formatCompactOrderTime(ord.orderTime)}
                                   </div>
                                 </td>
-                                <td className="py-2 px-2 min-w-[220px] max-w-[320px]">
-                                  <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5 leading-tight">
-                                    <span className="font-semibold text-slate-900 truncate max-w-[175px]" title={ord.recipientName || '-'}>
-                                      {ord.recipientName || '-'}
-                                    </span>
-                                    {ord.phone && !/^\*+$/.test(ord.phone) && !/e\+/i.test(ord.phone) ? (
-                                      <a
-                                        href={toTelHref(ord.phone)}
-                                        className="text-[11px] font-mono text-blue-700 hover:underline whitespace-nowrap"
-                                      >
-                                        {ord.phone}
-                                      </a>
-                                    ) : (
-                                      <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap">
-                                        {ord.phone || '-'}
-                                      </span>
-                                    )}
-                                  </div>
+                                <td className="py-2 px-2 max-w-[140px]">
                                   <div
-                                    className="mt-0.5 text-[11px] text-slate-600 truncate"
+                                    className="font-semibold text-slate-900 leading-snug line-clamp-2"
+                                    title={ord.recipientName || '-'}
+                                  >
+                                    {ord.recipientName || '-'}
+                                  </div>
+                                </td>
+                                <td className="py-2 px-2 whitespace-nowrap tabular-nums">
+                                  {ord.phone && !/^\*+$/.test(ord.phone) && !/e\+/i.test(ord.phone) ? (
+                                    <a
+                                      href={toTelHref(ord.phone)}
+                                      className="inline-flex items-center gap-1 text-[11px] font-mono text-blue-700 hover:underline whitespace-nowrap"
+                                    >
+                                      <Phone className="w-2.5 h-2.5 shrink-0" />
+                                      <span>{ord.phone}</span>
+                                    </a>
+                                  ) : (
+                                    <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap">
+                                      {ord.phone || '-'}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-2 min-w-[185px] max-w-[260px]">
+                                  <div
+                                    className="text-[11px] text-slate-700 leading-snug line-clamp-2"
                                     title={ord.address || '-'}
                                   >
                                     {ord.address || '-'}
                                   </div>
-                                  {(getOrderTaxStatus(ord).needsTaxInvoice || combinedNote) && (
-                                    <div className="mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[10px]">
-                                      {getOrderTaxStatus(ord).needsTaxInvoice &&
-                                        renderOrderTaxInvoiceBadge(ord)}
-                                      {combinedNote && (
-                                        <span
-                                          className="text-amber-800 bg-amber-50/80 px-1.5 py-0.5 rounded truncate max-w-[240px]"
-                                          title={`หมายเหตุ: ${combinedNote}`}
-                                        >
-                                          หมายเหตุ: {combinedNote}
-                                        </span>
-                                      )}
-                                    </div>
-                                  )}
                                 </td>
-                                <td className="py-2 px-2 min-w-[205px] max-w-[270px]">
+                                <td className="py-2 px-2 min-w-[155px] max-w-[215px]">
                                   <div className="space-y-0.5">
-                                    {ord.items
-                                      .filter((it) => !it.isNonWater)
-                                      .map((it, i) => {
-                                        const prodInfo = resolveProductName(it.sku, it.productName);
-                                        return (
-                                          <div
-                                            key={i}
-                                            title={buildProductTooltip(
-                                              prodInfo,
-                                              it.sku,
-                                              `${it.quantity} ชุด (${it.totalPacks} แพค)`
-                                            )}
-                                            className="flex items-baseline justify-between gap-2 leading-snug min-w-0"
-                                          >
-                                            <div className="flex items-baseline gap-1.5 min-w-0">
-                                              <span className="font-mono text-[10px] font-semibold text-slate-500 shrink-0">
-                                                {it.sku || '-'}
-                                              </span>
-                                              <span className="text-slate-800 font-medium truncate">
-                                                {prodInfo.displayName}
-                                              </span>
-                                            </div>
-                                            <span className="font-mono text-[11px] font-bold text-slate-700 tabular-nums shrink-0">
-                                              ×{it.quantity}
-                                            </span>
-                                          </div>
-                                        );
-                                      })}
+                                    {consolidatedProducts.map((prod) => (
+                                      <div
+                                        key={prod.displayName}
+                                        title={buildAggregatedProductTooltip(prod)}
+                                        className="flex items-baseline justify-between gap-1.5 leading-snug min-w-0"
+                                      >
+                                        <span className="text-slate-800 font-medium truncate">
+                                          {prod.displayName}
+                                        </span>
+                                        {hasMultipleProducts && (
+                                          <span className="font-mono text-[10px] font-semibold text-slate-500 tabular-nums shrink-0 whitespace-nowrap">
+                                            {prod.packs} แพค
+                                          </span>
+                                        )}
+                                      </div>
+                                    ))}
                                   </div>
                                 </td>
                                 <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
@@ -4902,7 +5029,31 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     {ord.totalQuantity} ชุด
                                   </div>
                                 </td>
-                                <td className="py-2 pl-2 pr-3.5 text-right whitespace-nowrap">
+                                <td className="py-2 px-2 min-w-[130px] max-w-[195px]">
+                                  {hasAnyNoteOrTax ? (
+                                    <div className="flex flex-col items-start gap-1 text-[10px]">
+                                      {getOrderTaxStatus(ord).needsTaxInvoice &&
+                                        renderOrderTaxInvoiceBadge(ord)}
+                                      {ord.noteFlags.weekdayOfficeHoursOnly && (
+                                        <span className="inline-flex items-center gap-0.5 font-semibold text-[#D97706] whitespace-nowrap">
+                                          <Clock className="w-2.5 h-2.5" />
+                                          <span>ส่ง จ.–ศ.</span>
+                                        </span>
+                                      )}
+                                      {combinedNote && (
+                                        <span
+                                          className="text-amber-800 bg-amber-50/80 px-1.5 py-0.5 rounded leading-snug line-clamp-2 max-w-full"
+                                          title={combinedNote}
+                                        >
+                                          {combinedNote}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-slate-300">-</span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-2 text-right whitespace-nowrap">
                                   <select
                                     value={ord.deliveryStatus}
                                     onChange={(e) =>
@@ -4922,6 +5073,37 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     <option value="deferred">งานค้าง (เลื่อนส่ง)</option>
                                     <option value="cancelled">ยกเลิก</option>
                                   </select>
+                                </td>
+                                <td className="py-2 pl-1.5 pr-3 text-center align-middle">
+                                  <button
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={isCompleted}
+                                    aria-label={`ติ๊กจัดส่งสำเร็จ ${ord.orderNumber}`}
+                                    disabled={isSyncingInline}
+                                    onClick={() =>
+                                      void handleUpdateOrderDeliveryStatus(
+                                        ord,
+                                        isCompleted
+                                          ? ord.carryoverMeta.isCarryover
+                                            ? 'carryover'
+                                            : 'pending'
+                                          : 'completed'
+                                      )
+                                    }
+                                    title={
+                                      isCompleted
+                                        ? 'จัดส่งสำเร็จแล้ว (คลิกเพื่อยกเลิกติ๊ก)'
+                                        : 'คลิกเพื่อติ๊กจัดส่งสำเร็จ'
+                                    }
+                                    className={`w-6 h-6 rounded-md border inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 ${
+                                      isCompleted
+                                        ? 'bg-[#16A34A] border-[#16A34A] text-white'
+                                        : 'bg-white border-slate-300 hover:border-[#16A34A] text-transparent'
+                                    }`}
+                                  >
+                                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                  </button>
                                 </td>
                               </tr>
                               );
@@ -5952,90 +6134,106 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 </div>
               </div>
 
-              {/* Warehouse SKU Pick-List (Compact 3-col grid matching A4 Landscape print) */}
+              {/* Warehouse Pick-List (Aggregated by Product Name, 3-col grid matching A4 Landscape print) */}
               <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span className="font-bold text-slate-800">
-                    ใบเบิกสินค้าขึ้นรถรวมตาม SKU (ยอดแพคจริง)
+                    ใบเบิกสินค้าขึ้นรถรวมตามชื่อสินค้า (ยอดแพคจริง)
                   </span>
                   <span className="text-[11px] text-slate-500">
-                    ติ๊กช่องหน้ารหัสเมื่อขึ้นของครบ
+                    ติ๊กช่องหน้ารายการเมื่อขึ้นของครบ
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 tabular-nums">
-                  {printSheet.skuSummary.map((s) => {
-                    const prodInfo = resolveProductName(s.sku, s.productName);
-                    return (
-                      <div
-                        key={`${s.sku}-${s.productName}`}
-                        className="flex items-center justify-between gap-2 bg-white px-2 py-1 rounded-md border border-slate-200 min-w-0"
-                        title={buildProductTooltip(prodInfo, s.sku)}
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="inline-block w-3 h-3 rounded-xs border border-slate-400 shrink-0" />
-                          <strong className="font-mono text-[11px] text-slate-900 shrink-0">
-                            {s.sku}
-                          </strong>
-                          <span className="truncate text-slate-700 text-[11px]">
-                            {prodInfo.displayName}
-                          </span>
-                        </div>
-                        <span className="font-mono font-bold text-[#1D4ED8] text-[11px] shrink-0 whitespace-nowrap">
-                          {s.packs.toLocaleString()} แพค{' '}
-                          <span className="text-slate-400 font-normal">({s.units})</span>
+                  {aggregateSummaryByProductName(printSheet.skuSummary).map((prod) => (
+                    <div
+                      key={prod.displayName}
+                      className="flex items-center justify-between gap-2 bg-white px-2 py-1 rounded-md border border-slate-200 min-w-0"
+                      title={buildAggregatedProductTooltip(prod)}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="inline-block w-3 h-3 rounded-xs border border-slate-400 shrink-0" />
+                        <span className="truncate text-slate-900 font-semibold text-[11px]">
+                          {prod.displayName}
                         </span>
                       </div>
-                    );
-                  })}
+                      <span className="font-mono font-bold text-[#1D4ED8] text-[11px] shrink-0 whitespace-nowrap">
+                        {prod.packs.toLocaleString()} แพค{' '}
+                        <span className="text-slate-400 font-normal">({prod.units})</span>
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
 
-              {/* Compact 7-Column Stop Sequence Table (A4 Landscape Layout) */}
+              {/* Stop Sequence Table (Exact 7 columns + # + Delivery Completed; NO status/move-truck on print) */}
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs border border-slate-200">
                   <thead>
                     <tr className="bg-slate-100 border-b border-slate-300 text-[11px] font-bold text-slate-700">
-                      <th className="py-1.5 px-1.5 border-r border-slate-200 w-8 text-center">#</th>
-                      <th className="py-1.5 px-1.5 border-r border-slate-200 w-14 whitespace-nowrap">
-                        ปณ.
+                      <th className="py-1.5 px-1.5 border-r border-slate-200 w-7 text-center">#</th>
+                      <th className="py-1.5 px-2 border-r border-slate-200 w-[142px] whitespace-nowrap">
+                        เลขออเดอร์
                       </th>
-                      <th className="py-1.5 px-2 border-r border-slate-200 w-[160px] whitespace-nowrap">
-                        ออเดอร์ / SLA
+                      <th className="py-1.5 px-2 border-r border-slate-200 min-w-[105px] whitespace-nowrap">
+                        ผู้รับ
                       </th>
-                      <th className="py-1.5 px-2 border-r border-slate-200">
-                        ผู้รับ / ที่อยู่จัดส่ง
+                      <th className="py-1.5 px-2 border-r border-slate-200 whitespace-nowrap">
+                        เบอร์โทร
                       </th>
-                      <th className="py-1.5 px-2 border-r border-slate-200 min-w-[215px]">
-                        สินค้า
+                      <th className="py-1.5 px-2 border-r border-slate-200 min-w-[200px]">
+                        ที่อยู่จัดส่ง
+                      </th>
+                      <th className="py-1.5 px-2 border-r border-slate-200 min-w-[155px]">
+                        ชื่อสินค้า
                       </th>
                       <th className="py-1.5 px-2 border-r border-slate-200 text-right w-[68px] whitespace-nowrap">
-                        แพค
+                        จำนวนแพค
                       </th>
-                      <th className="py-1.5 px-1.5 text-center w-12 whitespace-nowrap">ส่งแล้ว</th>
+                      <th className="py-1.5 px-2 border-r border-slate-200 min-w-[140px]">
+                        หมายเหตุ / ใบกำกับภาษี
+                      </th>
+                      <th className="py-1.5 px-1.5 text-center w-16 whitespace-nowrap">
+                        จัดส่งสำเร็จ
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 tabular-nums">
                     {printSheet.orders.map((ord, idx) => {
                       const districtLabel =
                         ord.city && !/^\*+$/.test(ord.city) ? ord.city.split('/')[0].trim() : '';
+                      const fullAddress = [ord.address, districtLabel].filter(Boolean).join(' ');
                       const combinedNote = [ord.buyerNote, ord.sellerNote]
                         .filter(Boolean)
                         .join(' / ');
                       const { matchedRecord, hasNoteRequest } = getOrderTaxStatus(ord);
+                      const consolidatedProducts = aggregateOrderItemsByProductName(ord);
+                      const hasMultipleProducts = consolidatedProducts.length > 1;
+                      const hasAnyNoteOrTax =
+                        Boolean(matchedRecord) ||
+                        hasNoteRequest ||
+                        ord.noteFlags.weekdayOfficeHoursOnly ||
+                        Boolean(ord.carryoverMeta.reason) ||
+                        Boolean(combinedNote);
 
                       return (
-                        <tr key={ord.orderGroupKey} className="align-top odd:bg-white even:bg-slate-50/40">
+                        <tr
+                          key={ord.orderGroupKey}
+                          className="align-top odd:bg-white even:bg-slate-50/40"
+                        >
                           <td className="py-1.5 px-1.5 border-r border-slate-200 text-center font-mono text-[11px] text-slate-500">
                             {idx + 1}
                           </td>
-                          <td className="py-1.5 px-1.5 border-r border-slate-200 font-mono font-bold text-[#1D4ED8] whitespace-nowrap">
-                            {ord.postalCode}
-                          </td>
+                          {/* 1. เลขออเดอร์ */}
                           <td className="py-1.5 px-2 border-r border-slate-200 whitespace-nowrap">
                             <div className="font-mono font-bold text-slate-900 text-[11px] leading-tight">
                               {ord.orderNumber}
                             </div>
                             <div className="mt-0.5 flex items-center gap-1 text-[10px] leading-tight">
+                              <span className="font-mono font-bold text-[#1D4ED8]">
+                                {ord.postalCode}
+                              </span>
+                              <span className="text-slate-300" aria-hidden="true">·</span>
                               <span className="text-slate-500">{ord.platform}</span>
                               <span className="text-slate-300" aria-hidden="true">·</span>
                               <span className={getSlaTextClasses(ord.sla.priority)}>
@@ -6057,83 +6255,44 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               )}
                             </div>
                           </td>
+                          {/* 2. ผู้รับ */}
                           <td className="py-1.5 px-2 border-r border-slate-200">
-                            <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5 leading-tight">
-                              <span className="font-semibold text-slate-900">
-                                {ord.recipientName || '-'}
-                              </span>
-                              <span className="font-mono text-[11px] font-semibold text-[#1D4ED8]">
-                                {ord.phone || '-'}
-                              </span>
-                              {districtLabel && (
-                                <span className="text-[11px] text-slate-400">{districtLabel}</span>
-                              )}
+                            <div className="font-semibold text-slate-900 leading-snug">
+                              {ord.recipientName || '-'}
                             </div>
-                            <div className="text-[11px] text-slate-700 leading-snug mt-0.5">
-                              {ord.address || '-'}
-                            </div>
-                            {(matchedRecord ||
-                              hasNoteRequest ||
-                              ord.noteFlags.weekdayOfficeHoursOnly ||
-                              combinedNote) && (
-                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] leading-snug">
-                                {matchedRecord ? (
-                                  <span className="text-[#1D4ED8] font-semibold">
-                                    <strong>[แนบใบกำกับภาษี]</strong>{' '}
-                                    {matchedRecord.invoiceName || '-'}
-                                    {matchedRecord.taxId ? ` · TAX ID: ${matchedRecord.taxId}` : ''}
-                                    {matchedRecord.sellerNote
-                                      ? ` · อ้างอิง ${matchedRecord.sellerNote}`
-                                      : ''}
-                                  </span>
-                                ) : hasNoteRequest ? (
-                                  <span className="font-bold text-[#1D4ED8]">[แนบใบกำกับภาษี]</span>
-                                ) : null}
-                                {ord.noteFlags.weekdayOfficeHoursOnly && (
-                                  <span className="font-semibold text-amber-700">
-                                    [ส่ง จ.–ศ./เวลาราชการ]
-                                  </span>
-                                )}
-                                {combinedNote && (
-                                  <span className="text-amber-800 bg-amber-50 px-1 rounded">
-                                    หมายเหตุ: {combinedNote}
-                                  </span>
-                                )}
-                              </div>
-                            )}
                           </td>
-                          <td className="py-1.5 px-2 border-r border-slate-200 min-w-[215px] max-w-[270px]">
+                          {/* 3. เบอร์โทร */}
+                          <td className="py-1.5 px-2 border-r border-slate-200 whitespace-nowrap">
+                            <div className="font-mono text-[11px] font-semibold text-[#1D4ED8]">
+                              {ord.phone || '-'}
+                            </div>
+                          </td>
+                          {/* 4. ที่อยู่จัดส่ง */}
+                          <td className="py-1.5 px-2 border-r border-slate-200 text-[11px] text-slate-700 leading-snug">
+                            {fullAddress || '-'}
+                          </td>
+                          {/* 5. ชื่อสินค้า */}
+                          <td className="py-1.5 px-2 border-r border-slate-200 min-w-[155px] max-w-[215px]">
                             <div className="space-y-0.5">
-                              {ord.items
-                                .filter((it) => !it.isNonWater)
-                                .map((it, i) => {
-                                  const prodInfo = resolveProductName(it.sku, it.productName);
-                                  return (
-                                    <div
-                                      key={i}
-                                      title={buildProductTooltip(
-                                        prodInfo,
-                                        it.sku,
-                                        `${it.quantity} ชุด (${it.totalPacks} แพค)`
-                                      )}
-                                      className="flex items-baseline justify-between gap-2 leading-snug min-w-0"
-                                    >
-                                      <div className="flex items-baseline gap-1.5 min-w-0">
-                                        <span className="font-mono text-[10px] font-semibold text-slate-500 shrink-0">
-                                          {it.sku || '-'}
-                                        </span>
-                                        <span className="text-slate-900 font-medium truncate">
-                                          {prodInfo.displayName}
-                                        </span>
-                                      </div>
-                                      <span className="font-mono text-[11px] font-bold text-slate-800 shrink-0">
-                                        ×{it.quantity}
-                                      </span>
-                                    </div>
-                                  );
-                                })}
+                              {consolidatedProducts.map((prod) => (
+                                <div
+                                  key={prod.displayName}
+                                  title={buildAggregatedProductTooltip(prod)}
+                                  className="flex items-baseline justify-between gap-1.5 leading-snug min-w-0"
+                                >
+                                  <span className="text-slate-900 font-medium truncate">
+                                    {prod.displayName}
+                                  </span>
+                                  {hasMultipleProducts && (
+                                    <span className="font-mono text-[10px] font-semibold text-slate-500 shrink-0 whitespace-nowrap">
+                                      {prod.packs} แพค
+                                    </span>
+                                  )}
+                                </div>
+                              ))}
                             </div>
                           </td>
+                          {/* 6. จำนวนแพค */}
                           <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono whitespace-nowrap">
                             <div className="font-bold text-[#1D4ED8] leading-tight">
                               {ord.totalPacks} แพค
@@ -6142,6 +6301,43 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               {ord.totalQuantity} ชุด
                             </div>
                           </td>
+                          {/* 7. หมายเหตุ และใบกำกับภาษี */}
+                          <td className="py-1.5 px-2 border-r border-slate-200 text-[10px] leading-snug">
+                            {hasAnyNoteOrTax ? (
+                              <div className="space-y-0.5">
+                                {matchedRecord ? (
+                                  <div className="text-[#1D4ED8] font-semibold">
+                                    <strong>[แนบใบกำกับภาษี]</strong>{' '}
+                                    {matchedRecord.invoiceName || '-'}
+                                    {matchedRecord.taxId ? ` · TAX ID: ${matchedRecord.taxId}` : ''}
+                                    {matchedRecord.sellerNote
+                                      ? ` · อ้างอิง ${matchedRecord.sellerNote}`
+                                      : ''}
+                                  </div>
+                                ) : hasNoteRequest ? (
+                                  <div className="font-bold text-[#1D4ED8]">[แนบใบกำกับภาษี]</div>
+                                ) : null}
+                                {ord.noteFlags.weekdayOfficeHoursOnly && (
+                                  <div className="font-semibold text-amber-700">
+                                    [ส่ง จ.–ศ./เวลาราชการ]
+                                  </div>
+                                )}
+                                {ord.carryoverMeta.reason && (
+                                  <div className="text-indigo-700 font-medium">
+                                    {ord.carryoverMeta.reason}
+                                  </div>
+                                )}
+                                {combinedNote && (
+                                  <div className="text-amber-800 bg-amber-50 px-1 py-0.5 rounded">
+                                    {combinedNote}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-300">-</span>
+                            )}
+                          </td>
+                          {/* จัดส่งสำเร็จ */}
                           <td className="py-1.5 px-1.5 text-center align-middle">
                             <span className="inline-flex items-center justify-center w-4 h-4 rounded border border-slate-400 bg-white">
                               {ord.deliveryStatus === 'completed' ? (

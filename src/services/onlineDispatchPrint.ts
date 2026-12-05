@@ -1,13 +1,13 @@
-export interface PrintableSkuSummaryItem {
-  sku: string;
+export interface PrintableProductSummaryItem {
   displayName: string;
+  skus: string[];
   units: number;
   packs: number;
 }
 
-export interface PrintableOrderLineItem {
-  sku: string;
+export interface PrintableOrderProductLine {
   displayName: string;
+  skus: string[];
   quantity: number;
   totalPacks: number;
 }
@@ -21,6 +21,7 @@ export interface PrintableDispatchOrderRow {
   compactOrderTime: string;
   carryoverLabel?: string;
   carryoverRepeated?: boolean;
+  carryoverReason?: string;
   recipientName: string;
   phone: string;
   districtLabel?: string;
@@ -28,7 +29,7 @@ export interface PrintableDispatchOrderRow {
   taxInvoiceSummary?: string;
   weekdayOfficeHoursOnly: boolean;
   combinedNote?: string;
-  items: PrintableOrderLineItem[];
+  items: PrintableOrderProductLine[];
   totalPacks: number;
   totalQuantity: number;
   isCompleted: boolean;
@@ -46,7 +47,7 @@ export interface OnlineDispatchLandscapePrintParams {
   maxPacks?: number;
   totalUnits: number;
   taxInvoiceCount: number;
-  skuSummary: PrintableSkuSummaryItem[];
+  productSummary: PrintableProductSummaryItem[];
   orders: PrintableDispatchOrderRow[];
 }
 
@@ -81,18 +82,17 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     minute: '2-digit',
   });
 
-  const skuCardsHtml = params.skuSummary
+  const productCardsHtml = params.productSummary
     .map(
-      (s) => `
+      (p) => `
       <div class="sku-item">
         <div class="sku-left">
           <span class="check-box check-box-sm"></span>
-          <span class="sku-code">${escapeHtml(s.sku || '-')}</span>
-          <span class="sku-name">${escapeHtml(s.displayName)}</span>
+          <span class="sku-name">${escapeHtml(p.displayName)}</span>
         </div>
         <div class="sku-qty">
-          <strong>${s.packs.toLocaleString()} แพค</strong>
-          <span class="muted">(${s.units} ชุด)</span>
+          <strong>${p.packs.toLocaleString()} แพค</strong>
+          <span class="muted">(${p.units} ชุด)</span>
         </div>
       </div>`
     )
@@ -101,37 +101,45 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
   const rowsHtml = params.orders
     .map((ord, idx) => {
       const slaColor = getSlaColor(ord.slaPriority);
+      const multiProduct = ord.items.length > 1;
       const itemsHtml = ord.items
         .map(
           (it) => `
           <div class="prod-row">
-            <div class="prod-left">
-              <span class="prod-sku">${escapeHtml(it.sku || '-')}</span>
-              <span class="prod-name">${escapeHtml(it.displayName)}</span>
-            </div>
-            <span class="prod-qty">×${it.quantity}</span>
+            <span class="prod-name">${escapeHtml(it.displayName)}</span>
+            ${
+              multiProduct
+                ? `<span class="prod-subqty">${it.totalPacks.toLocaleString()} แพค</span>`
+                : ''
+            }
           </div>`
         )
         .join('');
 
-      const metaTags: string[] = [];
+      const noteBlocks: string[] = [];
       if (ord.taxInvoiceSummary) {
-        metaTags.push(`<span class="tag-tax">${escapeHtml(ord.taxInvoiceSummary)}</span>`);
+        noteBlocks.push(`<div class="tag-tax">${escapeHtml(ord.taxInvoiceSummary)}</div>`);
       }
       if (ord.weekdayOfficeHoursOnly) {
-        metaTags.push(`<span class="tag-office">[ส่ง จ.–ศ./เวลาราชการ]</span>`);
+        noteBlocks.push(`<div class="tag-office">[ส่ง จ.–ศ. / เวลาราชการ]</div>`);
+      }
+      if (ord.carryoverReason) {
+        noteBlocks.push(`<div class="tag-carry">${escapeHtml(ord.carryoverReason)}</div>`);
       }
       if (ord.combinedNote) {
-        metaTags.push(`<span class="tag-note">หมายเหตุ: ${escapeHtml(ord.combinedNote)}</span>`);
+        noteBlocks.push(`<div class="tag-note">${escapeHtml(ord.combinedNote)}</div>`);
       }
+
+      const fullAddress = [ord.address, ord.districtLabel].filter(Boolean).join(' ');
 
       return `
       <tr>
         <td class="col-idx">${idx + 1}</td>
-        <td class="col-zip">${escapeHtml(ord.postalCode || '-')}</td>
         <td class="col-order">
           <div class="order-no">${escapeHtml(ord.orderNumber)}</div>
           <div class="order-sub">
+            <span class="zip-inline">${escapeHtml(ord.postalCode || '-')}</span>
+            <span class="sep">·</span>
             <span>${escapeHtml(ord.platform)}</span>
             <span class="sep">·</span>
             <span style="color:${slaColor};font-weight:700;">${escapeHtml(ord.slaShortLabel)}</span>
@@ -148,22 +156,21 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
           </div>
         </td>
         <td class="col-recipient">
-          <div class="rec-line">
-            <span class="rec-name">${escapeHtml(ord.recipientName || '-')}</span>
-            <span class="rec-phone">${escapeHtml(ord.phone || '-')}</span>
-            ${
-              ord.districtLabel
-                ? `<span class="rec-district">${escapeHtml(ord.districtLabel)}</span>`
-                : ''
-            }
-          </div>
-          <div class="rec-addr">${escapeHtml(ord.address || '-')}</div>
-          ${metaTags.length > 0 ? `<div class="rec-tags">${metaTags.join(' ')}</div>` : ''}
+          <div class="rec-name">${escapeHtml(ord.recipientName || '-')}</div>
+        </td>
+        <td class="col-phone">
+          <div class="rec-phone">${escapeHtml(ord.phone || '-')}</div>
+        </td>
+        <td class="col-address">
+          <div class="rec-addr">${escapeHtml(fullAddress || '-')}</div>
         </td>
         <td class="col-items">${itemsHtml || '-'}</td>
         <td class="col-packs">
           <div class="packs-main">${ord.totalPacks.toLocaleString()} แพค</div>
           <div class="packs-sub">${ord.totalQuantity} ชุด</div>
+        </td>
+        <td class="col-notes">
+          ${noteBlocks.length > 0 ? noteBlocks.join('') : '<span class="muted-dash">-</span>'}
         </td>
         <td class="col-done">
           <span class="check-box">${ord.isCompleted ? '✓' : ''}</span>
@@ -183,7 +190,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
   <style>
     @page {
       size: A4 landscape;
-      margin: 8mm 10mm;
+      margin: 8mm 9mm;
     }
 
     * {
@@ -196,7 +203,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       background: #ffffff;
       color: #0F172A;
       font-family: 'Prompt', 'Sarabun', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      font-size: 10.5px;
+      font-size: 10px;
       line-height: 1.32;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
@@ -213,20 +220,20 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .doc-title {
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 700;
       color: #0F172A;
       line-height: 1.25;
     }
 
     .doc-sub {
-      font-size: 10.5px;
+      font-size: 10px;
       color: #475569;
       margin-top: 2px;
     }
 
     .doc-vehicle {
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 600;
       color: #1E293B;
       margin-top: 2px;
@@ -236,7 +243,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       text-align: right;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
-      font-size: 10.5px;
+      font-size: 10px;
       color: #334155;
     }
 
@@ -246,7 +253,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
 
     .doc-metrics .accent {
       color: #1D4ED8;
-      font-size: 11.5px;
+      font-size: 11px;
     }
 
     .doc-metrics .tax-alert {
@@ -266,7 +273,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .sku-box-title {
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 700;
       color: #1E293B;
       margin-bottom: 5px;
@@ -289,29 +296,22 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       background: #FFFFFF;
       border: 1px solid #E2E8F0;
       border-radius: 4px;
-      padding: 3px 6px;
+      padding: 3.5px 6px;
       min-width: 0;
     }
 
     .sku-left {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 5px;
       min-width: 0;
       flex: 1;
     }
 
-    .sku-code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 9.5px;
-      font-weight: 700;
-      color: #0F172A;
-      flex-shrink: 0;
-    }
-
     .sku-name {
       font-size: 10px;
-      color: #334155;
+      font-weight: 600;
+      color: #0F172A;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -348,7 +348,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     table.dispatch-table th {
       background: #F1F5F9;
       color: #334155;
-      font-size: 10px;
+      font-size: 9.8px;
       font-weight: 700;
       text-align: left;
       padding: 4.5px 5px;
@@ -385,39 +385,37 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       text-align: center !important;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       color: #64748B;
-      font-size: 10px;
-    }
-
-    .col-zip {
-      width: 44px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-weight: 700;
-      color: #1D4ED8;
-      white-space: nowrap;
+      font-size: 9.5px;
     }
 
     .col-order {
-      width: 132px;
+      width: 126px;
     }
 
     .order-no {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 10px;
+      font-size: 9.8px;
       font-weight: 700;
       color: #0F172A;
       line-height: 1.2;
     }
 
     .order-sub {
-      font-size: 9.5px;
+      font-size: 9px;
       color: #475569;
       margin-top: 1px;
       line-height: 1.2;
     }
 
+    .zip-inline {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-weight: 700;
+      color: #1D4ED8;
+    }
+
     .order-meta {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 9px;
+      font-size: 8.8px;
       color: #64748B;
       margin-top: 1px;
       line-height: 1.2;
@@ -429,77 +427,47 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-recipient {
-      width: 36%;
-    }
-
-    .rec-line {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      gap: 2px 6px;
-      line-height: 1.22;
+      width: 11%;
     }
 
     .rec-name {
-      font-weight: 700;
+      font-weight: 600;
       color: #0F172A;
+      line-height: 1.25;
+    }
+
+    .col-phone {
+      width: 82px;
+      white-space: nowrap;
     }
 
     .rec-phone {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 600;
       color: #1D4ED8;
       white-space: nowrap;
     }
 
-    .rec-district {
-      font-size: 9.5px;
-      color: #64748B;
+    .col-address {
+      width: 25%;
     }
 
     .rec-addr {
-      font-size: 9.8px;
+      font-size: 9.5px;
       color: #334155;
-      margin-top: 1.5px;
       line-height: 1.28;
     }
 
-    .rec-tags {
-      margin-top: 2px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 2px 6px;
-      font-size: 9.2px;
-      line-height: 1.25;
-    }
-
-    .tag-tax {
-      color: #1D4ED8;
-      font-weight: 700;
-    }
-
-    .tag-office {
-      color: #B45309;
-      font-weight: 700;
-    }
-
-    .tag-note {
-      color: #92400E;
-      background: #FFFBEB;
-      padding: 0 4px;
-      border-radius: 3px;
-    }
-
     .col-items {
-      width: 26%;
+      width: 17%;
     }
 
     .prod-row {
       display: flex;
       align-items: baseline;
       justify-content: space-between;
-      gap: 6px;
+      gap: 4px;
       line-height: 1.28;
       margin-bottom: 1.5px;
     }
@@ -508,42 +476,23 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       margin-bottom: 0;
     }
 
-    .prod-left {
-      display: flex;
-      align-items: baseline;
-      gap: 4px;
-      min-width: 0;
-      flex: 1;
-    }
-
-    .prod-sku {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 9px;
-      font-weight: 600;
-      color: #64748B;
-      flex-shrink: 0;
-    }
-
     .prod-name {
-      font-size: 10px;
+      font-size: 9.8px;
       font-weight: 500;
       color: #0F172A;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
     }
 
-    .prod-qty {
+    .prod-subqty {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 10px;
+      font-size: 9px;
       font-weight: 700;
-      color: #1E293B;
+      color: #475569;
       flex-shrink: 0;
       white-space: nowrap;
     }
 
     .col-packs {
-      width: 58px;
+      width: 56px;
       text-align: right !important;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       white-space: nowrap;
@@ -552,18 +501,53 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     .packs-main {
       font-weight: 700;
       color: #1D4ED8;
-      font-size: 10.5px;
+      font-size: 10px;
       line-height: 1.2;
     }
 
     .packs-sub {
-      font-size: 9px;
+      font-size: 8.8px;
       color: #64748B;
       margin-top: 1px;
     }
 
+    .col-notes {
+      width: 16%;
+      font-size: 9px;
+      line-height: 1.26;
+    }
+
+    .tag-tax {
+      color: #1D4ED8;
+      font-weight: 700;
+      margin-bottom: 1.5px;
+    }
+
+    .tag-office {
+      color: #B45309;
+      font-weight: 700;
+      margin-bottom: 1.5px;
+    }
+
+    .tag-carry {
+      color: #4338CA;
+      font-weight: 600;
+      margin-bottom: 1.5px;
+    }
+
+    .tag-note {
+      color: #92400E;
+      background: #FFFBEB;
+      padding: 1px 4px;
+      border-radius: 3px;
+    }
+
+    .muted-dash {
+      color: #CBD5E1;
+    }
+
     .col-done {
-      width: 40px;
+      width: 52px;
       text-align: center !important;
       vertical-align: middle !important;
     }
@@ -650,22 +634,24 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
 
   <div class="sku-box">
     <div class="sku-box-title">
-      <span>ใบเบิกสินค้าขึ้นรถรวมตาม SKU (ยอดแพคจริง)</span>
-      <span style="font-weight:500;color:#64748B;font-size:9.5px;">ติ๊กช่องหน้ารหัสเมื่อขึ้นของครบ</span>
+      <span>ใบเบิกสินค้าขึ้นรถรวมตามชื่อสินค้า (ยอดแพคจริง)</span>
+      <span style="font-weight:500;color:#64748B;font-size:9.2px;">ติ๊กช่องหน้ารายการเมื่อขึ้นของครบ</span>
     </div>
-    <div class="sku-grid">${skuCardsHtml}</div>
+    <div class="sku-grid">${productCardsHtml}</div>
   </div>
 
   <table class="dispatch-table">
     <thead>
       <tr>
         <th class="col-idx">#</th>
-        <th class="col-zip">ปณ.</th>
-        <th class="col-order">ออเดอร์ / SLA</th>
-        <th class="col-recipient">ผู้รับ / ที่อยู่จัดส่ง</th>
-        <th class="col-items">สินค้า</th>
-        <th class="col-packs">แพค</th>
-        <th class="col-done">ส่งแล้ว</th>
+        <th class="col-order">เลขออเดอร์</th>
+        <th class="col-recipient">ผู้รับ</th>
+        <th class="col-phone">เบอร์โทร</th>
+        <th class="col-address">ที่อยู่จัดส่ง</th>
+        <th class="col-items">ชื่อสินค้า</th>
+        <th class="col-packs">จำนวนแพค</th>
+        <th class="col-notes">หมายเหตุ / ใบกำกับภาษี</th>
+        <th class="col-done">จัดส่งสำเร็จ</th>
       </tr>
     </thead>
     <tbody>
