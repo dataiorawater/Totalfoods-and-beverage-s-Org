@@ -3073,25 +3073,74 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               )}
             </div>
 
-            {slaFilter !== 'ALL' && (
-              <button
-                type="button"
-                onClick={() => setSlaFilter('ALL')}
-                className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 hover:text-blue-900 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <span>
-                  กำลังกรอง:{' '}
-                  {slaFilter === 'critical'
-                    ? 'ด่วน SLA'
-                    : slaFilter === 'due_soon'
-                    ? 'ควรออกวันนี้'
-                    : slaFilter === 'tax_invoice'
-                    ? 'ขอใบกำกับภาษี'
-                    : 'ปกติ'}
-                </span>
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {slaFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setSlaFilter('ALL')}
+                  className="inline-flex items-center gap-1 h-8 px-2 rounded-lg text-[11px] font-bold text-blue-700 hover:bg-blue-50 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <span>
+                    กำลังกรอง:{' '}
+                    {slaFilter === 'critical'
+                      ? 'ด่วน SLA'
+                      : slaFilter === 'due_soon'
+                      ? 'ควรออกวันนี้'
+                      : slaFilter === 'tax_invoice'
+                      ? 'ขอใบกำกับภาษี'
+                      : 'ปกติ'}
+                  </span>
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {(() => {
+                const allUnfinishedToday = [
+                  ...plannedTrips.flatMap((t) =>
+                    t.orders.filter((o) => isUnfinishedOnlineStatus(o.deliveryStatus))
+                  ),
+                  ...fullGroupedDataset.deferredOrders,
+                ];
+                if (allUnfinishedToday.length === 0) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRolloverModalState({
+                        title: `ปิดรอบวันที่ ${formatThaiShortDate(selectedPlanDate)} · ยกยอดงานที่ส่งไม่หมด`,
+                        subtitle: `รวมงานค้างและออเดอร์ที่ยังไม่ได้จัดส่งสำเร็จทุกคันในวันที่ ${formatThaiShortDate(
+                          selectedPlanDate
+                        )}`,
+                        orders: allUnfinishedToday,
+                      })
+                    }
+                    disabled={isRollingOver || isSyncingInline}
+                    className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
+                    title="ปิดรอบวัน · ยกยอดเฉพาะออเดอร์ที่ยังจัดส่งไม่สำเร็จทั้งหมดของวันนี้ไปจัดแผนวันถัดไป"
+                  >
+                    <ArrowRightCircle className="w-3.5 h-3.5" />
+                    <span>ปิดรอบวัน ({allUnfinishedToday.length})</span>
+                  </button>
+                );
+              })()}
+
+              {!isPreviewingUpload && canUseSheets && plannedTrips.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSyncPlannedTripsToSheets}
+                  disabled={isSyncingInline}
+                  className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  title="บันทึกแผนรถชุดนี้ลง Google Sheets"
+                >
+                  {isSyncingInline ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <CloudUpload className="w-3.5 h-3.5" />
+                  )}
+                  <span>บันทึกแผนรถ</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* 3A + 3C: Clean 4-Tab Switcher + Essential Search & Status Filter Only */}
@@ -3206,123 +3255,44 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
              ======================================================================== */}
           {viewMode === 'by_truck' && (
             <div className="space-y-4">
-              {/* 4A: Compact Truck Filter + Action Controls */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedTripId('ALL')}
-                    className={`h-8 px-2.5 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                      selectedTripId === 'ALL'
-                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    ทุกคัน ({plannedTrips.length})
-                  </button>
-                  {plannedTrips.map((trip) => {
-                    const isOver = trip.isOverStops || trip.isOverPacks;
-                    const isSelected = selectedTripId === trip.tripId;
-                    const shortTripName = trip.tripId.replace(/\s*\([^)]*\)/g, '').trim();
-                    return (
-                      <button
-                        key={trip.tripId}
-                        type="button"
-                        onClick={() => {
-                          setSelectedTripId(trip.tripId);
-                          setExpandedTripIds((prev) => ({ ...prev, [trip.tripId]: true }));
-                        }}
-                        title={`${trip.tripId} · ${trip.stopCount}/${trip.maxStops} จุด · ${trip.totalPacks}/${trip.maxPacks} แพค`}
-                        className={`h-8 px-2.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                          isSelected
-                            ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                            : isOver
-                            ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100/70'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        {shortTripName} ({trip.stopCount})
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {visibleTrips.length > 0 && (() => {
-                    const allExpanded = visibleTrips.every((t) => Boolean(expandedTripIds[t.tripId]));
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next: Record<string, boolean> = { ...expandedTripIds };
-                          visibleTrips.forEach((t) => {
-                            next[t.tripId] = !allExpanded;
-                          });
-                          setExpandedTripIds(next);
-                        }}
-                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {allExpanded ? (
-                          <>
-                            <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
-                            <span>ยุบออเดอร์ทั้งหมด</span>
-                          </>
-                        ) : (
-                          <>
-                            <ChevronDown className="w-3.5 h-3.5 text-blue-600" />
-                            <span>ขยายดูออเดอร์ทั้งหมด</span>
-                          </>
-                        )}
-                      </button>
-                    );
-                  })()}
-
-                  {(() => {
-                    const allUnfinishedToday = [
-                      ...plannedTrips.flatMap((t) =>
-                        t.orders.filter((o) => isUnfinishedOnlineStatus(o.deliveryStatus))
-                      ),
-                      ...fullGroupedDataset.deferredOrders,
-                    ];
-                    if (allUnfinishedToday.length === 0) return null;
-                    return (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setRolloverModalState({
-                            title: `ปิดรอบวันที่ ${formatThaiShortDate(selectedPlanDate)} · ยกยอดงานที่ส่งไม่หมด`,
-                            subtitle: `รวมงานค้างและออเดอร์ที่ยังไม่ได้จัดส่งสำเร็จทุกคันในวันที่ ${formatThaiShortDate(
-                              selectedPlanDate
-                            )}`,
-                            orders: allUnfinishedToday,
-                          })
-                        }
-                        disabled={isRollingOver || isSyncingInline}
-                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
-                        title="ยกยอดเฉพาะออเดอร์ที่ยังจัดส่งไม่สำเร็จทั้งหมดของวันนี้ไปจัดแผนวันถัดไป"
-                      >
-                        <ArrowRightCircle className="w-3.5 h-3.5" />
-                        <span>ปิดรอบวัน · ยกยอดไม่สำเร็จ ({allUnfinishedToday.length})</span>
-                      </button>
-                    );
-                  })()}
-
-                  {!isPreviewingUpload && canUseSheets && plannedTrips.length > 0 && (
+              {/* Full-Width Truck Filter Bar (all trucks visible without horizontal clipping) */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedTripId('ALL')}
+                  className={`h-8 px-2.5 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                    selectedTripId === 'ALL'
+                      ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  ทุกคัน ({plannedTrips.length})
+                </button>
+                {plannedTrips.map((trip) => {
+                  const isOver = trip.isOverStops || trip.isOverPacks;
+                  const isSelected = selectedTripId === trip.tripId;
+                  const shortTripName = trip.tripId.replace(/\s*\([^)]*\)/g, '').trim();
+                  return (
                     <button
+                      key={trip.tripId}
                       type="button"
-                      onClick={handleSyncPlannedTripsToSheets}
-                      disabled={isSyncingInline}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                      onClick={() => {
+                        setSelectedTripId(trip.tripId);
+                        setExpandedTripIds((prev) => ({ ...prev, [trip.tripId]: true }));
+                      }}
+                      title={`${trip.tripId} · ${trip.stopCount}/${trip.maxStops} จุด · ${trip.totalPacks}/${trip.maxPacks} แพค`}
+                      className={`h-8 px-2.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                        isSelected
+                          ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                          : isOver
+                          ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100/70'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
                     >
-                      {isSyncingInline ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <CloudUpload className="w-3.5 h-3.5" />
-                      )}
-                      <span>บันทึกแผนรถชุดนี้ลง Sheets</span>
+                      {shortTripName} ({trip.stopCount})
                     </button>
-                  )}
-                </div>
+                  );
+                })}
               </div>
 
               {visibleTrips.length === 0 ? (
