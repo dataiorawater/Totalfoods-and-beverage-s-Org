@@ -1939,7 +1939,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                   {(needsTax || ord.noteFlags?.weekdayOfficeHoursOnly || ord.buyerNote || ord.sellerNote) && (
                     <div className="space-y-1.5 pt-0.5">
                       {needsTax && (
-                        <div className="flex items-center gap-1.5 rounded-xl bg-amber-50 border border-amber-200/80 px-2.5 py-1.5">
+                        <div className="flex items-center gap-1.5 rounded-xl bg-amber-50 border border-amber-200/80 px-2.5 py-1.5 pointer-events-none select-none">
                           <FileText className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                           <span className="text-[11px] sm:text-xs font-bold text-amber-900 truncate">
                             ลูกค้าขอใบกำกับภาษี

@@ -862,7 +862,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
                   </div>
                 ))}
 
-                <div className="py-2 flex items-center justify-between gap-2">
+                <div className="py-2 flex items-center justify-between gap-2 pointer-events-none select-none">
                   <span className="font-semibold text-amber-800 inline-flex items-center gap-1.5">
                     <FileText className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                     ลูกค้าขอใบกำกับภาษี

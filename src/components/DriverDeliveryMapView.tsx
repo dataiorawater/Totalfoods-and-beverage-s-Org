@@ -69,7 +69,6 @@ import {
 } from '../utils/freeMapsCore';
 import { toTelHref } from '../utils/phoneUtils';
 import { DriverPodModal } from './DriverPodModal';
-import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
 import {
   parseUrgentCancelMeta,
   stampDriverAckUrgentCancelSellerNote,
@@ -410,10 +409,6 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
   const [isStopCardVisible, setIsStopCardVisible] = useState<boolean>(true);
   const [isSequenceDrawerOpen, setIsSequenceDrawerOpen] = useState<boolean>(false);
   const [podModalOrder, setPodModalOrder] = useState<OnlineGroupedOrder | null>(null);
-  const [viewingTaxOrder, setViewingTaxOrder] = useState<{
-    orderNumber: string;
-    record: ShopeeTaxInvoiceRecord;
-  } | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   // Leaflet imperative refs
@@ -2000,20 +1995,11 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                     </div>
                   </div>
 
-                  {activeTaxRecord && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setViewingTaxOrder({
-                          orderNumber: activeStop.order.orderNumber,
-                          record: activeTaxRecord,
-                        })
-                      }
-                      className="h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <FileText className="w-3 h-3" />
-                      <span>ใบกำกับ</span>
-                    </button>
+                  {(activeTaxRecord || activeStop.order.noteFlags?.needsTaxInvoice) && (
+                    <div className="h-7 inline-flex items-center gap-1 px-2.5 rounded-lg bg-amber-50 border border-amber-200/80 text-amber-900 text-[11px] font-bold whitespace-nowrap shrink-0 pointer-events-none select-none">
+                      <FileText className="w-3 h-3 text-amber-700 shrink-0" />
+                      <span>ลูกค้าขอใบกำกับภาษี</span>
+                    </div>
                   )}
                 </div>
 
@@ -2164,16 +2150,6 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
           onSubmitted={handlePodSubmitted}
           onShowToast={onShowToast}
           onPreviewPhoto={(src) => setLightboxUrl(src)}
-        />
-      )}
-
-      {/* Shopee Tax Invoice Modal */}
-      {viewingTaxOrder && (
-        <ShopeeTaxInvoiceModal
-          record={viewingTaxOrder.record}
-          orderNumber={viewingTaxOrder.orderNumber}
-          onClose={() => setViewingTaxOrder(null)}
-          onCopied={(label) => onShowToast?.('success', `คัดลอก${label}แล้ว`)}
         />
       )}
 
