@@ -101,6 +101,7 @@ import {
   deletePartnerDepositDeductionFromSheet,
   appendPartnerDepositWithdrawalToSheet,
   deletePartnerDepositWithdrawalFromSheet,
+  resolveDomainSpreadsheetId,
 } from './services/googleSheets';
 import { logoutGoogle } from './services/auth';
 import { sendLineNotification } from './services/lineNotify';
@@ -1096,7 +1097,10 @@ export default function App() {
       if (
         cloud &&
         (cloud.gasUrl ||
-          cloud.onlineSpreadsheetId ||
+          cloud.onlineSpreadsheetId !== undefined ||
+          cloud.salesSpreadsheetId !== undefined ||
+          cloud.logisticsSpreadsheetId !== undefined ||
+          cloud.onlineOpsSpreadsheetId !== undefined ||
           cloud.onlinePhotoFolderId ||
           cloud.storePhotoFolderId ||
           cloud.checkInPhotoFolderId)
@@ -1107,6 +1111,18 @@ export default function App() {
             cloud.onlineSpreadsheetId !== undefined && cloud.onlineSpreadsheetId !== ''
               ? cloud.onlineSpreadsheetId
               : prev.onlineSpreadsheetId || DEFAULT_SHEETS_CONFIG.onlineSpreadsheetId || '';
+          const nextSalesSheetId =
+            cloud.salesSpreadsheetId !== undefined
+              ? cloud.salesSpreadsheetId
+              : prev.salesSpreadsheetId || '';
+          const nextLogisticsSheetId =
+            cloud.logisticsSpreadsheetId !== undefined
+              ? cloud.logisticsSpreadsheetId
+              : prev.logisticsSpreadsheetId || '';
+          const nextOnlineOpsSheetId =
+            cloud.onlineOpsSpreadsheetId !== undefined
+              ? cloud.onlineOpsSpreadsheetId
+              : prev.onlineOpsSpreadsheetId || '';
           const nextOnlinePhotoFolder =
             cloud.onlinePhotoFolderId !== undefined && cloud.onlinePhotoFolderId !== ''
               ? cloud.onlinePhotoFolderId
@@ -1123,6 +1139,9 @@ export default function App() {
           if (
             nextGasUrl === (prev.gasUrl || '') &&
             nextOnlineSheetId === (prev.onlineSpreadsheetId || '') &&
+            nextSalesSheetId === (prev.salesSpreadsheetId || '') &&
+            nextLogisticsSheetId === (prev.logisticsSpreadsheetId || '') &&
+            nextOnlineOpsSheetId === (prev.onlineOpsSpreadsheetId || '') &&
             nextOnlinePhotoFolder === (prev.onlinePhotoFolderId || '') &&
             nextStoreFolder === (prev.storePhotoFolderId || '') &&
             nextCheckInFolder === (prev.checkInPhotoFolderId || '')
@@ -1134,6 +1153,9 @@ export default function App() {
             ...prev,
             gasUrl: nextGasUrl,
             onlineSpreadsheetId: nextOnlineSheetId,
+            salesSpreadsheetId: nextSalesSheetId,
+            logisticsSpreadsheetId: nextLogisticsSheetId,
+            onlineOpsSpreadsheetId: nextOnlineOpsSheetId,
             onlinePhotoFolderId: nextOnlinePhotoFolder,
             storePhotoFolderId: nextStoreFolder,
             checkInPhotoFolderId: nextCheckInFolder,
@@ -1142,13 +1164,16 @@ export default function App() {
         });
       } else {
         // Cloud SystemConfig does not exist yet: if THIS device already has a custom v4/v5 GAS URL
-        // or Drive folder IDs configured locally, automatically publish them to Google Sheets
+        // or Drive folder / domain sheet IDs configured locally, automatically publish them to Google Sheets
         // so all other devices receive them without manual setup.
         const hasCustomGasUrl = Boolean(config.gasUrl && config.gasUrl.trim() !== DEFAULT_GAS_URL);
         const hasCustomFolders = Boolean(
           (config.storePhotoFolderId && config.storePhotoFolderId.trim()) ||
             (config.checkInPhotoFolderId && config.checkInPhotoFolderId.trim()) ||
             (config.onlineSpreadsheetId && config.onlineSpreadsheetId.trim()) ||
+            (config.salesSpreadsheetId && config.salesSpreadsheetId.trim()) ||
+            (config.logisticsSpreadsheetId && config.logisticsSpreadsheetId.trim()) ||
+            (config.onlineOpsSpreadsheetId && config.onlineOpsSpreadsheetId.trim()) ||
             (config.onlinePhotoFolderId && config.onlinePhotoFolderId.trim())
         );
         if (hasCustomGasUrl || hasCustomFolders) {
@@ -1157,6 +1182,9 @@ export default function App() {
             {
               gasUrl: config.gasUrl,
               onlineSpreadsheetId: config.onlineSpreadsheetId,
+              salesSpreadsheetId: config.salesSpreadsheetId,
+              logisticsSpreadsheetId: config.logisticsSpreadsheetId,
+              onlineOpsSpreadsheetId: config.onlineOpsSpreadsheetId,
               onlinePhotoFolderId: config.onlinePhotoFolderId,
               storePhotoFolderId: config.storePhotoFolderId,
               checkInPhotoFolderId: config.checkInPhotoFolderId,
@@ -1221,6 +1249,9 @@ export default function App() {
         {
           gasUrl: updated.gasUrl,
           onlineSpreadsheetId: updated.onlineSpreadsheetId,
+          salesSpreadsheetId: updated.salesSpreadsheetId ?? '',
+          logisticsSpreadsheetId: updated.logisticsSpreadsheetId ?? '',
+          onlineOpsSpreadsheetId: updated.onlineOpsSpreadsheetId ?? '',
           onlinePhotoFolderId: updated.onlinePhotoFolderId,
           storePhotoFolderId: updated.storePhotoFolderId,
           checkInPhotoFolderId: updated.checkInPhotoFolderId,
@@ -1232,7 +1263,7 @@ export default function App() {
             showToast(
               'success',
               'ซิงค์การตั้งค่าไปทุกเครื่องแล้ว',
-              'บันทึกลิงก์ Apps Script และโฟลเดอร์ Google Drive ลง Google Sheets เรียบร้อย เครื่องอื่นจะได้รับค่าล่าสุดอัตโนมัติ'
+              'บันทึกฐานข้อมูลตามแผนก ลิงก์ Apps Script และโฟลเดอร์ Google Drive ลง Google Sheets เรียบร้อย เครื่องอื่นจะได้รับค่าล่าสุดอัตโนมัติ'
             );
           }
         })
@@ -1256,9 +1287,49 @@ export default function App() {
     options?.onProgress?.('กำลังเชื่อมต่อฐานข้อมูล Google Sheets...', 15);
 
     try {
-      options?.onProgress?.('กำลังดึงข้อมูลทั้งหมดจากฐานข้อมูล...', 35);
+      options?.onProgress?.('กำลังดึงข้อมูลตามสิทธิ์การใช้งานจากฐานข้อมูล...', 35);
 
-      // 2. Try bulk fetch first (fastest, single roundtrip)
+      const coreId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
+      const salesId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+      const logisticsId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+
+      const canAccessSalesTables =
+        Boolean(options?.isLogin) ||
+        !currentUser ||
+        hasAnyPermission(
+          currentUser,
+          [
+            'dashboard:view',
+            'orders:view',
+            'customers:view',
+            'checkin:view',
+            'expenses:view',
+            'hired_vehicles:view',
+          ],
+          roleList
+        );
+      const canAccessLogisticsTables =
+        Boolean(options?.isLogin) ||
+        !currentUser ||
+        hasAnyPermission(
+          currentUser,
+          [
+            'logistics_dashboard:view',
+            'logistics:view',
+            'fleet_vehicles:view',
+            'deposits:view',
+            'hired_vehicles:view',
+            'hired_transfer_slips:view',
+            'maintenance:view',
+            'driver_jobs:view',
+          ],
+          roleList
+        );
+      const canAccessCallPlanSchedules =
+        canAccessLogisticsTables ||
+        hasPermission(currentUser, 'customers:view', roleList);
+
+      // 2. Domain-aware parallel bulk fetch (fetches distinct domain workbooks concurrently, skipping unauthorized domains)
       let sheetOrders: Order[] | null = null;
       let sheetUsers: StaffUser[] | null = null;
       let sheetRoles: RoleDefinition[] | null = null;
@@ -1277,31 +1348,97 @@ export default function App() {
       let sheetPartnerDepositWithdrawals: PartnerDepositWithdrawal[] | null = null;
 
       try {
-        const bulkData = await fetchAllDataBulk(sheetsConfig.spreadsheetId, sheetsConfig.sheetName);
-        if (bulkData) {
-          sheetOrders = bulkData.orders;
-          sheetUsers = bulkData.users;
-          if (Array.isArray((bulkData as any).roles)) sheetRoles = (bulkData as any).roles;
-          sheetProducts = bulkData.products;
-          sheetCustomers = bulkData.customers;
-          sheetRoutes = bulkData.routes;
-          if (Array.isArray(bulkData.checkIns)) sheetCheckIns = bulkData.checkIns;
-          if (Array.isArray(bulkData.expenses)) sheetExpenses = bulkData.expenses;
-          if (Array.isArray((bulkData as any).deposits)) sheetDeposits = (bulkData as any).deposits;
-          if (Array.isArray((bulkData as any).hiredVehicles)) sheetHiredVehicles = (bulkData as any).hiredVehicles;
-          if (Array.isArray((bulkData as any).maintenanceRecords)) sheetMaintenance = (bulkData as any).maintenanceRecords;
-          if (Array.isArray((bulkData as any).fleetVehicles)) sheetFleetVehicles = (bulkData as any).fleetVehicles;
-          if ((bulkData as any).dailySchedules && typeof (bulkData as any).dailySchedules === 'object') {
-            sheetDailySchedules = (bulkData as any).dailySchedules;
+        const shouldFetchSalesBulk = canAccessSalesTables && salesId !== coreId;
+        const shouldFetchLogisticsBulk =
+          canAccessLogisticsTables && logisticsId !== coreId && logisticsId !== salesId;
+
+        const [coreBulkRes, salesBulkRes, logisticsBulkRes] = await Promise.allSettled([
+          fetchAllDataBulk(coreId, sheetsConfig.sheetName),
+          shouldFetchSalesBulk
+            ? fetchAllDataBulk(salesId, sheetsConfig.sheetName)
+            : Promise.resolve(null),
+          shouldFetchLogisticsBulk
+            ? fetchAllDataBulk(logisticsId)
+            : Promise.resolve(null),
+        ]);
+
+        const coreBulk = coreBulkRes.status === 'fulfilled' ? coreBulkRes.value : null;
+        const salesBulk =
+          salesId === coreId
+            ? coreBulk
+            : salesBulkRes.status === 'fulfilled'
+              ? salesBulkRes.value
+              : null;
+        const logisticsBulk =
+          logisticsId === coreId
+            ? coreBulk
+            : logisticsId === salesId
+              ? salesBulk
+              : logisticsBulkRes.status === 'fulfilled'
+                ? logisticsBulkRes.value
+                : null;
+
+        // Core Master tables
+        if (coreBulk) {
+          if (coreBulk.hasUsers) sheetUsers = coreBulk.users;
+          if (Array.isArray(coreBulk.roles)) sheetRoles = coreBulk.roles;
+          if (coreBulk.hasProducts) sheetProducts = coreBulk.products;
+          if (coreBulk.hasRoutes) sheetRoutes = coreBulk.routes;
+        }
+
+        // Sales DB tables (fallback gracefully to Core if a tab hasn't been migrated yet)
+        if (canAccessSalesTables) {
+          if (salesBulk?.hasOrders) sheetOrders = salesBulk.orders;
+          else if (coreBulk?.hasOrders) sheetOrders = coreBulk.orders;
+
+          if (salesBulk?.hasCustomers) sheetCustomers = salesBulk.customers;
+          else if (coreBulk?.hasCustomers) sheetCustomers = coreBulk.customers;
+
+          if (Array.isArray(salesBulk?.checkIns)) sheetCheckIns = salesBulk.checkIns;
+          else if (Array.isArray(coreBulk?.checkIns)) sheetCheckIns = coreBulk.checkIns;
+
+          if (Array.isArray(salesBulk?.expenses)) sheetExpenses = salesBulk.expenses;
+          else if (Array.isArray(coreBulk?.expenses)) sheetExpenses = coreBulk.expenses;
+
+          if (Array.isArray(salesBulk?.deposits)) sheetDeposits = salesBulk.deposits;
+          else if (Array.isArray(coreBulk?.deposits)) sheetDeposits = coreBulk.deposits;
+        }
+
+        // Logistics DB tables (fallback gracefully to Core if a tab hasn't been migrated yet)
+        if (canAccessLogisticsTables) {
+          if (Array.isArray(logisticsBulk?.hiredVehicles)) sheetHiredVehicles = logisticsBulk.hiredVehicles;
+          else if (Array.isArray(coreBulk?.hiredVehicles)) sheetHiredVehicles = coreBulk.hiredVehicles;
+
+          if (Array.isArray(logisticsBulk?.maintenanceRecords)) sheetMaintenance = logisticsBulk.maintenanceRecords;
+          else if (Array.isArray(coreBulk?.maintenanceRecords)) sheetMaintenance = coreBulk.maintenanceRecords;
+
+          if (Array.isArray(logisticsBulk?.fleetVehicles)) sheetFleetVehicles = logisticsBulk.fleetVehicles;
+          else if (Array.isArray(coreBulk?.fleetVehicles)) sheetFleetVehicles = coreBulk.fleetVehicles;
+
+          if (Array.isArray(logisticsBulk?.partnerDepositDeductions)) {
+            sheetPartnerDepositDeductions = logisticsBulk.partnerDepositDeductions;
+          } else if (Array.isArray(coreBulk?.partnerDepositDeductions)) {
+            sheetPartnerDepositDeductions = coreBulk.partnerDepositDeductions;
           }
-          if (Array.isArray((bulkData as any).routeScheduleHistory)) {
-            sheetRouteHistory = (bulkData as any).routeScheduleHistory;
+
+          if (Array.isArray(logisticsBulk?.partnerDepositWithdrawals)) {
+            sheetPartnerDepositWithdrawals = logisticsBulk.partnerDepositWithdrawals;
+          } else if (Array.isArray(coreBulk?.partnerDepositWithdrawals)) {
+            sheetPartnerDepositWithdrawals = coreBulk.partnerDepositWithdrawals;
           }
-          if (Array.isArray((bulkData as any).partnerDepositDeductions)) {
-            sheetPartnerDepositDeductions = (bulkData as any).partnerDepositDeductions;
+        }
+
+        if (canAccessCallPlanSchedules) {
+          if (logisticsBulk?.dailySchedules && typeof logisticsBulk.dailySchedules === 'object') {
+            sheetDailySchedules = logisticsBulk.dailySchedules;
+          } else if (coreBulk?.dailySchedules && typeof coreBulk.dailySchedules === 'object') {
+            sheetDailySchedules = coreBulk.dailySchedules;
           }
-          if (Array.isArray((bulkData as any).partnerDepositWithdrawals)) {
-            sheetPartnerDepositWithdrawals = (bulkData as any).partnerDepositWithdrawals;
+
+          if (Array.isArray(logisticsBulk?.routeScheduleHistory)) {
+            sheetRouteHistory = logisticsBulk.routeScheduleHistory;
+          } else if (Array.isArray(coreBulk?.routeScheduleHistory)) {
+            sheetRouteHistory = coreBulk.routeScheduleHistory;
           }
         }
       } catch (bulkErr: any) {
@@ -1310,34 +1447,21 @@ export default function App() {
 
       options?.onProgress?.('กำลังตรวจสอบและอัปเดตข้อมูลแยกแท็บ...', 60);
 
-      // 3. If any tables are missing from bulk, fetch in parallel (skip logistics-only tables if user has no logistics permissions)
-      const canAccessLogisticsTables = hasAnyPermission(
-        currentUser,
-        [
-          'logistics_dashboard:view',
-          'logistics:view',
-          'fleet_vehicles:view',
-          'deposits:view',
-          'hired_vehicles:view',
-          'hired_transfer_slips:view',
-          'maintenance:view',
-        ],
-        roleList
-      );
-      const needsOrders = !sheetOrders;
+      // 3. If any required tables are missing from bulk, fetch in parallel from their exact domain workbook
+      const needsOrders = canAccessSalesTables && !sheetOrders;
       const needsUsers = !sheetUsers;
       const needsRoles = !sheetRoles;
       const needsProducts = !sheetProducts;
-      const needsCustomers = !sheetCustomers;
+      const needsCustomers = canAccessSalesTables && !sheetCustomers;
       const needsRoutes = !sheetRoutes;
-      const needsCheckIns = !sheetCheckIns;
-      const needsExpenses = !sheetExpenses;
-      const needsDeposits = canAccessLogisticsTables && !sheetDeposits;
+      const needsCheckIns = canAccessSalesTables && !sheetCheckIns;
+      const needsExpenses = canAccessSalesTables && !sheetExpenses;
+      const needsDeposits = (canAccessSalesTables || canAccessLogisticsTables) && !sheetDeposits;
       const needsHiredVehicles = canAccessLogisticsTables && !sheetHiredVehicles;
       const needsMaintenance = canAccessLogisticsTables && !sheetMaintenance;
       const needsFleetVehicles = canAccessLogisticsTables && !sheetFleetVehicles;
-      const needsDailySchedules = !sheetDailySchedules;
-      const needsRouteHistory = !sheetRouteHistory;
+      const needsDailySchedules = canAccessCallPlanSchedules && !sheetDailySchedules;
+      const needsRouteHistory = canAccessCallPlanSchedules && !sheetRouteHistory;
       const needsPartnerDeposits =
         canAccessLogisticsTables &&
         (!sheetPartnerDepositDeductions || !sheetPartnerDepositWithdrawals);
@@ -1360,21 +1484,21 @@ export default function App() {
         partnerDepositsRes,
       ] = await Promise.allSettled([
         needsOrders ? fetchOrdersFromSheet(sheetsConfig) : Promise.resolve(sheetOrders),
-        needsUsers ? fetchUsersFromSheets(sheetsConfig.spreadsheetId) : Promise.resolve(sheetUsers),
-        needsRoles ? fetchRolesFromSheets(sheetsConfig.spreadsheetId) : Promise.resolve(sheetRoles),
-        needsProducts ? fetchProductsFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetProducts),
-        needsCustomers ? fetchCustomersFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetCustomers),
-        needsRoutes ? fetchRoutesFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetRoutes),
-        needsCheckIns ? fetchCheckInsFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetCheckIns),
-        needsExpenses ? fetchExpensesFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetExpenses),
-        needsDeposits ? fetchDepositsFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetDeposits),
-        needsHiredVehicles ? fetchHiredVehicleTripsFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetHiredVehicles),
-        needsMaintenance ? fetchMaintenanceFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetMaintenance),
-        needsFleetVehicles ? fetchFleetVehiclesFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetFleetVehicles),
-        needsDailySchedules ? fetchDailyRouteSchedulesFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetDailySchedules),
-        needsRouteHistory ? fetchRouteScheduleHistoryFromSheet(sheetsConfig.spreadsheetId) : Promise.resolve(sheetRouteHistory),
+        needsUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(sheetUsers),
+        needsRoles ? fetchRolesFromSheets(coreId) : Promise.resolve(sheetRoles),
+        needsProducts ? fetchProductsFromSheet(coreId) : Promise.resolve(sheetProducts),
+        needsCustomers ? fetchCustomersFromSheet(salesId) : Promise.resolve(sheetCustomers),
+        needsRoutes ? fetchRoutesFromSheet(coreId) : Promise.resolve(sheetRoutes),
+        needsCheckIns ? fetchCheckInsFromSheet(salesId) : Promise.resolve(sheetCheckIns),
+        needsExpenses ? fetchExpensesFromSheet(salesId) : Promise.resolve(sheetExpenses),
+        needsDeposits ? fetchDepositsFromSheet(salesId) : Promise.resolve(sheetDeposits),
+        needsHiredVehicles ? fetchHiredVehicleTripsFromSheet(logisticsId) : Promise.resolve(sheetHiredVehicles),
+        needsMaintenance ? fetchMaintenanceFromSheet(logisticsId) : Promise.resolve(sheetMaintenance),
+        needsFleetVehicles ? fetchFleetVehiclesFromSheet(logisticsId) : Promise.resolve(sheetFleetVehicles),
+        needsDailySchedules ? fetchDailyRouteSchedulesFromSheet(logisticsId) : Promise.resolve(sheetDailySchedules),
+        needsRouteHistory ? fetchRouteScheduleHistoryFromSheet(logisticsId) : Promise.resolve(sheetRouteHistory),
         needsPartnerDeposits
-          ? fetchPartnerDepositDataFromSheet(sheetsConfig.spreadsheetId)
+          ? fetchPartnerDepositDataFromSheet(logisticsId)
           : Promise.resolve({
               vehicles: [],
               deductions: sheetPartnerDepositDeductions || [],
@@ -1828,8 +1952,9 @@ export default function App() {
       return false;
     }
     try {
-      if (sheetsConfig?.spreadsheetId) {
-        await syncExpenseToSheets(sheetsConfig.spreadsheetId, expense);
+      const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+      if (salesSpreadsheetId) {
+        await syncExpenseToSheets(salesSpreadsheetId, expense);
       }
       setExpenses((prev) => [expense, ...prev]);
       playNotificationChime('success');
@@ -1928,7 +2053,7 @@ export default function App() {
 
   // Background queue processor: resolves photos in parallel (reusing pre-uploads) & syncs to Sheets
   useEffect(() => {
-    const spreadsheetId = sheetsConfig?.spreadsheetId;
+    const spreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
     if (!spreadsheetId) return;
     if (syncWorkerRunningRef.current) return;
     const nextPending = pendingSyncJobs.find((j) => j.status === 'pending');
@@ -2055,7 +2180,7 @@ export default function App() {
     };
 
     runQueue();
-  }, [pendingSyncJobs, sheetsConfig?.spreadsheetId, updatePendingSyncJobs]);
+  }, [pendingSyncJobs, sheetsConfig?.spreadsheetId, sheetsConfig?.salesSpreadsheetId, updatePendingSyncJobs]);
 
   // Handle Save Check-in (Optimistic instant save + background Drive upload & Sheets sync)
   const handleSaveCheckIn = async (checkIn: StoreCheckIn) => {
@@ -2142,128 +2267,266 @@ export default function App() {
     }
   };
 
-  // Pull orders, catalog products, staff, and customers from Google Sheets
+  // Pull orders, catalog products, staff, customers, and logistics tables from their respective domain Google Sheets
   const handleRefreshFromSheets = useCallback(async () => {
     if (!sheetsConfig?.spreadsheetId) {
       throw new Error('ยังไม่ได้กำหนด Google Spreadsheet ID');
     }
-    
+
     setIsLoadingData(true);
     try {
-      // Pull latest shared Apps Script URL & Drive folder IDs from Google Sheets
+      // Pull latest shared Apps Script URL, domain Sheet IDs & Drive folder IDs from Google Sheets
       await syncSharedConfigFromCloud(sheetsConfig);
-      let fetchedOrders, fetchedProducts, fetchedUsers, fetchedCustomers, fetchedRoutes;
+
+      const coreId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
+      const salesId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+      const logisticsId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+
+      const canAccessSalesTables = hasAnyPermission(
+        currentUser,
+        [
+          'dashboard:view',
+          'orders:view',
+          'customers:view',
+          'checkin:view',
+          'expenses:view',
+          'hired_vehicles:view',
+        ],
+        roleList
+      );
+      const canAccessLogisticsTables = hasAnyPermission(
+        currentUser,
+        [
+          'logistics_dashboard:view',
+          'logistics:view',
+          'fleet_vehicles:view',
+          'deposits:view',
+          'hired_vehicles:view',
+          'hired_transfer_slips:view',
+          'maintenance:view',
+          'driver_jobs:view',
+        ],
+        roleList
+      );
+      const canAccessCallPlanSchedules =
+        canAccessLogisticsTables ||
+        hasPermission(currentUser, 'customers:view', roleList);
+
+      let fetchedOrders: Order[] | null = null;
+      let fetchedProducts: Product[] | null = null;
+      let fetchedUsers: StaffUser[] | null = null;
+      let fetchedRoles: RoleDefinition[] | null = null;
+      let fetchedCustomers: Customer[] | null = null;
+      let fetchedRoutes: Route[] | null = null;
+      let fetchedCheckIns: StoreCheckIn[] | null = null;
+      let fetchedExpenses: Expense[] | null = null;
+      let fetchedDeposits: DepositRecord[] | null = null;
+      let fetchedHired: HiredVehicleTripRecord[] | null = null;
+      let fetchedMaintenance: VehicleMaintenanceRecord[] | null = null;
+      let fetchedFleet: FleetVehicle[] | null = null;
+      let fetchedDaily: Record<string, DailyRouteSchedule> | null = null;
+      let fetchedHist: RouteScheduleHistoryEntry[] | null = null;
+      let fetchedPartnerDeductions: PartnerDepositDeduction[] | null = null;
+      let fetchedPartnerWithdrawals: PartnerDepositWithdrawal[] | null = null;
+
       try {
-        const bulkData = await fetchAllDataBulk(sheetsConfig.spreadsheetId, sheetsConfig.sheetName);
-        if (bulkData) {
-          fetchedOrders = bulkData.orders;
-          fetchedUsers = bulkData.users;
-          fetchedProducts = bulkData.products;
-          fetchedCustomers = bulkData.customers;
-          fetchedRoutes = bulkData.routes;
-        } else {
+        const shouldFetchSalesBulk = canAccessSalesTables && salesId !== coreId;
+        const shouldFetchLogisticsBulk =
+          canAccessLogisticsTables && logisticsId !== coreId && logisticsId !== salesId;
+
+        const [coreBulk, salesBulkRaw, logisticsBulkRaw] = await Promise.all([
+          fetchAllDataBulk(coreId, sheetsConfig.sheetName),
+          shouldFetchSalesBulk
+            ? fetchAllDataBulk(salesId, sheetsConfig.sheetName).catch((err) => {
+                console.warn('[Refresh] Sales DB bulk fetch warning:', err);
+                return null;
+              })
+            : Promise.resolve(null),
+          shouldFetchLogisticsBulk
+            ? fetchAllDataBulk(logisticsId).catch((err) => {
+                console.warn('[Refresh] Logistics DB bulk fetch warning:', err);
+                return null;
+              })
+            : Promise.resolve(null),
+        ]);
+
+        const salesBulk = salesId === coreId ? coreBulk : salesBulkRaw;
+        const logisticsBulk =
+          logisticsId === coreId
+            ? coreBulk
+            : logisticsId === salesId
+              ? salesBulk
+              : logisticsBulkRaw;
+
+        if (!coreBulk && !salesBulk && !logisticsBulk) {
           throw new Error('Bulk fetch failed or unsupported');
         }
+
+        if (coreBulk) {
+          if (coreBulk.hasUsers) fetchedUsers = coreBulk.users;
+          if (Array.isArray(coreBulk.roles)) fetchedRoles = coreBulk.roles;
+          if (coreBulk.hasProducts) fetchedProducts = coreBulk.products;
+          if (coreBulk.hasRoutes) fetchedRoutes = coreBulk.routes;
+        }
+        if (canAccessSalesTables) {
+          if (salesBulk?.hasOrders) fetchedOrders = salesBulk.orders;
+          else if (coreBulk?.hasOrders) fetchedOrders = coreBulk.orders;
+
+          if (salesBulk?.hasCustomers) fetchedCustomers = salesBulk.customers;
+          else if (coreBulk?.hasCustomers) fetchedCustomers = coreBulk.customers;
+
+          if (Array.isArray(salesBulk?.checkIns)) fetchedCheckIns = salesBulk.checkIns;
+          else if (Array.isArray(coreBulk?.checkIns)) fetchedCheckIns = coreBulk.checkIns;
+
+          if (Array.isArray(salesBulk?.expenses)) fetchedExpenses = salesBulk.expenses;
+          else if (Array.isArray(coreBulk?.expenses)) fetchedExpenses = coreBulk.expenses;
+
+          if (Array.isArray(salesBulk?.deposits)) fetchedDeposits = salesBulk.deposits;
+          else if (Array.isArray(coreBulk?.deposits)) fetchedDeposits = coreBulk.deposits;
+        }
+        if (canAccessLogisticsTables) {
+          if (Array.isArray(logisticsBulk?.hiredVehicles)) fetchedHired = logisticsBulk.hiredVehicles;
+          else if (Array.isArray(coreBulk?.hiredVehicles)) fetchedHired = coreBulk.hiredVehicles;
+
+          if (Array.isArray(logisticsBulk?.maintenanceRecords)) fetchedMaintenance = logisticsBulk.maintenanceRecords;
+          else if (Array.isArray(coreBulk?.maintenanceRecords)) fetchedMaintenance = coreBulk.maintenanceRecords;
+
+          if (Array.isArray(logisticsBulk?.fleetVehicles)) fetchedFleet = logisticsBulk.fleetVehicles;
+          else if (Array.isArray(coreBulk?.fleetVehicles)) fetchedFleet = coreBulk.fleetVehicles;
+
+          if (Array.isArray(logisticsBulk?.partnerDepositDeductions)) {
+            fetchedPartnerDeductions = logisticsBulk.partnerDepositDeductions;
+          } else if (Array.isArray(coreBulk?.partnerDepositDeductions)) {
+            fetchedPartnerDeductions = coreBulk.partnerDepositDeductions;
+          }
+
+          if (Array.isArray(logisticsBulk?.partnerDepositWithdrawals)) {
+            fetchedPartnerWithdrawals = logisticsBulk.partnerDepositWithdrawals;
+          } else if (Array.isArray(coreBulk?.partnerDepositWithdrawals)) {
+            fetchedPartnerWithdrawals = coreBulk.partnerDepositWithdrawals;
+          }
+        }
+        if (canAccessCallPlanSchedules) {
+          if (logisticsBulk?.dailySchedules && typeof logisticsBulk.dailySchedules === 'object') {
+            fetchedDaily = logisticsBulk.dailySchedules;
+          } else if (coreBulk?.dailySchedules && typeof coreBulk.dailySchedules === 'object') {
+            fetchedDaily = coreBulk.dailySchedules;
+          }
+          if (Array.isArray(logisticsBulk?.routeScheduleHistory)) {
+            fetchedHist = logisticsBulk.routeScheduleHistory;
+          } else if (Array.isArray(coreBulk?.routeScheduleHistory)) {
+            fetchedHist = coreBulk.routeScheduleHistory;
+          }
+        }
       } catch (bulkErr: any) {
-        if (bulkErr.message && (bulkErr.message.includes('Failed to fetch') || bulkErr.message === 'HTML_RESPONSE' || bulkErr.message === 'GAS_HTML_LOGIN_REQUIRED' || bulkErr.message === 'GAS_FAILED_TO_FETCH')) {
+        if (
+          bulkErr.message &&
+          (bulkErr.message.includes('Failed to fetch') ||
+            bulkErr.message === 'HTML_RESPONSE' ||
+            bulkErr.message === 'GAS_HTML_LOGIN_REQUIRED' ||
+            bulkErr.message === 'GAS_FAILED_TO_FETCH')
+        ) {
           throw bulkErr; // Skip fallback if it's a network/CORS/HTML error
-        }
-        [fetchedOrders, fetchedProducts, fetchedUsers, fetchedCustomers, fetchedRoutes] = await Promise.all([
-          fetchOrdersFromSheet(sheetsConfig),
-          fetchProductsFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
-          fetchUsersFromSheets(sheetsConfig.spreadsheetId).catch(() => []),
-          fetchCustomersFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
-          fetchRoutesFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
-        ]);
-        const fetchedCheckIns = await fetchCheckInsFromSheet(sheetsConfig.spreadsheetId).catch(() => []);
-        if (Array.isArray(fetchedCheckIns)) {
-          setCheckIns(fetchedCheckIns);
-        }
-        const fetchedExpenses = await fetchExpensesFromSheet(sheetsConfig.spreadsheetId).catch(() => []);
-        if (Array.isArray(fetchedExpenses)) {
-          setExpenses(fetchedExpenses);
         }
       }
 
-      if (Array.isArray(fetchedOrders)) {
-        setOrders(sanitizeOrderData(fetchedOrders));
+      // Per-tab fallback only for missing tables within authorized domains
+      const [
+        ordersRes,
+        productsRes,
+        usersRes,
+        rolesRes,
+        customersRes,
+        routesRes,
+        checkInsRes,
+        expensesRes,
+        depositsRes,
+        partnerDepositsRes,
+        hiredRes,
+        mntRes,
+        fleetRes,
+        dailyRes,
+        histRes,
+      ] = await Promise.allSettled([
+        canAccessSalesTables && !fetchedOrders ? fetchOrdersFromSheet(sheetsConfig) : Promise.resolve(fetchedOrders),
+        !fetchedProducts ? fetchProductsFromSheet(coreId) : Promise.resolve(fetchedProducts),
+        !fetchedUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(fetchedUsers),
+        !fetchedRoles ? fetchRolesFromSheets(coreId) : Promise.resolve(fetchedRoles),
+        canAccessSalesTables && !fetchedCustomers ? fetchCustomersFromSheet(salesId) : Promise.resolve(fetchedCustomers),
+        !fetchedRoutes ? fetchRoutesFromSheet(coreId) : Promise.resolve(fetchedRoutes),
+        canAccessSalesTables && !fetchedCheckIns ? fetchCheckInsFromSheet(salesId) : Promise.resolve(fetchedCheckIns),
+        canAccessSalesTables && !fetchedExpenses ? fetchExpensesFromSheet(salesId) : Promise.resolve(fetchedExpenses),
+        (canAccessSalesTables || canAccessLogisticsTables) && !fetchedDeposits
+          ? fetchDepositsFromSheet(salesId)
+          : Promise.resolve(fetchedDeposits),
+        canAccessLogisticsTables && (!fetchedPartnerDeductions || !fetchedPartnerWithdrawals)
+          ? fetchPartnerDepositDataFromSheet(logisticsId)
+          : Promise.resolve({
+              vehicles: [],
+              deductions: fetchedPartnerDeductions || [],
+              withdrawals: fetchedPartnerWithdrawals || [],
+            }),
+        canAccessLogisticsTables && !fetchedHired ? fetchHiredVehicleTripsFromSheet(logisticsId) : Promise.resolve(fetchedHired),
+        canAccessLogisticsTables && !fetchedMaintenance ? fetchMaintenanceFromSheet(logisticsId) : Promise.resolve(fetchedMaintenance),
+        canAccessLogisticsTables && !fetchedFleet ? fetchFleetVehiclesFromSheet(logisticsId) : Promise.resolve(fetchedFleet),
+        canAccessCallPlanSchedules && !fetchedDaily ? fetchDailyRouteSchedulesFromSheet(logisticsId) : Promise.resolve(fetchedDaily),
+        canAccessCallPlanSchedules && !fetchedHist ? fetchRouteScheduleHistoryFromSheet(logisticsId) : Promise.resolve(fetchedHist),
+      ]);
+
+      const finalOrders = ordersRes.status === 'fulfilled' && Array.isArray(ordersRes.value) ? ordersRes.value : null;
+      const finalProducts = productsRes.status === 'fulfilled' && Array.isArray(productsRes.value) ? productsRes.value : null;
+      const finalUsers = usersRes.status === 'fulfilled' && Array.isArray(usersRes.value) ? usersRes.value : null;
+      const finalRoles = rolesRes.status === 'fulfilled' && Array.isArray(rolesRes.value) ? rolesRes.value : null;
+      const finalCustomers = customersRes.status === 'fulfilled' && Array.isArray(customersRes.value) ? customersRes.value : null;
+      const finalRoutes = routesRes.status === 'fulfilled' && Array.isArray(routesRes.value) ? routesRes.value : null;
+
+      if (finalRoles && finalRoles.length > 0) {
+        const mergedRoles = mergeRolesWithDefaults(finalRoles);
+        setActiveRolesRegistry(mergedRoles);
+        setRoleList(mergedRoles);
       }
-      if (Array.isArray(fetchedProducts)) {
-        setProducts(fetchedProducts);
+      if (finalOrders) setOrders(sanitizeOrderData(finalOrders));
+      if (finalProducts) setProducts(finalProducts);
+      if (finalUsers && finalUsers.length > 0) setStaffList(finalUsers);
+      if (finalCustomers) setCustomers(sanitizeCustomerData(finalCustomers));
+      if (finalRoutes) setRoutes(finalRoutes);
+      if (checkInsRes.status === 'fulfilled' && Array.isArray(checkInsRes.value)) {
+        setCheckIns(checkInsRes.value);
       }
-      if (Array.isArray(fetchedUsers) && fetchedUsers.length > 0) {
-        setStaffList(fetchedUsers);
+      if (expensesRes.status === 'fulfilled' && Array.isArray(expensesRes.value)) {
+        setExpenses(expensesRes.value);
       }
-      if (Array.isArray(fetchedCustomers)) {
-        setCustomers(sanitizeCustomerData(fetchedCustomers));
+      if (depositsRes.status === 'fulfilled' && Array.isArray(depositsRes.value)) {
+        setDeposits(depositsRes.value);
       }
-      if (Array.isArray(fetchedRoutes)) {
-        setRoutes(fetchedRoutes);
+      if (partnerDepositsRes.status === 'fulfilled' && partnerDepositsRes.value) {
+        if (Array.isArray(partnerDepositsRes.value.deductions)) {
+          setPartnerDepositDeductions(partnerDepositsRes.value.deductions);
+        }
+        if (Array.isArray(partnerDepositsRes.value.withdrawals)) {
+          setPartnerDepositWithdrawals(partnerDepositsRes.value.withdrawals);
+        }
       }
-      
-      try {
-        const fetchedCheckIns = await fetchCheckInsFromSheet(sheetsConfig.spreadsheetId);
-        if (Array.isArray(fetchedCheckIns)) {
-          setCheckIns(fetchedCheckIns);
-        }
-      } catch (e) {
-        console.warn('Sync checkins failed', e);
+      if (hiredRes.status === 'fulfilled' && Array.isArray(hiredRes.value)) {
+        setHiredVehicles(hiredRes.value);
       }
-      try {
-        const fetchedExpenses = await fetchExpensesFromSheet(sheetsConfig.spreadsheetId);
-        if (Array.isArray(fetchedExpenses)) {
-          setExpenses(fetchedExpenses);
-        }
-      } catch (e) {
-        console.warn('Sync expenses failed', e);
+      if (mntRes.status === 'fulfilled' && Array.isArray(mntRes.value)) {
+        setMaintenanceRecords(mntRes.value);
       }
-      try {
-        const [fetchedDeposits, fetchedPartnerDeposits, fetchedHired, fetchedMaintenance, fetchedFleet] =
-          await Promise.allSettled([
-            fetchDepositsFromSheet(sheetsConfig.spreadsheetId),
-            fetchPartnerDepositDataFromSheet(sheetsConfig.spreadsheetId),
-            fetchHiredVehicleTripsFromSheet(sheetsConfig.spreadsheetId),
-            fetchMaintenanceFromSheet(sheetsConfig.spreadsheetId),
-            fetchFleetVehiclesFromSheet(sheetsConfig.spreadsheetId),
-          ]);
-        if (fetchedDeposits.status === 'fulfilled' && Array.isArray(fetchedDeposits.value)) {
-          setDeposits(fetchedDeposits.value);
-        }
-        if (fetchedPartnerDeposits.status === 'fulfilled' && fetchedPartnerDeposits.value) {
-          setPartnerDepositDeductions(fetchedPartnerDeposits.value.deductions || []);
-          setPartnerDepositWithdrawals(fetchedPartnerDeposits.value.withdrawals || []);
-        }
-        if (fetchedHired.status === 'fulfilled' && Array.isArray(fetchedHired.value)) {
-          setHiredVehicles(fetchedHired.value);
-        }
-        if (fetchedMaintenance.status === 'fulfilled' && Array.isArray(fetchedMaintenance.value)) {
-          setMaintenanceRecords(fetchedMaintenance.value);
-        }
-        if (fetchedFleet.status === 'fulfilled' && Array.isArray(fetchedFleet.value)) {
-          setFleetVehicles(fetchedFleet.value);
-        }
-      } catch (e) {
-        console.warn('Sync logistics tables failed', e);
+      if (fleetRes.status === 'fulfilled' && Array.isArray(fleetRes.value)) {
+        setFleetVehicles(fleetRes.value);
       }
-      try {
-        const [fetchedDaily, fetchedHist] = await Promise.all([
-          fetchDailyRouteSchedulesFromSheet(sheetsConfig.spreadsheetId),
-          fetchRouteScheduleHistoryFromSheet(sheetsConfig.spreadsheetId),
-        ]);
-        if (fetchedDaily && typeof fetchedDaily === 'object') {
-          setDailySchedules(fetchedDaily);
-        }
-        if (Array.isArray(fetchedHist)) {
-          setRouteScheduleHistory(fetchedHist);
-        }
-      } catch (e) {
-        console.warn('Sync daily route schedules failed', e);
+      if (dailyRes.status === 'fulfilled' && dailyRes.value && typeof dailyRes.value === 'object') {
+        setDailySchedules(dailyRes.value);
+      }
+      if (histRes.status === 'fulfilled' && Array.isArray(histRes.value)) {
+        setRouteScheduleHistory(histRes.value);
       }
 
       showToast(
         'success',
         'ซิงค์ข้อมูลสำเร็จ',
-        `ออเดอร์ ${fetchedOrders?.length || 0} รายการ, สินค้า ${fetchedProducts?.length || 0} รายการ, ลูกค้า ${fetchedCustomers?.length || 0} ราย`
+        `ออเดอร์ ${finalOrders?.length || 0} รายการ, สินค้า ${finalProducts?.length || 0} รายการ, ลูกค้า ${finalCustomers?.length || 0} ราย`
       );
     } catch (err: any) {
       if (err.message === 'HTML_RESPONSE' || err.message === 'GAS_HTML_LOGIN_REQUIRED') {
@@ -2279,7 +2542,7 @@ export default function App() {
     } finally {
       setIsLoadingData(false);
     }
-  }, [sheetsConfig, syncSharedConfigFromCloud]);
+  }, [sheetsConfig, currentUser, roleList, syncSharedConfigFromCloud]);
 
   const handleSaveCustomer = async (custData: {
     id?: string;
@@ -2384,9 +2647,10 @@ export default function App() {
 
     setIsLoadingData(true);
     try {
-      if (sheetsConfig?.spreadsheetId) {
-        await deleteCustomerFromSheet(sheetsConfig.spreadsheetId, customer);
-        const fetched = await fetchCustomersFromSheet(sheetsConfig.spreadsheetId);
+      const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+      if (salesSpreadsheetId) {
+        await deleteCustomerFromSheet(salesSpreadsheetId, customer);
+        const fetched = await fetchCustomersFromSheet(salesSpreadsheetId);
         const cleanCustomers = sanitizeCustomerData(fetched);
         setCustomers(cleanCustomers);
         showToast(
@@ -2491,21 +2755,23 @@ export default function App() {
         ...entryData,
       };
       setRouteScheduleHistory((prev) => [entry, ...prev].slice(0, 500));
-      if (sheetsConfig?.spreadsheetId) {
-        appendRouteScheduleHistoryToSheet(sheetsConfig.spreadsheetId, entry).catch((err) => {
+      const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+      if (logisticsSpreadsheetId) {
+        appendRouteScheduleHistoryToSheet(logisticsSpreadsheetId, entry).catch((err) => {
           console.warn('[RouteScheduleHistory] Sync error:', err);
         });
       }
     },
-    [currentUser, sheetsConfig?.spreadsheetId]
+    [currentUser, sheetsConfig]
   );
 
   const handleRefreshRouteSchedules = useCallback(async () => {
-    if (!sheetsConfig?.spreadsheetId) return;
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (!logisticsSpreadsheetId) return;
     try {
       const [fetchedSchedules, fetchedHistory] = await Promise.all([
-        fetchDailyRouteSchedulesFromSheet(sheetsConfig.spreadsheetId),
-        fetchRouteScheduleHistoryFromSheet(sheetsConfig.spreadsheetId),
+        fetchDailyRouteSchedulesFromSheet(logisticsSpreadsheetId),
+        fetchRouteScheduleHistoryFromSheet(logisticsSpreadsheetId),
       ]);
       if (fetchedSchedules && typeof fetchedSchedules === 'object') {
         setDailySchedules(fetchedSchedules);
@@ -2517,7 +2783,7 @@ export default function App() {
     } catch (e: any) {
       showToast('error', 'ไม่สามารถโหลดประวัติจาก Google Sheets ได้', e?.message || '');
     }
-  }, [sheetsConfig?.spreadsheetId, showToast]);
+  }, [sheetsConfig, showToast]);
 
   const handleClearRouteCache = useCallback(async () => {
     try {
@@ -2529,13 +2795,15 @@ export default function App() {
     setDailySchedules({});
     setRouteScheduleHistory([]);
 
-    if (sheetsConfig?.spreadsheetId) {
+    const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (coreSpreadsheetId) {
       setIsLoadingData(true);
       try {
         const [fetchedRoutes, fetchedSchedules, fetchedHistory] = await Promise.all([
-          fetchRoutesFromSheet(sheetsConfig.spreadsheetId),
-          fetchDailyRouteSchedulesFromSheet(sheetsConfig.spreadsheetId),
-          fetchRouteScheduleHistoryFromSheet(sheetsConfig.spreadsheetId),
+          fetchRoutesFromSheet(coreSpreadsheetId),
+          fetchDailyRouteSchedulesFromSheet(logisticsSpreadsheetId),
+          fetchRouteScheduleHistoryFromSheet(logisticsSpreadsheetId),
         ]);
         const cleanRoutes = Array.isArray(fetchedRoutes) ? fetchedRoutes : [];
         const cleanSchedules =
@@ -2561,7 +2829,7 @@ export default function App() {
       setRoutes([]);
       showToast('success', 'ล้างแคชข้อมูลสายวิ่งแล้ว', 'ล้างแคชข้อมูลสายวิ่ง แผนรายวัน และประวัติที่เก็บในเครื่องเรียบร้อยแล้ว');
     }
-  }, [sheetsConfig?.spreadsheetId]);
+  }, [sheetsConfig]);
 
   const handleSaveDailySchedule = (
     dateStr: string,
@@ -2590,8 +2858,9 @@ export default function App() {
       notes: meta?.notes || enrichedSchedule.notes,
     });
 
-    if (sheetsConfig?.spreadsheetId) {
-      upsertDailyRouteScheduleToSheet(sheetsConfig.spreadsheetId, enrichedSchedule, routes).catch((err) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      upsertDailyRouteScheduleToSheet(logisticsSpreadsheetId, enrichedSchedule, routes).catch((err) => {
         console.warn('[DailyRouteSchedules] Sync error:', err);
       });
     }
@@ -2656,9 +2925,10 @@ export default function App() {
       notes: meta?.notes,
     });
 
-    if (sheetsConfig?.spreadsheetId && (changedCount > 0 || deletedCount > 0)) {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId && (changedCount > 0 || deletedCount > 0)) {
       upsertBatchDailyRouteSchedulesToSheet(
-        sheetsConfig.spreadsheetId,
+        logisticsSpreadsheetId,
         changedOnly,
         routes,
         deletedDateStrings
@@ -2690,18 +2960,20 @@ export default function App() {
       notes: meta?.notes || 'ล้างแผนวิ่งสายประจำวัน',
     });
 
-    if (sheetsConfig?.spreadsheetId) {
-      deleteDailyRouteScheduleFromSheet(sheetsConfig.spreadsheetId, dateStr).catch((err) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      deleteDailyRouteScheduleFromSheet(logisticsSpreadsheetId, dateStr).catch((err) => {
         console.warn('[DailyRouteSchedules] Delete sync error:', err);
       });
     }
   };
 
   const handleRefreshCustomers = async () => {
-    if (!sheetsConfig?.spreadsheetId) return;
+    const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+    if (!salesSpreadsheetId) return;
     setIsLoadingData(true);
     try {
-      const fetched = await fetchCustomersFromSheet(sheetsConfig.spreadsheetId);
+      const fetched = await fetchCustomersFromSheet(salesSpreadsheetId);
       if (Array.isArray(fetched)) {
         setCustomers(sanitizeCustomerData(fetched));
         showToast('success', 'สำเร็จ', 'อัปเดตข้อมูลลูกค้าล่าสุดแล้ว');
@@ -2792,8 +3064,9 @@ export default function App() {
         : `อัปเดตเงื่อนไขเงินประกันของรถ ${existing.plateNumber} เรียบร้อยแล้ว`
     );
 
-    if (sheetsConfig?.spreadsheetId) {
-      updateFleetVehicleInSheet(sheetsConfig.spreadsheetId, updatedFleetVehicle).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      updateFleetVehicleInSheet(logisticsSpreadsheetId, updatedFleetVehicle).catch((e) => {
         console.warn('Update fleet deposit config error:', e);
         showToast('error', 'ซิงก์ชีตไม่สำเร็จ', 'บันทึกในเครื่องแล้ว แต่ไม่สามารถอัปเดตแท็บ FleetVehicles ได้');
       });
@@ -2820,8 +3093,9 @@ export default function App() {
       setFleetVehicles((prev) =>
         prev.map((fv) => (fv.id === fleetVehicleId ? clearedVehicle : fv))
       );
-      if (sheetsConfig?.spreadsheetId) {
-        updateFleetVehicleInSheet(sheetsConfig.spreadsheetId, clearedVehicle).catch((e) => {
+      const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+      if (logisticsSpreadsheetId) {
+        updateFleetVehicleInSheet(logisticsSpreadsheetId, clearedVehicle).catch((e) => {
           console.warn('Clear fleet deposit fields error:', e);
         });
       }
@@ -2835,8 +3109,9 @@ export default function App() {
       `ปิดบัญชีเงินประกัน ${depositCode} แล้ว (ข้อมูลรถยังคงอยู่ในเมนูจัดการรถตามเดิม)`
     );
 
-    if (sheetsConfig?.spreadsheetId) {
-      deletePartnerDepositHistoryForVehicleFromSheet(sheetsConfig.spreadsheetId, depositCode).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      deletePartnerDepositHistoryForVehicleFromSheet(logisticsSpreadsheetId, depositCode).catch((e) => {
         console.warn('Delete partner deposit history error:', e);
       });
     }
@@ -2874,12 +3149,13 @@ export default function App() {
       );
     }
 
-    if (sheetsConfig?.spreadsheetId) {
-      appendPartnerDepositDeductionToSheet(sheetsConfig.spreadsheetId, newDeduction).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      appendPartnerDepositDeductionToSheet(logisticsSpreadsheetId, newDeduction).catch((e) => {
         console.warn('Append partner deposit deduction error:', e);
       });
       if (updatedFleetForSheet) {
-        updateFleetVehicleInSheet(sheetsConfig.spreadsheetId, updatedFleetForSheet).catch((e) => {
+        updateFleetVehicleInSheet(logisticsSpreadsheetId, updatedFleetForSheet).catch((e) => {
           console.warn('Auto-update fleet deposit status error:', e);
         });
       }
@@ -2890,8 +3166,9 @@ export default function App() {
     setPartnerDepositDeductions((prev) => prev.filter((d) => d.deductionId !== deductionId));
     showToast('success', 'ลบรายการสำเร็จ', `ลบรายการหักสะสม ${deductionId} เรียบร้อยแล้ว`);
 
-    if (sheetsConfig?.spreadsheetId) {
-      deletePartnerDepositDeductionFromSheet(sheetsConfig.spreadsheetId, deductionId).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      deletePartnerDepositDeductionFromSheet(logisticsSpreadsheetId, deductionId).catch((e) => {
         console.warn('Delete partner deposit deduction error:', e);
       });
     }
@@ -2929,12 +3206,13 @@ export default function App() {
       );
     }
 
-    if (sheetsConfig?.spreadsheetId) {
-      appendPartnerDepositWithdrawalToSheet(sheetsConfig.spreadsheetId, newWithdrawal).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      appendPartnerDepositWithdrawalToSheet(logisticsSpreadsheetId, newWithdrawal).catch((e) => {
         console.warn('Append partner deposit withdrawal error:', e);
       });
       if (updatedFleetForSheet) {
-        updateFleetVehicleInSheet(sheetsConfig.spreadsheetId, updatedFleetForSheet).catch((e) => {
+        updateFleetVehicleInSheet(logisticsSpreadsheetId, updatedFleetForSheet).catch((e) => {
           console.warn('Auto-resume fleet deposit status error:', e);
         });
       }
@@ -2945,8 +3223,9 @@ export default function App() {
     setPartnerDepositWithdrawals((prev) => prev.filter((w) => w.withdrawalId !== withdrawalId));
     showToast('success', 'ลบรายการสำเร็จ', `ลบรายการเบิกจ่าย ${withdrawalId} เรียบร้อยแล้ว`);
 
-    if (sheetsConfig?.spreadsheetId) {
-      deletePartnerDepositWithdrawalFromSheet(sheetsConfig.spreadsheetId, withdrawalId).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      deletePartnerDepositWithdrawalFromSheet(logisticsSpreadsheetId, withdrawalId).catch((e) => {
         console.warn('Delete partner deposit withdrawal error:', e);
       });
     }
@@ -2966,8 +3245,9 @@ export default function App() {
     setHiredVehicles((prev) => [newTrip, ...prev]);
     showToast('success', 'บันทึกสำเร็จ', `บันทึกรอบวิ่งของ ${newTrip.vehiclePlate} เรียบร้อยแล้ว`);
 
-    if (sheetsConfig?.spreadsheetId) {
-      syncHiredVehicleTripToSheets(sheetsConfig.spreadsheetId, newTrip).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      syncHiredVehicleTripToSheets(logisticsSpreadsheetId, newTrip).catch((e) => {
         console.warn('Sync hired vehicle trip error:', e);
       });
     }
@@ -2981,8 +3261,9 @@ export default function App() {
     setHiredVehicles((prev) => prev.map((t) => (t.id === updatedTrip.id ? updatedTrip : t)));
     showToast('success', 'อัปเดตสำเร็จ', `บันทึกข้อมูลรถ ${updatedTrip.vehiclePlate} เรียบร้อยแล้ว`);
 
-    if (sheetsConfig?.spreadsheetId) {
-      updateHiredVehicleTripInSheet(sheetsConfig.spreadsheetId, updatedTrip).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      updateHiredVehicleTripInSheet(logisticsSpreadsheetId, updatedTrip).catch((e) => {
         console.warn('Update hired vehicle trip error:', e);
       });
     }
@@ -3016,8 +3297,9 @@ export default function App() {
     setFleetVehicles((prev) => [newVehicle, ...prev]);
     showToast('success', 'บันทึกข้อมูลรถสำเร็จ', `เพิ่มทะเบียน ${newVehicle.plateNumber} เข้าสู่กองรถเรียบร้อยแล้ว`);
 
-    if (sheetsConfig?.spreadsheetId) {
-      syncFleetVehicleToSheets(sheetsConfig.spreadsheetId, newVehicle).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      syncFleetVehicleToSheets(logisticsSpreadsheetId, newVehicle).catch((e) => {
         console.warn('Sync fleet vehicle error:', e);
       });
     }
@@ -3031,8 +3313,9 @@ export default function App() {
     setFleetVehicles((prev) => prev.map((v) => (v.id === updatedVehicle.id ? updatedVehicle : v)));
     showToast('success', 'อัปเดตข้อมูลรถสำเร็จ', `บันทึกข้อมูลรถ ${updatedVehicle.plateNumber} เรียบร้อยแล้ว`);
 
-    if (sheetsConfig?.spreadsheetId) {
-      updateFleetVehicleInSheet(sheetsConfig.spreadsheetId, updatedVehicle).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      updateFleetVehicleInSheet(logisticsSpreadsheetId, updatedVehicle).catch((e) => {
         console.warn('Update fleet vehicle error:', e);
       });
     }
@@ -3046,8 +3329,9 @@ export default function App() {
     setFleetVehicles((prev) => prev.filter((v) => v.id !== vehicleId));
     showToast('success', 'ลบข้อมูลรถสำเร็จ', 'ลบทะเบียนรถออกจากกองรถเรียบร้อยแล้ว');
 
-    if (sheetsConfig?.spreadsheetId) {
-      deleteFleetVehicleFromSheet(sheetsConfig.spreadsheetId, vehicleId).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      deleteFleetVehicleFromSheet(logisticsSpreadsheetId, vehicleId).catch((e) => {
         console.warn('Delete fleet vehicle error:', e);
       });
     }
@@ -3066,8 +3350,9 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       };
       setFleetVehicles((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
-      if (sheetsConfig?.spreadsheetId) {
-        updateFleetVehicleInSheet(sheetsConfig.spreadsheetId, updated).catch(() => {});
+      const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+      if (logisticsSpreadsheetId) {
+        updateFleetVehicleInSheet(logisticsSpreadsheetId, updated).catch(() => {});
       }
     }
   };
@@ -3081,8 +3366,9 @@ export default function App() {
     syncFleetMileageFromMaintenance(newRecord.vehiclePlate, newRecord.currentMileage);
     showToast('success', 'บันทึกสำเร็จ', `บันทึกงานบำรุงรักษาของ ${newRecord.vehiclePlate} เรียบร้อยแล้ว`);
 
-    if (sheetsConfig?.spreadsheetId) {
-      syncMaintenanceToSheets(sheetsConfig.spreadsheetId, newRecord).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      syncMaintenanceToSheets(logisticsSpreadsheetId, newRecord).catch((e) => {
         console.warn('Sync maintenance error:', e);
       });
     }
@@ -3097,8 +3383,9 @@ export default function App() {
     syncFleetMileageFromMaintenance(updatedRecord.vehiclePlate, updatedRecord.currentMileage);
     showToast('success', 'อัปเดตสำเร็จ', `บันทึกข้อมูลงานซ่อม ${updatedRecord.vehiclePlate} เรียบร้อยแล้ว`);
 
-    if (sheetsConfig?.spreadsheetId) {
-      updateMaintenanceInSheet(sheetsConfig.spreadsheetId, updatedRecord).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      updateMaintenanceInSheet(logisticsSpreadsheetId, updatedRecord).catch((e) => {
         console.warn('Update maintenance error:', e);
       });
     }
@@ -3112,8 +3399,9 @@ export default function App() {
     setMaintenanceRecords((prev) => prev.filter((m) => m.id !== recordId));
     showToast('success', 'ลบสำเร็จ', 'ลบรายการบำรุงรักษาเรียบร้อยแล้ว');
 
-    if (sheetsConfig?.spreadsheetId) {
-      deleteMaintenanceFromSheet(sheetsConfig.spreadsheetId, recordId).catch((e) => {
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      deleteMaintenanceFromSheet(logisticsSpreadsheetId, recordId).catch((e) => {
         console.warn('Delete maintenance error:', e);
       });
     }
@@ -3481,8 +3769,9 @@ export default function App() {
               staffList={staffList}
               routes={routes}
               fleetVehicles={fleetVehicles}
-              sheetsConnected={!!sheetsConfig?.spreadsheetId}
-              spreadsheetId={sheetsConfig?.spreadsheetId}
+              sheetsConnected={!!resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps')}
+              spreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps')}
+              coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
               onShowToast={showToast}
             />
           ) : activeTab === 'deposits' ? (
@@ -3701,8 +3990,9 @@ export default function App() {
             }
           }}
           onRefreshCustomers={async () => {
-            if (sheetsConfig?.spreadsheetId) {
-              const freshCustomers = await fetchCustomersFromSheet(sheetsConfig.spreadsheetId);
+            const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+            if (salesSpreadsheetId) {
+              const freshCustomers = await fetchCustomersFromSheet(salesSpreadsheetId);
               if (freshCustomers && freshCustomers.length > 0) {
                 setCustomers(sanitizeCustomerData(freshCustomers));
                 showToast(

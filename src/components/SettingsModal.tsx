@@ -2,7 +2,17 @@ import React, { useState, useEffect } from 'react';
 import { SheetsConfig, LineSettings, StaffUser } from '../types';
 import { sendLineNotification } from '../services/lineNotify';
 import { googleSignIn } from '../services/auth';
-import { testGasConnection, fixAndAlignOrderHeaders, ORDER_HEADERS_CANONICAL } from '../services/googleSheets';
+import {
+  testGasConnection,
+  fixAndAlignOrderHeaders,
+  ORDER_HEADERS_CANONICAL,
+  DOMAIN_SHEET_TABS,
+  DomainSheetTestResult,
+  SheetDatabaseDomain,
+  extractSheetId,
+  resolveDomainSpreadsheetId,
+  testDomainSheetConnection,
+} from '../services/googleSheets';
 import {
   DEFAULT_STORE_PHOTO_FOLDER_ID,
   DEFAULT_CHECKIN_PHOTO_FOLDER_ID,
@@ -99,6 +109,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // Google Sheets state
   const [spreadsheetId, setSpreadsheetId] = useState(sheetsConfig?.spreadsheetId || '');
+  const [salesSpreadsheetId, setSalesSpreadsheetId] = useState(sheetsConfig?.salesSpreadsheetId || '');
+  const [logisticsSpreadsheetId, setLogisticsSpreadsheetId] = useState(
+    sheetsConfig?.logisticsSpreadsheetId || ''
+  );
+  const [onlineOpsSpreadsheetId, setOnlineOpsSpreadsheetId] = useState(
+    sheetsConfig?.onlineOpsSpreadsheetId || ''
+  );
   const [onlineSpreadsheetId, setOnlineSpreadsheetId] = useState(
     sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID
   );
@@ -109,6 +126,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [driveSheets, setDriveSheets] = useState<Array<{ id: string; name: string }>>([]);
   const [isTestingOnlineSheet, setIsTestingOnlineSheet] = useState(false);
   const [onlineSheetTestResult, setOnlineSheetTestResult] = useState<OnlineSheetTestResult | null>(null);
+  const [testingDomain, setTestingDomain] = useState<SheetDatabaseDomain | null>(null);
+  const [domainTestResults, setDomainTestResults] = useState<
+    Partial<Record<SheetDatabaseDomain, DomainSheetTestResult>>
+  >({});
 
   // Google Drive Photo Folder state (storefront, check-in, and online delivery Delivered_Picture)
   const [storePhotoFolderId, setStorePhotoFolderId] = useState(sheetsConfig?.storePhotoFolderId || '');
@@ -148,6 +169,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setSpreadsheetId(sheetsConfig?.spreadsheetId || '');
+      setSalesSpreadsheetId(sheetsConfig?.salesSpreadsheetId || '');
+      setLogisticsSpreadsheetId(sheetsConfig?.logisticsSpreadsheetId || '');
+      setOnlineOpsSpreadsheetId(sheetsConfig?.onlineOpsSpreadsheetId || '');
       setOnlineSpreadsheetId(sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID);
       setSheetName(sheetsConfig?.sheetName || 'รายการออเดอร์ (Orders)');
       setGasUrl(sheetsConfig?.gasUrl || '');
@@ -165,6 +189,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setLineTestResult(null);
       setGasTestResult(null);
       setOnlineSheetTestResult(null);
+      setDomainTestResults({});
     }
   }, [isOpen, sheetsConfig, lineSettings]);
 
@@ -200,6 +225,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
     } finally {
       setIsTestingOnlineSheet(false);
+    }
+  };
+
+  // Test Domain Google Sheet Connection (Core / Sales / Logistics / Online Ops)
+  const handleTestDomainSheet = async (domain: SheetDatabaseDomain, rawValue: string) => {
+    const targetInput = rawValue.trim() || spreadsheetId.trim();
+    setTestingDomain(domain);
+    setDomainTestResults((prev) => {
+      const next = { ...prev };
+      delete next[domain];
+      return next;
+    });
+    try {
+      const res = await testDomainSheetConnection(targetInput, domain, gasUrl.trim() || undefined);
+      setDomainTestResults((prev) => ({ ...prev, [domain]: res }));
+    } catch (err: any) {
+      setDomainTestResults((prev) => ({
+        ...prev,
+        [domain]: {
+          success: false,
+          message: err?.message || 'เกิดข้อผิดพลาดในการทดสอบการเชื่อมต่อ',
+          spreadsheetId: extractSheetId(targetInput),
+          foundTabs: [],
+          missingTabs: [...DOMAIN_SHEET_TABS[domain]],
+          totalTabsInFile: 0,
+        },
+      }));
+    } finally {
+      setTestingDomain(null);
     }
   };
 
@@ -273,13 +327,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     extractDriveFolderId(onlinePhotoFolderId) || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
 
   const handleSaveSheetsConfig = () => {
-    let cleanId = spreadsheetId.trim();
-    if (cleanId.includes('/d/')) {
-      const match = cleanId.match(/\/d\/([a-zA-Z0-9-_]+)/);
-      if (match && match[1]) {
-        cleanId = match[1];
-      }
-    }
+    const cleanId = extractSheetId(spreadsheetId);
+    const cleanSalesId = extractSheetId(salesSpreadsheetId);
+    const cleanLogisticsId = extractSheetId(logisticsSpreadsheetId);
+    const cleanOnlineOpsId = extractSheetId(onlineOpsSpreadsheetId);
 
     const rawOnline = onlineSpreadsheetId.trim();
     const cleanOnlineId = rawOnline
@@ -303,6 +354,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const updated: SheetsConfig = {
       ...sheetsConfig,
       spreadsheetId: cleanId,
+      salesSpreadsheetId: cleanSalesId,
+      logisticsSpreadsheetId: cleanLogisticsId,
+      onlineOpsSpreadsheetId: cleanOnlineOpsId,
       onlineSpreadsheetId: cleanOnlineId,
       sheetName: sheetName.trim() || 'รายการออเดอร์ (Orders)',
       spreadsheetUrl: cleanId
@@ -316,6 +370,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         sheetsConfig?.onlinePhotoFolderId ||
         DEFAULT_ONLINE_PHOTO_FOLDER_ID,
     };
+    setSpreadsheetId(cleanId);
+    setSalesSpreadsheetId(cleanSalesId);
+    setLogisticsSpreadsheetId(cleanLogisticsId);
+    setOnlineOpsSpreadsheetId(cleanOnlineOpsId);
     setOnlineSpreadsheetId(cleanOnlineId);
     onUpdateSheetsConfig(updated);
     setSheetsMessage({
@@ -436,15 +494,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  // Adjust and Align Order Headers on Google Sheets
+  // Adjust and Align Order Headers on Google Sheets (routes to Sales DB if separated, else Core Master)
   const handleFixOrderHeaders = async () => {
-    let cleanId = spreadsheetId.trim();
-    if (cleanId.includes('/d/')) {
-      const match = cleanId.match(/\/d\/([a-zA-Z0-9-_]+)/);
-      if (match && match[1]) {
-        cleanId = match[1];
-      }
-    }
+    const cleanId = resolveDomainSpreadsheetId(
+      { spreadsheetId, salesSpreadsheetId },
+      'sales'
+    );
     if (!cleanId) {
       setFixHeadersResult({ success: false, message: 'กรุณากรอก Google Spreadsheet ID ก่อนดำเนินการ' });
       return;
@@ -619,19 +674,69 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Google Spreadsheet ID
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Google Spreadsheet ID (ไฟล์หลักกลาง · Core Master)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleTestDomainSheet('core', spreadsheetId)}
+                      disabled={testingDomain === 'core' || !spreadsheetId.trim()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      {testingDomain === 'core' ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>กำลังทดสอบ...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Activity className="w-3.5 h-3.5 text-blue-600" />
+                          <span>ทดสอบแท็บไฟล์หลัก</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                   <input
                     type="text"
                     value={spreadsheetId}
-                    onChange={(e) => setSpreadsheetId(e.target.value)}
+                    onChange={(e) => {
+                      setSpreadsheetId(e.target.value);
+                      setDomainTestResults((prev) => {
+                        const next = { ...prev };
+                        delete next.core;
+                        return next;
+                      });
+                    }}
                     placeholder="เช่น 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
                     className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500"
                   />
                   <span className="text-[10px] text-slate-400 mt-0.5 block">
-                    (คัดลอกจาก URL ของ Google Sheets ระหว่าง /d/ และ /edit)
+                    เก็บข้อมูลกลาง (Users, ระดับสิทธิ์, Products, routes, SystemConfig) และใช้เป็นไฟล์สำรองอัตโนมัติสำหรับแผนกที่ยังไม่ได้แยกไฟล์
                   </span>
+                  {domainTestResults.core && (
+                    <div
+                      className={`mt-2 p-2.5 rounded-xl text-[11px] flex items-start gap-2 ${
+                        domainTestResults.core.success
+                          ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-900 border border-rose-200'
+                      }`}
+                    >
+                      {domainTestResults.core.success ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                      )}
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-semibold">{domainTestResults.core.message}</div>
+                        {domainTestResults.core.success && domainTestResults.core.missingTabs.length > 0 && (
+                          <div className="text-[10px] text-amber-800">
+                            ยังไม่พบแท็บ: {domainTestResults.core.missingTabs.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -647,7 +752,169 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
 
-                {/* 2nd Google Sheet: Online Delivery (Lazy-Loaded) */}
+                {/* Multi-Workbook Domain Sheet Split Section */}
+                <div className="p-4 bg-slate-50/90 border border-slate-200 rounded-xl space-y-3">
+                  <div className="flex items-start gap-2.5">
+                    <Database className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-bold text-slate-900">
+                        แยกไฟล์ฐานข้อมูลตามแผนก (Multi-Workbook · ไม่บังคับ)
+                      </h4>
+                      <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                        แยกไฟล์ Google Sheet สำหรับแต่ละแผนกเพื่อให้โหลดเร็วและจัดการง่ายขึ้น <strong>หากเว้นว่าง ระบบจะใช้ไฟล์หลักด้านบนโดยอัตโนมัติ</strong> (แชร์สิทธิ์ไฟล์ใหม่ให้บัญชีเจ้าของ GAS เป็น Editor แล้ววาง URL หรือ ID ด้านล่าง)
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    {(
+                      [
+                        {
+                          domain: 'sales' as SheetDatabaseDomain,
+                          title: 'ฐานข้อมูลฝ่ายขาย (Sales DB)',
+                          value: salesSpreadsheetId,
+                          setter: setSalesSpreadsheetId,
+                          tabsDesc: 'Orders, Customers, CheckIn, Expenses, Deposits',
+                          inputId: 'input-sales-spreadsheet-id',
+                        },
+                        {
+                          domain: 'logistics' as SheetDatabaseDomain,
+                          title: 'ฐานข้อมูลโลจิสติกส์และกองรถ (Logistics DB)',
+                          value: logisticsSpreadsheetId,
+                          setter: setLogisticsSpreadsheetId,
+                          tabsDesc:
+                            'FleetVehicles, HiredVehicles, HiredRateConfig, HiredTransferSlips, VehicleMaintenance, PartnerDeposit*, DailyRouteSchedules, RouteScheduleHistory',
+                          inputId: 'input-logistics-spreadsheet-id',
+                        },
+                        {
+                          domain: 'onlineOps' as SheetDatabaseDomain,
+                          title: 'ฐานข้อมูลแอดมินออนไลน์ & จัดส่งออนไลน์ (Online Ops DB)',
+                          value: onlineOpsSpreadsheetId,
+                          setter: setOnlineOpsSpreadsheetId,
+                          tabsDesc:
+                            'OnlineDeliveryPlan, OnlinePostalRoutes, OnlineDeliveryPOD, OnlineAddressPins, OnlineTaxInvoices, OnlineCustomerCases (แยกต่างหากจากไฟล์สรุป Completed_Jobs ด้านล่าง)',
+                          inputId: 'input-online-ops-spreadsheet-id',
+                        },
+                      ] as const
+                    ).map((item) => {
+                      const cleanVal = extractSheetId(item.value);
+                      const isSeparated = Boolean(cleanVal && cleanVal !== currentCleanId);
+                      const testRes = domainTestResults[item.domain];
+                      const isTestingThis = testingDomain === item.domain;
+
+                      return (
+                        <div
+                          key={item.domain}
+                          className="p-3 bg-white border border-slate-200 rounded-xl space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                              <label
+                                htmlFor={item.inputId}
+                                className="text-xs font-bold text-slate-800"
+                              >
+                                {item.title}
+                              </label>
+                              <span
+                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
+                                  isSeparated
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-slate-100 text-slate-500 border border-slate-200'
+                                }`}
+                              >
+                                {isSeparated ? 'แยกไฟล์แล้ว' : 'ใช้ไฟล์หลัก (Fallback)'}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              {cleanVal && (
+                                <a
+                                  href={getGoogleSheetUrl(cleanVal)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>เปิดไฟล์</span>
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleTestDomainSheet(item.domain, item.value)}
+                                disabled={isTestingThis || (!item.value.trim() && !spreadsheetId.trim())}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                              >
+                                {isTestingThis ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>กำลังทดสอบ...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Activity className="w-3.5 h-3.5 text-blue-600" />
+                                    <span>ทดสอบการเชื่อมต่อ</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+
+                          <input
+                            id={item.inputId}
+                            type="text"
+                            value={item.value}
+                            onChange={(e) => {
+                              item.setter(e.target.value);
+                              setDomainTestResults((prev) => {
+                                const next = { ...prev };
+                                delete next[item.domain];
+                                return next;
+                              });
+                            }}
+                            placeholder="เว้นว่างเพื่อใช้ไฟล์หลักเดิม หรือวาง URL / Spreadsheet ID ของไฟล์แผนกนี้"
+                            className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500"
+                          />
+                          <span className="text-[10px] text-slate-500 block leading-relaxed">
+                            แท็บที่เก็บในไฟล์นี้: <strong>{item.tabsDesc}</strong>
+                          </span>
+
+                          {testRes && (
+                            <div
+                              className={`p-2.5 rounded-xl text-[11px] flex items-start gap-2 ${
+                                testRes.success
+                                  ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                                  : 'bg-rose-50 text-rose-900 border border-rose-200'
+                              }`}
+                            >
+                              {testRes.success ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                              ) : (
+                                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                              )}
+                              <div className="space-y-1 min-w-0">
+                                <div className="font-bold">{testRes.message}</div>
+                                {testRes.success && testRes.foundTabs.length > 0 && (
+                                  <div className="text-[10px] text-emerald-800">
+                                    พบแล้ว: {testRes.foundTabs.join(', ')}
+                                  </div>
+                                )}
+                                {testRes.success && testRes.missingTabs.length > 0 && (
+                                  <div className="text-[10px] text-amber-800">
+                                    ยังไม่พบในไฟล์นี้ (ระบบจะสร้างให้อัตโนมัติเมื่อบันทึก หรือคัดลอกจากไฟล์เดิม):{' '}
+                                    {testRes.missingTabs.join(', ')}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Legacy Online Delivery Sheet (Jobs / Completed_Jobs / Drivers — kept separate) */}
                 <div className="p-3.5 bg-slate-50/90 border border-slate-200 rounded-xl space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -656,7 +923,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         htmlFor="input-online-spreadsheet-id"
                         className="text-xs font-bold text-slate-800"
                       >
-                        Google Sheet งานออนไลน์ (ไฟล์ที่ 2 · โหลดเฉพาะเมื่อเข้าเมนู)
+                        Google Sheet สรุปจัดส่งออนไลน์เดิม (Jobs / Completed_Jobs / Drivers · แยกต่างหาก)
                       </label>
                     </div>
                     <div className="flex items-center gap-1.5">

@@ -40,6 +40,7 @@ import {
   fetchOnlineTaxInvoicesFromSheet,
   loadLocalOnlineDeliveryPods,
   mergeOnlineDeliveryPods,
+  resolveDomainSpreadsheetId,
   saveLocalOnlineDeliveryPods,
   updateOnlinePlanRowsInSheet,
   upsertOnlineDeliveryPodToSheet,
@@ -390,20 +391,25 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     [driverIdentity.tokens]
   );
 
+  const onlineOpsSpreadsheetId = useMemo(
+    () => resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps'),
+    [sheetsConfig]
+  );
+
   // Load plan + PODs + tax invoices
   const loadData = useCallback(
     async (silent = false) => {
-      if (!sheetsConfig?.spreadsheetId) {
-        setLoadError('ยังไม่ได้เชื่อมต่อ Google Sheets หลัก กรุณาติดต่อผู้ดูแลระบบ');
+      if (!onlineOpsSpreadsheetId) {
+        setLoadError('ยังไม่ได้เชื่อมต่อฐานข้อมูลจัดส่งออนไลน์ กรุณาติดต่อผู้ดูแลระบบ');
         return;
       }
       if (!silent) setIsLoading(true);
       setLoadError(null);
       try {
         const [planRows, remotePods, remoteTax] = await Promise.all([
-          fetchOnlineDeliveryPlanFromSheet(sheetsConfig.spreadsheetId),
-          fetchOnlineDeliveryPodsFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
-          fetchOnlineTaxInvoicesFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
+          fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId),
+          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
+          fetchOnlineTaxInvoicesFromSheet(onlineOpsSpreadsheetId).catch(() => []),
         ]);
 
         setAllPlanRows(planRows);
@@ -448,7 +454,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         if (!silent) setIsLoading(false);
       }
     },
-    [sheetsConfig?.spreadsheetId, canViewAllDrivers, matchesCurrentDriver]
+    [onlineOpsSpreadsheetId, canViewAllDrivers, matchesCurrentDriver]
   );
 
   useEffect(() => {
@@ -458,7 +464,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   // Smart Auto-Sync (Approach A): poll every 12s while visible + immediate sync on tab focus/visibility (throttled >= 4s)
   const lastAutoSyncTsRef = useRef<number>(0);
   useEffect(() => {
-    if (!sheetsConfig?.spreadsheetId) return;
+    if (!onlineOpsSpreadsheetId) return;
 
     const triggerSilentSync = (forceMinGapMs = 4000) => {
       if (document.visibilityState !== 'visible') return;
@@ -481,7 +487,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onWindowFocus);
     };
-  }, [sheetsConfig?.spreadsheetId, loadData]);
+  }, [onlineOpsSpreadsheetId, loadData]);
 
   // Distinct available dates for quick date picker
   const availablePlanDates = useMemo(() => {
@@ -612,7 +618,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   const handleAcknowledgeUrgentCancels = useCallback(
     async (ordersToAck: OnlineGroupedOrder[]) => {
       if (ordersToAck.length === 0) return;
-      const spreadsheetId = sheetsConfig?.spreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID;
+      const spreadsheetId = onlineOpsSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID;
       const ackBy = currentUser.fullName || currentUser.name || currentUser.username || 'คนขับ';
       const ackIso = new Date().toISOString();
       const targetOrderNumbers = new Set(
@@ -678,7 +684,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       }
     },
     [
-      sheetsConfig?.spreadsheetId,
+      onlineOpsSpreadsheetId,
       currentUser.fullName,
       currentUser.name,
       currentUser.username,
@@ -1022,9 +1028,9 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       }
 
       // 4. Save complete POD audit record into OnlineDeliveryPOD (1A)
-      if (sheetsConfig?.spreadsheetId) {
+      if (onlineOpsSpreadsheetId) {
         setSubmitStepLabel('กำลังบันทึกหลักฐานลงฐานข้อมูล OnlineDeliveryPOD...');
-        newPod = await upsertOnlineDeliveryPodToSheet(sheetsConfig.spreadsheetId, newPod);
+        newPod = await upsertOnlineDeliveryPodToSheet(onlineOpsSpreadsheetId, newPod);
       }
 
       // 5. Update matching OnlineDeliveryPlan row status in-place (1A) + stamp defer reason into sellerNote (3A)
@@ -1046,9 +1052,9 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         )
         .map(applyPlanUpdate);
 
-      if (sheetsConfig?.spreadsheetId && matchingPlanRows.length > 0) {
+      if (onlineOpsSpreadsheetId && matchingPlanRows.length > 0) {
         setSubmitStepLabel('กำลังอัปเดตสถานะในแผนงานจัดส่งออนไลน์...');
-        await updateOnlinePlanRowsInSheet(sheetsConfig.spreadsheetId, matchingPlanRows);
+        await updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows);
       }
 
       // Update local React + localStorage state immediately
@@ -1144,8 +1150,8 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         .map(applyDeferToPlanRow);
 
       // 1) Batch update OnlineDeliveryPlan in Google Sheets in a single call
-      if (sheetsConfig?.spreadsheetId && matchingPlanRows.length > 0) {
-        await updateOnlinePlanRowsInSheet(sheetsConfig.spreadsheetId, matchingPlanRows);
+      if (onlineOpsSpreadsheetId && matchingPlanRows.length > 0) {
+        await updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows);
       }
 
       // 2) Build & save deferred POD audit records (also triggers 3C realtime notification for admin)
@@ -1206,7 +1212,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       });
 
       const savedPods: OnlineDeliveryPodRecord[] = [];
-      if (sheetsConfig?.spreadsheetId) {
+      if (onlineOpsSpreadsheetId) {
         const CHUNK = 3;
         for (let i = 0; i < builtPods.length; i += CHUNK) {
           const slice = builtPods.slice(i, i + CHUNK);
@@ -1217,7 +1223,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
           );
           const chunkRes = await Promise.all(
             slice.map((pod) =>
-              upsertOnlineDeliveryPodToSheet(sheetsConfig.spreadsheetId!, pod).catch(() => pod)
+              upsertOnlineDeliveryPodToSheet(onlineOpsSpreadsheetId, pod).catch(() => pod)
             )
           );
           savedPods.push(...chunkRes);

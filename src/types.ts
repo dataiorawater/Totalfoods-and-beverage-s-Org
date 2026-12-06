@@ -299,6 +299,9 @@ export interface SheetsConfig {
   sheetName: string;
   spreadsheetUrl: string;
   gasUrl?: string;
+  salesSpreadsheetId?: string;
+  logisticsSpreadsheetId?: string;
+  onlineOpsSpreadsheetId?: string;
   onlineSpreadsheetId?: string;
   onlinePhotoFolderId?: string;
   storePhotoFolderId?: string;

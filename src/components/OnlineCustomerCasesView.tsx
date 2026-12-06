@@ -12,9 +12,9 @@ import {
   appendOnlineCustomerCaseToSheet,
   deleteOnlineCustomerCaseFromSheet,
   fetchOnlineCustomerCasesFromSheet,
+  resolveDomainSpreadsheetId,
   updateOnlineCustomerCaseInSheet,
 } from '../services/googleSheets';
-import { extractGoogleSheetId } from '../services/onlineDeliverySheet';
 import {
   formatThaiWorkDate,
   normalizeWorkDateIso,
@@ -188,8 +188,8 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   const canDelete = hasPermission(currentUser, 'online_customer_cases:delete', roleList);
 
   const dbSpreadsheetId = useMemo(
-    () => extractGoogleSheetId(sheetsConfig?.spreadsheetId) || '',
-    [sheetsConfig?.spreadsheetId]
+    () => resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps'),
+    [sheetsConfig]
   );
 
   // Data state

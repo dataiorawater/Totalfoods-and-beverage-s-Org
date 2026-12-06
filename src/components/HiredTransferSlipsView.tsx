@@ -8,9 +8,9 @@ import {
   appendHiredTransferSlipsToSheet,
   deleteHiredTransferSlipFromSheet,
   fetchHiredTransferSlipsFromSheet,
+  resolveDomainSpreadsheetId,
   updateHiredTransferSlipInSheet,
 } from '../services/googleSheets';
-import { extractGoogleSheetId } from '../services/onlineDeliverySheet';
 import {
   formatThaiWorkDate,
   normalizeWorkDateIso,
@@ -119,8 +119,8 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
   const canDelete = hasPermission(currentUser, 'hired_transfer_slips:delete', roleList);
 
   const dbSpreadsheetId = useMemo(
-    () => extractGoogleSheetId(sheetsConfig?.spreadsheetId) || '',
-    [sheetsConfig?.spreadsheetId]
+    () => resolveDomainSpreadsheetId(sheetsConfig, 'logistics'),
+    [sheetsConfig]
   );
 
   // Slips state (persisted in Google Sheets + Google Drive)

@@ -15,6 +15,7 @@ import {
   fetchOnlineDeliveryPodsFromSheet,
   loadLocalOnlineDeliveryPods,
   mergeOnlineDeliveryPods,
+  resolveDomainSpreadsheetId,
   saveLocalOnlineDeliveryPods,
 } from '../services/googleSheets';
 import {
@@ -229,8 +230,9 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
             { forceRefresh }
           );
           setDataset(data);
-          if (sheetsConfig?.spreadsheetId) {
-            fetchOnlineDeliveryPodsFromSheet(sheetsConfig.spreadsheetId)
+          const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+          if (onlineOpsId) {
+            fetchOnlineDeliveryPodsFromSheet(onlineOpsId)
               .then((remotePods) => {
                 const merged = mergeOnlineDeliveryPods(remotePods, loadLocalOnlineDeliveryPods());
                 setDriverPods(merged);
@@ -260,18 +262,23 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
           setIsLoading(false);
         }
       },
-      [effectiveSpreadsheetId, sheetsConfig?.gasUrl, sheetsConfig?.spreadsheetId, onShowToast]
+      [effectiveSpreadsheetId, sheetsConfig, onShowToast]
     );
 
     const [driverPods, setDriverPods] = useState<OnlineDeliveryPodRecord[]>(() =>
       loadLocalOnlineDeliveryPods()
     );
 
-    // Load Driver POD audit records from main Google Sheet on mount / spreadsheet change
+    const onlineOpsSpreadsheetId = useMemo(
+      () => resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps'),
+      [sheetsConfig]
+    );
+
+    // Load Driver POD audit records from Online Ops Google Sheet on mount / spreadsheet change
     useEffect(() => {
-      if (!sheetsConfig?.spreadsheetId) return;
+      if (!onlineOpsSpreadsheetId) return;
       let cancelled = false;
-      fetchOnlineDeliveryPodsFromSheet(sheetsConfig.spreadsheetId)
+      fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId)
         .then((remotePods) => {
           if (cancelled) return;
           const merged = mergeOnlineDeliveryPods(remotePods, loadLocalOnlineDeliveryPods());
@@ -284,7 +291,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
       return () => {
         cancelled = true;
       };
-    }, [sheetsConfig?.spreadsheetId]);
+    }, [onlineOpsSpreadsheetId]);
 
     // Lazy-load ONLY when this view mounts (i.e. when user clicks into งานออนไลน์ -> ข้อมูลการจัดส่ง)
     // or when onlineSpreadsheetId changes in Settings

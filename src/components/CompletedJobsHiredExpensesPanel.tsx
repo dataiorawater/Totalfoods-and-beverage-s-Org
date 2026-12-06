@@ -44,6 +44,7 @@ import {
   fetchHiredRateConfigFromSheet,
   fetchProductsFromSheet,
   HiredRateConfigDisplayMeta,
+  resolveDomainSpreadsheetId,
   saveHiredRateConfigToSheet,
 } from '../services/googleSheets';
 import { hasPermission } from '../services/permissions';
@@ -336,10 +337,15 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     [sheetsConfig?.onlineSpreadsheetId]
   );
 
-  // Main database spreadsheet ID (for persisting HiredRateConfig tab)
+  // Logistics DB spreadsheet ID (for persisting HiredRateConfig tab, falls back to Core)
   const dbSpreadsheetId = useMemo(
-    () => extractGoogleSheetId(sheetsConfig?.spreadsheetId) || '',
-    [sheetsConfig?.spreadsheetId]
+    () => resolveDomainSpreadsheetId(sheetsConfig, 'logistics'),
+    [sheetsConfig]
+  );
+  // Core Master spreadsheet ID (for Products catalog fallback)
+  const coreSpreadsheetId = useMemo(
+    () => resolveDomainSpreadsheetId(sheetsConfig, 'core'),
+    [sheetsConfig]
   );
 
   // Dataset State
@@ -1193,7 +1199,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   const handleRefreshSheetProducts = useCallback(
     async (silent = false) => {
       const candidates = Array.from(
-        new Set([dbSpreadsheetId, targetSpreadsheetId].filter(Boolean))
+        new Set([coreSpreadsheetId, dbSpreadsheetId, targetSpreadsheetId].filter(Boolean))
       );
       if (candidates.length === 0) {
         if (!silent) {
@@ -1231,7 +1237,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         setIsLoadingSheetProducts(false);
       }
     },
-    [dbSpreadsheetId, targetSpreadsheetId, onShowToast]
+    [coreSpreadsheetId, dbSpreadsheetId, targetSpreadsheetId, onShowToast]
   );
 
   // SKU Mapping Settings Modal (1A: Google Sheets `Products` tab)
@@ -1240,7 +1246,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     setSkuProductSearch('');
     setSkuProductCategory('all');
     setIsSkuModalOpen(true);
-    if (effectiveProducts.length === 0 && (dbSpreadsheetId || targetSpreadsheetId)) {
+    if (effectiveProducts.length === 0 && (coreSpreadsheetId || dbSpreadsheetId || targetSpreadsheetId)) {
       void handleRefreshSheetProducts(true);
     }
   };

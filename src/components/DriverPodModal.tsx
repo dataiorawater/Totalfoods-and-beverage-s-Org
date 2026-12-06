@@ -19,6 +19,7 @@ import {
   StaffUser,
 } from '../types';
 import {
+  resolveDomainSpreadsheetId,
   updateOnlinePlanRowsInSheet,
   upsertOnlineDeliveryPodToSheet,
 } from '../services/googleSheets';
@@ -403,9 +404,10 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
         }
       }
 
-      if (sheetsConfig?.spreadsheetId) {
+      const onlineOpsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+      if (onlineOpsSpreadsheetId) {
         setSubmitStepLabel('กำลังบันทึกหลักฐานลงฐานข้อมูล OnlineDeliveryPOD...');
-        newPod = await upsertOnlineDeliveryPodToSheet(sheetsConfig.spreadsheetId, newPod);
+        newPod = await upsertOnlineDeliveryPodToSheet(onlineOpsSpreadsheetId, newPod);
       }
 
       const targetKey = order.orderNumber.trim().toUpperCase();
@@ -424,9 +426,9 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
               : r.sellerNote,
         }));
 
-      if (sheetsConfig?.spreadsheetId && matchingPlanRows.length > 0) {
+      if (onlineOpsSpreadsheetId && matchingPlanRows.length > 0) {
         setSubmitStepLabel('กำลังอัปเดตสถานะในแผนงานจัดส่งออนไลน์...');
-        await updateOnlinePlanRowsInSheet(sheetsConfig.spreadsheetId, matchingPlanRows);
+        await updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows);
       }
 
       if (completedJobsSyncWarning) {

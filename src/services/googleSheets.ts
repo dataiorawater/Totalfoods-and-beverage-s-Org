@@ -64,6 +64,79 @@ export const ONLINE_TAX_INVOICES_TAB_NAME = 'OnlineTaxInvoices';
 export const DAILY_ROUTE_SCHEDULES_TAB_NAME = 'DailyRouteSchedules';
 export const ROUTE_SCHEDULE_HISTORY_TAB_NAME = 'RouteScheduleHistory';
 
+// --- Multi-Workbook Domain Sheet Router ---
+export type SheetDatabaseDomain = 'core' | 'sales' | 'logistics' | 'onlineOps';
+
+export const DOMAIN_SHEET_TABS: Record<SheetDatabaseDomain, readonly string[]> = {
+  core: [
+    USERS_TAB_NAME,
+    ROLES_TAB_NAME,
+    PRODUCTS_TAB_NAME,
+    ROUTES_TAB_NAME,
+    SYSTEM_CONFIG_TAB_NAME,
+  ],
+  sales: [
+    ORDERS_TAB_NAME,
+    CUSTOMERS_TAB_NAME,
+    CHECKIN_TAB_NAME,
+    EXPENSES_TAB_NAME,
+    DEPOSITS_TAB_NAME,
+  ],
+  logistics: [
+    FLEET_VEHICLES_TAB_NAME,
+    HIRED_VEHICLES_TAB_NAME,
+    HIRED_RATE_CONFIG_TAB_NAME,
+    HIRED_TRANSFER_SLIPS_TAB_NAME,
+    MAINTENANCE_TAB_NAME,
+    PARTNER_DEPOSIT_VEHICLES_TAB_NAME,
+    PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME,
+    PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME,
+    DAILY_ROUTE_SCHEDULES_TAB_NAME,
+    ROUTE_SCHEDULE_HISTORY_TAB_NAME,
+  ],
+  onlineOps: [
+    ONLINE_DELIVERY_PLAN_TAB_NAME,
+    ONLINE_POSTAL_ROUTES_TAB_NAME,
+    'OnlineDeliveryPOD',
+    ONLINE_ADDRESS_PINS_TAB_NAME,
+    ONLINE_TAX_INVOICES_TAB_NAME,
+    ONLINE_CUSTOMER_CASES_TAB_NAME,
+  ],
+};
+
+export const extractSheetId = (raw?: string | null): string => {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (urlMatch && urlMatch[1]) return urlMatch[1];
+  return trimmed;
+};
+
+/**
+ * Resolve the Google Spreadsheet ID for a given domain.
+ * Always falls back to Core Master (`config.spreadsheetId`) when a domain-specific ID is empty,
+ * so the app keeps working seamlessly before/during file migration.
+ */
+export const resolveDomainSpreadsheetId = (
+  config:
+    | {
+        spreadsheetId?: string;
+        salesSpreadsheetId?: string;
+        logisticsSpreadsheetId?: string;
+        onlineOpsSpreadsheetId?: string;
+      }
+    | null
+    | undefined,
+  domain: SheetDatabaseDomain
+): string => {
+  const coreId = extractSheetId(config?.spreadsheetId);
+  if (domain === 'core') return coreId;
+  if (domain === 'sales') return extractSheetId(config?.salesSpreadsheetId) || coreId;
+  if (domain === 'logistics') return extractSheetId(config?.logisticsSpreadsheetId) || coreId;
+  if (domain === 'onlineOps') return extractSheetId(config?.onlineOpsSpreadsheetId) || coreId;
+  return coreId;
+};
+
 // หัวคอลัมภ์มาตรฐาน 18 คอลัมน์สำหรับฐานข้อมูลออเดอร์ (ใช้เฉพาะปุ่มปรับแก้ในหน้าตั้งค่าระบบ)
 export const ORDER_HEADERS_CANONICAL = [
   'เลขที่ออเดอร์',
@@ -256,10 +329,22 @@ export const fixAndAlignOrderHeaders = async (
 export interface SharedSystemConfig {
   gasUrl?: string;
   onlineSpreadsheetId?: string;
+  salesSpreadsheetId?: string;
+  logisticsSpreadsheetId?: string;
+  onlineOpsSpreadsheetId?: string;
   onlinePhotoFolderId?: string;
   storePhotoFolderId?: string;
   checkInPhotoFolderId?: string;
   updatedAt?: string;
+}
+
+export interface DomainSheetTestResult {
+  success: boolean;
+  message: string;
+  spreadsheetId: string;
+  foundTabs: string[];
+  missingTabs: string[];
+  totalTabsInFile: number;
 }
 
 const isValidSharedGasUrl = (url?: string): boolean => {
@@ -343,6 +428,12 @@ export const fetchSharedSystemConfig = async (
           config.gasUrl = value;
         } else if (key === 'onlineSpreadsheetId') {
           config.onlineSpreadsheetId = value;
+        } else if (key === 'salesSpreadsheetId') {
+          config.salesSpreadsheetId = extractSheetId(value);
+        } else if (key === 'logisticsSpreadsheetId') {
+          config.logisticsSpreadsheetId = extractSheetId(value);
+        } else if (key === 'onlineOpsSpreadsheetId') {
+          config.onlineOpsSpreadsheetId = extractSheetId(value);
         } else if (key === 'onlinePhotoFolderId') {
           config.onlinePhotoFolderId = value;
         } else if (key === 'storePhotoFolderId') {
@@ -357,7 +448,10 @@ export const fetchSharedSystemConfig = async (
 
       if (
         config.gasUrl ||
-        config.onlineSpreadsheetId ||
+        config.onlineSpreadsheetId !== undefined ||
+        config.salesSpreadsheetId !== undefined ||
+        config.logisticsSpreadsheetId !== undefined ||
+        config.onlineOpsSpreadsheetId !== undefined ||
         config.onlinePhotoFolderId ||
         config.storePhotoFolderId ||
         config.checkInPhotoFolderId
@@ -377,6 +471,91 @@ export const fetchSharedSystemConfig = async (
   return null;
 };
 
+/**
+ * Tests GAS access to a specific domain Google Spreadsheet and checks which expected tabs exist.
+ */
+export const testDomainSheetConnection = async (
+  spreadsheetIdOrUrl: string,
+  domain: SheetDatabaseDomain,
+  gasUrlOverride?: string
+): Promise<DomainSheetTestResult> => {
+  const cleanedId = extractSheetId(spreadsheetIdOrUrl);
+  const expectedTabs = [...DOMAIN_SHEET_TABS[domain]];
+  if (!cleanedId) {
+    return {
+      success: false,
+      message: 'กรุณาระบุ Google Sheet ID หรือ URL ก่อนทดสอบ',
+      spreadsheetId: '',
+      foundTabs: [],
+      missingTabs: expectedTabs,
+      totalTabsInFile: 0,
+    };
+  }
+
+  const candidates = getCandidateGasUrls(gasUrlOverride);
+  let lastError = 'ไม่สามารถเชื่อมต่อกับ Google Sheet ได้';
+
+  for (const url of candidates) {
+    try {
+      const res = await postGasWithUrl(url, {
+        action: 'getAllData',
+        spreadsheetId: cleanedId,
+      });
+      if (!res || typeof res !== 'object') {
+        lastError = 'ไม่ได้รับข้อมูลตอบกลับจาก Google Sheets';
+        continue;
+      }
+
+      const rawTabNames = Object.keys(res).filter(
+        (k) => res[k] && (Array.isArray(res[k].values) || typeof res[k] === 'object')
+      );
+      const lowerMap = new Set(rawTabNames.map((k) => k.trim().toLowerCase()));
+
+      const foundTabs: string[] = [];
+      const missingTabs: string[] = [];
+      for (const expected of expectedTabs) {
+        if (lowerMap.has(expected.trim().toLowerCase())) {
+          foundTabs.push(expected);
+        } else {
+          missingTabs.push(expected);
+        }
+      }
+
+      const summary =
+        missingTabs.length === 0
+          ? `เชื่อมต่อสำเร็จ! พบครบทั้ง ${foundTabs.length}/${expectedTabs.length} แท็บที่จำเป็น`
+          : `เชื่อมต่อไฟล์ได้ (พบ ${foundTabs.length}/${expectedTabs.length} แท็บที่คาดหวัง · มีทั้งหมด ${rawTabNames.length} แท็บในไฟล์)`;
+
+      return {
+        success: true,
+        message: summary,
+        spreadsheetId: cleanedId,
+        foundTabs,
+        missingTabs,
+        totalTabsInFile: rawTabNames.length,
+      };
+    } catch (err: any) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('GAS_HTML_LOGIN_REQUIRED')) {
+        lastError = "GAS คืนค่า HTML: ตรวจสอบสิทธิ์ Deploy เป็น 'Anyone'";
+      } else if (msg.toLowerCase().includes('permission') || msg.toLowerCase().includes('access')) {
+        lastError = 'ไม่มีสิทธิ์เข้าถึงไฟล์นี้ — กรุณาแชร์ไฟล์นี้ให้บัญชี Google เจ้าของ GAS เป็น Editor';
+      } else {
+        lastError = msg || lastError;
+      }
+    }
+  }
+
+  return {
+    success: false,
+    message: lastError,
+    spreadsheetId: cleanedId,
+    foundTabs: [],
+    missingTabs: expectedTabs,
+    totalTabsInFile: 0,
+  };
+};
+
 export const saveSharedSystemConfig = async (
   spreadsheetId: string,
   config: SharedSystemConfig,
@@ -391,7 +570,16 @@ export const saveSharedSystemConfig = async (
     entries.push(['gasUrl', config.gasUrl!.trim()]);
   }
   if (config.onlineSpreadsheetId !== undefined) {
-    entries.push(['onlineSpreadsheetId', String(config.onlineSpreadsheetId || '').trim()]);
+    entries.push(['onlineSpreadsheetId', extractSheetId(config.onlineSpreadsheetId)]);
+  }
+  if (config.salesSpreadsheetId !== undefined) {
+    entries.push(['salesSpreadsheetId', extractSheetId(config.salesSpreadsheetId)]);
+  }
+  if (config.logisticsSpreadsheetId !== undefined) {
+    entries.push(['logisticsSpreadsheetId', extractSheetId(config.logisticsSpreadsheetId)]);
+  }
+  if (config.onlineOpsSpreadsheetId !== undefined) {
+    entries.push(['onlineOpsSpreadsheetId', extractSheetId(config.onlineOpsSpreadsheetId)]);
   }
   if (config.onlinePhotoFolderId !== undefined) {
     entries.push(['onlinePhotoFolderId', String(config.onlinePhotoFolderId || '').trim()]);
@@ -1319,11 +1507,12 @@ export const parseOrders = (values: any[]): Order[] => {
 };
 
 export const fetchOrdersFromSheet = async (config: any): Promise<Order[]> => {
+  const targetSpreadsheetId = resolveDomainSpreadsheetId(config, 'sales');
   const targetSheet = config?.sheetName || ORDERS_TAB_NAME;
-  let res = await gasRequest(config.spreadsheetId, 'getData', targetSheet);
+  let res = await gasRequest(targetSpreadsheetId, 'getData', targetSheet);
   if (!res || !res.values || res.values.length <= 1) {
     if (targetSheet !== ORDERS_TAB_NAME) {
-      res = await gasRequest(config.spreadsheetId, 'getData', ORDERS_TAB_NAME);
+      res = await gasRequest(targetSpreadsheetId, 'getData', ORDERS_TAB_NAME);
     }
   }
   if (!res || !res.values || res.values.length <= 1) return [];
@@ -1396,28 +1585,30 @@ const buildOrderRowsData = (o: Order) => {
 };
 
 export const appendOrderToSheet = async (config: any, o: Order) => {
+  const targetSpreadsheetId = resolveDomainSpreadsheetId(config, 'sales');
   const targetSheet = config?.sheetName || ORDERS_TAB_NAME;
   const rowsData = buildOrderRowsData(o);
   try {
     // Try appendRows first
-    await gasRequest(config.spreadsheetId, 'appendRows', targetSheet, undefined, undefined, { rowsData });
+    await gasRequest(targetSpreadsheetId, 'appendRows', targetSheet, undefined, undefined, { rowsData });
   } catch (err: any) {
     console.warn('Backend may not support appendRows, falling back to appendRow', err);
     // Fallback: append one by one
     for (const row of rowsData) {
-      await gasRequest(config.spreadsheetId, 'appendRow', targetSheet, undefined, row);
+      await gasRequest(targetSpreadsheetId, 'appendRow', targetSheet, undefined, row);
     }
   }
 };
 
 export const updateOrderInSheet = async (config: any, o: Order): Promise<boolean> => {
+  const targetSpreadsheetId = resolveDomainSpreadsheetId(config, 'sales');
   const targetSheet = config?.sheetName || ORDERS_TAB_NAME;
   o.updatedAt = new Date().toISOString();
   const rowsData = buildOrderRowsData(o);
   if (o.sheetsRowIndex) {
     const rowIndices = Array.isArray(o.sheetsRowIndex) ? o.sheetsRowIndex : [o.sheetsRowIndex];
     try {
-      await gasRequest(config.spreadsheetId, 'updateRows', targetSheet, undefined, undefined, {
+      await gasRequest(targetSpreadsheetId, 'updateRows', targetSheet, undefined, undefined, {
         rowIndices,
         rowsData,
       });
@@ -1428,11 +1619,11 @@ export const updateOrderInSheet = async (config: any, o: Order): Promise<boolean
       const maxLen = Math.max(rowIndices.length, rowsData.length);
       for (let i = 0; i < maxLen; i++) {
         if (i < rowIndices.length && i < rowsData.length) {
-          await gasRequest(config.spreadsheetId, 'updateRow', targetSheet, rowIndices[i], rowsData[i]);
+          await gasRequest(targetSpreadsheetId, 'updateRow', targetSheet, rowIndices[i], rowsData[i]);
         } else if (i < rowsData.length) {
-          await gasRequest(config.spreadsheetId, 'appendRow', targetSheet, undefined, rowsData[i]);
+          await gasRequest(targetSpreadsheetId, 'appendRow', targetSheet, undefined, rowsData[i]);
         } else if (i < rowIndices.length) {
-          await gasRequest(config.spreadsheetId, 'deleteRow', targetSheet, rowIndices[i]);
+          await gasRequest(targetSpreadsheetId, 'deleteRow', targetSheet, rowIndices[i]);
         }
       }
       return true;
@@ -1620,6 +1811,11 @@ export const fetchAllDataBulk = async (spreadsheetId: string, customOrderSheet?:
 
   if (ordersVal || usersVal || rolesVal || productsVal || customersVal || routesVal || checkinsVal || expensesVal || depositsVal || hiredVehiclesVal || maintenanceVal || fleetVehiclesVal || dailySchedulesVal || routeHistoryVal || partnerDepositVehiclesVal || partnerDepositDeductionsVal || partnerDepositWithdrawalsVal) {
     return {
+      hasUsers: !!usersVal,
+      hasOrders: !!ordersVal,
+      hasProducts: !!productsVal,
+      hasCustomers: !!customersVal,
+      hasRoutes: !!routesVal,
       users: usersVal ? parseUsers(usersVal) : [],
       roles: rolesVal ? parseRoles(rolesVal) : null,
       orders: ordersVal ? parseOrdersFromValues(ordersVal) : [],

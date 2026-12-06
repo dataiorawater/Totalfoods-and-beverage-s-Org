@@ -43,6 +43,7 @@ import {
   fetchOnlineTaxInvoicesFromSheet,
   loadLocalOnlineDeliveryPods,
   mergeOnlineDeliveryPods,
+  resolveDomainSpreadsheetId,
   saveLocalOnlineDeliveryPods,
   updateOnlinePlanRowsInSheet,
   upsertOnlineAddressPinsToSheet,
@@ -483,11 +484,16 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     [driverIdentity.tokens]
   );
 
+  const onlineOpsSpreadsheetId = useMemo(
+    () => resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps'),
+    [sheetsConfig]
+  );
+
   // Load plan, PODs, tax invoices, AND shared OnlineAddressPins (2A)
   const loadAllData = useCallback(
     async (silent = false) => {
-      if (!sheetsConfig?.spreadsheetId) {
-        setLoadError('ยังไม่ได้เชื่อมต่อ Google Sheets หลัก');
+      if (!onlineOpsSpreadsheetId) {
+        setLoadError('ยังไม่ได้เชื่อมต่อฐานข้อมูลจัดส่งออนไลน์');
         setSheetsPinsLoaded(true);
         return;
       }
@@ -495,10 +501,10 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       setLoadError(null);
       try {
         const [planRows, remotePods, remoteTax, sheetPins] = await Promise.all([
-          fetchOnlineDeliveryPlanFromSheet(sheetsConfig.spreadsheetId),
-          fetchOnlineDeliveryPodsFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
-          fetchOnlineTaxInvoicesFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
-          fetchOnlineAddressPinsFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
+          fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId),
+          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
+          fetchOnlineTaxInvoicesFromSheet(onlineOpsSpreadsheetId).catch(() => []),
+          fetchOnlineAddressPinsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
         ]);
 
         if (!isMountedRef.current) return;
@@ -579,7 +585,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
         if (!silent && isMountedRef.current) setIsLoading(false);
       }
     },
-    [sheetsConfig?.spreadsheetId, canViewAllDrivers, matchesCurrentDriver]
+    [onlineOpsSpreadsheetId, canViewAllDrivers, matchesCurrentDriver]
   );
 
   useEffect(() => {
@@ -589,7 +595,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
   // Smart Auto-Sync (Approach A): poll every 12s while visible + immediate sync on tab focus/visibility (throttled >= 4s)
   const lastAutoSyncTsRef = useRef<number>(0);
   useEffect(() => {
-    if (!sheetsConfig?.spreadsheetId) return;
+    if (!onlineOpsSpreadsheetId) return;
 
     const triggerSilentSync = (minGapMs = 4000) => {
       if (document.visibilityState !== 'visible') return;
@@ -612,7 +618,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onWindowFocus);
     };
-  }, [sheetsConfig?.spreadsheetId, loadAllData]);
+  }, [onlineOpsSpreadsheetId, loadAllData]);
 
   // Capture driver live GPS once gently on mount (non-blocking)
   const locateDriverGps = useCallback(
@@ -829,7 +835,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
   const handleAcknowledgeUrgentCancels = useCallback(
     async (ordersToAck: OnlineGroupedOrder[]) => {
       if (ordersToAck.length === 0) return;
-      const spreadsheetId = sheetsConfig?.spreadsheetId;
+      const spreadsheetId = onlineOpsSpreadsheetId;
       const ackBy = currentUser.fullName || currentUser.name || currentUser.username || 'คนขับ';
       const ackIso = new Date().toISOString();
       const targetOrderNumbers = new Set(
@@ -894,7 +900,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       }
     },
     [
-      sheetsConfig?.spreadsheetId,
+      onlineOpsSpreadsheetId,
       currentUser.fullName,
       currentUser.name,
       currentUser.username,
@@ -968,21 +974,21 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       formattedAddress: string;
       approximate: boolean;
     }) => {
-      if (!sheetsConnected || !sheetsConfig?.spreadsheetId || !pin.addressKey) return;
+      if (!sheetsConnected || !onlineOpsSpreadsheetId || !pin.addressKey) return;
       pendingSheetPinsRef.current.set(pin.addressKey, pin);
       if (sheetSyncTimerRef.current) window.clearTimeout(sheetSyncTimerRef.current);
       sheetSyncTimerRef.current = window.setTimeout(async () => {
         const batch: PendingSheetPin[] = Array.from(pendingSheetPinsRef.current.values());
         pendingSheetPinsRef.current.clear();
-        if (batch.length === 0 || !sheetsConfig?.spreadsheetId) return;
+        if (batch.length === 0 || !onlineOpsSpreadsheetId) return;
         try {
-          await upsertOnlineAddressPinsToSheet(sheetsConfig.spreadsheetId, batch);
+          await upsertOnlineAddressPinsToSheet(onlineOpsSpreadsheetId, batch);
         } catch {
           // non-blocking background sync
         }
       }, 1500);
     },
-    [sheetsConnected, sheetsConfig?.spreadsheetId]
+    [sheetsConnected, onlineOpsSpreadsheetId]
   );
 
   // Background progressive geocoding ONLY for stops missing from OnlineAddressPins (2A)

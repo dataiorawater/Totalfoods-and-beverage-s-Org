@@ -134,6 +134,7 @@ interface OnlineLogisticsPlanTabProps {
   products?: Product[];
   currentUser?: StaffUser;
   spreadsheetId?: string;
+  coreSpreadsheetId?: string;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
@@ -539,6 +540,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   products = [],
   currentUser,
   spreadsheetId,
+  coreSpreadsheetId,
   sheetsConnected,
   onShowToast,
 }) => {
@@ -1209,7 +1211,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             fetchOnlinePostalRoutesFromSheet(spreadsheetId),
             fetchOnlineTaxInvoicesFromSheet(spreadsheetId).catch(() => []),
             products.length === 0
-              ? fetchProductsFromSheet(spreadsheetId).catch(() => [])
+              ? fetchProductsFromSheet(coreSpreadsheetId || spreadsheetId).catch(() => [])
               : Promise.resolve<Product[]>([]),
           ]);
           setSheetAllRows(planRows);

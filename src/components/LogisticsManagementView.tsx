@@ -10,6 +10,7 @@ interface LogisticsManagementViewProps {
   fleetVehicles?: FleetVehicle[];
   sheetsConnected: boolean;
   spreadsheetId?: string;
+  coreSpreadsheetId?: string;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
@@ -21,6 +22,7 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
   fleetVehicles = [],
   sheetsConnected,
   spreadsheetId,
+  coreSpreadsheetId,
   onShowToast,
 }) => {
   return (
@@ -31,6 +33,7 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
       products={products}
       currentUser={currentUser}
       spreadsheetId={spreadsheetId}
+      coreSpreadsheetId={coreSpreadsheetId}
       sheetsConnected={sheetsConnected}
       onShowToast={onShowToast}
     />

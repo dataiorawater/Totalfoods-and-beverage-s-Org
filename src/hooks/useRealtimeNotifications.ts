@@ -10,6 +10,7 @@ import {
   fetchCheckInsFromSheet,
   fetchOnlineDeliveryPodsFromSheet,
   fetchOrdersFromSheet,
+  resolveDomainSpreadsheetId,
 } from '../services/googleSheets';
 import { playNotificationChime } from '../utils/audio';
 import {
@@ -214,12 +215,19 @@ export function useRealtimeNotifications({
           checkins?: Promise<StoreCheckIn[] | null>;
         } = {};
 
+        const salesSpreadsheetId = resolveDomainSpreadsheetId(cfg, 'sales');
+        const onlineOpsSpreadsheetId = resolveDomainSpreadsheetId(cfg, 'onlineOps');
+
         if (subscriptions.watchDeliveries) {
           tasks.orders = fetchOrdersFromSheet(cfg).catch(() => null);
-          tasks.pods = fetchOnlineDeliveryPodsFromSheet(cfg.spreadsheetId).catch(() => null);
+          tasks.pods = onlineOpsSpreadsheetId
+            ? fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => null)
+            : Promise.resolve(null);
         }
         if (subscriptions.watchCheckIns) {
-          tasks.checkins = fetchCheckInsFromSheet(cfg.spreadsheetId).catch(() => null);
+          tasks.checkins = salesSpreadsheetId
+            ? fetchCheckInsFromSheet(salesSpreadsheetId).catch(() => null)
+            : Promise.resolve(null);
         }
 
         const [fetchedOrders, fetchedPods, fetchedCheckIns] = await Promise.all([

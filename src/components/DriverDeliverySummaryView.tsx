@@ -30,6 +30,7 @@ import {
   fetchOnlineTaxInvoicesFromSheet,
   loadLocalOnlineDeliveryPods,
   mergeOnlineDeliveryPods,
+  resolveDomainSpreadsheetId,
   saveLocalOnlineDeliveryPods,
 } from '../services/googleSheets';
 import { getDriveImageDisplayUrl } from '../services/googleDrive';
@@ -216,19 +217,24 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
     [driverIdentity.tokens]
   );
 
+  const onlineOpsSpreadsheetId = useMemo(
+    () => resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps'),
+    [sheetsConfig]
+  );
+
   const loadData = useCallback(
     async (silent = false) => {
-      if (!sheetsConfig?.spreadsheetId) {
-        setLoadError('ยังไม่ได้เชื่อมต่อ Google Sheets หลัก กรุณาติดต่อผู้ดูแลระบบ');
+      if (!onlineOpsSpreadsheetId) {
+        setLoadError('ยังไม่ได้เชื่อมต่อฐานข้อมูลจัดส่งออนไลน์ กรุณาติดต่อผู้ดูแลระบบ');
         return;
       }
       if (!silent) setIsLoading(true);
       setLoadError(null);
       try {
         const [planRows, remotePods, remoteTax] = await Promise.all([
-          fetchOnlineDeliveryPlanFromSheet(sheetsConfig.spreadsheetId),
-          fetchOnlineDeliveryPodsFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
-          fetchOnlineTaxInvoicesFromSheet(sheetsConfig.spreadsheetId).catch(() => []),
+          fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId),
+          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
+          fetchOnlineTaxInvoicesFromSheet(onlineOpsSpreadsheetId).catch(() => []),
         ]);
 
         setAllPlanRows(planRows);
@@ -272,7 +278,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
         if (!silent) setIsLoading(false);
       }
     },
-    [sheetsConfig?.spreadsheetId, canViewAllDrivers, matchesCurrentDriver]
+    [onlineOpsSpreadsheetId, canViewAllDrivers, matchesCurrentDriver]
   );
 
   useEffect(() => {
