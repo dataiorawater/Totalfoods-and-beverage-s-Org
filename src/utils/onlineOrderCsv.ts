@@ -476,16 +476,12 @@ export function countBusinessDaysMonSat(orderDateIso: string, planDateIso: strin
   const diffDays = Math.round((end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000));
   if (diffDays > 730) return diffDays;
 
-  let businessDays = 0;
-  const cursor = new Date(start.getTime());
-  for (let i = 0; i < diffDays; i++) {
-    cursor.setUTCDate(cursor.getUTCDate() + 1);
-    const dow = cursor.getUTCDay(); // 0 = Sunday, 1..6 = Mon..Sat
-    if (dow !== 0) {
-      businessDays++;
-    }
-  }
-  return businessDays;
+  // O(1) Mon-Sat count: subtract exact number of Sundays strictly after start up to end
+  const startDow = start.getUTCDay(); // 0 = Sun, 1..6 = Mon..Sat
+  const fullWeeks = Math.floor(diffDays / 7);
+  const rem = diffDays % 7;
+  const sundays = fullWeeks + (startDow + rem >= 7 ? 1 : 0);
+  return diffDays - sundays;
 }
 
 /**

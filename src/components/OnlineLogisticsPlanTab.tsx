@@ -1,4 +1,13 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+  useCallback,
+  useDeferredValue,
+} from 'react';
 import {
   Upload,
   Search,
@@ -41,8 +50,11 @@ import {
   PackageX,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
-import { OnlineRouteMapView } from './OnlineRouteMapView';
 import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
+
+const OnlineRouteMapView = lazy(() =>
+  import('./OnlineRouteMapView').then((m) => ({ default: m.OnlineRouteMapView }))
+);
 import { FleetVehicle, Product, Route, StaffUser } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
 import {
@@ -165,6 +177,19 @@ function loadUnavailableVehiclesByDate(): Record<string, string[]> {
   } catch {
     return {};
   }
+}
+
+function shallowEqualRecord(
+  a: Record<string, string>,
+  b: Record<string, string>
+): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
 }
 
 function getMatchReasonTextClasses(reason: TripVehicleMatchReason): string {
@@ -656,6 +681,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     'ALL'
   );
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const isLoadingSheetsRef = useRef<boolean>(false);
 
   const toggleTripExpanded = useCallback((tripId: string) => {
     setExpandedTripIds((prev) => ({ ...prev, [tripId]: !prev[tripId] }));
@@ -1161,30 +1188,42 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [taxInvoiceByOrderMap]
   );
 
-  // Load saved OnlineDeliveryPlan, OnlinePostalRoutes & OnlineTaxInvoices from Google Sheets
+  // Load OnlineDeliveryPlan (and optionally mappings/tax/products) from Google Sheets
+  // Supports 'plan_only' mode for 12s auto-poll & post-mutation refreshes (-75% Sheets API reads)
   const loadFromGoogleSheets = useCallback(
-    async (silent = false) => {
+    async (silent = false, mode: 'full' | 'plan_only' = 'full') => {
       if (!spreadsheetId) return;
-      setIsLoadingSheets(true);
-      setUploadError(null);
+      if (isLoadingSheetsRef.current && silent) return;
+      isLoadingSheetsRef.current = true;
+      if (!silent) {
+        setIsLoadingSheets(true);
+        setUploadError(null);
+      }
       try {
-        const [planRows, mappings, sheetTaxInvoices, fetchedProducts] = await Promise.all([
-          fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
-          fetchOnlinePostalRoutesFromSheet(spreadsheetId),
-          fetchOnlineTaxInvoicesFromSheet(spreadsheetId).catch(() => []),
-          fetchProductsFromSheet(spreadsheetId).catch(() => []),
-        ]);
-        setSheetAllRows(planRows);
-        setPostalMappings(mappings);
-        if (fetchedProducts.length > 0) {
-          setSheetProducts(fetchedProducts);
-        }
-        if (sheetTaxInvoices.length > 0) {
-          setTaxInvoiceRecords((prev) => {
-            const merged = mergeShopeeTaxInvoices(prev, sheetTaxInvoices);
-            saveLocalShopeeTaxInvoices(merged);
-            return merged;
-          });
+        if (mode === 'plan_only') {
+          const planRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
+          setSheetAllRows(planRows);
+        } else {
+          const [planRows, mappings, sheetTaxInvoices, fetchedProducts] = await Promise.all([
+            fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
+            fetchOnlinePostalRoutesFromSheet(spreadsheetId),
+            fetchOnlineTaxInvoicesFromSheet(spreadsheetId).catch(() => []),
+            products.length === 0
+              ? fetchProductsFromSheet(spreadsheetId).catch(() => [])
+              : Promise.resolve<Product[]>([]),
+          ]);
+          setSheetAllRows(planRows);
+          setPostalMappings(mappings);
+          if (fetchedProducts.length > 0) {
+            setSheetProducts(fetchedProducts);
+          }
+          if (sheetTaxInvoices.length > 0) {
+            setTaxInvoiceRecords((prev) => {
+              const merged = mergeShopeeTaxInvoices(prev, sheetTaxInvoices);
+              saveLocalShopeeTaxInvoices(merged);
+              return merged;
+            });
+          }
         }
         setLastSyncedAt(
           new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })
@@ -1192,24 +1231,28 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       } catch (err: any) {
         const msg =
           err?.details || err?.message || 'ไม่สามารถดึงข้อมูลแผนจัดส่งออนไลน์จาก Google Sheets ได้';
-        setUploadError(msg);
         if (!silent) {
+          setUploadError(msg);
           onShowToast?.('error', 'ดึงข้อมูลไม่สำเร็จ', msg);
         }
       } finally {
-        setIsLoadingSheets(false);
+        isLoadingSheetsRef.current = false;
+        if (!silent) {
+          setIsLoadingSheets(false);
+        }
       }
     },
-    [spreadsheetId, onShowToast]
+    [spreadsheetId, products.length, onShowToast]
   );
 
   useEffect(() => {
     if (canUseSheets) {
-      loadFromGoogleSheets(true);
+      loadFromGoogleSheets(true, 'full');
     }
   }, [canUseSheets, loadFromGoogleSheets]);
 
   // Sync base routeAssignments & driverAssignments whenever activeRows or postalMappings change
+  // Shallow-equal check prevents cascading auto-planner re-runs on background polls when nothing changed
   useEffect(() => {
     const nextRoutes: Record<string, string> = {};
     const nextDrivers: Record<string, string> = {};
@@ -1239,8 +1282,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
     }
 
-    setRouteAssignments(nextRoutes);
-    setDriverAssignments(nextDrivers);
+    setRouteAssignments((prev) => (shallowEqualRecord(prev, nextRoutes) ? prev : nextRoutes));
+    setDriverAssignments((prev) => (shallowEqualRecord(prev, nextDrivers) ? prev : nextDrivers));
   }, [activeRows, postalMappingMap]);
 
   // Process uploaded BigSeller CSV / Excel ArrayBuffer
@@ -1436,13 +1479,28 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [activeRows, selectedPlanDate, skuRules]
   );
 
-  // Filtered rows for interactive tables/views
+  // O(1) lookup index for raw rows table (replaces O(N^2) .find() & repeated evaluateOrderSla)
+  const groupedOrderByNormalizedNumberMap = useMemo(() => {
+    const map = new Map<string, OnlineGroupedOrder>();
+    for (const ord of fullGroupedDataset.groupedOrders) {
+      const norm = normalizeShopeeOrderNumber(ord.orderNumber);
+      if (norm && !map.has(norm)) {
+        map.set(norm, ord);
+      }
+    }
+    return map;
+  }, [fullGroupedDataset.groupedOrders]);
+
+  // Filtered rows for interactive tables/views (short-circuits to activeRows reference when unfiltered)
   const baseFilteredRows = useMemo(() => {
+    const q = deferredSearchTerm.trim().toLowerCase();
+    if (platformFilter === 'ALL' && statusFilter === 'ALL' && !q) {
+      return activeRows;
+    }
     return activeRows.filter((row) => {
       if (platformFilter !== 'ALL' && row.platform !== platformFilter) return false;
       if (statusFilter !== 'ALL' && (row.deliveryStatus || 'pending') !== statusFilter) return false;
-      if (searchTerm.trim()) {
-        const q = searchTerm.trim().toLowerCase();
+      if (q) {
         const matchedTax = taxInvoiceByOrderMap.get(normalizeShopeeOrderNumber(row.orderNumber));
         const hit =
           row.orderNumber.toLowerCase().includes(q) ||
@@ -1462,13 +1520,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
       return true;
     });
-  }, [activeRows, platformFilter, statusFilter, searchTerm, taxInvoiceByOrderMap]);
+  }, [activeRows, platformFilter, statusFilter, deferredSearchTerm, taxInvoiceByOrderMap]);
 
+  // Reuses fullGroupedDataset directly when no row-level filter is active (eliminates redundant double grouping!)
   const filteredGrouped = useMemo(() => {
-    const grouped = groupOnlineOrdersByPostalCode(baseFilteredRows, {
-      planDateIso: selectedPlanDate,
-      skuRules,
-    });
+    const grouped =
+      baseFilteredRows === activeRows
+        ? fullGroupedDataset
+        : groupOnlineOrdersByPostalCode(baseFilteredRows, {
+            planDateIso: selectedPlanDate,
+            skuRules,
+          });
     if (slaFilter === 'ALL') return grouped;
 
     const matchesSlaFilter = (ord: OnlineGroupedOrder) => {
@@ -1498,7 +1560,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       maskedOrders,
       postalGroups,
     };
-  }, [baseFilteredRows, selectedPlanDate, skuRules, slaFilter, getOrderTaxStatus]);
+  }, [
+    baseFilteredRows,
+    activeRows,
+    fullGroupedDataset,
+    selectedPlanDate,
+    skuRules,
+    slaFilter,
+    getOrderTaxStatus,
+  ]);
 
   const getZoneForPostal = useCallback(
     (zip: string) =>
@@ -1728,7 +1798,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const triggerPoll = () => {
       if (document.visibilityState !== 'visible') return;
       if (isSyncingInline || isSavingToSheets || isSubmittingUrgentCancel) return;
-      void loadFromGoogleSheets(true);
+      void loadFromGoogleSheets(true, 'plan_only');
     };
 
     const timer = window.setInterval(triggerPoll, 12000);
@@ -1757,8 +1827,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return Array.from(set).sort();
   }, [activeRows]);
 
-  // Detected SKUs in current active rows (helpful inside SKU Rule Settings Modal)
+  // Detected SKUs in current active rows (computed only while SKU Rule Settings Modal is open)
   const detectedSkusInDataset = useMemo(() => {
+    if (!isSkuModalOpen) return [];
     const map = new Map<
       string,
       { sku: string; productName: string; packsPerUnit: number; isNonWater: boolean; totalUnits: number }
@@ -1779,7 +1850,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
     }
     return Array.from(map.values()).sort((a, b) => b.totalUnits - a.totalUnits);
-  }, [activeRows]);
+  }, [isSkuModalOpen, activeRows]);
 
   // Auto-Route action: resets manual overrides and re-matches trucks by regular routes, postal codes, and today's available fleet
   const handleRunAutoRoute = () => {
@@ -1973,7 +2044,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await updateOnlinePlanRowsInSheet(spreadsheetId, tripSavedRowsToUpdate);
       }
 
-      await loadFromGoogleSheets(true);
+      await loadFromGoogleSheets(true, 'plan_only');
 
       const summaryParts: string[] = [];
       if (savedNewRows > 0) summaryParts.push(`เพิ่มใหม่ ${savedNewRows} แถว`);
@@ -2216,16 +2287,28 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Helper to match raw rows belonging to any grouped order in a list
-  const doesRowMatchOrders = useCallback(
-    (rawRow: OnlineOrderRawRow, orders: OnlineGroupedOrder[]): boolean => {
-      const enriched = enrichOnlineOrderRow(rawRow, skuRules);
-      const rowKey = enriched.orderGroupKey || enriched.orderNumber;
-      return orders.some(
-        (ord) =>
-          rowKey === ord.orderGroupKey ||
-          (!ord.hasScientificOrderId && enriched.orderNumber === ord.orderNumber)
-      );
+  // O(1) Set-based matcher factory (avoids O(N*M) nested loops and redundant enrichOnlineOrderRow calls)
+  const createOrdersRowMatcher = useCallback(
+    (orders: OnlineGroupedOrder[]) => {
+      const groupKeySet = new Set<string>();
+      const nonSciOrderNumberSet = new Set<string>();
+      for (const ord of orders) {
+        if (ord.orderGroupKey) groupKeySet.add(ord.orderGroupKey);
+        if (!ord.hasScientificOrderId && ord.orderNumber) {
+          nonSciOrderNumberSet.add(ord.orderNumber);
+        }
+      }
+      return (rawRow: OnlineOrderRawRow): boolean => {
+        if (rawRow.orderGroupKey && groupKeySet.has(rawRow.orderGroupKey)) return true;
+        if (rawRow.orderNumber && nonSciOrderNumberSet.has(rawRow.orderNumber)) return true;
+        if (rawRow.orderGroupKey) return false;
+        const enriched = enrichOnlineOrderRow(rawRow, skuRules);
+        const rowKey = enriched.orderGroupKey || enriched.orderNumber;
+        return (
+          groupKeySet.has(rowKey) ||
+          Boolean(enriched.orderNumber && nonSciOrderNumberSet.has(enriched.orderNumber))
+        );
+      };
     },
     [skuRules]
   );
@@ -2237,6 +2320,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     reason?: string
   ) => {
     if (orders.length === 0) return;
+    const matchOrderRow = createOrdersRowMatcher(orders);
 
     const applyDeferToRow = (r: OnlineOrderRawRow): OnlineOrderRawRow => ({
       ...r,
@@ -2257,15 +2341,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     // Update staged upload rows if present
     if (pendingRows.length > 0) {
-      setPendingRows((prev) =>
-        prev.map((r) => (doesRowMatchOrders(r, orders) ? applyDeferToRow(r) : r))
-      );
+      setPendingRows((prev) => prev.map((r) => (matchOrderRow(r) ? applyDeferToRow(r) : r)));
     }
 
     // Update local carryover rows if Sheets is not connected
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map((r) =>
-        r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders) ? applyDeferToRow(r) : r
+        r.planDate === selectedPlanDate && matchOrderRow(r) ? applyDeferToRow(r) : r
       );
       setLocalCarryoverRows(nextLocal);
       saveLocalCarryoverRows(nextLocal);
@@ -2279,13 +2361,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     // Update saved Google Sheets rows belonging to these orders on selectedPlanDate
     const affectedSavedRows = savedRowsForSelectedDate
-      .filter((r) => doesRowMatchOrders(r, orders))
+      .filter(matchOrderRow)
       .map(applyDeferToRow);
 
     if (affectedSavedRows.length > 0 && spreadsheetId) {
       setSheetAllRows((prev) =>
         prev.map((r) =>
-          r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders) ? applyDeferToRow(r) : r
+          r.planDate === selectedPlanDate && matchOrderRow(r) ? applyDeferToRow(r) : r
         )
       );
       setIsSyncingInline(true);
@@ -2293,7 +2375,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
       } catch (err: any) {
         onShowToast?.('error', 'อัปเดตงานค้างลง Sheets ไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
-        await loadFromGoogleSheets(true);
+        await loadFromGoogleSheets(true, 'plan_only');
         setIsSyncingInline(false);
         return;
       } finally {
@@ -2311,18 +2393,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   // Pull deferred order(s) back into today's active delivery routing
   const handleRestoreOrdersFromBacklog = async (orders: OnlineGroupedOrder[]) => {
     if (orders.length === 0) return;
+    const matchOrderRow = createOrdersRowMatcher(orders);
 
     if (pendingRows.length > 0) {
       setPendingRows((prev) =>
-        prev.map((r) =>
-          doesRowMatchOrders(r, orders) ? { ...r, deliveryStatus: 'pending' } : r
-        )
+        prev.map((r) => (matchOrderRow(r) ? { ...r, deliveryStatus: 'pending' } : r))
       );
     }
 
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map((r) =>
-        r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders)
+        r.planDate === selectedPlanDate && matchOrderRow(r)
           ? { ...r, deliveryStatus: 'pending' as OnlineDeliveryStatus }
           : r
       );
@@ -2337,13 +2418,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
 
     const affectedSavedRows = savedRowsForSelectedDate
-      .filter((r) => doesRowMatchOrders(r, orders))
+      .filter(matchOrderRow)
       .map((r) => ({ ...r, deliveryStatus: 'pending' as OnlineDeliveryStatus }));
 
     if (affectedSavedRows.length > 0 && spreadsheetId) {
       setSheetAllRows((prev) =>
         prev.map((r) =>
-          r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders)
+          r.planDate === selectedPlanDate && matchOrderRow(r)
             ? { ...r, deliveryStatus: 'pending' }
             : r
         )
@@ -2353,7 +2434,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
       } catch (err: any) {
         onShowToast?.('error', 'ดึงกลับไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
-        await loadFromGoogleSheets(true);
+        await loadFromGoogleSheets(true, 'plan_only');
         setIsSyncingInline(false);
         return;
       } finally {
@@ -2384,7 +2465,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return;
     }
 
-    const matchingRows = activeRows.filter((r) => doesRowMatchOrders(r, orders));
+    const matchOrderRow = createOrdersRowMatcher(orders);
+    const matchingRows = activeRows.filter(matchOrderRow);
     if (matchingRows.length === 0) return;
 
     setIsRollingOver(true);
@@ -2395,9 +2477,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         });
         // Remove any staged pending rows that just got rolled over to targetDate
         if (pendingRows.length > 0) {
-          setPendingRows((prev) => prev.filter((r) => !doesRowMatchOrders(r, orders)));
+          setPendingRows((prev) => prev.filter((r) => !matchOrderRow(r)));
         }
-        await loadFromGoogleSheets(true);
+        await loadFromGoogleSheets(true, 'plan_only');
         const totalMoved = res.movedExistingCount + res.appendedNewCount;
         const detailParts: string[] = [];
         if (totalMoved > 0) detailParts.push(`ย้ายไป ${totalMoved} แถว`);
@@ -2431,7 +2513,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             )
         );
         const retainedLocal = localCarryoverRows.filter(
-          (r) => !(r.planDate === selectedPlanDate && doesRowMatchOrders(r, orders))
+          (r) => !(r.planDate === selectedPlanDate && matchOrderRow(r))
         );
         const movedLocal: OnlineOrderRawRow[] = [];
         for (const r of matchingRows) {
@@ -2465,7 +2547,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         setLocalCarryoverRows(nextLocal);
         saveLocalCarryoverRows(nextLocal);
         if (pendingRows.length > 0) {
-          setPendingRows((prev) => prev.filter((r) => !doesRowMatchOrders(r, orders)));
+          setPendingRows((prev) => prev.filter((r) => !matchOrderRow(r)));
         }
         onShowToast?.(
           'success',
@@ -2501,11 +2583,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       byDateOrders.set(item.planDate, list);
     }
 
+    const matcherByDate = new Map<string, (r: OnlineOrderRawRow) => boolean>();
+    byDateOrders.forEach((orderList, dateKey) => {
+      matcherByDate.set(dateKey, createOrdersRowMatcher(orderList));
+    });
+
     const matchingRows = sourceRows.filter((r) => {
       if (!r.planDate) return false;
-      const targetOrders = byDateOrders.get(r.planDate);
-      if (!targetOrders || targetOrders.length === 0) return false;
-      return doesRowMatchOrders(r, targetOrders);
+      const matcher = matcherByDate.get(r.planDate);
+      return matcher ? matcher(r) : false;
     });
 
     if (matchingRows.length === 0) return;
@@ -2516,7 +2602,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await rolloverOnlineOrdersToDateInSheet(spreadsheetId, selectedPlanDate, matchingRows, {
           reason,
         });
-        await loadFromGoogleSheets(true);
+        await loadFromGoogleSheets(true, 'plan_only');
       } else {
         const movedRowSet = new Set(matchingRows);
         const existingTargetKeys = new Set<string>(
@@ -2592,7 +2678,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     try {
       if (canUseSheets && spreadsheetId) {
         const res = await cleanupDuplicateOnlinePlanRowsInSheet(spreadsheetId, selectedPlanDate);
-        await loadFromGoogleSheets(true);
+        await loadFromGoogleSheets(true, 'plan_only');
         if (res.deletedCount === 0) {
           onShowToast?.(
             'info',
@@ -2669,7 +2755,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return;
     }
 
-    const matchRow = (r: OnlineOrderRawRow) => doesRowMatchOrders(r, [order]);
+    const matchRow = createOrdersRowMatcher([order]);
 
     if (pendingRows.length > 0) {
       setPendingRows((prev) =>
@@ -2710,7 +2796,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
     } catch (err: any) {
       onShowToast?.('error', 'อัปเดตสถานะไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
-      await loadFromGoogleSheets(true);
+      await loadFromGoogleSheets(true, 'plan_only');
     } finally {
       setIsSyncingInline(false);
     }
@@ -2727,7 +2813,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const fallbackDriver =
       trip?.driverName || trip?.vehiclePlate || order.assignedDriver || '';
     const nowIso = new Date().toISOString();
-    const matchRow = (r: OnlineOrderRawRow) => doesRowMatchOrders(r, [order]);
+    const matchRow = createOrdersRowMatcher([order]);
 
     setIsSubmittingUrgentCancel(true);
     try {
@@ -2881,7 +2967,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const restoredStatus: OnlineDeliveryStatus = order.carryoverMeta.isCarryover
       ? 'carryover'
       : 'pending';
-    const matchRow = (r: OnlineOrderRawRow) => doesRowMatchOrders(r, [order]);
+    const matchRow = createOrdersRowMatcher([order]);
 
     if (pendingRows.length > 0) {
       setPendingRows((prev) =>
@@ -2947,7 +3033,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
     } catch (err: any) {
       onShowToast?.('error', 'กู้คืนออเดอร์ไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
-      await loadFromGoogleSheets(true);
+      await loadFromGoogleSheets(true, 'plan_only');
     } finally {
       setIsSyncingInline(false);
     }
@@ -3212,6 +3298,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   }, [baseFilteredRows, selectedPostalCode]);
 
   const filteredMappingsModal = useMemo(() => {
+    if (!isMappingModalOpen) return [];
     const q = mappingSearch.trim().toLowerCase();
     return postalMappings
       .filter(
@@ -3223,7 +3310,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           m.notes.toLowerCase().includes(q)
       )
       .sort((a, b) => a.postalCode.localeCompare(b.postalCode));
-  }, [postalMappings, mappingSearch]);
+  }, [isMappingModalOpen, postalMappings, mappingSearch]);
 
   const handleExportCsv = () => {
     if (activeRows.length === 0) return;
@@ -4212,7 +4299,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   {canUseSheets && (
                     <button
                       type="button"
-                      onClick={() => void loadFromGoogleSheets(false)}
+                      onClick={() => void loadFromGoogleSheets(false, 'plan_only')}
                       disabled={isLoadingSheets}
                       className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white hover:bg-rose-100/60 border border-rose-200 text-rose-800 text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
@@ -5144,14 +5231,23 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               4A-2. VIEW MODE: INTERACTIVE TRUCK ROUTE SEQUENCE MAP (GOOGLE MAPS)
              ======================================================================== */}
           {viewMode === 'route_map' && (
-            <OnlineRouteMapView
-              planDate={selectedPlanDate}
-              truckTrips={plannedTrips}
-              initialSelectedTripId={focusedMapTripId}
-              onClearInitialSelection={() => setFocusedMapTripId(null)}
-              spreadsheetId={spreadsheetId}
-              sheetsConnected={canUseSheets}
-            />
+            <Suspense
+              fallback={
+                <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-2 text-slate-500 text-xs">
+                  <Loader2 className="w-6 h-6 animate-spin text-[#1D4ED8]" />
+                  <span>กำลังโหลดแผนที่เส้นทาง...</span>
+                </div>
+              }
+            >
+              <OnlineRouteMapView
+                planDate={selectedPlanDate}
+                truckTrips={plannedTrips}
+                initialSelectedTripId={focusedMapTripId}
+                onClearInitialSelection={() => setFocusedMapTripId(null)}
+                spreadsheetId={spreadsheetId}
+                sheetsConnected={canUseSheets}
+              />
+            </Suspense>
           )}
 
           {/* 3C: Compact Inline Sub-View Switcher for Secondary Views */}
@@ -6149,7 +6245,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   <tbody className="divide-y divide-slate-100 text-xs tabular-nums">
                     {visibleRawRows.map((row, idx) => {
                       const trip = orderToTripMap.get(row.orderGroupKey || row.orderNumber);
-                      const sla = evaluateOrderSla(row.orderTime, selectedPlanDate);
+                      const normOrderNo = normalizeShopeeOrderNumber(row.orderNumber);
+                      const groupedOrd = normOrderNo
+                        ? groupedOrderByNormalizedNumberMap.get(normOrderNo)
+                        : undefined;
+                      const sla =
+                        groupedOrd?.sla || evaluateOrderSla(row.orderTime, selectedPlanDate);
                       return (
                         <tr
                           key={`${row.orderGroupKey || row.orderNumber}-${row.sku}-${row.rowIndex}-${idx}`}
@@ -6184,21 +6285,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             <div className="font-mono text-[11px] font-semibold text-slate-900">
                               {row.orderNumber}
                             </div>
-                            {(() => {
-                              const matchedTax = taxInvoiceByOrderMap.get(
-                                normalizeShopeeOrderNumber(row.orderNumber)
-                              );
-                              if (!matchedTax) return null;
-                              const groupedOrd = fullGroupedDataset.groupedOrders.find(
-                                (o) =>
-                                  normalizeShopeeOrderNumber(o.orderNumber) ===
-                                  normalizeShopeeOrderNumber(row.orderNumber)
-                              );
-                              if (!groupedOrd) return null;
-                              return (
+                            {groupedOrd &&
+                              normOrderNo &&
+                              taxInvoiceByOrderMap.has(normOrderNo) && (
                                 <div className="mt-1">{renderOrderTaxInvoiceBadge(groupedOrd)}</div>
-                              );
-                            })()}
+                              )}
                           </td>
                           <td className="py-2 px-2 whitespace-nowrap text-slate-700">
                             {row.platform}

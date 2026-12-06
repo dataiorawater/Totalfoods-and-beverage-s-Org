@@ -2726,13 +2726,6 @@ export default function App() {
       .reduce((sum, o) => sum + (o.netAmount || 0), 0);
   }, [orders]);
 
-  // Pending deliveries count for Navbar badge
-  const pendingDeliveriesCount = useMemo(() => {
-    return orders.filter(
-      (o) => o.status === 'pending' || o.status === 'confirmed' || o.status === 'delivering'
-    ).length;
-  }, [orders]);
-
   // Derive Partner Deposit Vehicles directly from FleetVehicles (Single Source of Truth)
   const partnerDepositVehicles = useMemo<PartnerDepositVehicle[]>(() => {
     return fleetVehicles
@@ -3272,7 +3265,6 @@ export default function App() {
         orderCount={orders.length}
         customerCount={customers.length}
         todaySalesAmount={todaySalesAmount}
-        deliveryCount={pendingDeliveriesCount}
         depositCount={activeDepositsCount}
         hiredVehicleCount={pendingHiredPayoutsCount}
         fleetVehicleCount={fleetVehicles.length}
@@ -3484,16 +3476,11 @@ export default function App() {
             />
           ) : activeTab === 'logistics' ? (
             <LogisticsManagementView
-              orders={orders}
               products={products}
               currentUser={currentUser}
               staffList={staffList}
               routes={routes}
               fleetVehicles={fleetVehicles}
-              onUpdateStatus={handleUpdateStatus}
-              onUpdateOrder={handleUpdateOrder}
-              onSelectOrder={(ord) => setSelectedOrderForDetail(ord)}
-              onRefreshOrders={handleRefreshFromSheets}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               spreadsheetId={sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
