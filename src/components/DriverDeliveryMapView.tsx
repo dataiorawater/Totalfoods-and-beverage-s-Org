@@ -44,6 +44,7 @@ import {
   loadLocalOnlineDeliveryPods,
   mergeOnlineDeliveryPods,
   saveLocalOnlineDeliveryPods,
+  updateOnlinePlanRowsInSheet,
   upsertOnlineAddressPinsToSheet,
 } from '../services/googleSheets';
 import { hasPermission } from '../services/permissions';
@@ -68,6 +69,14 @@ import {
 import { toTelHref } from '../utils/phoneUtils';
 import { DriverPodModal } from './DriverPodModal';
 import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
+import {
+  parseUrgentCancelMeta,
+  stampDriverAckUrgentCancelSellerNote,
+} from '../utils/urgentCancelUtils';
+import {
+  DriverReturnToWarehouseBanner,
+  DriverUrgentCancelAlertModal,
+} from './DriverUrgentCancelOverlay';
 
 interface DriverDeliveryMapViewProps {
   currentUser: StaffUser;
@@ -577,6 +586,34 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     loadAllData(false);
   }, [loadAllData]);
 
+  // Smart Auto-Sync (Approach A): poll every 12s while visible + immediate sync on tab focus/visibility (throttled >= 4s)
+  const lastAutoSyncTsRef = useRef<number>(0);
+  useEffect(() => {
+    if (!sheetsConfig?.spreadsheetId) return;
+
+    const triggerSilentSync = (minGapMs = 4000) => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastAutoSyncTsRef.current < minGapMs) return;
+      lastAutoSyncTsRef.current = now;
+      void loadAllData(true);
+    };
+
+    const intervalId = window.setInterval(() => triggerSilentSync(10000), 12000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') triggerSilentSync(4000);
+    };
+    const onWindowFocus = () => triggerSilentSync(4000);
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onWindowFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onWindowFocus);
+    };
+  }, [sheetsConfig?.spreadsheetId, loadAllData]);
+
   // Capture driver live GPS once gently on mount (non-blocking)
   const locateDriverGps = useCallback(
     (panToDriver = false) => {
@@ -679,6 +716,8 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
   const getEffectiveStatus = useCallback(
     (ord: OnlineGroupedOrder): OnlineDeliveryStatus => {
       const pod = podByOrderKey.get(ord.orderNumber.trim().toUpperCase());
+      if (pod?.status === 'completed') return 'completed';
+      if (ord.deliveryStatus === 'cancelled') return 'cancelled';
       if (pod) return pod.status;
       return ord.deliveryStatus || 'pending';
     },
@@ -749,25 +788,155 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     });
   }, [orderedStops, getEffectiveStatus, geocodeCache, podByOrderKey, driverGps]);
 
+  const cancelledStops = useMemo(
+    () => decoratedStops.filter((s) => s.status === 'cancelled').map((s) => s.order),
+    [decoratedStops]
+  );
+
+  const unacknowledgedUrgentCancels = useMemo(
+    () =>
+      cancelledStops.filter((ord) => {
+        const meta = parseUrgentCancelMeta(ord.sellerNote, 'cancelled');
+        return meta.needsDriverAlert;
+      }),
+    [cancelledStops]
+  );
+
+  const [isAcknowledgingCancel, setIsAcknowledgingCancel] = useState(false);
+  const [manualAckModalOrders, setManualAckModalOrders] = useState<OnlineGroupedOrder[] | null>(
+    null
+  );
+
+  const shouldAutoShowUrgentModal =
+    unacknowledgedUrgentCancels.length > 0 &&
+    (!canViewAllDrivers || adminDriverFilter !== '__all__');
+
+  const activeUrgentModalOrders = useMemo(() => {
+    if (manualAckModalOrders && manualAckModalOrders.length > 0) {
+      return manualAckModalOrders;
+    }
+    return shouldAutoShowUrgentModal ? unacknowledgedUrgentCancels : [];
+  }, [manualAckModalOrders, shouldAutoShowUrgentModal, unacknowledgedUrgentCancels]);
+
+  // Close open POD modal immediately if that order gets urgently cancelled while map is open
+  useEffect(() => {
+    if (!podModalOrder) return;
+    if (cancelledStops.some((c) => c.orderGroupKey === podModalOrder.orderGroupKey)) {
+      setPodModalOrder(null);
+    }
+  }, [podModalOrder, cancelledStops]);
+
+  const handleAcknowledgeUrgentCancels = useCallback(
+    async (ordersToAck: OnlineGroupedOrder[]) => {
+      if (ordersToAck.length === 0) return;
+      const spreadsheetId = sheetsConfig?.spreadsheetId;
+      const ackBy = currentUser.fullName || currentUser.name || currentUser.username || 'คนขับ';
+      const ackIso = new Date().toISOString();
+      const targetOrderNumbers = new Set(
+        ordersToAck.map((o) => String(o.orderNumber || '').trim().toUpperCase())
+      );
+      const targetGroupKeys = new Set(ordersToAck.map((o) => o.orderGroupKey));
+
+      const matchesTarget = (r: OnlineOrderRawRow) => {
+        if (r.planDate !== selectedDate) return false;
+        if (r.orderGroupKey && targetGroupKeys.has(r.orderGroupKey)) return true;
+        return targetOrderNumbers.has(String(r.orderNumber || '').trim().toUpperCase());
+      };
+
+      const rowsToUpdate = allPlanRows.filter(matchesTarget).map((r) => ({
+        ...r,
+        deliveryStatus: 'cancelled' as OnlineDeliveryStatus,
+        sellerNote: stampDriverAckUrgentCancelSellerNote(r.sellerNote, {
+          acknowledgedBy: ackBy,
+          acknowledgedAt: ackIso,
+          routeLabel: r.assignedRoute,
+          driverLabel: r.assignedDriver,
+        }),
+      }));
+
+      setIsAcknowledgingCancel(true);
+      try {
+        setAllPlanRows((prev) =>
+          prev.map((r) => {
+            if (!matchesTarget(r)) return r;
+            return {
+              ...r,
+              deliveryStatus: 'cancelled' as OnlineDeliveryStatus,
+              sellerNote: stampDriverAckUrgentCancelSellerNote(r.sellerNote, {
+                acknowledgedBy: ackBy,
+                acknowledgedAt: ackIso,
+                routeLabel: r.assignedRoute,
+                driverLabel: r.assignedDriver,
+              }),
+            };
+          })
+        );
+
+        if (spreadsheetId && rowsToUpdate.length > 0) {
+          await updateOnlinePlanRowsInSheet(spreadsheetId, rowsToUpdate);
+        }
+
+        setManualAckModalOrders(null);
+        onShowToast?.(
+          'success',
+          'บันทึกการรับทราบยกเลิกด่วนแล้ว',
+          `รับทราบ ${ordersToAck.length} ออเดอร์เรียบร้อย กรุณานำสินค้ากลับคืนคลัง`
+        );
+      } catch (err: any) {
+        onShowToast?.(
+          'error',
+          'บันทึกการรับทราบไม่สำเร็จ',
+          err?.message || 'กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองกดใหม่อีกครั้ง'
+        );
+        void loadAllData(true);
+      } finally {
+        setIsAcknowledgingCancel(false);
+      }
+    },
+    [
+      sheetsConfig?.spreadsheetId,
+      currentUser.fullName,
+      currentUser.name,
+      currentUser.username,
+      selectedDate,
+      allPlanRows,
+      onShowToast,
+      loadAllData,
+    ]
+  );
+
   const counts = useMemo(() => {
     let pending = 0;
     let completed = 0;
-    let issue = 0;
+    let deferred = 0;
+    let cancelled = 0;
     let pinned = 0;
     for (const s of decoratedStops) {
+      if (s.status === 'cancelled') {
+        cancelled++;
+        continue;
+      }
       if (s.geo) pinned++;
       if (s.status === 'completed') completed++;
-      else if (s.status === 'deferred' || s.status === 'cancelled') issue++;
+      else if (s.status === 'deferred') deferred++;
       else pending++;
     }
-    return { total: decoratedStops.length, pending, completed, issue, pinned };
+    return {
+      total: Math.max(0, decoratedStops.length - cancelled),
+      pending,
+      completed,
+      deferred,
+      cancelled,
+      issue: deferred + cancelled,
+      pinned,
+    };
   }, [decoratedStops]);
 
   const visibleStops = useMemo(() => {
     if (stopFilter === 'pending') {
-      return decoratedStops.filter((s) => s.status !== 'completed');
+      return decoratedStops.filter((s) => s.status !== 'completed' && s.status !== 'cancelled');
     }
-    return decoratedStops;
+    return decoratedStops.filter((s) => s.status !== 'cancelled');
   }, [decoratedStops, stopFilter]);
 
   // Keep activeOrderKey pointing at a valid visible stop
@@ -1545,7 +1714,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              ยังไม่ส่ง ({counts.pending + counts.issue})
+              ยังไม่ส่ง ({counts.pending + counts.deferred})
             </button>
             <button
               type="button"
@@ -1611,6 +1780,13 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Return-to-Warehouse Banner for Urgently Cancelled Orders */}
+      <DriverReturnToWarehouseBanner
+        compact
+        cancelledOrders={cancelledStops}
+        onTriggerAcknowledge={(orders) => setManualAckModalOrders(orders)}
+      />
 
       {loadError && (
         <div className="bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 flex items-center gap-2 text-xs text-rose-800 shrink-0">
@@ -1864,10 +2040,22 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => setPodModalOrder(activeStop.order)}
-                    disabled={!canSubmitPod}
+                    onClick={() => {
+                      if (activeStop.status === 'cancelled') {
+                        onShowToast?.(
+                          'error',
+                          'ออเดอร์นี้ถูกยกเลิกด่วนแล้ว',
+                          'ห้ามนำส่งจุดนี้ กรุณานำสินค้าคืนคลัง'
+                        );
+                        return;
+                      }
+                      setPodModalOrder(activeStop.order);
+                    }}
+                    disabled={!canSubmitPod || activeStop.status === 'cancelled'}
                     className={`flex-1 h-9 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-white text-xs font-bold whitespace-nowrap shadow-xs transition-colors cursor-pointer disabled:opacity-50 ${
-                      activeStop.status === 'completed'
+                      activeStop.status === 'cancelled'
+                        ? 'bg-rose-600'
+                        : activeStop.status === 'completed'
                         ? 'bg-emerald-600 hover:bg-emerald-700'
                         : 'bg-slate-900 hover:bg-slate-800'
                     }`}
@@ -2005,6 +2193,14 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
           />
         </div>
       )}
+
+      {/* Full-Screen Urgent Delivery Cancellation Alert Modal */}
+      <DriverUrgentCancelAlertModal
+        unacknowledgedOrders={activeUrgentModalOrders}
+        isAcknowledging={isAcknowledgingCancel}
+        onAcknowledge={handleAcknowledgeUrgentCancels}
+        driverName={currentUser.fullName || currentUser.name}
+      />
     </div>
   );
 };

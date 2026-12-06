@@ -1,4 +1,5 @@
-import { OnlineDeliveryStatus } from './onlineOrderCsv';
+import type { OnlineDeliveryStatus } from './onlineOrderCsv';
+import { stripUrgentCancelTag } from './urgentCancelUtils';
 
 export const CARRYOVER_REASON_PRESETS = [
   'ส่งไม่ทันเวลา / มืดค่ำ',
@@ -100,9 +101,11 @@ export function parseCarryoverMeta(
     round = 1;
   }
 
-  const cleanSellerNote = raw
-    .replace(CARRYOVER_TAG_REGEX, '')
-    .replace(DEFERRED_TAG_REGEX, '')
+  const cleanSellerNote = stripUrgentCancelTag(
+    raw
+      .replace(CARRYOVER_TAG_REGEX, '')
+      .replace(DEFERRED_TAG_REGEX, '')
+  )
     .replace(/\s{2,}/g, ' ')
     .trim();
 

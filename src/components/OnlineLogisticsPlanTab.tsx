@@ -35,6 +35,10 @@ import {
   Receipt,
   ChevronDown,
   ChevronUp,
+  AlertOctagon,
+  BellRing,
+  CheckCircle2,
+  PackageX,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { OnlineRouteMapView } from './OnlineRouteMapView';
@@ -82,6 +86,7 @@ import {
 import {
   cleanupDuplicateOnlinePlanRowsInSheet,
   fetchOnlineDeliveryPlanFromSheet,
+  fetchOnlineDeliveryPodsFromSheet,
   fetchOnlinePostalRoutesFromSheet,
   fetchOnlineTaxInvoicesFromSheet,
   fetchProductsFromSheet,
@@ -103,12 +108,19 @@ import {
   stampCarryoverSellerNote,
   stampDeferredReasonSellerNote,
 } from '../utils/carryoverUtils';
+import {
+  URGENT_CANCEL_REASON_PRESETS,
+  parseUrgentCancelMeta,
+  stampUrgentCancelSellerNote,
+  stripUrgentCancelTag,
+} from '../utils/urgentCancelUtils';
 
 interface OnlineLogisticsPlanTabProps {
   routes: Route[];
   staffList: StaffUser[];
   fleetVehicles?: FleetVehicle[];
   products?: Product[];
+  currentUser?: StaffUser;
   spreadsheetId?: string;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
@@ -217,7 +229,7 @@ function formatCompactOrderTime(raw?: string): string {
 }
 
 function cleanSellerNoteForDisplay(raw?: string): string {
-  return String(raw || '')
+  return stripUrgentCancelTag(raw)
     .replace(/\[ยกยอด[^\]]*\]/g, '')
     .replace(/\[เลื่อนส่ง[^\]]*\]/g, '')
     .replace(/(?:^|[·/|]\s*)(?:สายรถ|สาย)\s*[^·/|\n]+(?:\s*·\s*คันที่\s*\d+)?/g, '')
@@ -500,6 +512,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   staffList,
   fleetVehicles = [],
   products = [],
+  currentUser,
   spreadsheetId,
   sheetsConnected,
   onShowToast,
@@ -616,6 +629,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const [localCarryoverRows, setLocalCarryoverRows] = useState<OnlineOrderRawRow[]>(() =>
     loadLocalCarryoverRows()
   );
+
+  // Realtime Urgent Delivery Cancellation (Approach A: Google Sheets + Smart Auto-Sync)
+  const [urgentCancelModalState, setUrgentCancelModalState] = useState<{
+    order: OnlineGroupedOrder;
+    trip?: PlannedTruckTrip;
+  } | null>(null);
+  const [urgentCancelReason, setUrgentCancelReason] = useState<string>(
+    URGENT_CANCEL_REASON_PRESETS[0]
+  );
+  const [urgentCancelCustomReason, setUrgentCancelCustomReason] = useState<string>('');
+  const [isSubmittingUrgentCancel, setIsSubmittingUrgentCancel] = useState<boolean>(false);
+  const [isCancelledPanelExpanded, setIsCancelledPanelExpanded] = useState<boolean>(true);
+  const prevUnackedCancelKeysRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setRolloverTargetDate(getNextWorkingDayMonSat(selectedPlanDate));
@@ -1647,6 +1673,84 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     };
   }, [fullGroupedDataset, activeRows, plannedTrips, getOrderTaxStatus]);
 
+  // Realtime Urgent Cancellation summary & Driver Acknowledgement tracking for selectedPlanDate
+  const urgentCancelledSummary = useMemo(() => {
+    const orders = fullGroupedDataset.cancelledOrders;
+    let totalPacks = 0;
+    let acknowledgedCount = 0;
+    const unackedKeys: string[] = [];
+    for (const ord of orders) {
+      totalPacks += ord.totalPacks || 0;
+      const meta = parseUrgentCancelMeta(ord.sellerNote, 'cancelled');
+      if (meta.isAcknowledged) {
+        acknowledgedCount++;
+      } else {
+        unackedKeys.push(ord.orderGroupKey);
+      }
+    }
+    return {
+      orders,
+      totalPacks,
+      acknowledgedCount,
+      unackedCount: unackedKeys.length,
+      unackedKeys,
+    };
+  }, [fullGroupedDataset.cancelledOrders]);
+
+  // Toast admin when a driver acknowledges a previously unacknowledged urgent cancellation
+  useEffect(() => {
+    const currentUnacked = new Set(urgentCancelledSummary.unackedKeys);
+    const newlyAckedOrders = urgentCancelledSummary.orders.filter((ord) => {
+      if (!prevUnackedCancelKeysRef.current.has(ord.orderGroupKey)) return false;
+      const meta = parseUrgentCancelMeta(ord.sellerNote, 'cancelled');
+      return meta.isAcknowledged;
+    });
+
+    if (newlyAckedOrders.length > 0) {
+      const first = newlyAckedOrders[0];
+      const meta = parseUrgentCancelMeta(first.sellerNote, 'cancelled');
+      onShowToast?.(
+        'success',
+        'คนขับรับทราบการยกเลิกแล้ว',
+        newlyAckedOrders.length === 1
+          ? `ออเดอร์ #${first.orderNumber} (${meta.acknowledgedBy || first.assignedDriver || 'คนขับ'}) กดรับทราบและเตรียมนำสินค้าคืนคลังแล้ว`
+          : `คนขับกดรับทราบการยกเลิกด่วนเพิ่ม ${newlyAckedOrders.length} ออเดอร์แล้ว`
+      );
+    }
+
+    prevUnackedCancelKeysRef.current = currentUnacked;
+  }, [urgentCancelledSummary, onShowToast]);
+
+  // Smart Auto-Sync (12s interval + visibilitychange) while waiting for driver ack on urgent cancels
+  useEffect(() => {
+    if (!canUseSheets || urgentCancelledSummary.unackedCount === 0) return;
+
+    const triggerPoll = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (isSyncingInline || isSavingToSheets || isSubmittingUrgentCancel) return;
+      void loadFromGoogleSheets(true);
+    };
+
+    const timer = window.setInterval(triggerPoll, 12000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerPoll();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [
+    canUseSheets,
+    urgentCancelledSummary.unackedCount,
+    isSyncingInline,
+    isSavingToSheets,
+    isSubmittingUrgentCancel,
+    loadFromGoogleSheets,
+  ]);
+
   const platformsList = useMemo(() => {
     const set = new Set<string>();
     activeRows.forEach((r) => set.add(r.platform));
@@ -2549,8 +2653,22 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   // Update delivery status for an order (uses collision-safe orderGroupKey; works across merged saved + uploaded rows)
   const handleUpdateOrderDeliveryStatus = async (
     order: OnlineGroupedOrder,
-    newStatus: OnlineDeliveryStatus
+    newStatus: OnlineDeliveryStatus,
+    trip?: PlannedTruckTrip
   ) => {
+    // Intercept 'cancelled' -> open Urgent Cancel confirmation modal (verifies POD & notifies driver)
+    if (newStatus === 'cancelled') {
+      const resolvedTrip =
+        trip ||
+        plannedTrips.find((t) =>
+          t.orders.some((o) => o.orderGroupKey === order.orderGroupKey)
+        );
+      setUrgentCancelReason(URGENT_CANCEL_REASON_PRESETS[0]);
+      setUrgentCancelCustomReason('');
+      setUrgentCancelModalState({ order, trip: resolvedTrip });
+      return;
+    }
+
     const matchRow = (r: OnlineOrderRawRow) => doesRowMatchOrders(r, [order]);
 
     if (pendingRows.length > 0) {
@@ -2592,6 +2710,243 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
     } catch (err: any) {
       onShowToast?.('error', 'อัปเดตสถานะไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+      await loadFromGoogleSheets(true);
+    } finally {
+      setIsSyncingInline(false);
+    }
+  };
+
+  // Confirm Urgent Delivery Cancellation (verifies POD race condition, preserves assignedRoute/Driver for driver alert, removes from active plan)
+  const handleConfirmUrgentCancel = async () => {
+    if (!urgentCancelModalState) return;
+    const { order, trip } = urgentCancelModalState;
+    const finalReason =
+      urgentCancelCustomReason.trim() || urgentCancelReason || 'ลูกค้าขอยกเลิกด่วน';
+    const cancelledBy = currentUser?.fullName || currentUser?.username || 'แอดมิน';
+    const fallbackRoute = trip?.tripId || trip?.baseRoute || order.assignedRoute || '';
+    const fallbackDriver =
+      trip?.driverName || trip?.vehiclePlate || order.assignedDriver || '';
+    const nowIso = new Date().toISOString();
+    const matchRow = (r: OnlineOrderRawRow) => doesRowMatchOrders(r, [order]);
+
+    setIsSubmittingUrgentCancel(true);
+    try {
+      // 1. Race-condition guard: verify latest Google Sheets Plan + POD before cancelling
+      if (canUseSheets && spreadsheetId) {
+        const [latestPlanRows, latestPods] = await Promise.all([
+          fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
+          fetchOnlineDeliveryPodsFromSheet(spreadsheetId).catch(() => []),
+        ]);
+
+        const alreadyCompletedInPlan = latestPlanRows.some(
+          (r) => r.planDate === selectedPlanDate && matchRow(r) && r.deliveryStatus === 'completed'
+        );
+        const alreadyCompletedInPod = latestPods.some(
+          (p) =>
+            p.planDate === selectedPlanDate &&
+            p.status === 'completed' &&
+            ((p.orderGroupKey && p.orderGroupKey === order.orderGroupKey) ||
+              p.orderNumber === order.orderNumber)
+        );
+
+        if (alreadyCompletedInPlan || alreadyCompletedInPod) {
+          setSheetAllRows(latestPlanRows);
+          setUrgentCancelModalState(null);
+          onShowToast?.(
+            'error',
+            'ไม่สามารถยกเลิกได้ — จัดส่งสำเร็จไปแล้ว',
+            `ออเดอร์ #${order.orderNumber} คนขับได้บันทึกส่งมอบสินค้า (POD) เสร็จสมบูรณ์แล้ว`
+          );
+          return;
+        }
+
+        const latestMatchingSavedRows = latestPlanRows
+          .filter((r) => r.planDate === selectedPlanDate && matchRow(r))
+          .map((r) => {
+            const effectiveRoute = r.assignedRoute || fallbackRoute;
+            const effectiveDriver = r.assignedDriver || fallbackDriver;
+            return {
+              ...r,
+              assignedRoute: effectiveRoute,
+              assignedDriver: effectiveDriver,
+              deliveryStatus: 'cancelled' as OnlineDeliveryStatus,
+              sellerNote: stampUrgentCancelSellerNote(r.sellerNote, {
+                cancelledAt: nowIso,
+                cancelledBy,
+                reason: finalReason,
+                routeLabel: effectiveRoute,
+                driverLabel: effectiveDriver,
+              }),
+            };
+          });
+
+        if (latestMatchingSavedRows.length > 0) {
+          await updateOnlinePlanRowsInSheet(spreadsheetId, latestMatchingSavedRows);
+          setSheetAllRows((prev) =>
+            prev.map((r) => {
+              if (r.planDate !== selectedPlanDate || !matchRow(r)) return r;
+              const effectiveRoute = r.assignedRoute || fallbackRoute;
+              const effectiveDriver = r.assignedDriver || fallbackDriver;
+              return {
+                ...r,
+                assignedRoute: effectiveRoute,
+                assignedDriver: effectiveDriver,
+                deliveryStatus: 'cancelled' as OnlineDeliveryStatus,
+                sellerNote: stampUrgentCancelSellerNote(r.sellerNote, {
+                  cancelledAt: nowIso,
+                  cancelledBy,
+                  reason: finalReason,
+                  routeLabel: effectiveRoute,
+                  driverLabel: effectiveDriver,
+                }),
+              };
+            })
+          );
+        }
+      } else {
+        const nextLocal = localCarryoverRows.map((r) => {
+          if (r.planDate !== selectedPlanDate || !matchRow(r)) return r;
+          const effectiveRoute = r.assignedRoute || fallbackRoute;
+          const effectiveDriver = r.assignedDriver || fallbackDriver;
+          return {
+            ...r,
+            assignedRoute: effectiveRoute,
+            assignedDriver: effectiveDriver,
+            deliveryStatus: 'cancelled' as OnlineDeliveryStatus,
+            sellerNote: stampUrgentCancelSellerNote(r.sellerNote, {
+              cancelledAt: nowIso,
+              cancelledBy,
+              reason: finalReason,
+              routeLabel: effectiveRoute,
+              driverLabel: effectiveDriver,
+            }),
+          };
+        });
+        setLocalCarryoverRows(nextLocal);
+        saveLocalCarryoverRows(nextLocal);
+      }
+
+      if (pendingRows.length > 0) {
+        setPendingRows((prev) =>
+          prev.map((r) => {
+            if (!matchRow(r)) return r;
+            const effectiveRoute = r.assignedRoute || fallbackRoute;
+            const effectiveDriver = r.assignedDriver || fallbackDriver;
+            return {
+              ...r,
+              assignedRoute: effectiveRoute,
+              assignedDriver: effectiveDriver,
+              deliveryStatus: 'cancelled' as OnlineDeliveryStatus,
+              sellerNote: stampUrgentCancelSellerNote(r.sellerNote, {
+                cancelledAt: nowIso,
+                cancelledBy,
+                reason: finalReason,
+                routeLabel: effectiveRoute,
+                driverLabel: effectiveDriver,
+              }),
+            };
+          })
+        );
+      }
+
+      setOrderTripOverrides((prev) => {
+        if (!prev[order.orderGroupKey]) return prev;
+        const next = { ...prev };
+        delete next[order.orderGroupKey];
+        return next;
+      });
+
+      setUrgentCancelModalState(null);
+      setIsCancelledPanelExpanded(true);
+      onShowToast?.(
+        'success',
+        'บันทึกยกเลิกด่วนแล้ว',
+        fallbackDriver
+          ? `นำออเดอร์ #${order.orderNumber} ออกจากแผนและส่งแจ้งเตือนไปยัง ${fallbackDriver} แล้ว`
+          : `นำออเดอร์ #${order.orderNumber} ออกจากแผนจัดส่งเรียบร้อยแล้ว`
+      );
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'บันทึกยกเลิกด่วนไม่สำเร็จ',
+        err?.message || 'กรุณาตรวจสอบการเชื่อมต่อแล้วลองใหม่อีกครั้ง'
+      );
+    } finally {
+      setIsSubmittingUrgentCancel(false);
+    }
+  };
+
+  // Restore a cancelled order back to active delivery plan
+  const handleRestoreCancelledOrder = async (order: OnlineGroupedOrder) => {
+    const restoredStatus: OnlineDeliveryStatus = order.carryoverMeta.isCarryover
+      ? 'carryover'
+      : 'pending';
+    const matchRow = (r: OnlineOrderRawRow) => doesRowMatchOrders(r, [order]);
+
+    if (pendingRows.length > 0) {
+      setPendingRows((prev) =>
+        prev.map((r) =>
+          matchRow(r)
+            ? {
+                ...r,
+                deliveryStatus: restoredStatus,
+                sellerNote: stripUrgentCancelTag(r.sellerNote),
+              }
+            : r
+        )
+      );
+    }
+
+    if (!canUseSheets || !spreadsheetId) {
+      const nextLocal = localCarryoverRows.map((r) =>
+        r.planDate === selectedPlanDate && matchRow(r)
+          ? {
+              ...r,
+              deliveryStatus: restoredStatus,
+              sellerNote: stripUrgentCancelTag(r.sellerNote),
+            }
+          : r
+      );
+      setLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal);
+      onShowToast?.(
+        'success',
+        'กู้คืนออเดอร์เข้าแผนแล้ว',
+        `ออเดอร์ #${order.orderNumber} กลับเข้าแผนจัดส่งเรียบร้อย`
+      );
+      return;
+    }
+
+    const affectedRows = savedRowsForSelectedDate.filter(matchRow).map((r) => ({
+      ...r,
+      deliveryStatus: restoredStatus,
+      sellerNote: stripUrgentCancelTag(r.sellerNote),
+    }));
+
+    if (affectedRows.length === 0) return;
+
+    setSheetAllRows((prev) =>
+      prev.map((r) =>
+        r.planDate === selectedPlanDate && matchRow(r)
+          ? {
+              ...r,
+              deliveryStatus: restoredStatus,
+              sellerNote: stripUrgentCancelTag(r.sellerNote),
+            }
+          : r
+      )
+    );
+
+    setIsSyncingInline(true);
+    try {
+      await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+      onShowToast?.(
+        'success',
+        'กู้คืนออเดอร์เข้าแผนแล้ว',
+        `ออเดอร์ #${order.orderNumber} กลับเข้าสู่แผนรถจัดส่งเรียบร้อย`
+      );
+    } catch (err: any) {
+      onShowToast?.('error', 'กู้คืนออเดอร์ไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
       await loadFromGoogleSheets(true);
     } finally {
       setIsSyncingInline(false);
@@ -3743,6 +4098,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   รอเปิดที่อยู่ {datasetSummary.maskedOrderCount}
                 </button>
               )}
+
+              {urgentCancelledSummary.orders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setIsCancelledPanelExpanded((prev) => !prev)}
+                  className="text-rose-700 font-bold hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  ยกเลิกด่วน {urgentCancelledSummary.orders.length}
+                  {urgentCancelledSummary.unackedCount > 0
+                    ? ` (รอรถรับทราบ ${urgentCancelledSummary.unackedCount})`
+                    : ' (รับทราบครบ)'}
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -3797,6 +4165,169 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               })()}
             </div>
           </div>
+
+          {/* Realtime Urgent Cancellation & Driver Acknowledgement Tracker Panel */}
+          {urgentCancelledSummary.orders.length > 0 && (
+            <div className="bg-white rounded-2xl border border-rose-200 shadow-xs overflow-hidden">
+              <div className="px-4 py-3 bg-rose-50/90 border-b border-rose-200/80 flex flex-wrap items-center justify-between gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsCancelledPanelExpanded((prev) => !prev)}
+                  className="flex items-center gap-2.5 text-left cursor-pointer min-w-0"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0">
+                    <AlertOctagon className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-xs sm:text-sm font-bold text-rose-950">
+                        รายการยกเลิกด่วน · นำออกจากแผนแล้ว ({urgentCancelledSummary.orders.length}{' '}
+                        ออเดอร์ · คืนคลัง{' '}
+                        <span className="tabular-nums">
+                          {urgentCancelledSummary.totalPacks.toLocaleString()}
+                        </span>{' '}
+                        แพค)
+                      </h3>
+                      {urgentCancelledSummary.unackedCount > 0 ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-bold">
+                          <BellRing className="w-3 h-3" />
+                          รอคนขับรับทราบ {urgentCancelledSummary.unackedCount} รายการ
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-bold">
+                          <CheckCircle2 className="w-3 h-3" />
+                          คนขับรับทราบครบแล้ว
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-rose-800/80 mt-0.5">
+                      {urgentCancelledSummary.unackedCount > 0
+                        ? 'ระบบซิงค์สถานะการกดรับทราบจากรถอัตโนมัติทุก 12 วินาที'
+                        : 'คนขับทุกคันรับทราบแล้ว และรายการถูกตัดออกจากใบเบิกและแผนที่จัดส่งเรียบร้อย'}
+                    </p>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {canUseSheets && (
+                    <button
+                      type="button"
+                      onClick={() => void loadFromGoogleSheets(false)}
+                      disabled={isLoadingSheets}
+                      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white hover:bg-rose-100/60 border border-rose-200 text-rose-800 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isLoadingSheets ? 'animate-spin' : ''}`}
+                      />
+                      <span>เช็กสถานะล่าสุด</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsCancelledPanelExpanded((prev) => !prev)}
+                    className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-100 cursor-pointer"
+                    aria-label={isCancelledPanelExpanded ? 'ซ่อนรายการยกเลิกด่วน' : 'แสดงรายการยกเลิกด่วน'}
+                  >
+                    {isCancelledPanelExpanded ? (
+                      <ChevronUp className="w-4 h-4" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {isCancelledPanelExpanded && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+                        <th className="py-2 pl-4 pr-2 whitespace-nowrap">เลขออเดอร์</th>
+                        <th className="py-2 px-2 whitespace-nowrap">ผู้รับ / เบอร์โทร</th>
+                        <th className="py-2 px-2 whitespace-nowrap">รถ / คนขับที่แจ้งเตือน</th>
+                        <th className="py-2 px-2 text-right whitespace-nowrap">คืนคลัง</th>
+                        <th className="py-2 px-2">เหตุผล / เวลายกเลิก</th>
+                        <th className="py-2 px-2 whitespace-nowrap">สถานะคนขับรับทราบ</th>
+                        <th className="py-2 pl-2 pr-4 text-right whitespace-nowrap">จัดการ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {urgentCancelledSummary.orders.map((ord) => {
+                        const meta = parseUrgentCancelMeta(ord.sellerNote, 'cancelled');
+                        return (
+                          <tr key={ord.orderGroupKey} className="hover:bg-rose-50/30">
+                            <td className="py-2 pl-4 pr-2 font-mono font-bold text-slate-900 whitespace-nowrap">
+                              #{ord.orderNumber}
+                            </td>
+                            <td className="py-2 px-2">
+                              <div className="font-semibold text-slate-800 truncate max-w-[180px]">
+                                {ord.recipientName || '-'}
+                              </div>
+                              {ord.phone && (
+                                <div className="text-[11px] font-mono text-slate-500">
+                                  {ord.phone}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2 px-2 whitespace-nowrap">
+                              <div className="font-semibold text-slate-800">
+                                {meta.driverLabel || ord.assignedDriver || 'ยังไม่ระบุคนขับ'}
+                              </div>
+                              {(meta.routeLabel || ord.assignedRoute) && (
+                                <div className="text-[11px] text-slate-500">
+                                  {meta.routeLabel || ord.assignedRoute}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2 px-2 text-right font-bold text-rose-700 tabular-nums whitespace-nowrap">
+                              {ord.totalPacks} แพค
+                            </td>
+                            <td className="py-2 px-2">
+                              <div className="text-slate-800 font-medium">
+                                {meta.reason || 'ยกเลิกการจัดส่ง'}
+                              </div>
+                              <div className="text-[11px] text-slate-500 tabular-nums">
+                                {meta.cancelledTimeLabel ? `เวลา ${meta.cancelledTimeLabel} น.` : ''}
+                                {meta.cancelledBy ? ` · โดย ${meta.cancelledBy}` : ''}
+                              </div>
+                            </td>
+                            <td className="py-2 px-2 whitespace-nowrap">
+                              {meta.isAcknowledged ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  รับทราบแล้ว
+                                  {meta.acknowledgedTimeLabel
+                                    ? ` ${meta.acknowledgedTimeLabel}`
+                                    : ''}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+                                  <Clock className="w-3 h-3" />
+                                  รอคนขับกดรับทราบ
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 pl-2 pr-4 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                disabled={isSyncingInline}
+                                onClick={() => void handleRestoreCancelledOrder(ord)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                title="กู้คืนออเดอร์นี้กลับเข้าแผนจัดส่ง"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>กู้คืนเข้าแผน</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 3A + 3C: Clean 4-Tab Switcher + Essential Search & Status Filter Only */}
           <div className="bg-white rounded-2xl border border-slate-200 p-2.5 sm:p-3">
@@ -4528,7 +5059,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                           onChange={(e) =>
                                             handleUpdateOrderDeliveryStatus(
                                               ord,
-                                              e.target.value as OnlineDeliveryStatus
+                                              e.target.value as OnlineDeliveryStatus,
+                                              trip
                                             )
                                           }
                                           aria-label={`สถานะจัดส่ง ${ord.orderNumber}`}
@@ -6386,6 +6918,159 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           setRolloverModalState(null);
         }}
       />
+
+      {/* ========================================================================
+          MODAL 6: REALTIME URGENT DELIVERY CANCELLATION CONFIRMATION
+         ======================================================================== */}
+      {urgentCancelModalState && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-urgent-cancel-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-rose-200 shadow-2xl overflow-hidden">
+            <div className="bg-rose-600 text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <AlertOctagon className="w-5 h-5 text-white" />
+                </div>
+                <div>
+                  <h3 id="admin-urgent-cancel-title" className="text-base font-bold leading-snug">
+                    ยืนยันยกเลิกจัดส่งด่วน (แจ้งเตือนรถอัตโนมัติ)
+                  </h3>
+                  <p className="text-xs text-rose-100">
+                    นำออเดอร์ออกจากแผนทันที และแจ้งเตือนหน้าจอคนขับพร้อมเสียงเตือน
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmittingUrgentCancel}
+                onClick={() => setUrgentCancelModalState(null)}
+                className="p-1.5 rounded-lg hover:bg-white/15 text-white cursor-pointer disabled:opacity-50"
+                aria-label="ปิดหน้าต่าง"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Target order & assigned vehicle summary */}
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-sm font-bold text-slate-900">
+                    #{urgentCancelModalState.order.orderNumber}
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold tabular-nums">
+                    <PackageX className="w-3.5 h-3.5" />
+                    คืนคลัง {urgentCancelModalState.order.totalPacks} แพค
+                  </span>
+                </div>
+                <div className="font-semibold text-slate-800">
+                  {urgentCancelModalState.order.recipientName || '-'}
+                  {urgentCancelModalState.order.phone
+                    ? ` · ${urgentCancelModalState.order.phone}`
+                    : ''}
+                </div>
+                {urgentCancelModalState.order.address && (
+                  <div className="text-slate-600 line-clamp-2">
+                    {urgentCancelModalState.order.address}
+                  </div>
+                )}
+                <div className="pt-1.5 mt-1 border-t border-slate-200/80 flex items-center justify-between gap-2 text-slate-700">
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <Truck className="w-3.5 h-3.5 text-rose-600" />
+                    แจ้งเตือนไปยัง:{' '}
+                    {urgentCancelModalState.trip?.driverName ||
+                      urgentCancelModalState.trip?.vehiclePlate ||
+                      urgentCancelModalState.order.assignedDriver ||
+                      'ยังไม่ได้ระบุคนขับ'}
+                  </span>
+                  {(urgentCancelModalState.trip?.tripId ||
+                    urgentCancelModalState.order.assignedRoute) && (
+                    <span className="text-slate-500">
+                      {urgentCancelModalState.trip?.tripId ||
+                        urgentCancelModalState.order.assignedRoute}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Reason preset buttons */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-700">
+                  เหตุผลการยกเลิกด่วน (จะแสดงบนหน้าจอมือถือคนขับ)
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {URGENT_CANCEL_REASON_PRESETS.map((preset) => {
+                    const selected =
+                      urgentCancelCustomReason.trim() === '' && urgentCancelReason === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setUrgentCancelReason(preset);
+                          setUrgentCancelCustomReason('');
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-white text-slate-700 border-slate-200 hover:border-rose-300 hover:bg-rose-50/60'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="text"
+                  value={urgentCancelCustomReason}
+                  onChange={(e) => setUrgentCancelCustomReason(e.target.value)}
+                  placeholder="หรือพิมพ์เหตุผลเพิ่มเติม..."
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-rose-500"
+                />
+              </div>
+
+              <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-[11px] text-amber-900 leading-relaxed">
+                ระบบจะตรวจสอบสถานะ POD ล่าสุดก่อนบันทึก (หากคนขับส่งสำเร็จไปแล้วจะป้องกันไม่ให้ยกเลิก)
+                และหน้าจอคนขับจะเด้งแจ้งเตือนพร้อมเสียงทันทีภายใน ~12 วินาที
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isSubmittingUrgentCancel}
+                onClick={() => setUrgentCancelModalState(null)}
+                className="h-9 px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={isSubmittingUrgentCancel}
+                onClick={() => void handleConfirmUrgentCancel()}
+                className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                {isSubmittingUrgentCancel ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>กำลังตรวจสอบและบันทึก...</span>
+                  </>
+                ) : (
+                  <>
+                    <BellRing className="w-4 h-4" />
+                    <span>ยืนยันยกเลิกด่วนและแจ้งเตือนรถ</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

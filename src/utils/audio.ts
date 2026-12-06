@@ -1,7 +1,8 @@
 /**
- * Generates subtle pleasant chime using Web Audio API without any external asset dependencies
+ * Generates subtle pleasant chime or urgent delivery-cancel alert using Web Audio API
+ * without any external asset dependencies.
  */
-export const playNotificationChime = (type: 'success' | 'alert' = 'success') => {
+export const playNotificationChime = (type: 'success' | 'alert' | 'urgent' = 'success') => {
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioCtx) return;
@@ -50,8 +51,39 @@ export const playNotificationChime = (type: 'success' | 'alert' = 'success') => 
 
       osc.start(now);
       osc.stop(now + 0.38);
+    } else if (type === 'urgent') {
+      // Crisp 3-pulse high-contrast alert tone for urgent delivery cancellations
+      const now = ctx.currentTime;
+      const pulses = [0, 0.22, 0.44];
+      for (const offset of pulses) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(880, now + offset);
+        osc.frequency.setValueAtTime(660, now + offset + 0.09);
+
+        gain.gain.setValueAtTime(0.24, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + offset + 0.18);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.18);
+      }
     }
-  } catch (e) {
+  } catch {
     // AudioContext autoplay restrictions are handled gracefully
+  }
+};
+
+export const triggerUrgentCancelFeedback = () => {
+  playNotificationChime('urgent');
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([260, 120, 260, 120, 420]);
+    }
+  } catch {
+    // Vibration not supported on some devices
   }
 };

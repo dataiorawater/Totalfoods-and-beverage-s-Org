@@ -2,6 +2,7 @@
 import { FleetVehicle } from '../types';
 import { normalizeThaiPhone } from './phoneUtils';
 import { CarryoverMeta, parseCarryoverMeta } from './carryoverUtils';
+import { parseUrgentCancelMeta } from './urgentCancelUtils';
 
 export type OnlineDeliveryStatus =
   | 'pending'
@@ -1256,6 +1257,7 @@ export function groupOnlineOrdersByPostalCode(
   groupedOrders: OnlineGroupedOrder[];
   waterOrders: OnlineGroupedOrder[];
   deferredOrders: OnlineGroupedOrder[];
+  cancelledOrders: OnlineGroupedOrder[];
   nonWaterOrders: OnlineGroupedOrder[];
   maskedOrders: OnlineGroupedOrder[];
   postalGroups: PostalCodeRouteGroup[];
@@ -1365,9 +1367,17 @@ export function groupOnlineOrdersByPostalCode(
       if (!existing.buyerNote && row.buyerNote) existing.buyerNote = row.buyerNote;
       const existingCarry = parseCarryoverMeta(existing.sellerNote, existing.deliveryStatus);
       const rowCarry = parseCarryoverMeta(row.sellerNote, row.deliveryStatus);
+      const existingUrgent = parseUrgentCancelMeta(existing.sellerNote, existing.deliveryStatus);
+      const rowUrgent = parseUrgentCancelMeta(row.sellerNote, row.deliveryStatus);
       if (!existing.sellerNote && row.sellerNote) {
         existing.sellerNote = row.sellerNote;
-      } else if (rowCarry.round > existingCarry.round && row.sellerNote) {
+      } else if (
+        rowUrgent.isUrgentCancel &&
+        (!existingUrgent.isUrgentCancel || (rowUrgent.isAcknowledged && !existingUrgent.isAcknowledged)) &&
+        row.sellerNote
+      ) {
+        existing.sellerNote = row.sellerNote;
+      } else if (!existingUrgent.isUrgentCancel && rowCarry.round > existingCarry.round && row.sellerNote) {
         existing.sellerNote = row.sellerNote;
       }
       existing.noteFlags = extractOrderNoteFlags(existing.buyerNote, existing.sellerNote);
@@ -1401,17 +1411,34 @@ export function groupOnlineOrdersByPostalCode(
   const deferredOrders = allGroupedOrders.filter(
     (o) => !o.isNonWaterOnly && o.deliveryStatus === 'deferred'
   );
+  const cancelledOrders = allGroupedOrders.filter(
+    (o) => !o.isNonWaterOnly && o.deliveryStatus === 'cancelled'
+  );
   const waterOrders = allGroupedOrders.filter(
-    (o) => !o.isNonWaterOnly && !o.isMasked && o.deliveryStatus !== 'deferred'
+    (o) =>
+      !o.isNonWaterOnly &&
+      !o.isMasked &&
+      o.deliveryStatus !== 'deferred' &&
+      o.deliveryStatus !== 'cancelled'
   );
   const maskedOrders = allGroupedOrders.filter(
-    (o) => !o.isNonWaterOnly && o.isMasked && o.deliveryStatus !== 'deferred'
+    (o) =>
+      !o.isNonWaterOnly &&
+      o.isMasked &&
+      o.deliveryStatus !== 'deferred' &&
+      o.deliveryStatus !== 'cancelled'
   );
 
-  // 2. Group active water orders (plus masked water orders) by Postal Code (excluding deferred backlog)
+  // 2. Group active water orders (plus masked water orders) by Postal Code (excluding deferred & cancelled)
   const zipMap = new Map<string, OnlineGroupedOrder[]>();
   for (const ord of allGroupedOrders) {
-    if (ord.isNonWaterOnly || ord.deliveryStatus === 'deferred') continue;
+    if (
+      ord.isNonWaterOnly ||
+      ord.deliveryStatus === 'deferred' ||
+      ord.deliveryStatus === 'cancelled'
+    ) {
+      continue;
+    }
     const list = zipMap.get(ord.postalCode) || [];
     list.push(ord);
     zipMap.set(ord.postalCode, list);
@@ -1494,6 +1521,7 @@ export function groupOnlineOrdersByPostalCode(
     groupedOrders: allGroupedOrders.filter((o) => !o.isNonWaterOnly),
     waterOrders,
     deferredOrders,
+    cancelledOrders,
     nonWaterOrders,
     maskedOrders,
     postalGroups,
