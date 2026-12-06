@@ -160,6 +160,9 @@ export interface StoreCheckIn {
 export type BuiltInStaffRole =
   | 'admin'
   | 'manager'
+  | 'supervisor'
+  | 'sales_preorder'
+  | 'sales_motorcycle'
   | 'sales'
   | 'delivery'
   | 'driver'
@@ -183,7 +186,9 @@ export type DataScopeKey = 'sales' | 'expenses';
 export type RoleColorTone =
   | 'purple'
   | 'indigo'
+  | 'teal'
   | 'blue'
+  | 'cyan'
   | 'amber'
   | 'emerald'
   | 'rose'

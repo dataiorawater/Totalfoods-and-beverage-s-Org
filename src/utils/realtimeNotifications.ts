@@ -74,7 +74,7 @@ export function getNotificationSubscriptions(
 
   const access = computeEffectiveAccess(user, roleList);
   const roleId = access.roleDef.id;
-  const isExecutive = roleId === 'admin' || roleId === 'manager';
+  const isExecutive = roleId === 'admin' || roleId === 'manager' || roleId === 'supervisor';
 
   const watchDeliveries =
     isExecutive ||

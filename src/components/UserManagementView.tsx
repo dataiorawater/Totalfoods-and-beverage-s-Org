@@ -51,6 +51,7 @@ import {
   TEAM_GROUP_OPTIONS,
   computeEffectiveAccess,
   countActiveUserManagers,
+  formatRoleShortName,
   getRoleColorStyle,
   getTeamGroupLabel,
   mergeRolesWithDefaults,
@@ -91,7 +92,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
   const [formEmail, setFormEmail] = useState('');
   const [formName, setFormName] = useState('');
-  const [formRole, setFormRole] = useState<StaffRole>('sales');
+  const [formRole, setFormRole] = useState<StaffRole>('sales_preorder');
   const [formTeamGroup, setFormTeamGroup] = useState<TeamGroup>('sales');
   const [formPhone, setFormPhone] = useState('');
   const [formPosition, setFormPosition] = useState('');
@@ -165,7 +166,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   // ============================================================
 
   const handleStartAddUser = () => {
-    const defaultRole = resolveRoleDefinition('sales', normalizedRoles);
+    const defaultRole = resolveRoleDefinition('sales_preorder', normalizedRoles);
     setEditingUser(null);
     setFormEmail('');
     setFormName('');
@@ -267,7 +268,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     onShowToast(
       'success',
       isEdit ? 'บันทึกข้อมูลผู้ใช้งานสำเร็จ' : 'เพิ่มผู้ใช้งานใหม่สำเร็จ',
-      `${userToSave.name} · ${roleDef.name.split('(')[0].trim()}`
+      `${userToSave.name} · ${formatRoleShortName(roleDef.name)}`
     );
 
     if (sheetsConfig?.spreadsheetId) {
@@ -322,7 +323,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
   const handleDuplicateRole = (role: RoleDefinition) => {
     setEditingRole(null);
-    setRoleName(`${role.name.split('(')[0].trim()} (สำเนา)`);
+    setRoleName(`${formatRoleShortName(role.name)} (สำเนา)`);
     setRoleDescription(role.description || '');
     setRoleColor(role.color || 'blue');
     setRoleBaseTeam(role.baseTeam || 'general');
@@ -610,7 +611,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 <option value="all">ทุกบทบาท</option>
                 {normalizedRoles.map((r) => (
                   <option key={r.id} value={r.id}>
-                    {r.name.split('(')[0].trim()}
+                    {formatRoleShortName(r.name)}
                   </option>
                 ))}
               </select>
@@ -683,7 +684,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                             {/* Clean Zero-Pill Metadata Line */}
                             <div className="text-xs text-slate-600 flex items-center flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
                               <span className={`font-bold ${colorStyle.textClass}`}>
-                                {access.roleDef.name.split('(')[0].trim()}
+                                {formatRoleShortName(access.roleDef.name)}
                               </span>
                               <span aria-hidden="true" className="text-slate-300">
                                 ·

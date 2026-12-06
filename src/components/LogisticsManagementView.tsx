@@ -1,5 +1,5 @@
 import React from 'react';
-import { FleetVehicle, Product, Route, StaffUser } from '../types';
+import { FleetVehicle, OrderStatus, Product, Route, StaffUser } from '../types';
 import { OnlineLogisticsPlanTab } from './OnlineLogisticsPlanTab';
 
 interface LogisticsManagementViewProps {
@@ -11,6 +11,8 @@ interface LogisticsManagementViewProps {
   sheetsConnected: boolean;
   spreadsheetId?: string;
   coreSpreadsheetId?: string;
+  salesSpreadsheetId?: string;
+  onSalesOrderStatusSynced?: (orderNumber: string, newStatus: OrderStatus) => void;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
@@ -23,6 +25,8 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
   sheetsConnected,
   spreadsheetId,
   coreSpreadsheetId,
+  salesSpreadsheetId,
+  onSalesOrderStatusSynced,
   onShowToast,
 }) => {
   return (
@@ -34,6 +38,8 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
       currentUser={currentUser}
       spreadsheetId={spreadsheetId}
       coreSpreadsheetId={coreSpreadsheetId}
+      salesSpreadsheetId={salesSpreadsheetId}
+      onSalesOrderStatusSynced={onSalesOrderStatusSynced}
       sheetsConnected={sheetsConnected}
       onShowToast={onShowToast}
     />

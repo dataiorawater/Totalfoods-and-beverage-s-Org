@@ -9,9 +9,11 @@ import {
   OnlineOrderRawRow,
   OnlinePostalRouteMapping,
   buildCrossDateOrderSkuKey,
+  buildOnlineDeliveryPlanRowsFromSalesOrder,
   buildOnlineRowDedupKey,
   findDuplicateOnlinePlanRows,
   getOnlineStatusLabelThai,
+  mapSalesStatusToOnlineStatus,
   parseOnlineStatusFromThai,
 } from '../utils/onlineOrderCsv';
 import {
@@ -20,6 +22,7 @@ import {
   parseCarryoverMeta,
   stampCarryoverSellerNote,
 } from '../utils/carryoverUtils';
+import { stampUrgentCancelSellerNote } from '../utils/urgentCancelUtils';
 import {
   ShopeeTaxInvoiceItem,
   ShopeeTaxInvoiceRecord,
@@ -1683,9 +1686,147 @@ export const updateOrderInSheet = async (config: any, o: Order): Promise<boolean
   return false;
 };
 
-export const updateOrderStatusInSheet = async (config: any, o: Order, newStatus: string) => {
-  o.status = newStatus as any;
-  await updateOrderInSheet(config, o);
+const mapSalesStatusToThaiSheetLabel = (status: string): string => {
+  switch (status) {
+    case 'pending':
+      return 'รอจัดส่ง';
+    case 'confirmed':
+      return 'ยืนยันแล้ว';
+    case 'delivering':
+      return 'กำลังจัดส่ง';
+    case 'completed':
+      return 'จัดส่งสำเร็จ';
+    case 'cancelled':
+      return 'ยกเลิก';
+    default:
+      return status || 'รอจัดส่ง';
+  }
+};
+
+const parseSalesStatusFromThaiSheetLabel = (raw: string): import('../types').OrderStatus => {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'completed' || s.includes('สำเร็จ') || s.includes('ส่งแล้ว') || s.includes('เสร็จ')) {
+    return 'completed';
+  }
+  if (s === 'delivering' || s.includes('กำลังส่ง') || s.includes('กำลังจัดส่ง')) {
+    return 'delivering';
+  }
+  if (s === 'confirmed' || s.includes('ยืนยัน')) {
+    return 'confirmed';
+  }
+  if (s === 'cancelled' || s.includes('ยกเลิก')) {
+    return 'cancelled';
+  }
+  return 'pending';
+};
+
+/**
+ * Updates an order's status (and optionally appends a note tag) in Sales DB Orders tab
+ * by matching orderNumber across all item/freebie rows. Works even when sheetsRowIndex is unknown.
+ */
+export const syncSalesOrderStatusByOrderNumberInSheet = async (
+  configOrSalesSpreadsheetId: any,
+  orderNumber: string,
+  newStatus: import('../types').OrderStatus,
+  options?: {
+    noteAppend?: string;
+    onlyIfCurrentStatusIn?: import('../types').OrderStatus[];
+  }
+): Promise<{ updated: boolean; appliedStatus?: import('../types').OrderStatus }> => {
+  const cleanOrderNo = String(orderNumber || '').trim().toUpperCase();
+  if (!cleanOrderNo) return { updated: false };
+
+  const targetSpreadsheetId =
+    typeof configOrSalesSpreadsheetId === 'string'
+      ? extractSheetId(configOrSalesSpreadsheetId)
+      : resolveDomainSpreadsheetId(configOrSalesSpreadsheetId, 'sales');
+  if (!targetSpreadsheetId) return { updated: false };
+
+  const primaryTab =
+    typeof configOrSalesSpreadsheetId === 'object' && configOrSalesSpreadsheetId?.sheetName
+      ? configOrSalesSpreadsheetId.sheetName
+      : 'รายการออเดอร์ (Orders)';
+
+  let activeTab = primaryTab;
+  let res: any = null;
+  try {
+    res = await gasRequest(targetSpreadsheetId, 'getData', activeTab);
+  } catch {
+    res = null;
+  }
+  if ((!res || !Array.isArray(res.values) || res.values.length <= 1) && activeTab !== ORDERS_TAB_NAME) {
+    activeTab = ORDERS_TAB_NAME;
+    try {
+      res = await gasRequest(targetSpreadsheetId, 'getData', activeTab);
+    } catch {
+      res = null;
+    }
+  }
+  const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+  if (values.length <= 1) return { updated: false };
+
+  const targetThaiStatus = mapSalesStatusToThaiSheetLabel(newStatus);
+  const nowIso = new Date().toISOString();
+  const noteTag = String(options?.noteAppend || '').trim();
+  const allowedCurrent = options?.onlyIfCurrentStatusIn;
+
+  const rowIndices: number[] = [];
+  const rowsData: any[][] = [];
+
+  for (let i = 1; i < values.length; i++) {
+    const row = Array.isArray(values[i]) ? [...values[i]] : [];
+    const rowOrderNo = String(row[0] ?? '').replace(/^'+/, '').trim().toUpperCase();
+    if (rowOrderNo !== cleanOrderNo) continue;
+
+    if (allowedCurrent && allowedCurrent.length > 0) {
+      const currentStatus = parseSalesStatusFromThaiSheetLabel(String(row[16] ?? ''));
+      if (!allowedCurrent.includes(currentStatus)) {
+        return { updated: false, appliedStatus: currentStatus };
+      }
+    }
+
+    while (row.length < 18) row.push('');
+    if (noteTag) {
+      const existingNote = String(row[14] ?? '').trim();
+      if (!existingNote.includes(noteTag)) {
+        row[14] = existingNote ? `${existingNote} ${noteTag}` : noteTag;
+      }
+    }
+    row[16] = targetThaiStatus;
+    row[17] = nowIso;
+
+    rowIndices.push(i + 1);
+    rowsData.push(row);
+  }
+
+  if (rowIndices.length === 0) return { updated: false };
+
+  await updateRowsChunked(targetSpreadsheetId, activeTab, rowIndices, rowsData);
+  return { updated: true, appliedStatus: newStatus };
+};
+
+export const updateOrderStatusInSheet = async (
+  config: any,
+  orderOrOrderNumber: Order | string,
+  newStatus: string
+) => {
+  if (typeof orderOrOrderNumber === 'string') {
+    await syncSalesOrderStatusByOrderNumberInSheet(
+      config,
+      orderOrOrderNumber,
+      newStatus as import('../types').OrderStatus
+    );
+    return;
+  }
+  const updatedOrder: Order = { ...orderOrOrderNumber, status: newStatus as import('../types').OrderStatus };
+  const updatedByIndex = await updateOrderInSheet(config, updatedOrder);
+  if (!updatedByIndex && updatedOrder.orderNumber) {
+    await syncSalesOrderStatusByOrderNumberInSheet(
+      config,
+      updatedOrder.orderNumber,
+      newStatus as import('../types').OrderStatus
+    );
+  }
 };
 
 // --- OPTIMIZATION: BATCH FETCH ---
@@ -1696,7 +1837,7 @@ export const parseUsers = (values: any[]): StaffUser[] => {
     id: row[0] ? String(row[0]) : 'user-' + idx,
     name: String(row[1] || ''),
     email: String(row[2] || ''),
-    role: (row[3] || 'sales') as import('../types').StaffRole,
+    role: (row[3] || 'sales_preorder') as import('../types').StaffRole,
     phone: normalizeThaiPhone(row[4]),
     password: String(row[5] || ''),
     status: (row[6] || 'active') as 'active' | 'inactive',
@@ -2972,6 +3113,189 @@ export const updateOnlinePlanRowsInSheet = async (
 
   await updateRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, rowIndices, rowsData);
   return targetRows.length;
+};
+
+/**
+ * Mirrors a Sales Motocycle order (paid items + freebies) into Total_DB_Online -> OnlineDeliveryPlan.
+ * - Creates rows if new (auto-applying postal route mapping if configured).
+ * - Updates rows in-place (preserving existing route/driver/status) if edited.
+ * - Also upserts customer GPS coordinates into OnlineAddressPins when available.
+ */
+export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
+  onlineOpsSpreadsheetId: string,
+  order: Order,
+  products: Product[] = [],
+  options?: { postalCodeOverride?: string; cityOverride?: string }
+): Promise<{ syncedRows: number; planDate: string; pinSynced: boolean }> => {
+  const targetId = extractSheetId(onlineOpsSpreadsheetId);
+  if (!targetId || !order?.orderNumber) {
+    return { syncedRows: 0, planDate: '', pinSynced: false };
+  }
+
+  const { planDate, rows, postalCode, city, addressQuery } =
+    buildOnlineDeliveryPlanRowsFromSalesOrder(order, products, options);
+  if (rows.length === 0) {
+    return { syncedRows: 0, planDate, pinSynced: false };
+  }
+
+  const [existingPlanRows, postalRoutes] = await Promise.all([
+    fetchOnlineDeliveryPlanFromSheet(targetId).catch(() => []),
+    fetchOnlinePostalRoutesFromSheet(targetId).catch(() => []),
+  ]);
+
+  const targetOrderKey = order.orderNumber.trim().toUpperCase();
+  const matchingExisting = existingPlanRows.filter(
+    (r) =>
+      String(r.orderNumber || '').trim().toUpperCase() === targetOrderKey &&
+      typeof r.sheetsRowIndex === 'number' &&
+      r.sheetsRowIndex >= 2
+  );
+
+  // Auto-resolve route/driver from OnlinePostalRoutes if not already assigned
+  const matchedPostalRule =
+    postalCode && postalCode.length === 5
+      ? postalRoutes.find((m) => String(m.postalCode || '').trim() === postalCode)
+      : undefined;
+
+  const preservedRoute =
+    matchingExisting.find((r) => r.assignedRoute)?.assignedRoute ||
+    order.deliveryVehicle ||
+    matchedPostalRule?.routeName ||
+    '';
+  const preservedDriver =
+    matchingExisting.find((r) => r.assignedDriver)?.assignedDriver ||
+    order.deliveryDriverName ||
+    matchedPostalRule?.driverName ||
+    '';
+  const preservedStatus =
+    matchingExisting.length > 0
+      ? matchingExisting[0].deliveryStatus || mapSalesStatusToOnlineStatus(order.status)
+      : mapSalesStatusToOnlineStatus(order.status);
+
+  const nowStr = new Date().toLocaleString('th-TH');
+  const nextRowValues = rows.map((row) =>
+    buildOnlineDeliveryPlanRowValues(
+      planDate,
+      {
+        ...row,
+        deliveryStatus: preservedStatus,
+      },
+      preservedRoute,
+      preservedDriver,
+      nowStr
+    )
+  );
+
+  if (matchingExisting.length > 0) {
+    const updateIndices: number[] = [];
+    const updateData: any[][] = [];
+    const appendData: any[][] = [];
+    const deleteIndices: number[] = [];
+
+    const maxLen = Math.max(matchingExisting.length, nextRowValues.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < matchingExisting.length && i < nextRowValues.length) {
+        updateIndices.push(matchingExisting[i].sheetsRowIndex as number);
+        updateData.push(nextRowValues[i]);
+      } else if (i < nextRowValues.length) {
+        appendData.push(nextRowValues[i]);
+      } else if (i < matchingExisting.length) {
+        deleteIndices.push(matchingExisting[i].sheetsRowIndex as number);
+      }
+    }
+
+    if (updateIndices.length > 0) {
+      await updateRowsChunked(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME, updateIndices, updateData);
+    }
+    if (appendData.length > 0) {
+      await appendRowsChunked(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME, appendData);
+    }
+    if (deleteIndices.length > 0) {
+      await deleteRowsDescending(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME, deleteIndices);
+    }
+  } else {
+    await appendRowsChunked(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME, nextRowValues);
+  }
+
+  // Upsert GPS pin into OnlineAddressPins when customer/order already has valid coordinates
+  let pinSynced = false;
+  const lat = order.location?.latitude;
+  const lng = order.location?.longitude;
+  if (
+    addressQuery &&
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    (Math.abs(lat) > 0.001 || Math.abs(lng) > 0.001)
+  ) {
+    try {
+      const normalizedKey = addressQuery.trim().toLowerCase().replace(/\s+/g, ' ');
+      await upsertOnlineAddressPinsToSheet(targetId, [
+        {
+          addressKey: normalizedKey,
+          lat,
+          lng,
+          formattedAddress: order.location?.address || addressQuery,
+          approximate: false,
+          manualPin: true,
+        },
+      ]);
+      pinSynced = true;
+    } catch (pinErr) {
+      console.warn('Upsert Sales Motocycle GPS pin to OnlineAddressPins failed:', pinErr);
+    }
+  }
+
+  return { syncedRows: rows.length, planDate, pinSynced };
+};
+
+/**
+ * Syncs a Sales Order status change (made from OrderList) into matching rows of OnlineDeliveryPlan.
+ * If cancelled while already assigned to a route/driver, stamps Urgent Cancel metadata so the
+ * driver receives the realtime cancellation alert banner automatically.
+ */
+export const syncOnlineDeliveryPlanStatusFromSalesOrder = async (
+  onlineOpsSpreadsheetId: string,
+  order: Pick<Order, 'orderNumber' | 'customerName'>,
+  newStatus: import('../types').OrderStatus,
+  actorName = 'ทีมขาย'
+): Promise<number> => {
+  const targetId = extractSheetId(onlineOpsSpreadsheetId);
+  const cleanOrderNo = String(order?.orderNumber || '').trim().toUpperCase();
+  if (!targetId || !cleanOrderNo) return 0;
+
+  const existingPlanRows = await fetchOnlineDeliveryPlanFromSheet(targetId).catch(() => []);
+  const matching = existingPlanRows.filter(
+    (r) =>
+      String(r.orderNumber || '').trim().toUpperCase() === cleanOrderNo &&
+      typeof r.sheetsRowIndex === 'number' &&
+      r.sheetsRowIndex >= 2
+  );
+  if (matching.length === 0) return 0;
+
+  const mappedOnlineStatus = mapSalesStatusToOnlineStatus(newStatus);
+  const nowIso = new Date().toISOString();
+
+  const updatedRows: OnlineOrderRawRow[] = matching.map((r) => {
+    let nextSellerNote = r.sellerNote || '';
+    if (mappedOnlineStatus === 'cancelled' && (r.assignedRoute || r.assignedDriver)) {
+      nextSellerNote = stampUrgentCancelSellerNote(nextSellerNote, {
+        cancelledAt: nowIso,
+        cancelledBy: actorName,
+        reason: 'ยกเลิกจากหน้ารายการออเดอร์',
+        routeLabel: r.assignedRoute || '',
+        driverLabel: r.assignedDriver || '',
+      });
+    }
+    return {
+      ...r,
+      deliveryStatus: mappedOnlineStatus,
+      sellerNote: nextSellerNote,
+    };
+  });
+
+  return await updateOnlinePlanRowsInSheet(targetId, updatedRows);
 };
 
 /**

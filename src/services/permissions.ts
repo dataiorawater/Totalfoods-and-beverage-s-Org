@@ -327,7 +327,9 @@ export const ROLE_COLOR_OPTIONS: Array<{
 }> = [
   { value: 'purple', label: 'ม่วง (ผู้ดูแล)', dotClass: 'bg-purple-600', textClass: 'text-purple-700', subtleBgClass: 'bg-purple-50' },
   { value: 'indigo', label: 'คราม (ผู้จัดการ)', dotClass: 'bg-indigo-600', textClass: 'text-indigo-700', subtleBgClass: 'bg-indigo-50' },
-  { value: 'blue', label: 'น้ำเงิน (งานขาย)', dotClass: 'bg-blue-600', textClass: 'text-blue-700', subtleBgClass: 'bg-blue-50' },
+  { value: 'teal', label: 'เขียวน้ำทะเล (หัวหน้างาน)', dotClass: 'bg-teal-600', textClass: 'text-teal-700', subtleBgClass: 'bg-teal-50' },
+  { value: 'blue', label: 'น้ำเงิน (งานขาย Pre-Order)', dotClass: 'bg-blue-600', textClass: 'text-blue-700', subtleBgClass: 'bg-blue-50' },
+  { value: 'cyan', label: 'ฟ้า (งานขาย Motocycle)', dotClass: 'bg-cyan-600', textClass: 'text-cyan-700', subtleBgClass: 'bg-cyan-50' },
   { value: 'amber', label: 'ส้มอำพัน (จัดส่ง)', dotClass: 'bg-amber-600', textClass: 'text-amber-700', subtleBgClass: 'bg-amber-50' },
   { value: 'emerald', label: 'เขียว (ออนไลน์)', dotClass: 'bg-emerald-600', textClass: 'text-emerald-700', subtleBgClass: 'bg-emerald-50' },
   { value: 'rose', label: 'แดงอมชมพู (บัญชี)', dotClass: 'bg-rose-600', textClass: 'text-rose-700', subtleBgClass: 'bg-rose-50' },
@@ -346,9 +348,27 @@ export function getTeamGroupLabel(team?: TeamGroup | string): string {
 }
 
 // ============================================================
-// 7 Built-in Default Role Templates
-// (5 Original + แอดมินงานออนไลน์ + ฝ่ายบัญชี/การเงิน)
+// Built-in Default Role Templates
 // ============================================================
+
+const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
+  'dashboard:view',
+  'orders:view',
+  'orders:create',
+  'orders:edit',
+  'orders:update_status',
+  'customers:view',
+  'customers:create',
+  'customers:edit',
+  'checkin:view',
+  'checkin:create',
+  'checkin:edit',
+  'expenses:view',
+  'expenses:create',
+  'expenses:edit',
+  'online_delivery:view',
+  'online_customer_cases:view',
+];
 
 export const DEFAULT_ROLES: RoleDefinition[] = [
   {
@@ -372,12 +392,12 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
     scopes: { sales: 'all', expenses: 'all' },
   },
   {
-    id: 'sales',
-    name: 'พนักงานขาย (Sales)',
-    description: 'ลงออเดอร์ จัดการลูกค้า เช็คอินร้านค้า และบันทึกค่าใช้จ่ายเฉพาะส่วนของตนเอง',
-    color: 'blue',
+    id: 'supervisor',
+    name: 'หัวหน้างาน (Supervisor)',
+    description: 'กำกับดูแลทีมขายและงานปฏิบัติการ ดูภาพรวมทั้งบริษัท ตรวจเช็คอินและค่าใช้จ่ายของทีม จัดการสายเข้าเยี่ยม ดูแผนจัดส่ง และส่งออกรายงานได้',
+    color: 'teal',
     isSystem: true,
-    baseTeam: 'sales',
+    baseTeam: 'management',
     permissions: [
       'dashboard:view',
       'orders:view',
@@ -393,9 +413,43 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'expenses:view',
       'expenses:create',
       'expenses:edit',
+      'logistics_dashboard:view',
+      'logistics:view',
+      'logistics:edit',
+      'driver_jobs:view',
+      'driver_jobs:view_all',
+      'fleet_vehicles:view',
+      'deposits:view',
+      'hired_vehicles:view',
+      'hired_transfer_slips:view',
+      'maintenance:view',
       'online_delivery:view',
+      'online_delivery:check',
       'online_customer_cases:view',
+      'online_customer_cases:edit',
+      'export:run',
+      'routes:manage',
     ],
+    scopes: { sales: 'all', expenses: 'all' },
+  },
+  {
+    id: 'sales_preorder',
+    name: 'พนักงานขาย ( Pre-Order )',
+    description: 'พนักงานขายรับออเดอร์ล่วงหน้า (Pre-Order) ลงออเดอร์ จัดการลูกค้า เช็คอินร้านค้า และบันทึกค่าใช้จ่ายเฉพาะส่วนของตนเอง',
+    color: 'blue',
+    isSystem: true,
+    baseTeam: 'sales',
+    permissions: [...DEFAULT_SALES_PERMISSIONS],
+    scopes: { sales: 'own', expenses: 'own' },
+  },
+  {
+    id: 'sales_motorcycle',
+    name: 'พนักงานขาย ( Motocycle )',
+    description: 'พนักงานขายหน่วยรถจักรยานยนต์ (Motocycle) ลงออเดอร์ จัดการลูกค้า เช็คอินร้านค้า และบันทึกค่าใช้จ่ายเฉพาะส่วนของตนเอง',
+    color: 'cyan',
+    isSystem: true,
+    baseTeam: 'sales',
+    permissions: [...DEFAULT_SALES_PERMISSIONS],
     scopes: { sales: 'own', expenses: 'own' },
   },
   {
@@ -575,7 +629,9 @@ export function sanitizeRoleColor(raw: unknown, fallback: RoleColorTone = 'slate
   if (
     val === 'purple' ||
     val === 'indigo' ||
+    val === 'teal' ||
     val === 'blue' ||
+    val === 'cyan' ||
     val === 'amber' ||
     val === 'emerald' ||
     val === 'rose' ||
@@ -759,7 +815,8 @@ export function mergeRolesWithDefaults(sheetRoles?: RoleDefinition[] | null): Ro
         name: incoming.name?.trim() || builtIn?.name || cleanId,
         description: incoming.description?.trim() || builtIn?.description || '',
         color: sanitizeRoleColor(incoming.color, builtIn?.color || 'slate'),
-        isSystem: builtIn ? true : Boolean(incoming.isSystem),
+        // Legacy 'sales' role from existing Sheets stays editable/deletable once users move to Pre-Order / Motocycle
+        isSystem: builtIn ? true : cleanId === 'sales' ? false : Boolean(incoming.isSystem),
         baseTeam: sanitizeTeamGroup(incoming.baseTeam, builtIn?.baseTeam || 'general'),
         permissions: migratedPerms,
         scopes: sanitizeScopesMap(incoming.scopes, builtIn?.scopes || { sales: 'own', expenses: 'own' }),
@@ -782,6 +839,11 @@ export function resolveRoleDefinition(
   if (exact) return exact;
   const lowerMatch = list.find((r) => r.id.toLowerCase() === cleanId.toLowerCase());
   if (lowerMatch) return lowerMatch;
+  // Backward-compatibility: legacy 'sales' accounts fall back to sales_preorder if old 'sales' role is removed
+  if (cleanId.toLowerCase() === 'sales') {
+    const preOrderFallback = list.find((r) => r.id === 'sales_preorder');
+    if (preOrderFallback) return preOrderFallback;
+  }
   // Safe default-deny fallback to viewer
   return list.find((r) => r.id === 'viewer') || DEFAULT_ROLES[DEFAULT_ROLES.length - 1];
 }
@@ -898,6 +960,15 @@ export function isUserInTeam(
   return computeEffectiveAccess(user, roles).teamGroup === team;
 }
 
+const ROLE_ENGLISH_SUFFIX_REGEX =
+  /\s*\(\s*(?:Admin|Manager|Supervisor|Sales|Delivery|Driver|Online Admin|Accounting|Viewer|Logistics)\s*\)\s*$/i;
+
+export function formatRoleShortName(name: string | undefined | null): string {
+  const raw = String(name || '').trim();
+  if (!raw) return '';
+  return raw.replace(ROLE_ENGLISH_SUFFIX_REGEX, '').trim() || raw;
+}
+
 export function getRoleDisplayName(
   roleId: string | undefined | null,
   roles?: RoleDefinition[]
@@ -911,7 +982,7 @@ export function getRoleShortDisplayName(
   roles?: RoleDefinition[]
 ): string {
   const name = getRoleDisplayName(roleId, roles);
-  return name.split('(')[0].trim() || name;
+  return formatRoleShortName(name);
 }
 
 // Map every App navigation tab to its required permission key

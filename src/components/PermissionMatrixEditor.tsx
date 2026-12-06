@@ -12,6 +12,7 @@ import {
   PERMISSION_MODULES,
   PermissionRowDef,
   computeEffectiveAccess,
+  formatRoleShortName,
   normalizeUserOverridesAgainstRole,
 } from '../services/permissions';
 import { Check, Lock, RotateCcw } from 'lucide-react';
@@ -183,7 +184,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
               <span aria-hidden="true" className="text-slate-300">
                 ·
               </span>
-              <span>บทบาทหลัก: {props.baseRole.name.split('(')[0].trim()}</span>
+              <span>บทบาทหลัก: {formatRoleShortName(props.baseRole.name)}</span>
               {totalOverrides > 0 ? (
                 <>
                   <span aria-hidden="true" className="text-slate-300">

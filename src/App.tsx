@@ -50,6 +50,10 @@ import { findCustomerDuplicates } from './utils/customerDuplicateUtils';
 import { parseDateRobust, formatThaiDateTime } from './utils/dateUtils';
 import { getRoleShortLabel } from './utils/roleUtils';
 import { getVehicleComplianceAlerts, EXPIRY_WARNING_DAYS } from './utils/fleetUtils';
+import {
+  SALES_MOTOCYCLE_ORDER_PREFIX,
+  isSalesMotocycleOrderNumber,
+} from './utils/onlineOrderCsv';
 
 import {
   appendOrderToSheet,
@@ -59,6 +63,8 @@ import {
   saveRouteToSheet,
   deleteRouteFromSheet,
   updateOrderStatusInSheet,
+  upsertSalesMotocycleOrderToOnlinePlanSheet,
+  syncOnlineDeliveryPlanStatusFromSalesOrder,
   fetchAllDataBulk,
   fetchUsersFromSheets,
   fetchRolesFromSheets,
@@ -1840,7 +1846,10 @@ export default function App() {
     const today = new Date();
     const dateStr = today.toISOString().slice(0, 10).replace(/-/g, '');
     const randomSuffix = Math.floor(100 + Math.random() * 900);
-    const orderNumber = `ORD-${dateStr}-${randomSuffix}`;
+    const isSalesMotocycleUser = currentUser?.role === 'sales_motorcycle';
+    const orderNumber = isSalesMotocycleUser
+      ? `${SALES_MOTOCYCLE_ORDER_PREFIX}${dateStr}-${randomSuffix}`
+      : `ORD-${dateStr}-${randomSuffix}`;
     const newId = `ord-${Date.now()}`;
 
     const newOrder: Order = {
@@ -1858,7 +1867,9 @@ export default function App() {
     showToast(
       'success',
       'บันทึกออเดอร์สำเร็จ!',
-      `สร้างออเดอร์ ${orderNumber} ยอดเงิน ฿${(newOrder.netAmount ?? 0).toLocaleString()}`
+      isSalesMotocycleUser
+        ? `สร้างออเดอร์ ${orderNumber} (Sales Motocycle) ยอดเงิน ฿${(newOrder.netAmount ?? 0).toLocaleString()}`
+        : `สร้างออเดอร์ ${orderNumber} ยอดเงิน ฿${(newOrder.netAmount ?? 0).toLocaleString()}`
     );
 
     // Asynchronously sync to Google Sheets if configured
@@ -1872,6 +1883,31 @@ export default function App() {
         .catch((err) => {
           console.warn('Sync to sheets failed:', err);
         });
+
+      // Mirror Sales Motocycle orders (paid items + freebies + GPS pin) into Total_DB_Online -> OnlineDeliveryPlan
+      if (isSalesMotocycleUser) {
+        const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+        if (onlineOpsId) {
+          upsertSalesMotocycleOrderToOnlinePlanSheet(onlineOpsId, newOrder, products)
+            .then((res) => {
+              if (res.syncedRows > 0) {
+                showToast(
+                  'info',
+                  'ส่งเข้าแผนจัดส่งออนไลน์แล้ว',
+                  `${orderNumber} เข้าแท็บ OnlineDeliveryPlan (${res.syncedRows} รายการ · วันที่ส่ง ${res.planDate})`
+                );
+              }
+            })
+            .catch((err) => {
+              console.warn('Sync Sales Motocycle order to OnlineDeliveryPlan failed:', err);
+              showToast(
+                'error',
+                'ส่งเข้าแผนจัดส่งออนไลน์ไม่สำเร็จ',
+                `บันทึกออเดอร์ ${orderNumber} ในรายการออเดอร์แล้ว แต่ไม่สามารถส่งเข้า OnlineDeliveryPlan ได้`
+              );
+            });
+        }
+      }
     }
 
     // Asynchronously send LINE Notification
@@ -1947,6 +1983,21 @@ export default function App() {
           'ซิงค์กับ Sheets ไม่สำเร็จ',
           'ข้อมูลในระบบถูกอัปเดตแล้ว แต่ไม่สามารถอัปเดตใน Google Sheets ได้ กรุณาตรวจสอบการเชื่อมต่อ'
         );
+      }
+
+      // Also mirror edits for Sales Motocycle orders into OnlineDeliveryPlan
+      if (
+        isSalesMotocycleOrderNumber(updatedOrder.orderNumber) ||
+        currentUser?.role === 'sales_motorcycle'
+      ) {
+        const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+        if (onlineOpsId) {
+          upsertSalesMotocycleOrderToOnlinePlanSheet(onlineOpsId, updatedOrder, products).catch(
+            (err) => {
+              console.warn('Sync updated Sales Motocycle order to OnlineDeliveryPlan failed:', err);
+            }
+          );
+        }
       }
     }
   };
@@ -2267,11 +2318,47 @@ export default function App() {
       realtimeNotifications.markOrderSeenLocally({ ...ord, status: 'completed' });
     }
     if (ord && sheetsConfig?.spreadsheetId) {
-      updateOrderStatusInSheet(sheetsConfig, ord.orderNumber, newStatus).catch((e) =>
+      updateOrderStatusInSheet(sheetsConfig, ord, newStatus).catch((e) =>
         console.warn('Update status in sheet failed:', e)
       );
+
+      // 2-way sync: mirror Sales Motocycle status changes made from OrderList into OnlineDeliveryPlan
+      if (isSalesMotocycleOrderNumber(ord.orderNumber)) {
+        const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+        if (onlineOpsId) {
+          syncOnlineDeliveryPlanStatusFromSalesOrder(
+            onlineOpsId,
+            ord,
+            newStatus,
+            currentUser?.name || 'ทีมขาย'
+          ).catch((e) =>
+            console.warn('Sync Sales Motocycle status to OnlineDeliveryPlan failed:', e)
+          );
+        }
+      }
     }
   };
+
+  // Keep in-memory Sales Order list immediately synced when Logistics or Driver updates a Sales Motocycle order
+  const handleSalesOrderStatusSyncedFromOnline = useCallback(
+    (orderNumber: string, newStatus: OrderStatus) => {
+      const targetKey = String(orderNumber || '').trim().toUpperCase();
+      if (!targetKey) return;
+      setOrders((prev) =>
+        prev.map((o) =>
+          String(o.orderNumber || '').trim().toUpperCase() === targetKey
+            ? { ...o, status: newStatus, updatedAt: new Date().toISOString() }
+            : o
+        )
+      );
+      setSelectedOrderForDetail((prev) =>
+        prev && String(prev.orderNumber || '').trim().toUpperCase() === targetKey
+          ? { ...prev, status: newStatus, updatedAt: new Date().toISOString() }
+          : prev
+      );
+    },
+    []
+  );
 
   // Pull orders, catalog products, staff, customers, and logistics tables from their respective domain Google Sheets
   const handleRefreshFromSheets = useCallback(async () => {
@@ -3778,6 +3865,8 @@ export default function App() {
               sheetsConnected={!!resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps')}
               spreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps')}
               coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
+              salesSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'sales')}
+              onSalesOrderStatusSynced={handleSalesOrderStatusSyncedFromOnline}
               onShowToast={showToast}
             />
           ) : activeTab === 'deposits' ? (
@@ -3864,6 +3953,7 @@ export default function App() {
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
+              onSalesOrderStatusSynced={handleSalesOrderStatusSyncedFromOnline}
               onNavigateToOnlineDelivery={() => handleSelectTab('online_delivery')}
               onNavigateToSummary={() => handleSelectTab('driver_summary')}
             />

@@ -1,8 +1,82 @@
 // Online order CSV & Excel parsing, SKU pack multiplier, Mon-Sat SLA, and Auto-Routing utilities
-import { FleetVehicle } from '../types';
+import { FleetVehicle, Order, Product } from '../types';
 import { normalizeThaiPhone } from './phoneUtils';
 import { CarryoverMeta, parseCarryoverMeta } from './carryoverUtils';
 import { parseUrgentCancelMeta } from './urgentCancelUtils';
+
+export const SALES_MOTOCYCLE_PLATFORM = 'Sales Motocycle';
+export const SALES_MOTOCYCLE_ORDER_PREFIX = 'MC-';
+
+export function isSalesMotocyclePlatform(platform?: string): boolean {
+  const norm = String(platform || '').trim().toLowerCase();
+  return norm === 'sales motocycle' || norm === 'sales motorcycle';
+}
+
+export function isSalesMotocycleOrderNumber(orderNumber?: string): boolean {
+  return String(orderNumber || '').trim().toUpperCase().startsWith(SALES_MOTOCYCLE_ORDER_PREFIX);
+}
+
+export function isSalesMotocycleRow(row?: { platform?: string; orderNumber?: string } | null): boolean {
+  if (!row) return false;
+  return isSalesMotocyclePlatform(row.platform) || isSalesMotocycleOrderNumber(row.orderNumber);
+}
+
+export function extractThaiPostalCodeFromText(text?: string): string {
+  if (!text) return '';
+  const matches = String(text).match(/(?:^|\D)([1-9]\d{4})(?=\D|$)/g);
+  if (!matches || matches.length === 0) return '';
+  const last = matches[matches.length - 1];
+  const digits = last.replace(/\D/g, '');
+  return /^[1-9]\d{4}$/.test(digits) ? digits : '';
+}
+
+export function extractThaiDistrictFromText(text?: string): string {
+  if (!text) return '';
+  const clean = String(text).replace(/\s+/g, ' ').trim();
+  const khetMatch = clean.match(/(?:เขต|อำเภอ|อ\.)\s*([ก-๙a-zA-Z0-9-]+)/);
+  if (khetMatch && khetMatch[1]) {
+    const prefix = khetMatch[0].startsWith('เขต') ? 'เขต' : 'อำเภอ';
+    return `${prefix}${khetMatch[1].trim()}`;
+  }
+  return '';
+}
+
+export function extractCashOnDeliveryLabel(buyerNote?: string): string | null {
+  if (!buyerNote) return null;
+  const match = String(buyerNote).match(/\[?(เก็บเงินสดหน้างาน[^\]]*)\]?/);
+  return match ? match[1].trim() : null;
+}
+
+export function mapSalesStatusToOnlineStatus(status?: Order['status']): OnlineDeliveryStatus {
+  switch (status) {
+    case 'delivering':
+      return 'delivering';
+    case 'completed':
+      return 'completed';
+    case 'cancelled':
+      return 'cancelled';
+    case 'pending':
+    case 'confirmed':
+    default:
+      return 'pending';
+  }
+}
+
+export function mapOnlineStatusToSalesStatus(status?: OnlineDeliveryStatus | string): Order['status'] {
+  switch (status) {
+    case 'delivering':
+      return 'delivering';
+    case 'completed':
+      return 'completed';
+    case 'cancelled':
+      return 'cancelled';
+    case 'deferred':
+    case 'carryover':
+    case 'pending':
+    default:
+      return 'pending';
+  }
+}
 
 export type OnlineDeliveryStatus =
   | 'pending'
@@ -607,7 +681,10 @@ export function enrichOnlineOrderRow(
   row: OnlineOrderRawRow,
   skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
 ): OnlineOrderRawRow {
-  const packInfo = resolveSkuPackInfo(row.sku, row.productName, skuRules);
+  // Sales Motocycle orders enter quantities directly in individual packs/units (1:1), never Shopee x10 bundles
+  const packInfo = isSalesMotocycleRow(row)
+    ? { packsPerUnit: 1, isNonWater: false, matchedBy: 'default' as const }
+    : resolveSkuPackInfo(row.sku, row.productName, skuRules);
   const qty = Math.max(1, Number(row.quantity) || 1);
   const hasSci = isScientificNotationOrderId(row.orderNumber);
   return {
@@ -2141,3 +2218,203 @@ export function buildExportOnlinePlanCsv(
 
   return `\uFEFF${lines.join('\r\n')}`;
 }
+
+function getLocalIsoDateToday(): string {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function formatThaiOrderTimeShort(isoOrDate?: string): string {
+  const d = isoOrDate ? new Date(isoOrDate) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
+  const months = [
+    'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+    'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
+  ];
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = months[d.getMonth()] || '';
+  const year = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${day} ${month} ${year} ${hh}:${mi}`;
+}
+
+function resolveCatalogSkuForSalesItem(
+  products: Product[],
+  productId?: string,
+  name?: string
+): string {
+  if (productId) {
+    const byId = products.find((p) => p.id === productId);
+    if (byId?.sku) return byId.sku.trim();
+  }
+  const cleanName = String(name || '').replace(/^\[(?:แถมฟรี|ของแถม)\]\s*/i, '').trim().toLowerCase();
+  if (cleanName) {
+    const byName = products.find((p) => String(p.name || '').trim().toLowerCase() === cleanName);
+    if (byName?.sku) return byName.sku.trim();
+  }
+  return '';
+}
+
+/**
+ * Converts a Sales Motocycle order (including paid items AND freebies) into OnlineDeliveryPlan rows
+ * with distinct freebie SKU keys so dedup never collides while pack totals stay 100% accurate.
+ */
+export function buildOnlineDeliveryPlanRowsFromSalesOrder(
+  order: Order,
+  products: Product[] = [],
+  options?: { postalCodeOverride?: string; cityOverride?: string }
+): {
+  planDate: string;
+  rows: OnlineOrderRawRow[];
+  postalCode: string;
+  city: string;
+  addressQuery: string;
+} {
+  const dateMatch = String(order.requestedDeliveryDate || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  const planDate = dateMatch ? dateMatch[1] : getLocalIsoDateToday();
+  const timeSlotPart = String(order.requestedDeliveryDate || '')
+    .replace(/^\d{4}-\d{2}-\d{2}/, '')
+    .trim();
+
+  const rawAddress = String(order.location?.address || '').trim();
+  const postalCode =
+    String(options?.postalCodeOverride || '').replace(/\D/g, '').slice(0, 5) ||
+    extractThaiPostalCodeFromText(rawAddress);
+  const city =
+    String(options?.cityOverride || '').trim() ||
+    extractThaiDistrictFromText(rawAddress);
+  const fullAddress =
+    postalCode && rawAddress && !rawAddress.includes(postalCode)
+      ? `${rawAddress} ${postalCode}`
+      : rawAddress || (postalCode ? `รหัสไปรษณีย์ ${postalCode}` : '');
+
+  const cleanPhone = normalizeThaiPhone(order.customerPhone || '');
+  const netAmt = Number(order.netAmount) || 0;
+  const paymentTag =
+    order.paymentMethod === 'cash'
+      ? `[เก็บเงินสดหน้างาน ฿${netAmt.toLocaleString()}]`
+      : order.paymentMethod === 'credit'
+        ? `[เครดิต ฿${netAmt.toLocaleString()}]`
+        : `[โอนเงินแล้ว ฿${netAmt.toLocaleString()}]`;
+
+  const buyerNoteParts = [
+    paymentTag,
+    timeSlotPart,
+    String(order.note || '').trim(),
+  ].filter(Boolean);
+  const buyerNote = buyerNoteParts.join(' ');
+
+  const sellerNoteParts = [
+    order.salespersonName ? `เซลล์: ${order.salespersonName}` : '',
+    order.requireTaxInvoice ? 'ขอใบกำกับภาษี' : '',
+  ].filter(Boolean);
+  const sellerNote = sellerNoteParts.join(' · ');
+
+  const orderTime = formatThaiOrderTimeShort(order.createdAt);
+  const deliveryStatus = mapSalesStatusToOnlineStatus(order.status);
+  const isMasked = !postalCode || postalCode.length !== 5;
+
+  const rows: OnlineOrderRawRow[] = [];
+  const usedSkuCounter = new Map<string, number>();
+
+  const makeUniqueSku = (rawSku: string, fallbackPrefix: string, isFreebie: boolean): string => {
+    const base = (rawSku || fallbackPrefix).trim().toUpperCase();
+    const tagged = isFreebie ? (base.endsWith('-FREE') ? base : `${base}-FREE`) : base;
+    const count = (usedSkuCounter.get(tagged) || 0) + 1;
+    usedSkuCounter.set(tagged, count);
+    return count > 1 ? `${tagged}-${count}` : tagged;
+  };
+
+  (order.items || []).forEach((item, idx) => {
+    const qty = Math.max(1, Number(item.quantity) || 1);
+    const catalogSku = resolveCatalogSkuForSalesItem(products, item.productId, item.name);
+    const sku = makeUniqueSku(catalogSku, `MC-ITEM-${idx + 1}`, false);
+    rows.push(
+      enrichOnlineOrderRow({
+        rowIndex: idx + 1,
+        planDate,
+        orderNumber: order.orderNumber,
+        platform: SALES_MOTOCYCLE_PLATFORM,
+        recipientName: order.customerName || 'ลูกค้า',
+        phone: cleanPhone,
+        rawPhone: order.customerPhone || '',
+        address: fullAddress,
+        city,
+        postalCode: isMasked ? 'UNKNOWN' : postalCode,
+        rawPostalCode: postalCode,
+        isMasked,
+        productName: item.name || 'สินค้า',
+        sku,
+        quantity: qty,
+        buyerNote,
+        sellerNote,
+        orderTime,
+        assignedRoute: order.deliveryVehicle || '',
+        assignedDriver: order.deliveryDriverName || '',
+        deliveryStatus,
+        updatedAt: order.updatedAt || new Date().toISOString(),
+        source: 'sheets',
+      })
+    );
+  });
+
+  (order.freebies || []).forEach((freebie, idx) => {
+    const qty = Math.max(1, Number(freebie.quantity) || 1);
+    const catalogSku = resolveCatalogSkuForSalesItem(products, freebie.productId, freebie.name);
+    const sku = makeUniqueSku(catalogSku, `MC-FREE-${idx + 1}`, true);
+    const cleanFreebieName = String(freebie.name || 'ของแถม')
+      .replace(/^\[(?:แถมฟรี|ของแถม)\]\s*/i, '')
+      .trim();
+    rows.push(
+      enrichOnlineOrderRow({
+        rowIndex: rows.length + 1,
+        planDate,
+        orderNumber: order.orderNumber,
+        platform: SALES_MOTOCYCLE_PLATFORM,
+        recipientName: order.customerName || 'ลูกค้า',
+        phone: cleanPhone,
+        rawPhone: order.customerPhone || '',
+        address: fullAddress,
+        city,
+        postalCode: isMasked ? 'UNKNOWN' : postalCode,
+        rawPostalCode: postalCode,
+        isMasked,
+        productName: `[ของแถม] ${cleanFreebieName}`,
+        sku,
+        quantity: qty,
+        buyerNote,
+        sellerNote,
+        orderTime,
+        assignedRoute: order.deliveryVehicle || '',
+        assignedDriver: order.deliveryDriverName || '',
+        deliveryStatus,
+        updatedAt: order.updatedAt || new Date().toISOString(),
+        source: 'sheets',
+      })
+    );
+  });
+
+  const cleanAddrForPin = fullAddress.replace(/\*+/g, '').replace(/\s+/g, ' ').trim();
+  const pinParts: string[] = [];
+  if (cleanAddrForPin.length >= 6) {
+    pinParts.push(cleanAddrForPin);
+    if (city && !cleanAddrForPin.includes(city)) pinParts.push(city);
+    if (postalCode && !cleanAddrForPin.includes(postalCode)) pinParts.push(postalCode);
+  } else {
+    if (city) pinParts.push(city);
+    if (postalCode) pinParts.push(postalCode);
+  }
+
+  return {
+    planDate,
+    rows,
+    postalCode,
+    city,
+    addressQuery: pinParts.join(' '),
+  };
+}
+

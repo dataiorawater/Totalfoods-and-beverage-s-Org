@@ -42,6 +42,7 @@ import {
   mergeOnlineDeliveryPods,
   resolveDomainSpreadsheetId,
   saveLocalOnlineDeliveryPods,
+  syncSalesOrderStatusByOrderNumberInSheet,
   updateOnlinePlanRowsInSheet,
   upsertOnlineDeliveryPodToSheet,
 } from '../services/googleSheets';
@@ -59,8 +60,11 @@ import {
   OnlineDeliveryStatus,
   OnlineGroupedOrder,
   OnlineOrderRawRow,
+  extractCashOnDeliveryLabel,
   groupOnlineOrdersByPostalCode,
+  isSalesMotocycleRow,
   loadSkuPackRules,
+  mapOnlineStatusToSalesStatus,
 } from '../utils/onlineOrderCsv';
 import {
   CARRYOVER_REASON_PRESETS,
@@ -91,6 +95,7 @@ interface DriverOnlineDeliveryViewProps {
   sheetsConfig: SheetsConfig;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
+  onSalesOrderStatusSynced?: (orderNumber: string, newStatus: import('../types').OrderStatus) => void;
   onNavigateToOnlineDelivery?: () => void;
   onNavigateToSummary?: () => void;
 }
@@ -271,6 +276,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   sheetsConfig,
   sheetsConnected,
   onShowToast,
+  onSalesOrderStatusSynced,
   onNavigateToOnlineDelivery,
   onNavigateToSummary,
 }) => {
@@ -1057,6 +1063,34 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         await updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows);
       }
 
+      // 6. 2-way sync back to Sales DB Orders tab when this order originates from Sales Motocycle
+      const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+      if (salesSpreadsheetId && isSalesMotocycleRow(activeOrder)) {
+        const mappedSalesStatus = mapOnlineStatusToSalesStatus(podStatus);
+        const noteAppend =
+          podStatus === 'completed'
+            ? `[ส่งสำเร็จโดย: ${driverName} ${nowMeta.timeDisplay}]`
+            : podStatus === 'deferred' && driverNote.trim()
+              ? `[เลื่อนส่ง: ${driverNote.trim()}]`
+              : podStatus === 'cancelled' && driverNote.trim()
+                ? `[ยกเลิกหน้างาน: ${driverNote.trim()}]`
+                : undefined;
+        try {
+          setSubmitStepLabel('กำลังอัปเดตสถานะกลับหน้ารายการออเดอร์เซลล์...');
+          const syncRes = await syncSalesOrderStatusByOrderNumberInSheet(
+            salesSpreadsheetId,
+            activeOrder.orderNumber,
+            mappedSalesStatus,
+            { noteAppend }
+          );
+          if (syncRes.updated) {
+            onSalesOrderStatusSynced?.(activeOrder.orderNumber, mappedSalesStatus);
+          }
+        } catch (salesSyncErr) {
+          console.warn('Sync driver POD back to Sales DB failed:', salesSyncErr);
+        }
+      }
+
       // Update local React + localStorage state immediately
       setAllPlanRows((prev) =>
         prev.map((r) =>
@@ -1230,6 +1264,31 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         }
       } else {
         savedPods.push(...builtPods);
+      }
+
+      // 2b) Mirror bulk defer status back to Sales DB Orders for any Sales Motocycle orders
+      const bulkSalesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+      if (bulkSalesSpreadsheetId) {
+        const mcPendingStops = pendingStops.filter((ord) => isSalesMotocycleRow(ord));
+        if (mcPendingStops.length > 0) {
+          await Promise.all(
+            mcPendingStops.map(async (ord) => {
+              try {
+                const syncRes = await syncSalesOrderStatusByOrderNumberInSheet(
+                  bulkSalesSpreadsheetId,
+                  ord.orderNumber,
+                  'pending',
+                  { noteAppend: `[เลื่อนส่ง: ${effectiveReason}]` }
+                );
+                if (syncRes.updated) {
+                  onSalesOrderStatusSynced?.(ord.orderNumber, 'pending');
+                }
+              } catch (err) {
+                console.warn('Sync bulk defer to Sales DB failed:', err);
+              }
+            })
+          );
+        }
       }
 
       // 3) Update local React & localStorage immediately
@@ -1687,7 +1746,15 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                           {ord.orderNumber}
                         </span>
                         <span className="text-slate-300">·</span>
-                        <span className="font-semibold text-slate-600">{ord.platform}</span>
+                        <span
+                          className={
+                            isSalesMotocycleRow(ord)
+                              ? 'font-extrabold text-cyan-700'
+                              : 'font-semibold text-slate-600'
+                          }
+                        >
+                          {ord.platform}
+                        </span>
                         {ord.carryoverMeta.isCarryover && (
                           <>
                             <span className="text-slate-300">·</span>
@@ -1715,6 +1782,15 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                       <h2 className="text-base font-extrabold text-slate-900 mt-1 leading-snug">
                         {ord.recipientName || 'ไม่ระบุชื่อผู้รับ'}
                       </h2>
+                      {(() => {
+                        const codLabel = extractCashOnDeliveryLabel(ord.buyerNote);
+                        if (!codLabel) return null;
+                        return (
+                          <p className="text-xs font-extrabold text-amber-800 bg-amber-100/90 border border-amber-300 rounded-lg px-2 py-0.5 mt-1 inline-block">
+                            💵 {codLabel}
+                          </p>
+                        );
+                      })()}
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0 pt-0.5">

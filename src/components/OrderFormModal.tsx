@@ -5,34 +5,33 @@ import { toTelHref } from '../utils/phoneUtils';
 import { parseDateRobust } from '../utils/dateUtils';
 import { getRoleShortDisplayName } from '../services/permissions';
 import {
+  extractThaiDistrictFromText,
+  extractThaiPostalCodeFromText,
+  isSalesMotocycleOrderNumber,
+} from '../utils/onlineOrderCsv';
+import {
   X,
   Plus,
   Minus,
   Trash2,
   MapPin,
   Phone,
-  User,
   Users,
   Calendar,
   Package,
-  FileText,
   Banknote,
   Send,
   Loader2,
-  ExternalLink,
   CheckCircle2,
   Search,
   Clock,
   CalendarDays,
   RefreshCw,
   Check,
-  Tag,
-  ShoppingCart,
-  Layers,
-  Building,
   Lock,
   Gift,
   Receipt,
+  Truck,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 
@@ -71,6 +70,9 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   // 1. Salesperson: Auto loaded from login
   const [salespersonName, setSalespersonName] = useState(currentUser.name);
   const [isRefreshingCatalog, setIsRefreshingCatalog] = useState(false);
+  const isSalesMotocycleOrder =
+    currentUser?.role === 'sales_motorcycle' ||
+    isSalesMotocycleOrderNumber(editingOrder?.orderNumber);
 
   // 2. Order Date & Time: Auto-filled with current date/time
   const getNowFormatted = () => {
@@ -127,7 +129,16 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
     setCustomerName(c.name ? String(c.name) : '');
     setCustomerPhone(c.phone !== undefined && c.phone !== null ? String(c.phone) : '');
     if (c.address) {
-      setAddress(String(c.address));
+      const addrStr = String(c.address);
+      setAddress(addrStr);
+      const extractedZip = extractThaiPostalCodeFromText(addrStr);
+      if (extractedZip) setDeliveryPostalCode(extractedZip);
+      const extractedCity = extractThaiDistrictFromText(addrStr);
+      if (extractedCity) setDeliveryCity(extractedCity);
+    }
+    if (typeof c.latitude === 'number' && typeof c.longitude === 'number') {
+      setLatitude(c.latitude);
+      setLongitude(c.longitude);
     }
     if (c.mapsUrl) {
       setMapsUrl(String(c.mapsUrl));
@@ -179,10 +190,9 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   // 4. Products & Items
   const [selectedItems, setSelectedItems] = useState<OrderItem[]>([]);
   const [freebieItems, setFreebieItems] = useState<FreebieItem[]>([]);
-
-  // Product selector modal/dropdown helpers
-  const [searchProduct, setSearchProduct] = useState('');
-  const [productCategory, setProductCategory] = useState('all');
+  const [customProductRowIds, setCustomProductRowIds] = useState<string[]>([]);
+  const [customFreebieRowIds, setCustomFreebieRowIds] = useState<string[]>([]);
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
 
   // 5. Requested Delivery Date (วันที่ต้องการสินค้า)
   const getTomorrowDate = () => {
@@ -223,6 +233,8 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
 
   // Customer Location (Auto filled from selected customer)
   const [address, setAddress] = useState('');
+  const [deliveryCity, setDeliveryCity] = useState('');
+  const [deliveryPostalCode, setDeliveryPostalCode] = useState('');
   const [latitude, setLatitude] = useState<number | undefined>(undefined);
   const [longitude, setLongitude] = useState<number | undefined>(undefined);
   const [mapsUrl, setMapsUrl] = useState('');
@@ -254,8 +266,35 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       }
       setCustomerName(editingOrder.customerName ? String(editingOrder.customerName) : '');
       setCustomerPhone(editingOrder.customerPhone !== undefined && editingOrder.customerPhone !== null ? String(editingOrder.customerPhone) : '');
-      setSelectedItems(editingOrder.items ? [...editingOrder.items] : []);
-      setFreebieItems(editingOrder.freebies ? [...editingOrder.freebies] : []);
+      const hydratedItems: OrderItem[] = (editingOrder.items || []).map((it, idx) => ({
+        ...it,
+        id: it.id || `edit-item-${idx}-${Date.now()}`,
+      }));
+      const hydratedFreebies: FreebieItem[] = (editingOrder.freebies || []).map((fb, idx) => ({
+        ...fb,
+        id: fb.id || `edit-fb-${idx}-${Date.now()}`,
+      }));
+      setSelectedItems(hydratedItems);
+      setFreebieItems(hydratedFreebies);
+      setCustomProductRowIds(
+        hydratedItems
+          .filter(
+            (it) =>
+              it.name &&
+              !products.some((p) => (it.productId && p.id === it.productId) || p.name === it.name)
+          )
+          .map((it) => it.id)
+      );
+      setCustomFreebieRowIds(
+        hydratedFreebies
+          .filter(
+            (fb) =>
+              fb.name &&
+              !products.some((p) => (fb.productId && p.id === fb.productId) || p.name === fb.name)
+          )
+          .map((fb) => fb.id)
+      );
+      setPriceDrafts({});
 
       if (editingOrder.requestedDeliveryDate) {
         const match = editingOrder.requestedDeliveryDate.match(/^\d{4}-\d{2}-\d{2}/);
@@ -278,7 +317,10 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       setNote(editingOrder.note || '');
       setPaymentMethod(editingOrder.paymentMethod === 'cash' ? 'cash' : 'transfer');
       setDiscount(editingOrder.discount || 0);
-      setAddress(editingOrder.location?.address || '');
+      const editAddr = editingOrder.location?.address || '';
+      setAddress(editAddr);
+      setDeliveryPostalCode(extractThaiPostalCodeFromText(editAddr));
+      setDeliveryCity(extractThaiDistrictFromText(editAddr));
       setLatitude(editingOrder.location?.latitude);
       setLongitude(editingOrder.location?.longitude);
       setMapsUrl(editingOrder.location?.mapsUrl || '');
@@ -298,11 +340,16 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       setCustomerName('');
       setCustomerPhone('');
       setAddress('');
+      setDeliveryCity('');
+      setDeliveryPostalCode('');
       setLatitude(undefined);
       setLongitude(undefined);
       setMapsUrl('');
       setSelectedItems([]);
       setFreebieItems([]);
+      setCustomProductRowIds([]);
+      setCustomFreebieRowIds([]);
+      setPriceDrafts({});
       setNote('');
       setDiscount(0);
       setPaymentMethod('transfer');
@@ -324,38 +371,18 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
     }
   }, [editingOrder, isOpen, initialCustomer]);
 
-  // Toggle selection of product from catalog (Select only - quantity entered in cart)
-  const handleToggleProductSelection = (prod: Product) => {
-    const existingIndex = selectedItems.findIndex((it) => it.productId === prod.id);
-    if (existingIndex > -1) {
-      handleRemoveItem(existingIndex);
-    } else {
-      setSelectedItems([
-        ...selectedItems,
-        {
-          id: `item-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
-          productId: prod.id,
-          name: prod.name,
-          quantity: 1,
-          unitPrice: prod.price,
-          subtotal: prod.price,
-          unit: prod.unit,
-        },
-      ]);
+  // Resolve dropdown value for a product/freebie row
+  const getCatalogSelectValue = (
+    row: { id: string; productId?: string; name: string },
+    customRowIds: string[]
+  ) => {
+    if (customRowIds.includes(row.id)) return '__custom__';
+    if (row.productId && products.some((p) => p.id === row.productId)) return row.productId;
+    if (row.name) {
+      const matchedByName = products.find((p) => p.name === row.name);
+      return matchedByName ? matchedByName.id : '__custom__';
     }
-  };
-
-  // Check if product is in selected items
-  const isProductSelected = (productId?: string) => {
-    if (!productId) return false;
-    return selectedItems.some((it) => it.productId === productId);
-  };
-
-  // Check if product is in selected items and get quantity
-  const getItemQuantity = (productId?: string) => {
-    if (!productId) return 0;
-    const found = selectedItems.find((it) => it.productId === productId);
-    return found ? found.quantity : 0;
+    return '';
   };
 
   // Refresh Catalog from Google Sheets
@@ -371,100 +398,279 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
     }
   };
 
-  // Custom Item
-  const handleAddCustomItem = () => {
-    setSelectedItems([
-      ...selectedItems,
+  // --- Product Items (รายการสินค้า) Row Handlers ---
+  const handleAddProductRow = () => {
+    const newId = `item-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    setSelectedItems((prev) => [
+      ...prev,
       {
-        id: `custom-${Date.now()}`,
-        name: 'สินค้าสั่งพิเศษ',
+        id: newId,
+        productId: undefined,
+        name: '',
         quantity: 1,
-        unitPrice: 100,
-        subtotal: 100,
+        unitPrice: 0,
+        subtotal: 0,
         unit: 'ชิ้น',
       },
     ]);
   };
 
-  // Update item quantity
-  const handleUpdateQty = (index: number, newQty: number) => {
-    if (newQty <= 0) {
-      handleRemoveItem(index);
+  const handleSelectProductForRow = (index: number, selectedValue: string) => {
+    const targetItem = selectedItems[index];
+    if (!targetItem) return;
+
+    if (selectedValue === '__custom__') {
+      setCustomProductRowIds((prev) => (prev.includes(targetItem.id) ? prev : [...prev, targetItem.id]));
+      setSelectedItems((prev) =>
+        prev.map((it, idx) =>
+          idx === index
+            ? {
+                ...it,
+                productId: undefined,
+                unit: it.unit || 'ชิ้น',
+              }
+            : it
+        )
+      );
       return;
     }
-    const updated = [...selectedItems];
-    updated[index].quantity = newQty;
-    updated[index].subtotal = newQty * updated[index].unitPrice;
-    setSelectedItems(updated);
-  };
 
-  // Update item price
-  const handleUpdatePrice = (index: number, newPrice: number) => {
-    const updated = [...selectedItems];
-    updated[index].unitPrice = Math.max(0, newPrice);
-    updated[index].subtotal = updated[index].quantity * updated[index].unitPrice;
-    setSelectedItems(updated);
-  };
+    setCustomProductRowIds((prev) => prev.filter((id) => id !== targetItem.id));
+    setPriceDrafts((prev) => {
+      const next = { ...prev };
+      delete next[targetItem.id];
+      return next;
+    });
 
-  // Update item name
-  const handleUpdateName = (index: number, newName: string) => {
-    const updated = [...selectedItems];
-    updated[index].name = newName;
-    setSelectedItems(updated);
-  };
-
-  // Remove item
-  const handleRemoveItem = (index: number) => {
-    setSelectedItems(selectedItems.filter((_, i) => i !== index));
-  };
-
-  // --- Complimentary Items (รายการสินค้าแถมฟรี) Helpers ---
-  const handleAddFreebieFromProduct = (prod: Product) => {
-    const existingIndex = freebieItems.findIndex((it) => it.productId === prod.id);
-    if (existingIndex > -1) {
-      const updated = [...freebieItems];
-      updated[existingIndex].quantity += 1;
-      setFreebieItems(updated);
-    } else {
-      setFreebieItems([
-        ...freebieItems,
-        {
-          id: `fb-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
-          productId: prod.id,
-          name: prod.name,
-          quantity: 1,
-          unit: prod.unit || 'ชิ้น',
-          note: 'แถมฟรี',
-        },
-      ]);
+    if (!selectedValue) {
+      setSelectedItems((prev) =>
+        prev.map((it, idx) =>
+          idx === index
+            ? {
+                ...it,
+                productId: undefined,
+                name: '',
+                unitPrice: 0,
+                subtotal: 0,
+                unit: 'ชิ้น',
+              }
+            : it
+        )
+      );
+      return;
     }
+
+    const prod = products.find((p) => p.id === selectedValue);
+    if (!prod) return;
+    const price = Math.max(0, Number(prod.price) || 0);
+    setSelectedItems((prev) =>
+      prev.map((it, idx) =>
+        idx === index
+          ? {
+              ...it,
+              productId: prod.id,
+              name: prod.name,
+              unit: prod.unit || 'ชิ้น',
+              unitPrice: price,
+              subtotal: (it.quantity || 0) * price,
+            }
+          : it
+      )
+    );
+  };
+
+  const handleUpdateQty = (index: number, newQty: number) => {
+    const safeQty = Math.max(0, Math.floor(Number.isFinite(newQty) ? newQty : 0));
+    setSelectedItems((prev) =>
+      prev.map((it, idx) =>
+        idx === index
+          ? {
+              ...it,
+              quantity: safeQty,
+              subtotal: safeQty * it.unitPrice,
+            }
+          : it
+      )
+    );
+  };
+
+  const handleStepQty = (index: number, delta: number) => {
+    setSelectedItems((prev) =>
+      prev.map((it, idx) => {
+        if (idx !== index) return it;
+        const nextQty = Math.max(1, (it.quantity || 0) + delta);
+        return {
+          ...it,
+          quantity: nextQty,
+          subtotal: nextQty * it.unitPrice,
+        };
+      })
+    );
+  };
+
+  const handleUpdatePriceInput = (index: number, rawValue: string) => {
+    const targetItem = selectedItems[index];
+    if (!targetItem) return;
+    setPriceDrafts((prev) => ({ ...prev, [targetItem.id]: rawValue }));
+    const parsed = rawValue.trim() === '' ? 0 : Math.max(0, parseFloat(rawValue) || 0);
+    setSelectedItems((prev) =>
+      prev.map((it, idx) =>
+        idx === index
+          ? {
+              ...it,
+              unitPrice: parsed,
+              subtotal: it.quantity * parsed,
+            }
+          : it
+      )
+    );
+  };
+
+  const handleUpdateName = (index: number, newName: string) => {
+    setSelectedItems((prev) =>
+      prev.map((it, idx) => (idx === index ? { ...it, name: newName } : it))
+    );
+  };
+
+  const handleUpdateUnit = (index: number, newUnit: string) => {
+    setSelectedItems((prev) =>
+      prev.map((it, idx) => (idx === index ? { ...it, unit: newUnit } : it))
+    );
+  };
+
+  const handleRemoveItem = (index: number) => {
+    const targetItem = selectedItems[index];
+    if (targetItem) {
+      setCustomProductRowIds((prev) => prev.filter((id) => id !== targetItem.id));
+      setPriceDrafts((prev) => {
+        const next = { ...prev };
+        delete next[targetItem.id];
+        return next;
+      });
+    }
+    setSelectedItems((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  // --- Complimentary Items (รายการสินค้าแถมฟรี) Row Handlers (ไม่ล๊อคราคา) ---
+  const handleAddFreebieRow = () => {
+    const newId = `fb-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+    setFreebieItems((prev) => [
+      ...prev,
+      {
+        id: newId,
+        productId: undefined,
+        name: '',
+        quantity: 1,
+        unit: 'ชิ้น',
+        note: '',
+      },
+    ]);
+  };
+
+  const handleSelectFreebieProductForRow = (index: number, selectedValue: string) => {
+    const targetRow = freebieItems[index];
+    if (!targetRow) return;
+
+    if (selectedValue === '__custom__') {
+      setCustomFreebieRowIds((prev) => (prev.includes(targetRow.id) ? prev : [...prev, targetRow.id]));
+      setFreebieItems((prev) =>
+        prev.map((fb, idx) =>
+          idx === index
+            ? {
+                ...fb,
+                productId: undefined,
+                unit: fb.unit || 'ชิ้น',
+              }
+            : fb
+        )
+      );
+      return;
+    }
+
+    setCustomFreebieRowIds((prev) => prev.filter((id) => id !== targetRow.id));
+
+    if (!selectedValue) {
+      setFreebieItems((prev) =>
+        prev.map((fb, idx) =>
+          idx === index
+            ? {
+                ...fb,
+                productId: undefined,
+                name: '',
+                unit: 'ชิ้น',
+              }
+            : fb
+        )
+      );
+      return;
+    }
+
+    const prod = products.find((p) => p.id === selectedValue);
+    if (!prod) return;
+    setFreebieItems((prev) =>
+      prev.map((fb, idx) =>
+        idx === index
+          ? {
+              ...fb,
+              productId: prod.id,
+              name: prod.name,
+              unit: prod.unit || 'ชิ้น',
+            }
+          : fb
+      )
+    );
   };
 
   const handleUpdateFreebieQty = (index: number, newQty: number) => {
-    if (newQty <= 0) {
-      handleRemoveFreebie(index);
-      return;
-    }
-    const updated = [...freebieItems];
-    updated[index].quantity = newQty;
-    setFreebieItems(updated);
+    const safeQty = Math.max(0, Math.floor(Number.isFinite(newQty) ? newQty : 0));
+    setFreebieItems((prev) =>
+      prev.map((fb, idx) => (idx === index ? { ...fb, quantity: safeQty } : fb))
+    );
+  };
+
+  const handleStepFreebieQty = (index: number, delta: number) => {
+    setFreebieItems((prev) =>
+      prev.map((fb, idx) =>
+        idx === index ? { ...fb, quantity: Math.max(1, (fb.quantity || 0) + delta) } : fb
+      )
+    );
+  };
+
+  const handleUpdateFreebieName = (index: number, newName: string) => {
+    setFreebieItems((prev) =>
+      prev.map((fb, idx) => (idx === index ? { ...fb, name: newName } : fb))
+    );
+  };
+
+  const handleUpdateFreebieUnit = (index: number, newUnit: string) => {
+    setFreebieItems((prev) =>
+      prev.map((fb, idx) => (idx === index ? { ...fb, unit: newUnit } : fb))
+    );
   };
 
   const handleUpdateFreebieNote = (index: number, newNote: string) => {
-    const updated = [...freebieItems];
-    updated[index].note = newNote;
-    setFreebieItems(updated);
+    setFreebieItems((prev) =>
+      prev.map((fb, idx) => (idx === index ? { ...fb, note: newNote } : fb))
+    );
   };
 
   const handleRemoveFreebie = (index: number) => {
-    setFreebieItems(freebieItems.filter((_, i) => i !== index));
+    const targetRow = freebieItems[index];
+    if (targetRow) {
+      setCustomFreebieRowIds((prev) => prev.filter((id) => id !== targetRow.id));
+    }
+    setFreebieItems((prev) => prev.filter((_, i) => i !== index));
   };
 
   // Auto-calculated totals
-  const totalQuantity = selectedItems.reduce((acc, item) => acc + item.quantity, 0);
-  const totalFreebieQuantity = freebieItems.reduce((acc, item) => acc + item.quantity, 0);
+  const validFreebiesForSummary = useMemo(
+    () => freebieItems.filter((item) => String(item.name || '').trim().length > 0 && item.quantity > 0),
+    [freebieItems]
+  );
+  const totalQuantity = selectedItems.reduce((acc, item) => acc + (item.quantity || 0), 0);
+  const totalFreebieQuantity = validFreebiesForSummary.reduce((acc, item) => acc + (item.quantity || 0), 0);
   const overallTotalQuantity = totalQuantity + totalFreebieQuantity;
-  const totalAmount = selectedItems.reduce((acc, item) => acc + item.subtotal, 0);
+  const totalAmount = selectedItems.reduce((acc, item) => acc + (item.subtotal || 0), 0);
   const netAmount = Math.max(0, totalAmount - (discount || 0));
 
   // Form Submission
@@ -484,10 +690,38 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       return;
     }
     if (selectedItems.length === 0) {
-      setErrorMessage('กรุณาเลือกรายการสินค้าอย่างน้อย 1 รายการ');
+      setErrorMessage('กรุณาเพิ่มรายการสินค้าอย่างน้อย 1 รายการ');
       return;
     }
-    
+    const hasEmptyProduct = selectedItems.some((item) => !String(item.name || '').trim());
+    if (hasEmptyProduct) {
+      setErrorMessage('กรุณาเลือกสินค้าให้ครบทุกรายการ หรือลบแถวที่ไม่ได้ใช้งาน');
+      return;
+    }
+    const hasInvalidProductQty = selectedItems.some((item) => !item.quantity || item.quantity <= 0);
+    if (hasInvalidProductQty) {
+      setErrorMessage('กรุณาระบุจำนวนสินค้าให้มากกว่า 0 ทุกรายการ');
+      return;
+    }
+    const hasInvalidFreebieQty = freebieItems.some(
+      (fb) => String(fb.name || '').trim().length > 0 && (!fb.quantity || fb.quantity <= 0)
+    );
+    if (hasInvalidFreebieQty) {
+      setErrorMessage('กรุณาระบุจำนวนสินค้าแถมให้มากกว่า 0');
+      return;
+    }
+    if (isSalesMotocycleOrder) {
+      const cleanZip = String(deliveryPostalCode || '').replace(/\D/g, '');
+      if (!/^[1-9]\d{4}$/.test(cleanZip)) {
+        setErrorMessage('กรุณาระบุรหัสไปรษณีย์จัดส่ง 5 หลักให้ถูกต้อง เพื่อให้ระบบจัดแผนออนไลน์จับสายรถให้อัตโนมัติ');
+        return;
+      }
+      if (!String(address || '').trim()) {
+        setErrorMessage('กรุณาระบุที่อยู่จัดส่งสำหรับส่งเข้าแผนจัดส่งออนไลน์');
+        return;
+      }
+    }
+
     if (editingOrder && onUpdateOrder) {
       if (editingOrder.status === 'delivering' || editingOrder.status === 'completed') {
         setErrorMessage('ไม่สามารถบันทึกการแก้ไขได้ เนื่องจากออเดอร์นี้อยู่ในสถานะกำลังจัดส่งหรือส่งมอบสำเร็จแล้ว');
@@ -504,8 +738,40 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       const cleanCustName = String(customerName || '').trim();
       const cleanCustPhone = String(customerPhone || '').trim();
       const cleanSalesperson = String(salespersonName || '').trim() || currentUser.name;
-      const cleanAddress = String(address || '').trim();
+      const rawAddress = String(address || '').trim();
+      const cleanCity = String(deliveryCity || '').trim();
+      const cleanZip = String(deliveryPostalCode || '').replace(/\D/g, '').slice(0, 5);
+      const addressParts = [rawAddress];
+      if (cleanCity && !rawAddress.includes(cleanCity)) addressParts.push(cleanCity);
+      if (cleanZip && !rawAddress.includes(cleanZip)) addressParts.push(cleanZip);
+      const cleanAddress = addressParts.filter(Boolean).join(' ').trim();
       const cleanNote = String(note || '').trim();
+
+      const cleanedItems: OrderItem[] = selectedItems.map((it) => {
+        const qty = Math.max(1, Math.floor(it.quantity || 1));
+        const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+        return {
+          ...it,
+          name: String(it.name || '').trim(),
+          unit: String(it.unit || 'ชิ้น').trim() || 'ชิ้น',
+          quantity: qty,
+          unitPrice,
+          subtotal: qty * unitPrice,
+        };
+      });
+
+      const cleanedFreebies: FreebieItem[] = freebieItems
+        .filter((fb) => String(fb.name || '').trim().length > 0 && fb.quantity > 0)
+        .map((fb) => ({
+          ...fb,
+          name: String(fb.name || '').trim(),
+          unit: String(fb.unit || 'ชิ้น').trim() || 'ชิ้น',
+          quantity: Math.max(1, Math.floor(fb.quantity || 1)),
+          note: String(fb.note || '').trim() || 'แถมฟรี',
+        }));
+
+      const finalTotalAmount = cleanedItems.reduce((acc, it) => acc + it.subtotal, 0);
+      const finalNetAmount = Math.max(0, finalTotalAmount - (Number(discount) || 0));
 
       // Ensure mapsUrl is constructed if not set
       let finalMapsUrl = String(mapsUrl || '').trim();
@@ -533,11 +799,11 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
           customerPhone: cleanCustPhone,
           salespersonName: cleanSalesperson,
           requestedDeliveryDate: getFormattedDeliveryDate(),
-          items: selectedItems,
-          freebies: freebieItems,
-          totalAmount,
+          items: cleanedItems,
+          freebies: cleanedFreebies,
+          totalAmount: finalTotalAmount,
           discount: Number(discount) || 0,
-          netAmount,
+          netAmount: finalNetAmount,
           note: cleanNote,
           paymentMethod,
           requireTaxInvoice,
@@ -568,11 +834,11 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
         salespersonName: cleanSalesperson,
         customerName: cleanCustName,
         customerPhone: cleanCustPhone,
-        items: selectedItems,
-        freebies: freebieItems,
-        totalAmount,
+        items: cleanedItems,
+        freebies: cleanedFreebies,
+        totalAmount: finalTotalAmount,
         discount: Number(discount) || 0,
-        netAmount,
+        netAmount: finalNetAmount,
         note: cleanNote,
         paymentMethod,
         requireTaxInvoice,
@@ -594,26 +860,6 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
     }
   };
 
-  // Filter products for quick add catalog from Google Sheets
-  const categories = useMemo(() => {
-    const cats = Array.from(new Set(products.map((p) => p.category).filter(Boolean)));
-    return ['all', ...cats];
-  }, [products]);
-
-  const filteredProducts = useMemo(() => {
-    return products.filter((p) => {
-      const matchCat = productCategory === 'all' || p.category === productCategory;
-      const q = searchProduct.toLowerCase().trim();
-      if (!q) return matchCat;
-      const matchSearch =
-        p?.name?.toLowerCase().includes(q) ||
-        (p.sku && p.sku.toLowerCase().includes(q)) ||
-        (p.category && p.category.toLowerCase().includes(q)) ||
-        String(p.price).includes(q);
-      return matchCat && matchSearch;
-    });
-  }, [products, productCategory, searchProduct]);
-
   if (!isOpen) return null;
 
   return (
@@ -622,10 +868,8 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
         {/* Top Standalone Header Card */}
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs px-4 py-3.5 sm:px-5 sm:py-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#0F172A] flex items-center justify-center p-1 shrink-0 shadow-xs">
-              <div className="w-full h-full rounded-lg bg-white flex items-center justify-center p-0.5 overflow-hidden">
-                <TotalEmblem className="w-full h-full" />
-              </div>
+            <div className="w-10 h-10 flex items-center justify-center shrink-0">
+              <TotalEmblem className="w-10 h-10" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-bold text-[#0F172A] tracking-tight truncate">
@@ -883,451 +1127,506 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
               </div>
             </div>
           </div>
-        </section>
 
-        {/* Card 4: Product Items Catalog & Selection */}
-        <section className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2 flex-wrap">
-              <span className="w-6 h-6 rounded-lg bg-[#2563EB]/10 text-[#2563EB] flex items-center justify-center text-xs font-bold shrink-0">
-                4
-              </span>
-              <span>รายการสินค้าและจำนวน</span>
-              <span className="text-[11px] text-[#1D4ED8] bg-blue-50 border border-blue-200/80 px-2 py-0.5 rounded-full font-semibold tabular-nums">
-                {products.length.toLocaleString()} รายการในแคตตาล็อก
-              </span>
-            </h3>
+          {isSalesMotocycleOrder && (
+            <div className="mt-3 pt-3.5 border-t border-cyan-100 space-y-3 bg-cyan-50/40 -mx-4 sm:-mx-5 px-4 sm:px-5 pb-1 rounded-b-xl">
+              <div className="flex items-start gap-2 text-xs text-cyan-900">
+                <Truck className="w-4 h-4 text-cyan-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">ส่งเข้าแผนจัดส่งออนไลน์อัตโนมัติ (แพลตฟอร์ม: Sales Motocycle)</p>
+                  <p className="text-[11px] text-cyan-800/80 mt-0.5">
+                    ข้อมูลที่อยู่ รหัสไปรษณีย์ สินค้า และของแถมจะถูกส่งเข้าแท็บ OnlineDeliveryPlan เพื่อจัดสายรถทันที และสถานะจัดส่งจะซิงค์กลับมารายการออเดอร์อัตโนมัติ
+                  </p>
+                </div>
+              </div>
 
-            {/* Search input with clear button */}
-            <div className="relative w-full sm:w-64">
-              <input
-                type="text"
-                placeholder="ค้นหาสินค้า, SKU..."
-                value={searchProduct}
-                onChange={(e) => setSearchProduct(e.target.value)}
-                className="w-full pl-8 pr-7 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
-              />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" />
-              {searchProduct && (
-                <button
-                  type="button"
-                  onClick={() => setSearchProduct('')}
-                  className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-6">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    ที่อยู่จัดส่ง <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    id="order-delivery-address"
+                    type="text"
+                    value={address}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAddress(val);
+                      const autoZip = extractThaiPostalCodeFromText(val);
+                      if (autoZip && !deliveryPostalCode) setDeliveryPostalCode(autoZip);
+                      const autoCity = extractThaiDistrictFromText(val);
+                      if (autoCity && !deliveryCity) setDeliveryCity(autoCity);
+                    }}
+                    placeholder="บ้านเลขที่ ถนน แขวง/ตำบล เขต/อำเภอ จังหวัด"
+                    className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500 text-[#0F172A] bg-white"
+                  />
+                </div>
 
-          {/* Category Filter Pills */}
-          {categories.length > 2 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar text-xs">
-              {categories.map((cat) => {
-                const isAll = cat === 'all';
-                const count = isAll
-                  ? products.length
-                  : products.filter((p) => p.category === cat).length;
-                const isActive = productCategory === cat;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setProductCategory(cat)}
-                    className={`px-2.5 py-1 rounded-full whitespace-nowrap transition-all font-medium cursor-pointer text-[11px] flex items-center gap-1.5 ${
-                      isActive
-                        ? 'bg-[#2563EB] text-white shadow-2xs font-semibold'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    เขต / อำเภอ
+                  </label>
+                  <input
+                    id="order-delivery-city"
+                    type="text"
+                    value={deliveryCity}
+                    onChange={(e) => setDeliveryCity(e.target.value)}
+                    placeholder="เช่น เขตบางนา"
+                    className="w-full px-3 py-2 text-xs sm:text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500 text-[#0F172A] bg-white"
+                  />
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    รหัสไปรษณีย์ (5 หลัก) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    id="order-delivery-postal"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={5}
+                    value={deliveryPostalCode}
+                    onChange={(e) => setDeliveryPostalCode(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                    placeholder="เช่น 10260"
+                    className={`w-full px-3 py-2 text-xs sm:text-sm border rounded-xl focus:outline-none focus:ring-2 font-semibold tabular-nums bg-white ${
+                      deliveryPostalCode.length === 5
+                        ? 'border-emerald-300 focus:ring-emerald-500/20 focus:border-emerald-500 text-emerald-900'
+                        : 'border-amber-300 focus:ring-cyan-500/20 focus:border-cyan-500 text-[#0F172A]'
                     }`}
-                  >
-                    <span>{isAll ? 'ทั้งหมด' : cat}</span>
-                    <span
-                      className={`text-[10px] px-1.5 rounded-full tabular-nums ${
-                        isActive ? 'bg-blue-700 text-blue-100' : 'bg-white text-slate-500'
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  </button>
-                );
-              })}
+                  />
+                </div>
+              </div>
             </div>
           )}
+        </section>
 
-          {/* Product Catalog Results */}
-          {!searchProduct.trim() ? (
-            <div className="p-5 text-center bg-[#F8FAFC] rounded-xl border border-dashed border-slate-300 text-xs text-slate-500 space-y-1.5">
-              <Search className="w-5 h-5 text-slate-400 mx-auto" />
-              <p className="font-semibold text-slate-700 text-sm">ค้นหาสินค้าเพื่อแสดงแคตตาล็อก</p>
-              <p className="text-[11px] text-slate-500">
-                พิมพ์ชื่อสินค้า หรือ รหัสสินค้า ในช่องค้นหาด้านบนเพื่อแสดงการ์ดสินค้า
+        {/* Card 4: Product Items & Quantities */}
+        <section className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-[#2563EB]/10 text-[#2563EB] flex items-center justify-center text-xs font-bold shrink-0">
+                  4
+                </span>
+                <span>รายการสินค้าและจำนวน</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {selectedItems.length > 0
+                  ? `${selectedItems.length} รายการ · รวม ${totalQuantity.toLocaleString()} ชิ้น · ฿${totalAmount.toLocaleString()}`
+                  : `พร้อมเลือกจากแคตตาล็อก ${products.length.toLocaleString()} รายการ`}
               </p>
             </div>
-          ) : filteredProducts.length === 0 ? (
-            <div className="p-4 text-center bg-[#F8FAFC] rounded-xl border border-dashed border-slate-300 text-xs text-slate-500 space-y-2">
-              {products.length === 0 ? (
-                <>
-                  <p className="font-semibold text-slate-700">ยังไม่พบรายการสินค้าจาก Google Sheets</p>
-                  <p className="text-[11px] text-slate-500">
-                    ระบบจะดึงข้อมูลอัตโนมัติจากแท็บ &quot;รายการสินค้า (Products)&quot; ใน Google Sheets
-                  </p>
-                  {onRefreshProducts && (
-                    <button
-                      type="button"
-                      onClick={handleRefreshCatalog}
-                      disabled={isRefreshingCatalog}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold text-xs transition-colors cursor-pointer"
-                    >
-                      {isRefreshingCatalog ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <BrandLogo brand="google-sheets" className="w-3.5 h-3.5 text-[#34A853] shrink-0" />
-                      )}
-                      <span>ซิงค์สินค้าจาก Google Sheets</span>
-                    </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {onRefreshProducts && (
+                <button
+                  type="button"
+                  onClick={handleRefreshCatalog}
+                  disabled={isRefreshingCatalog}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                  title="ซิงค์รายการสินค้าล่าสุดจาก Google Sheets"
+                >
+                  {isRefreshingCatalog ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#2563EB]" />
+                  ) : (
+                    <BrandLogo brand="google-sheets" className="w-3.5 h-3.5 text-[#34A853] shrink-0" />
                   )}
-                </>
-              ) : (
-                <>
-                  <p>ไม่พบสินค้าที่ตรงกับ &ldquo;{searchProduct}&rdquo;</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearchProduct('');
-                      setProductCategory('all');
-                    }}
-                    className="text-[#2563EB] font-semibold hover:underline cursor-pointer text-[11px]"
-                  >
-                    ล้างการค้นหา
-                  </button>
-                </>
+                  <span className="hidden sm:inline">ซิงค์สินค้า</span>
+                </button>
               )}
+              <button
+                id="btn-add-order-product"
+                type="button"
+                onClick={handleAddProductRow}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold shadow-2xs active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>เพิ่มสินค้า</span>
+              </button>
             </div>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 max-h-64 sm:max-h-72 overflow-y-auto p-0.5">
-              {filteredProducts.map((prod, idx) => {
-                const isInOrder = isProductSelected(prod.id);
-                const isIora = prod?.name?.toLowerCase().includes('iora');
-                const isHawaii = prod.name.includes('ฮาวาย');
+          </div>
 
-                let baseClasses = '';
-                if (isInOrder) {
-                  baseClasses = 'border-[#2563EB] bg-blue-50/80 ring-1 ring-[#2563EB]/30';
-                } else if (isIora) {
-                  baseClasses = 'border-blue-200 bg-blue-50/40 hover:border-blue-400 hover:bg-blue-50';
-                } else if (isHawaii) {
-                  baseClasses = 'border-emerald-200 bg-emerald-50/40 hover:border-emerald-400 hover:bg-emerald-50';
-                } else {
-                  baseClasses = 'border-slate-200 bg-white hover:border-blue-300 hover:bg-blue-50/20';
-                }
-
-                return (
-                  <div
-                    key={prod.id + '-' + idx}
-                    id={`catalog-card-${prod.id}`}
-                    onClick={() => handleToggleProductSelection(prod)}
-                    className={`p-2.5 rounded-xl border transition-all text-xs flex flex-col justify-between gap-2 relative cursor-pointer select-none active:scale-[0.99] ${baseClasses}`}
-                  >
-                    <div className="space-y-1">
-                      <div className="font-bold text-slate-900 text-xs sm:text-sm leading-snug break-words">
-                        {prod.name}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 flex-wrap tabular-nums">
-                        <span className="text-[#1D4ED8] font-extrabold text-xs sm:text-sm">
-                          ฿{(prod.price ?? 0).toLocaleString()}
-                        </span>
-                        <span className="text-slate-500 font-medium">/{prod.unit}</span>
-                        {prod.sku && (
-                          <span className="hidden sm:inline-block bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded text-[10px] font-medium">
-                            {prod.sku}
-                          </span>
-                        )}
-                        {prod.category && !prod.sku && (
-                          <span className="hidden sm:inline-block bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded text-[10px] font-medium">
-                            {prod.category}
-                          </span>
-                        )}
-                        {prod.stock !== undefined && prod.stock > 0 && (
-                          <span className="hidden sm:inline-block text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-1.5 py-0.5 rounded text-[10px] font-semibold">
-                            สต็อก {prod.stock}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-100 mt-auto">
-                      {(() => {
-                        const freebie = freebieItems.find((f) => f.productId === prod.id);
-                        return (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleAddFreebieFromProduct(prod);
-                            }}
-                            className={`w-full py-1.5 px-2 text-[11px] font-bold rounded-lg border transition-all cursor-pointer flex items-center justify-center gap-1 ${
-                              freebie
-                                ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
-                                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border-emerald-200'
-                            }`}
-                            title="กดเพื่อเพิ่มสินค้านี้ลงในรายการของแถม"
-                          >
-                            <Gift className="w-3 h-3" />
-                            <span>{freebie ? `แถม x${freebie.quantity}` : 'แถมฟรี'}</span>
-                          </button>
-                        );
-                      })()}
-
-                      {isInOrder ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleToggleProductSelection(prod);
-                          }}
-                          className="w-full py-1.5 px-2 text-[11px] font-bold text-white bg-[#2563EB] hover:bg-rose-600 rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1 group/btn"
-                          title="คลิกเพื่อยกเลิกการเลือก"
-                        >
-                          <Check className="w-3 h-3 group-hover/btn:hidden" />
-                          <X className="w-3 h-3 hidden group-hover/btn:inline" />
-                          <span className="group-hover/btn:hidden">เลือกแล้ว</span>
-                          <span className="hidden group-hover/btn:inline">ยกเลิก</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleToggleProductSelection(prod);
-                          }}
-                          className="w-full py-1.5 px-2 text-[11px] font-semibold text-[#1D4ED8] bg-blue-50 hover:bg-[#2563EB] hover:text-white rounded-lg border border-blue-200 transition-all cursor-pointer flex items-center justify-center gap-1"
-                        >
-                          <Plus className="w-3 h-3" />
-                          <span>เลือก</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Selected Items Cart */}
-          <div className="pt-3 border-t border-slate-100 space-y-2">
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-              <span className="flex items-center gap-1.5">
-                <ShoppingCart className="w-3.5 h-3.5 text-[#2563EB]" />
-                <span>รายการสินค้าที่เลือก — ระบุจำนวนที่ต้องการ</span>
-                <span className="text-slate-500 font-normal tabular-nums">({selectedItems.length} รายการ)</span>
-              </span>
-              <span className="text-[#1D4ED8] font-extrabold text-xs sm:text-sm tabular-nums">
-                รวม: ฿{(totalAmount ?? 0).toLocaleString()}
-              </span>
-            </div>
-
-            {selectedItems.length === 0 ? (
-              <div className="p-4 rounded-xl bg-[#F8FAFC] border border-dashed border-slate-200 text-center text-xs text-slate-500 space-y-1">
-                <Package className="w-5 h-5 text-slate-300 mx-auto" />
-                <p className="font-semibold text-slate-700">ยังไม่ได้เลือกสินค้า</p>
-                <p className="text-[11px] text-slate-500">
-                  กรุณาคลิกปุ่ม &ldquo;เลือก&rdquo; จากแคตตาล็อกด้านบน จากนั้นจึงใส่จำนวนในช่องด้านล่างนี้
+          {selectedItems.length === 0 ? (
+            <div className="p-6 rounded-xl bg-[#F8FAFC] border border-dashed border-slate-300 text-center space-y-2.5">
+              <Package className="w-6 h-6 text-slate-400 mx-auto" />
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-slate-700">ยังไม่มีรายการสินค้าในออเดอร์</p>
+                <p className="text-xs text-slate-500">
+                  กดปุ่ม &ldquo;เพิ่มสินค้า&rdquo; เพื่อเลือกสินค้าและกรอกจำนวนที่ต้องการ สามารถเพิ่มได้หลายรายการ
                 </p>
               </div>
-            ) : (
-              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 overflow-hidden bg-white">
-                {selectedItems.map((item, index) => (
-                  <div
-                    key={item.id + '-' + index}
-                    id={`order-item-row-${index}`}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between p-2.5 sm:p-3 gap-2 hover:bg-slate-50/60 transition-colors"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <input
-                        type="text"
-                        value={item.name}
-                        onChange={(e) => handleUpdateName(index, e.target.value)}
-                        className="text-xs sm:text-sm font-bold text-slate-800 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-[#2563EB] focus:bg-white px-1 py-0.5 rounded w-full"
-                      />
-                      <div className="text-[11px] text-slate-500 px-1 mt-0.5 flex items-center gap-2 tabular-nums">
-                        <span>หน่วย: <strong className="text-slate-700">{item.unit || 'ชิ้น'}</strong></span>
-                        <span className="text-slate-300">|</span>
-                        <span>ราคา @ ฿{(item.unitPrice ?? 0).toLocaleString()}</span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between sm:justify-end gap-2 sm:gap-3 flex-wrap">
-                      <div className="flex items-center gap-1">
-                        <span className="text-xs font-semibold text-slate-600 hidden xs:inline">จำนวน:</span>
-                        <div className="flex items-center border border-blue-300 rounded-lg bg-blue-50/30 overflow-hidden focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/20">
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateQty(index, item.quantity - 1)}
-                            className="p-2 sm:p-1.5 hover:bg-blue-100 text-[#1D4ED8] transition-colors cursor-pointer"
-                            title="ลดจำนวน"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="number"
-                            min="1"
-                            value={item.quantity}
-                            onChange={(e) => handleUpdateQty(index, parseInt(e.target.value) || 1)}
-                            className="w-12 sm:w-13 text-center text-xs sm:text-sm font-extrabold text-[#0F172A] tabular-nums py-0.5 sm:py-1 bg-white focus:outline-hidden"
-                            title="ใส่จำนวนสินค้า"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateQty(index, item.quantity + 1)}
-                            className="p-2 sm:p-1.5 hover:bg-blue-100 text-[#1D4ED8] transition-colors cursor-pointer"
-                            title="เพิ่มจำนวน"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                        <span className="text-xs font-semibold text-slate-600">{item.unit || 'ชิ้น'}</span>
-                      </div>
-
-                      <div className="flex items-center gap-1 text-xs tabular-nums">
-                        <span className="text-slate-400">@</span>
-                        <input
-                          type="number"
-                          min="0"
-                          value={item.unitPrice}
-                          onChange={(e) => handleUpdatePrice(index, parseFloat(e.target.value) || 0)}
-                          className="w-16 sm:w-20 px-1.5 py-1 text-right text-xs bg-white border border-slate-200 rounded-lg font-medium text-slate-800 tabular-nums focus:border-[#2563EB] focus:outline-none"
-                        />
-                        <span className="text-slate-500">฿</span>
-                      </div>
-
-                      <div className="text-xs sm:text-sm font-extrabold text-[#1D4ED8] min-w-[68px] sm:min-w-[78px] text-right tabular-nums">
-                        ฿{(item.subtotal ?? 0).toLocaleString()}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveItem(index)}
-                        className="text-slate-400 hover:text-rose-600 p-2 sm:p-1.5 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
-                        title="ลบรายการสินค้า"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={handleAddProductRow}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>เพิ่มสินค้า</span>
+                </button>
               </div>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="rounded-xl border border-slate-200 overflow-hidden bg-white divide-y divide-slate-200/80">
+                {/* Desktop Column Headers */}
+                <div className="hidden md:grid md:grid-cols-12 gap-3 px-3.5 py-2.5 bg-slate-50/90 text-[11px] font-semibold text-slate-500">
+                  <div className="col-span-5">รายการสินค้า</div>
+                  <div className="col-span-3 text-center">จำนวน</div>
+                  <div className="col-span-2 text-right">ราคา/หน่วย (฿)</div>
+                  <div className="col-span-2 text-right">รวมย่อย</div>
+                </div>
+
+                {selectedItems.map((item, index) => {
+                  const selectVal = getCatalogSelectValue(item, customProductRowIds);
+                  const isCustomRow = selectVal === '__custom__';
+                  const priceInputVal =
+                    priceDrafts[item.id] !== undefined ? priceDrafts[item.id] : String(item.unitPrice ?? 0);
+
+                  return (
+                    <div
+                      key={item.id}
+                      id={`order-item-row-${index}`}
+                      className="p-3 sm:p-3.5 hover:bg-slate-50/50 transition-colors"
+                    >
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start md:items-center">
+                        {/* Product Selector */}
+                        <div className="md:col-span-5 space-y-2 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-slate-400 tabular-nums w-5 shrink-0">
+                              {index + 1}.
+                            </span>
+                            <select
+                              aria-label={`เลือกสินค้ารายการที่ ${index + 1}`}
+                              value={selectVal}
+                              onChange={(e) => handleSelectProductForRow(index, e.target.value)}
+                              className="w-full min-w-0 px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] text-[#0F172A] font-medium transition-colors cursor-pointer"
+                            >
+                              <option value="">-- เลือกสินค้า --</option>
+                              {products.map((prod) => (
+                                <option key={prod.id} value={prod.id}>
+                                  {prod.name}
+                                  {prod.sku ? ` (${prod.sku})` : ''} — ฿{(prod.price ?? 0).toLocaleString()}/
+                                  {prod.unit || 'ชิ้น'}
+                                </option>
+                              ))}
+                              <option value="__custom__">+ กำหนดชื่อสินค้าเอง...</option>
+                            </select>
+                          </div>
+
+                          {isCustomRow && (
+                            <div className="pl-7 grid grid-cols-12 gap-2">
+                              <input
+                                type="text"
+                                value={item.name}
+                                onChange={(e) => handleUpdateName(index, e.target.value)}
+                                placeholder="พิมพ์ชื่อสินค้าที่ต้องการ..."
+                                className="col-span-8 px-3 py-1.5 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] text-[#0F172A]"
+                              />
+                              <input
+                                type="text"
+                                value={item.unit || ''}
+                                onChange={(e) => handleUpdateUnit(index, e.target.value)}
+                                placeholder="หน่วย (เช่น แพ็ค)"
+                                className="col-span-4 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] text-slate-700"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Quantity Input (Manual typing + Stepper) */}
+                        <div className="md:col-span-3 pl-7 md:pl-0 flex items-center justify-between md:justify-center gap-2">
+                          <span className="text-xs font-medium text-slate-500 md:hidden">จำนวน</span>
+                          <div className="flex items-center gap-1.5">
+                            <div className="flex items-center border border-slate-200 rounded-xl bg-white overflow-hidden focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/20">
+                              <button
+                                type="button"
+                                onClick={() => handleStepQty(index, -1)}
+                                className="w-8 h-9 flex items-center justify-center hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+                                title="ลดจำนวน"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                aria-label={`จำนวนสินค้ารายการที่ ${index + 1}`}
+                                value={item.quantity > 0 ? String(item.quantity) : ''}
+                                placeholder="0"
+                                onChange={(e) => {
+                                  const digits = e.target.value.replace(/\D/g, '');
+                                  handleUpdateQty(index, digits === '' ? 0 : parseInt(digits, 10));
+                                }}
+                                className="w-16 h-9 text-center text-sm font-bold text-[#0F172A] tabular-nums bg-transparent focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleStepQty(index, 1)}
+                                className="w-8 h-9 flex items-center justify-center hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+                                title="เพิ่มจำนวน"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <span className="text-xs font-medium text-slate-500 min-w-[28px] truncate">
+                              {item.unit || 'ชิ้น'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Unit Price */}
+                        <div className="md:col-span-2 pl-7 md:pl-0 flex items-center justify-between md:justify-end gap-2">
+                          <span className="text-xs font-medium text-slate-500 md:hidden">ราคา/หน่วย</span>
+                          <div className="relative w-28 md:w-full max-w-[116px]">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              aria-label={`ราคาต่อหน่วยรายการที่ ${index + 1}`}
+                              value={priceInputVal}
+                              onChange={(e) => handleUpdatePriceInput(index, e.target.value)}
+                              className="w-full h-9 pl-2.5 pr-6 text-right text-xs sm:text-sm bg-white border border-slate-200 rounded-xl font-semibold text-[#0F172A] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB]"
+                            />
+                            <span className="text-xs text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                              ฿
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Subtotal + Remove */}
+                        <div className="md:col-span-2 pl-7 md:pl-0 flex items-center justify-between md:justify-end gap-2 pt-2 md:pt-0 border-t border-slate-100 md:border-t-0">
+                          <span className="text-xs font-medium text-slate-500 md:hidden">รวมย่อย</span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-bold text-[#1D4ED8] tabular-nums">
+                              ฿{(item.subtotal ?? 0).toLocaleString()}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveItem(index)}
+                              className="w-9 h-9 flex items-center justify-center text-slate-400 hover:text-rose-600 rounded-xl hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
+                              title="ลบรายการสินค้า"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Footer Row: Quick Add Another Product + Subtotal */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={handleAddProductRow}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-dashed border-[#2563EB]/50 bg-blue-50/40 hover:bg-blue-50 text-[#1D4ED8] text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>เพิ่มสินค้าอีกรายการ</span>
+                </button>
+                <div className="text-xs sm:text-sm text-slate-600 tabular-nums text-right">
+                  รวมสินค้า {totalQuantity.toLocaleString()} ชิ้น ·{' '}
+                  <strong className="text-[#0F172A] font-extrabold">
+                    ฿{(totalAmount ?? 0).toLocaleString()}
+                  </strong>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
 
-        {/* Card: Complimentary / Free Items */}
-        <section className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-3.5">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/70 flex items-center justify-center shrink-0">
-                <Gift className="w-3.5 h-3.5" />
-              </span>
-              <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-1.5">
+        {/* Card: Complimentary / Free Items (ไม่ล๊อคราคา) */}
+        <section className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/70 flex items-center justify-center shrink-0">
+                  <Gift className="w-3.5 h-3.5" />
+                </span>
                 <span>รายการสินค้าแถม (แถมฟรี)</span>
-                {freebieItems.length > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
-                    {freebieItems.length} รายการ
-                  </span>
-                )}
               </h3>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {freebieItems.length > 0
+                  ? `${freebieItems.length} รายการ · รวมของแถม ${totalFreebieQuantity.toLocaleString()} ชิ้น · ไม่คิดราคา`
+                  : 'เลือกสินค้าแถมและกรอกจำนวนเองได้โดยไม่ล๊อคราคา (ไม่บังคับ)'}
+              </p>
             </div>
-            <span className="text-[11px] text-emerald-700 font-medium bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200/80 flex items-center gap-1">
-              <Gift className="w-3 h-3 text-emerald-600" />
-              <span>กดปุ่ม &ldquo;แถมฟรี&rdquo; จากแคตตาล็อกสินค้าด้านบน</span>
-            </span>
+
+            <button
+              id="btn-add-order-freebie"
+              type="button"
+              onClick={handleAddFreebieRow}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold shadow-2xs active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>เพิ่มสินค้าแถม</span>
+            </button>
           </div>
 
           {freebieItems.length === 0 ? (
-            <div className="p-4 rounded-xl bg-[#F8FAFC] border border-dashed border-emerald-200 text-center text-xs text-slate-500 space-y-1">
-              <Gift className="w-5 h-5 text-emerald-400 mx-auto" />
-              <p className="font-semibold text-slate-700">ยังไม่มีรายการแถม</p>
-              <p className="text-[11px] text-slate-500">
-                หากมีรายการแถม สามารถกดปุ่ม{' '}
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 bg-emerald-50 text-emerald-700 border border-emerald-300 rounded font-semibold text-[10px]">
-                  <Gift className="w-2.5 h-2.5" /> แถมฟรี
-                </span>{' '}
-                ที่การ์ดสินค้าในแคตตาล็อกด้านบนเพื่อเพิ่มของแถมได้ทันที
-              </p>
+            <div className="p-5 rounded-xl bg-[#F8FAFC] border border-dashed border-emerald-200 text-center space-y-2.5">
+              <Gift className="w-5 h-5 text-emerald-500 mx-auto" />
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-slate-700">ยังไม่มีรายการสินค้าแถม</p>
+                <p className="text-xs text-slate-500">
+                  หากออเดอร์นี้มีของแถม กดปุ่ม &ldquo;เพิ่มสินค้าแถม&rdquo; เพื่อเลือกสินค้าและระบุจำนวนได้ทันที
+                </p>
+              </div>
+              <div className="pt-0.5">
+                <button
+                  type="button"
+                  onClick={handleAddFreebieRow}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-700 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>เพิ่มสินค้าแถม</span>
+                </button>
+              </div>
             </div>
           ) : (
-            <div className="space-y-2">
-              {freebieItems.map((fb, idx) => (
-                <div
-                  key={fb.id || idx}
-                  id={`freebie-item-row-${idx}`}
-                  className="p-3 rounded-xl bg-emerald-50/40 border border-emerald-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <Gift className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span className="text-xs sm:text-sm font-bold text-slate-800 truncate">
-                        {fb.name}
-                      </span>
-                      <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded font-semibold shrink-0">
-                        แถมฟรี (฿0)
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex items-center gap-2">
-                      <input
-                        type="text"
-                        placeholder="ระบุเหตุผล เช่น แถมโปรโมชั่น 10 แถม 1, แถมชิม, ของขวัญเปิดบิล"
-                        value={fb.note || ''}
-                        onChange={(e) => handleUpdateFreebieNote(idx, e.target.value)}
-                        className="text-[11px] text-slate-700 bg-white border border-emerald-200 rounded-lg px-2.5 py-1.5 w-full max-w-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 placeholder:text-slate-400"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                    <div className="flex items-center gap-1">
-                      <span className="text-xs font-semibold text-emerald-900">จำนวน:</span>
-                      <div className="flex items-center border border-emerald-300 rounded-lg bg-white overflow-hidden">
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateFreebieQty(idx, fb.quantity - 1)}
-                          className="p-1.5 hover:bg-emerald-50 text-emerald-800 transition-colors cursor-pointer"
-                          title="ลดจำนวนของแถม"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <input
-                          type="number"
-                          min="1"
-                          value={fb.quantity}
-                          onChange={(e) => handleUpdateFreebieQty(idx, parseInt(e.target.value) || 1)}
-                          className="w-12 text-center text-xs sm:text-sm font-extrabold text-emerald-950 tabular-nums py-1 bg-transparent focus:outline-hidden"
-                          title="จำนวนของแถม"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateFreebieQty(idx, fb.quantity + 1)}
-                          className="p-1.5 hover:bg-emerald-50 text-emerald-800 transition-colors cursor-pointer"
-                          title="เพิ่มจำนวนของแถม"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <span className="text-xs font-semibold text-slate-600 min-w-[28px]">
-                        {fb.unit || 'ชิ้น'}
-                      </span>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveFreebie(idx)}
-                      className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
-                      title="ลบรายการของแถมนี้"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+            <div className="space-y-3">
+              <div className="rounded-xl border border-emerald-200/80 overflow-hidden bg-white divide-y divide-emerald-100">
+                {/* Desktop Column Headers */}
+                <div className="hidden md:grid md:grid-cols-12 gap-3 px-3.5 py-2.5 bg-emerald-50/60 text-[11px] font-semibold text-emerald-800">
+                  <div className="col-span-5">รายการสินค้าแถม</div>
+                  <div className="col-span-3 text-center">จำนวน</div>
+                  <div className="col-span-4">หมายเหตุ (ไม่บังคับ)</div>
                 </div>
-              ))}
+
+                {freebieItems.map((fb, idx) => {
+                  const selectVal = getCatalogSelectValue(fb, customFreebieRowIds);
+                  const isCustomRow = selectVal === '__custom__';
+
+                  return (
+                    <div
+                      key={fb.id}
+                      id={`freebie-item-row-${idx}`}
+                      className="p-3 sm:p-3.5 hover:bg-emerald-50/20 transition-colors"
+                    >
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start md:items-center">
+                        {/* Freebie Product Selector (No price lock) */}
+                        <div className="md:col-span-5 space-y-2 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-emerald-600 tabular-nums w-5 shrink-0">
+                              {idx + 1}.
+                            </span>
+                            <select
+                              aria-label={`เลือกสินค้าแถมรายการที่ ${idx + 1}`}
+                              value={selectVal}
+                              onChange={(e) => handleSelectFreebieProductForRow(idx, e.target.value)}
+                              className="w-full min-w-0 px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-[#0F172A] font-medium transition-colors cursor-pointer"
+                            >
+                              <option value="">-- เลือกสินค้าแถม --</option>
+                              {products.map((prod) => (
+                                <option key={prod.id} value={prod.id}>
+                                  {prod.name}
+                                  {prod.sku ? ` (${prod.sku})` : ''} — {prod.unit || 'ชิ้น'}
+                                </option>
+                              ))}
+                              <option value="__custom__">+ กำหนดชื่อสินค้าแถมเอง...</option>
+                            </select>
+                          </div>
+
+                          {isCustomRow && (
+                            <div className="pl-7 grid grid-cols-12 gap-2">
+                              <input
+                                type="text"
+                                value={fb.name}
+                                onChange={(e) => handleUpdateFreebieName(idx, e.target.value)}
+                                placeholder="พิมพ์ชื่อสินค้าแถม..."
+                                className="col-span-8 px-3 py-1.5 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-[#0F172A]"
+                              />
+                              <input
+                                type="text"
+                                value={fb.unit || ''}
+                                onChange={(e) => handleUpdateFreebieUnit(idx, e.target.value)}
+                                placeholder="หน่วย (เช่น แพ็ค)"
+                                className="col-span-4 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-slate-700"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Freebie Quantity Input (Manual typing + Stepper) */}
+                        <div className="md:col-span-3 pl-7 md:pl-0 flex items-center justify-between md:justify-center gap-2">
+                          <span className="text-xs font-medium text-slate-500 md:hidden">จำนวน</span>
+                          <div className="flex items-center gap-1.5">
+                            <div className="flex items-center border border-emerald-200 rounded-xl bg-white overflow-hidden focus-within:border-emerald-500 focus-within:ring-2 focus-within:ring-emerald-500/20">
+                              <button
+                                type="button"
+                                onClick={() => handleStepFreebieQty(idx, -1)}
+                                className="w-8 h-9 flex items-center justify-center hover:bg-emerald-50 text-emerald-700 transition-colors cursor-pointer"
+                                title="ลดจำนวนของแถม"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                aria-label={`จำนวนสินค้าแถมรายการที่ ${idx + 1}`}
+                                value={fb.quantity > 0 ? String(fb.quantity) : ''}
+                                placeholder="0"
+                                onChange={(e) => {
+                                  const digits = e.target.value.replace(/\D/g, '');
+                                  handleUpdateFreebieQty(idx, digits === '' ? 0 : parseInt(digits, 10));
+                                }}
+                                className="w-16 h-9 text-center text-sm font-bold text-emerald-950 tabular-nums bg-transparent focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleStepFreebieQty(idx, 1)}
+                                className="w-8 h-9 flex items-center justify-center hover:bg-emerald-50 text-emerald-700 transition-colors cursor-pointer"
+                                title="เพิ่มจำนวนของแถม"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <span className="text-xs font-medium text-slate-500 min-w-[28px] truncate">
+                              {fb.unit || 'ชิ้น'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Optional Note + Delete */}
+                        <div className="md:col-span-4 pl-7 md:pl-0 flex items-center gap-2">
+                          <input
+                            type="text"
+                            placeholder="เหตุผล เช่น โปร 10 แถม 1, แถมชิม"
+                            value={fb.note || ''}
+                            onChange={(e) => handleUpdateFreebieNote(idx, e.target.value)}
+                            className="flex-1 min-w-0 h-9 px-3 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-slate-700 placeholder:text-slate-400"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveFreebie(idx)}
+                            className="w-9 h-9 flex items-center justify-center text-slate-400 hover:text-rose-600 rounded-xl hover:bg-rose-50 transition-colors cursor-pointer shrink-0"
+                            title="ลบรายการของแถมนี้"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Footer Row: Quick Add Another Freebie */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={handleAddFreebieRow}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-dashed border-emerald-400 bg-emerald-50/40 hover:bg-emerald-50 text-emerald-700 text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>เพิ่มสินค้าแถมอีกรายการ</span>
+                </button>
+                <div className="text-xs sm:text-sm text-emerald-700 font-semibold tabular-nums text-right">
+                  รวมของแถม {totalFreebieQuantity.toLocaleString()} ชิ้น · แถมฟรี
+                </div>
+              </div>
             </div>
           )}
         </section>
@@ -1886,10 +2185,10 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
                       <span className="font-semibold text-slate-800 shrink-0">฿{(item.subtotal ?? 0).toLocaleString()}</span>
                     </div>
                   ))}
-                  {freebieItems.map((item, idx) => (
+                  {validFreebiesForSummary.map((item, idx) => (
                     <div key={`free-${idx}`} className="flex justify-between items-start gap-2">
                       <span className="text-emerald-700 leading-tight flex items-center gap-1">
-                        <Gift className="w-3 h-3" /> {item.name} <span className="text-xs font-bold bg-emerald-100 px-1 rounded-sm">x{item.quantity}</span>
+                        <Gift className="w-3 h-3" /> {item.name} <span className="text-xs font-bold bg-emerald-100 px-1 rounded-sm">x{item.quantity} {item.unit || 'ชิ้น'}</span>
                       </span>
                       <span className="font-semibold text-emerald-700 shrink-0">ฟรี</span>
                     </div>

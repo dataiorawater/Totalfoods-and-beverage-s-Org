@@ -90,6 +90,7 @@ import {
   getNextWorkingDayMonSat,
   getOnlineStatusLabelThai,
   groupOnlineOrdersByPostalCode,
+  isSalesMotocycleRow,
   loadSkuPackRules,
   mergeSavedAndUploadedOnlineRows,
   parseOnlineOrdersFromFileBuffer,
@@ -106,6 +107,7 @@ import {
   saveOnlineDeliveryPlanBatchToSheet,
   saveOnlinePostalRoutesBatchToSheet,
   saveOnlineTaxInvoicesBatchToSheet,
+  syncSalesOrderStatusByOrderNumberInSheet,
   updateOnlinePlanRowsInSheet,
 } from '../services/googleSheets';
 import {
@@ -135,6 +137,8 @@ interface OnlineLogisticsPlanTabProps {
   currentUser?: StaffUser;
   spreadsheetId?: string;
   coreSpreadsheetId?: string;
+  salesSpreadsheetId?: string;
+  onSalesOrderStatusSynced?: (orderNumber: string, newStatus: import('../types').OrderStatus) => void;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
@@ -344,8 +348,11 @@ function resolveProductDisplayInfo(
     }
 
     if (matched && matched.name.trim()) {
+      const isFreebieRow =
+        /^\[(?:ของแถม|แถมฟรี)\]/i.test(rawName) || /-FREE(?:-\d+)?$/i.test(upper);
+      const baseCatalogName = matched.name.trim();
       return {
-        displayName: matched.name.trim(),
+        displayName: isFreebieRow ? `[ของแถม] ${baseCatalogName}` : baseCatalogName,
         rawName,
         matchedFromCatalog: true,
         catalogSku: matched.sku.trim(),
@@ -541,6 +548,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   currentUser,
   spreadsheetId,
   coreSpreadsheetId,
+  salesSpreadsheetId,
+  onSalesOrderStatusSynced,
   sheetsConnected,
   onShowToast,
 }) => {
@@ -2046,6 +2055,34 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await updateOnlinePlanRowsInSheet(spreadsheetId, tripSavedRowsToUpdate);
       }
 
+      // 2-way sync: advance Sales Motocycle orders assigned to this truck to 'delivering' in Sales DB
+      if (salesSpreadsheetId) {
+        const mcOrders = trip.orders.filter((o) => isSalesMotocycleRow(o));
+        if (mcOrders.length > 0) {
+          const driverLabel = trip.driverName || trip.vehiclePlate || nextRoute;
+          await Promise.all(
+            mcOrders.map(async (mcOrd) => {
+              try {
+                const syncRes = await syncSalesOrderStatusByOrderNumberInSheet(
+                  salesSpreadsheetId,
+                  mcOrd.orderNumber,
+                  'delivering',
+                  {
+                    onlyIfCurrentStatusIn: ['pending', 'confirmed'],
+                    noteAppend: driverLabel ? `[จัดส่งโดย: ${driverLabel}]` : undefined,
+                  }
+                );
+                if (syncRes.updated) {
+                  onSalesOrderStatusSynced?.(mcOrd.orderNumber, 'delivering');
+                }
+              } catch (syncErr) {
+                console.warn('Sync Sales Motocycle status to Sales DB failed:', syncErr);
+              }
+            })
+          );
+        }
+      }
+
       await loadFromGoogleSheets(true, 'plan_only');
 
       const summaryParts: string[] = [];
@@ -2120,6 +2157,38 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
       if (existingRowsToRouteUpdate.length > 0) {
         await updateOnlinePlanRowsInSheet(spreadsheetId, existingRowsToRouteUpdate);
+      }
+
+      // 2-way sync: advance saved Sales Motocycle orders that now have an assigned truck to 'delivering'
+      if (salesSpreadsheetId) {
+        const mcOrderMap = new Map<string, string>();
+        for (const r of [...rowsPrepared, ...existingRowsToRouteUpdate]) {
+          if (isSalesMotocycleRow(r) && (r.assignedRoute || r.assignedDriver)) {
+            mcOrderMap.set(r.orderNumber, r.assignedDriver || r.assignedRoute || '');
+          }
+        }
+        if (mcOrderMap.size > 0) {
+          await Promise.all(
+            Array.from(mcOrderMap.entries()).map(async ([orderNo, driverLabel]) => {
+              try {
+                const syncRes = await syncSalesOrderStatusByOrderNumberInSheet(
+                  salesSpreadsheetId,
+                  orderNo,
+                  'delivering',
+                  {
+                    onlyIfCurrentStatusIn: ['pending', 'confirmed'],
+                    noteAppend: driverLabel ? `[จัดส่งโดย: ${driverLabel}]` : undefined,
+                  }
+                );
+                if (syncRes.updated) {
+                  onSalesOrderStatusSynced?.(orderNo, 'delivering');
+                }
+              } catch (syncErr) {
+                console.warn('Sync Sales Motocycle batch status failed:', syncErr);
+              }
+            })
+          );
+        }
       }
 
       let savedMappingCount = 0;
@@ -2935,6 +3004,25 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             };
           })
         );
+      }
+
+      // 2-way sync: mirror urgent cancellation back to Sales DB Orders for Sales Motocycle orders
+      if (salesSpreadsheetId && isSalesMotocycleRow(order)) {
+        try {
+          const syncRes = await syncSalesOrderStatusByOrderNumberInSheet(
+            salesSpreadsheetId,
+            order.orderNumber,
+            'cancelled',
+            {
+              noteAppend: `[ยกเลิกด่วน: ${finalReason}]`,
+            }
+          );
+          if (syncRes.updated) {
+            onSalesOrderStatusSynced?.(order.orderNumber, 'cancelled');
+          }
+        } catch (syncErr) {
+          console.warn('Sync urgent cancel to Sales DB failed:', syncErr);
+        }
       }
 
       setOrderTripOverrides((prev) => {
@@ -5012,6 +5100,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         <span className="font-mono font-semibold text-slate-900">
                                           {ord.orderNumber}
                                         </span>
+                                        {isSalesMotocycleRow(ord) && (
+                                          <span
+                                            className="text-[9.5px] font-extrabold text-cyan-700 bg-cyan-50 border border-cyan-200 px-1 rounded"
+                                            title="ออเดอร์จากพนักงานขาย (Motocycle)"
+                                          >
+                                            MC
+                                          </span>
+                                        )}
                                         {ord.sla.priority === 'critical' && (
                                           <span className="text-[10px] font-bold text-[#DC2626]">
                                             ด่วน
@@ -5610,6 +5706,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     <span className="font-mono font-semibold text-slate-900">
                                       {ord.orderNumber}
                                     </span>
+                                    {isSalesMotocycleRow(ord) && (
+                                      <span
+                                        className="text-[9.5px] font-extrabold text-cyan-700 bg-cyan-50 border border-cyan-200 px-1 rounded"
+                                        title="ออเดอร์จากพนักงานขาย (Motocycle)"
+                                      >
+                                        MC
+                                      </span>
+                                    )}
                                     {ord.sla.priority === 'critical' && (
                                       <span className="text-[10px] font-bold text-[#DC2626]">
                                         ด่วน
@@ -6293,8 +6397,16 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 <div className="mt-1">{renderOrderTaxInvoiceBadge(groupedOrd)}</div>
                               )}
                           </td>
-                          <td className="py-2 px-2 whitespace-nowrap text-slate-700">
-                            {row.platform}
+                          <td className="py-2 px-2 whitespace-nowrap">
+                            <span
+                              className={
+                                isSalesMotocycleRow(row)
+                                  ? 'font-bold text-cyan-700'
+                                  : 'text-slate-700'
+                              }
+                            >
+                              {row.platform}
+                            </span>
                           </td>
                           <td className="py-2 px-2 whitespace-nowrap text-slate-800 font-medium">
                             {row.recipientName || '-'}
@@ -6876,6 +6988,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             <span className="font-mono font-bold text-slate-900 text-[10.5px]">
                               {ord.orderNumber}
                             </span>
+                            {isSalesMotocycleRow(ord) && (
+                              <span className="ml-1 text-[9px] font-extrabold text-cyan-800">
+                                [MC]
+                              </span>
+                            )}
                             {ord.sla.priority === 'critical' && (
                               <span className="ml-1 text-[9.5px] font-bold text-[#DC2626]">
                                 ด่วน
