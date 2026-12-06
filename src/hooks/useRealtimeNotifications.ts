@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Order,
+  OrderStatus,
   RoleDefinition,
   SheetsConfig,
   StaffUser,
@@ -12,6 +13,10 @@ import {
   fetchOrdersFromSheet,
   resolveDomainSpreadsheetId,
 } from '../services/googleSheets';
+import {
+  isSalesMotocycleOrderNumber,
+  mapOnlineStatusToSalesStatus,
+} from '../utils/onlineOrderCsv';
 import { playNotificationChime } from '../utils/audio';
 import {
   AppNotificationItem,
@@ -47,6 +52,7 @@ export interface UseRealtimeNotificationsParams {
   orders: Order[];
   checkIns: StoreCheckIn[];
   onFreshOrders?: (freshOrders: Order[]) => void;
+  onOnlineOrderStatusSynced?: (orderNumber: string, newStatus: OrderStatus) => void;
   onFreshCheckIns?: (freshCheckIns: StoreCheckIn[]) => void;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
@@ -78,6 +84,7 @@ export function useRealtimeNotifications({
   orders,
   checkIns,
   onFreshOrders,
+  onOnlineOrderStatusSynced,
   onFreshCheckIns,
   onShowToast,
 }: UseRealtimeNotificationsParams): UseRealtimeNotificationsResult {
@@ -117,6 +124,10 @@ export function useRealtimeNotifications({
   sheetsConfigRef.current = sheetsConfig;
   const onFreshOrdersRef = useRef(onFreshOrders);
   onFreshOrdersRef.current = onFreshOrders;
+  const onOnlineOrderStatusSyncedRef = useRef(onOnlineOrderStatusSynced);
+  onOnlineOrderStatusSyncedRef.current = onOnlineOrderStatusSynced;
+  const currentUserRoleRef = useRef(currentUser?.role);
+  currentUserRoleRef.current = currentUser?.role;
   const onFreshCheckInsRef = useRef(onFreshCheckIns);
   onFreshCheckInsRef.current = onFreshCheckIns;
   const onShowToastRef = useRef(onShowToast);
@@ -219,7 +230,11 @@ export function useRealtimeNotifications({
         const onlineOpsSpreadsheetId = resolveDomainSpreadsheetId(cfg, 'onlineOps');
 
         if (subscriptions.watchDeliveries) {
-          tasks.orders = fetchOrdersFromSheet(cfg).catch(() => null);
+          // Sales Motocycle reads exclusively from Total_DB_Online (never Total_DB_Sales)
+          tasks.orders =
+            currentUserRoleRef.current === 'sales_motorcycle'
+              ? Promise.resolve(null)
+              : fetchOrdersFromSheet(cfg).catch(() => null);
           tasks.pods = onlineOpsSpreadsheetId
             ? fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => null)
             : Promise.resolve(null);
@@ -284,6 +299,15 @@ export function useRealtimeNotifications({
               seenMutated = true;
               if (!isBaseline) {
                 newlyDetected.push(createOnlinePodNotification(pod));
+                if (
+                  isSalesMotocycleOrderNumber(pod.orderNumber) &&
+                  onOnlineOrderStatusSyncedRef.current
+                ) {
+                  onOnlineOrderStatusSyncedRef.current(
+                    pod.orderNumber,
+                    mapOnlineStatusToSalesStatus(pod.status)
+                  );
+                }
               }
             }
           }

@@ -30,6 +30,7 @@ import {
   FleetVehicle,
   OnlineDeliveryPodRecord,
   OnlineDeliveryPodStatus,
+  Product,
   RoleDefinition,
   SheetsConfig,
   StaffUser,
@@ -38,11 +39,11 @@ import {
   fetchOnlineDeliveryPlanFromSheet,
   fetchOnlineDeliveryPodsFromSheet,
   fetchOnlineTaxInvoicesFromSheet,
+  fetchProductsFromSheet,
   loadLocalOnlineDeliveryPods,
   mergeOnlineDeliveryPods,
   resolveDomainSpreadsheetId,
   saveLocalOnlineDeliveryPods,
-  syncSalesOrderStatusByOrderNumberInSheet,
   updateOnlinePlanRowsInSheet,
   upsertOnlineDeliveryPodToSheet,
 } from '../services/googleSheets';
@@ -76,7 +77,6 @@ import {
   mergeShopeeTaxInvoices,
   normalizeShopeeOrderNumber,
 } from '../utils/shopeeTaxInvoice';
-import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
 import { compressImageFile } from '../utils/geoUtils';
 import {
   parseUrgentCancelMeta,
@@ -92,6 +92,7 @@ interface DriverOnlineDeliveryViewProps {
   currentUser: StaffUser;
   roleList: RoleDefinition[];
   fleetVehicles: FleetVehicle[];
+  products?: Product[];
   sheetsConfig: SheetsConfig;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
@@ -269,10 +270,94 @@ function resolvePreviewImageSrc(rawUrl: string): string {
   return getDriveImageDisplayUrl(rawUrl, 800) || rawUrl;
 }
 
+interface DriverProductSkuLookupIndex {
+  exactMap: Map<string, Product>;
+  compactMap: Map<string, Product>;
+  prefixEntries: Array<{ upperSku: string; product: Product }>;
+}
+
+interface DriverResolvedProductDisplay {
+  displayName: string;
+  rawName: string;
+  matchedFromCatalog: boolean;
+  catalogSku?: string;
+}
+
+function buildDriverProductSkuLookup(products: Product[]): DriverProductSkuLookupIndex {
+  const exactMap = new Map<string, Product>();
+  const compactMap = new Map<string, Product>();
+  const prefixEntries: Array<{ upperSku: string; product: Product }> = [];
+
+  for (const prod of products) {
+    const rawSku = String(prod.sku || '').trim();
+    const rawName = String(prod.name || '').trim();
+    if (!rawSku || !rawName) continue;
+    const upper = rawSku.toUpperCase();
+    if (!exactMap.has(upper)) {
+      exactMap.set(upper, prod);
+    }
+    const compact = upper.replace(/[^A-Z0-9]/g, '');
+    if (compact && !compactMap.has(compact)) {
+      compactMap.set(compact, prod);
+    }
+    if (upper.length >= 4) {
+      prefixEntries.push({ upperSku: upper, product: prod });
+    }
+  }
+
+  prefixEntries.sort((a, b) => b.upperSku.length - a.upperSku.length);
+  return { exactMap, compactMap, prefixEntries };
+}
+
+function resolveDriverProductDisplayInfo(
+  sku: string | undefined,
+  fallbackProductName: string | undefined,
+  lookup: DriverProductSkuLookupIndex
+): DriverResolvedProductDisplay {
+  const rawSku = String(sku || '').trim();
+  const rawName = String(fallbackProductName || '').trim();
+
+  if (rawSku && rawSku !== '-') {
+    const upper = rawSku.toUpperCase();
+    let matched = lookup.exactMap.get(upper);
+    if (!matched) {
+      const compact = upper.replace(/[^A-Z0-9]/g, '');
+      if (compact) matched = lookup.compactMap.get(compact);
+    }
+    if (!matched) {
+      const prefixHit = lookup.prefixEntries.find(
+        (entry) =>
+          upper.startsWith(entry.upperSku) &&
+          /^[^0-9]/.test(upper.slice(entry.upperSku.length))
+      );
+      if (prefixHit) matched = prefixHit.product;
+    }
+
+    if (matched && matched.name.trim()) {
+      const isFreebieRow =
+        /^\[(?:ของแถม|แถมฟรี)\]/i.test(rawName) || /-FREE(?:-\d+)?$/i.test(upper);
+      const baseCatalogName = matched.name.trim();
+      return {
+        displayName: isFreebieRow ? `[ของแถม] ${baseCatalogName}` : baseCatalogName,
+        rawName,
+        matchedFromCatalog: true,
+        catalogSku: matched.sku.trim(),
+      };
+    }
+  }
+
+  return {
+    displayName: rawName || rawSku || '-',
+    rawName,
+    matchedFromCatalog: false,
+  };
+}
+
 export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> = ({
   currentUser,
   roleList,
   fleetVehicles,
+  products = [],
   sheetsConfig,
   sheetsConnected,
   onShowToast,
@@ -334,12 +419,25 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   const [submitStepLabel, setSubmitStepLabel] = useState<string>('');
   const [copiedTextFlag, setCopiedTextFlag] = useState<string | null>(null);
 
-  // Tax invoice & photo lightbox modals
-  const [viewingTaxOrder, setViewingTaxOrder] = useState<{
-    orderNumber: string;
-    record: ShopeeTaxInvoiceRecord;
-  } | null>(null);
+  // Photo lightbox modal & catalog products from Total_DB_Main -> Products
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [sheetProducts, setSheetProducts] = useState<Product[]>(products);
+  useEffect(() => {
+    if (products.length > 0) {
+      setSheetProducts(products);
+    }
+  }, [products]);
+
+  const effectiveProducts = sheetProducts.length > 0 ? sheetProducts : products;
+  const productSkuLookup = useMemo(
+    () => buildDriverProductSkuLookup(effectiveProducts),
+    [effectiveProducts]
+  );
+  const resolveProductName = useCallback(
+    (sku?: string, fallbackProductName?: string) =>
+      resolveDriverProductDisplayInfo(sku, fallbackProductName, productSkuLookup),
+    [productSkuLookup]
+  );
 
   const cameraInputRefs = useRef<Record<PhotoSlotKey, HTMLInputElement | null>>({
     product: null,
@@ -401,8 +499,12 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     () => resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps'),
     [sheetsConfig]
   );
+  const coreSpreadsheetId = useMemo(
+    () => resolveDomainSpreadsheetId(sheetsConfig, 'core'),
+    [sheetsConfig]
+  );
 
-  // Load plan + PODs + tax invoices
+  // Load plan + PODs + tax invoices + catalog Products from Total_DB_Main
   const loadData = useCallback(
     async (silent = false) => {
       if (!onlineOpsSpreadsheetId) {
@@ -412,13 +514,19 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       if (!silent) setIsLoading(true);
       setLoadError(null);
       try {
-        const [planRows, remotePods, remoteTax] = await Promise.all([
+        const [planRows, remotePods, remoteTax, remoteProducts] = await Promise.all([
           fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId),
           fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
           fetchOnlineTaxInvoicesFromSheet(onlineOpsSpreadsheetId).catch(() => []),
+          coreSpreadsheetId
+            ? fetchProductsFromSheet(coreSpreadsheetId).catch(() => [])
+            : Promise.resolve([]),
         ]);
 
         setAllPlanRows(planRows);
+        if (Array.isArray(remoteProducts) && remoteProducts.length > 0) {
+          setSheetProducts(remoteProducts);
+        }
 
         const mergedPods = mergeOnlineDeliveryPods(remotePods, loadLocalOnlineDeliveryPods());
         setPodRecords(mergedPods);
@@ -460,7 +568,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         if (!silent) setIsLoading(false);
       }
     },
-    [onlineOpsSpreadsheetId, canViewAllDrivers, matchesCurrentDriver]
+    [onlineOpsSpreadsheetId, coreSpreadsheetId, canViewAllDrivers, matchesCurrentDriver]
   );
 
   useEffect(() => {
@@ -787,7 +895,10 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
           ord.platform,
           ord.assignedDriver || '',
           ord.assignedRoute || '',
-          ...ord.items.map((it) => `${it.sku} ${it.productName}`),
+          ...ord.items.map((it) => {
+            const resolved = resolveProductName(it.sku, it.productName);
+            return `${it.sku} ${resolved.displayName} ${it.productName}`;
+          }),
         ]
           .join(' ')
           .toLowerCase();
@@ -795,7 +906,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       }
       return true;
     });
-  }, [groupedStops, filterMode, searchQuery, getEffectiveStatus]);
+  }, [groupedStops, filterMode, searchQuery, getEffectiveStatus, resolveProductName]);
 
   // GPS capture helper
   const captureCurrentGps = useCallback(() => {
@@ -1063,32 +1174,10 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         await updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows);
       }
 
-      // 6. 2-way sync back to Sales DB Orders tab when this order originates from Sales Motocycle
-      const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
-      if (salesSpreadsheetId && isSalesMotocycleRow(activeOrder)) {
+      // 6. Keep in-memory Sales Motocycle OrderList / Dashboard immediately synced (Total_DB_Online is the single source of truth)
+      if (isSalesMotocycleRow(activeOrder)) {
         const mappedSalesStatus = mapOnlineStatusToSalesStatus(podStatus);
-        const noteAppend =
-          podStatus === 'completed'
-            ? `[ส่งสำเร็จโดย: ${driverName} ${nowMeta.timeDisplay}]`
-            : podStatus === 'deferred' && driverNote.trim()
-              ? `[เลื่อนส่ง: ${driverNote.trim()}]`
-              : podStatus === 'cancelled' && driverNote.trim()
-                ? `[ยกเลิกหน้างาน: ${driverNote.trim()}]`
-                : undefined;
-        try {
-          setSubmitStepLabel('กำลังอัปเดตสถานะกลับหน้ารายการออเดอร์เซลล์...');
-          const syncRes = await syncSalesOrderStatusByOrderNumberInSheet(
-            salesSpreadsheetId,
-            activeOrder.orderNumber,
-            mappedSalesStatus,
-            { noteAppend }
-          );
-          if (syncRes.updated) {
-            onSalesOrderStatusSynced?.(activeOrder.orderNumber, mappedSalesStatus);
-          }
-        } catch (salesSyncErr) {
-          console.warn('Sync driver POD back to Sales DB failed:', salesSyncErr);
-        }
+        onSalesOrderStatusSynced?.(activeOrder.orderNumber, mappedSalesStatus);
       }
 
       // Update local React + localStorage state immediately
@@ -1266,29 +1355,10 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         savedPods.push(...builtPods);
       }
 
-      // 2b) Mirror bulk defer status back to Sales DB Orders for any Sales Motocycle orders
-      const bulkSalesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
-      if (bulkSalesSpreadsheetId) {
-        const mcPendingStops = pendingStops.filter((ord) => isSalesMotocycleRow(ord));
-        if (mcPendingStops.length > 0) {
-          await Promise.all(
-            mcPendingStops.map(async (ord) => {
-              try {
-                const syncRes = await syncSalesOrderStatusByOrderNumberInSheet(
-                  bulkSalesSpreadsheetId,
-                  ord.orderNumber,
-                  'pending',
-                  { noteAppend: `[เลื่อนส่ง: ${effectiveReason}]` }
-                );
-                if (syncRes.updated) {
-                  onSalesOrderStatusSynced?.(ord.orderNumber, 'pending');
-                }
-              } catch (err) {
-                console.warn('Sync bulk defer to Sales DB failed:', err);
-              }
-            })
-          );
-        }
+      // 2b) Keep in-memory Sales Motocycle orders immediately synced for deferred stops (Total_DB_Online is single source of truth)
+      const mcPendingStops = pendingStops.filter((ord) => isSalesMotocycleRow(ord));
+      for (const ord of mcPendingStops) {
+        onSalesOrderStatusSynced?.(ord.orderNumber, 'pending');
       }
 
       // 3) Update local React & localStorage immediately
@@ -1830,24 +1900,38 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                         รวม {ord.totalPacks.toLocaleString()} แพค
                       </span>
                     </div>
-                    <ul className="space-y-0.5 text-xs text-slate-700">
-                      {ord.items.map((it, itemIdx) => (
-                        <li
-                          key={`${it.sku}-${itemIdx}`}
-                          className="flex items-baseline justify-between gap-2"
-                        >
-                          <span className="truncate">
-                            <span className="font-mono font-semibold text-slate-900">
-                              {it.sku || '-'}
-                            </span>{' '}
-                            <span className="text-slate-600">{it.productName}</span>
-                          </span>
-                          <span className="font-bold text-slate-800 whitespace-nowrap tabular-nums">
-                            ×{it.quantity}
-                            {!it.isNonWater && it.totalPacks > 0 ? ` (${it.totalPacks} แพค)` : ''}
-                          </span>
-                        </li>
-                      ))}
+                    <ul className="space-y-1 text-xs text-slate-700">
+                      {ord.items.map((it, itemIdx) => {
+                        const prodInfo = resolveProductName(it.sku, it.productName);
+                        const itemTooltip =
+                          prodInfo.matchedFromCatalog &&
+                          prodInfo.rawName &&
+                          prodInfo.rawName !== prodInfo.displayName
+                            ? `${prodInfo.displayName}\nชื่อต้นฉบับ: ${prodInfo.rawName}`
+                            : prodInfo.displayName;
+                        return (
+                          <li
+                            key={`${it.sku}-${itemIdx}`}
+                            title={itemTooltip}
+                            className="flex items-baseline justify-between gap-2"
+                          >
+                            <span className="min-w-0 leading-snug">
+                              <span className="font-semibold text-slate-900">
+                                {prodInfo.displayName}
+                              </span>
+                              {it.sku && it.sku !== '-' && (
+                                <span className="ml-1.5 font-mono text-[11px] font-medium text-slate-400">
+                                  ({it.sku})
+                                </span>
+                              )}
+                            </span>
+                            <span className="font-bold text-slate-800 whitespace-nowrap tabular-nums shrink-0">
+                              ×{it.quantity}
+                              {!it.isNonWater && it.totalPacks > 0 ? ` (${it.totalPacks} แพค)` : ''}
+                            </span>
+                          </li>
+                        );
+                      })}
                     </ul>
                   </div>
 
@@ -1855,25 +1939,11 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                   {(needsTax || ord.noteFlags?.weekdayOfficeHoursOnly || ord.buyerNote || ord.sellerNote) && (
                     <div className="space-y-1.5 pt-0.5">
                       {needsTax && (
-                        <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-50 border border-amber-200/80 px-2.5 py-1.5">
-                          <span className="text-[11px] sm:text-xs font-bold text-amber-900 flex items-center gap-1.5 min-w-0 truncate">
-                            <FileText className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                            <span className="truncate">ลูกค้าขอใบกำกับภาษี</span>
+                        <div className="flex items-center gap-1.5 rounded-xl bg-amber-50 border border-amber-200/80 px-2.5 py-1.5">
+                          <FileText className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          <span className="text-[11px] sm:text-xs font-bold text-amber-900 truncate">
+                            ลูกค้าขอใบกำกับภาษี
                           </span>
-                          {matchedTax && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setViewingTaxOrder({
-                                  orderNumber: ord.orderNumber,
-                                  record: matchedTax,
-                                })
-                              }
-                              className="h-7 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                            >
-                              ดูใบกำกับ
-                            </button>
-                          )}
                         </div>
                       )}
 
@@ -2391,16 +2461,6 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
             </div>
           </div>
         </div>
-      )}
-
-      {/* Shopee Tax Invoice Modal (Reused from Dispatcher View) */}
-      {viewingTaxOrder && (
-        <ShopeeTaxInvoiceModal
-          record={viewingTaxOrder.record}
-          orderNumber={viewingTaxOrder.orderNumber}
-          onClose={() => setViewingTaxOrder(null)}
-          onCopied={(label) => onShowToast?.('success', `คัดลอก${label}แล้ว`)}
-        />
       )}
 
       {/* Photo Lightbox Modal */}

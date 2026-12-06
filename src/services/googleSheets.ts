@@ -11,6 +11,7 @@ import {
   buildCrossDateOrderSkuKey,
   buildOnlineDeliveryPlanRowsFromSalesOrder,
   buildOnlineRowDedupKey,
+  buildSalesOrdersFromOnlineDeliveryPlanRows,
   findDuplicateOnlinePlanRows,
   getOnlineStatusLabelThai,
   mapSalesStatusToOnlineStatus,
@@ -2822,6 +2823,83 @@ const appendRowsChunked = async (
   }
 };
 
+/**
+ * Safely applies a batch of row updates and/or row deletions to a Google Sheet.
+ *
+ * CRITICAL: The deployed Apps Script `updateRows` action deletes `rowIndices` (descending)
+ * and appends `rowsData` at `sheet.getLastRow() + 1`.
+ * To guarantee ZERO row-index shifting collisions across chunks and between updates & deletes:
+ *   1. Combine ALL updates and deletes into one unique map keyed by 1-based `rowIndex` (delete wins if duplicated).
+ *   2. Sort ALL mutations strictly DESCENDING by `rowIndex` (bottom of sheet upwards).
+ *   3. Process in chunks of `chunkSize`. Because every index in chunk K+1 is strictly < min(chunk K),
+ *      no row at index < min(chunk K) ever shifts, and appended rows always land at >= min(chunk K).
+ */
+const applyRowMutationsDescending = async (
+  spreadsheetId: string,
+  sheetName: string,
+  updates: Map<number, any[]>,
+  deleteIndices: Iterable<number> = [],
+  chunkSize = 50
+): Promise<{ updatedCount: number; deletedCount: number }> => {
+  const deleteSet = new Set<number>();
+  for (const idx of deleteIndices) {
+    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 2) {
+      deleteSet.add(idx);
+    }
+  }
+
+  type RowMutation =
+    | { rowIndex: number; kind: 'delete' }
+    | { rowIndex: number; kind: 'update'; rowData: any[] };
+
+  const mutationMap = new Map<number, RowMutation>();
+  for (const [idx, rowData] of updates.entries()) {
+    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 2 && !deleteSet.has(idx)) {
+      mutationMap.set(idx, { rowIndex: idx, kind: 'update', rowData });
+    }
+  }
+  for (const idx of deleteSet) {
+    mutationMap.set(idx, { rowIndex: idx, kind: 'delete' });
+  }
+
+  const sortedDesc = Array.from(mutationMap.values()).sort((a, b) => b.rowIndex - a.rowIndex);
+  if (sortedDesc.length === 0) {
+    return { updatedCount: 0, deletedCount: 0 };
+  }
+
+  let updatedCount = 0;
+  let deletedCount = 0;
+
+  for (let i = 0; i < sortedDesc.length; i += chunkSize) {
+    const chunk = sortedDesc.slice(i, i + chunkSize);
+    const idxChunk = chunk.map((m) => m.rowIndex);
+    const dataChunk = chunk
+      .filter((m): m is Extract<RowMutation, { kind: 'update' }> => m.kind === 'update')
+      .map((m) => m.rowData);
+
+    try {
+      await gasRequest(spreadsheetId, 'updateRows', sheetName, undefined, undefined, {
+        rowIndices: idxChunk,
+        rowsData: dataChunk,
+      });
+    } catch (err) {
+      console.warn(`[${sheetName}] updateRows fallback to row-by-row`, err);
+      for (const m of chunk) {
+        if (m.kind === 'update') {
+          await gasRequest(spreadsheetId, 'updateRow', sheetName, m.rowIndex, m.rowData);
+        } else {
+          await gasRequest(spreadsheetId, 'deleteRow', sheetName, m.rowIndex);
+        }
+      }
+    }
+
+    updatedCount += dataChunk.length;
+    deletedCount += chunk.length - dataChunk.length;
+  }
+
+  return { updatedCount, deletedCount };
+};
+
 const updateRowsChunked = async (
   spreadsheetId: string,
   sheetName: string,
@@ -2829,21 +2907,15 @@ const updateRowsChunked = async (
   rowsData: any[][],
   chunkSize = 50
 ) => {
-  for (let i = 0; i < rowIndices.length; i += chunkSize) {
-    const idxChunk = rowIndices.slice(i, i + chunkSize);
-    const dataChunk = rowsData.slice(i, i + chunkSize);
-    try {
-      await gasRequest(spreadsheetId, 'updateRows', sheetName, undefined, undefined, {
-        rowIndices: idxChunk,
-        rowsData: dataChunk,
-      });
-    } catch (err) {
-      console.warn(`[${sheetName}] updateRows fallback to updateRow`, err);
-      for (let j = 0; j < idxChunk.length; j++) {
-        await gasRequest(spreadsheetId, 'updateRow', sheetName, idxChunk[j], dataChunk[j]);
-      }
+  const updates = new Map<number, any[]>();
+  const len = Math.min(rowIndices.length, rowsData.length);
+  for (let i = 0; i < len; i++) {
+    const idx = rowIndices[i];
+    if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 2) {
+      updates.set(idx, rowsData[i]);
     }
   }
+  await applyRowMutationsDescending(spreadsheetId, sheetName, updates, [], chunkSize);
 };
 
 const deleteRowsDescending = async (
@@ -2851,13 +2923,8 @@ const deleteRowsDescending = async (
   sheetName: string,
   rowIndices: number[]
 ): Promise<number> => {
-  const uniqueDesc = Array.from(
-    new Set(rowIndices.filter((idx) => typeof idx === 'number' && Number.isInteger(idx) && idx >= 2))
-  ).sort((a, b) => b - a);
-  for (const rIdx of uniqueDesc) {
-    await gasRequest(spreadsheetId, 'deleteRow', sheetName, rIdx);
-  }
-  return uniqueDesc.length;
+  const res = await applyRowMutationsDescending(spreadsheetId, sheetName, new Map(), rowIndices);
+  return res.deletedCount;
 };
 
 export interface SaveOnlinePlanResult {
@@ -3064,16 +3131,16 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
     );
   }
 
-  if (toUpdateByRowIndex.size > 0) {
-    const updateIndices = Array.from(toUpdateByRowIndex.keys());
-    const updateData = updateIndices.map((idx) => toUpdateByRowIndex.get(idx)!);
-    await updateRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, updateIndices, updateData);
+  if (toUpdateByRowIndex.size > 0 || toDeleteIndices.length > 0) {
+    await applyRowMutationsDescending(
+      spreadsheetId,
+      ONLINE_DELIVERY_PLAN_TAB_NAME,
+      toUpdateByRowIndex,
+      toDeleteIndices
+    );
   }
   if (toAppend.length > 0) {
     await appendRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, toAppend);
-  }
-  if (toDeleteIndices.length > 0) {
-    await deleteRowsDescending(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, toDeleteIndices);
   }
 
   return {
@@ -3116,7 +3183,22 @@ export const updateOnlinePlanRowsInSheet = async (
 };
 
 /**
- * Mirrors a Sales Motocycle order (paid items + freebies) into Total_DB_Online -> OnlineDeliveryPlan.
+ * Fetches Sales Motocycle orders directly from `Total_DB_Online -> OnlineDeliveryPlan`
+ * and reconstructs them as full `Order` records (single source of truth, zero duplicates).
+ */
+export const fetchSalesMotocycleOrdersFromOnlineSheet = async (
+  onlineOpsSpreadsheetId: string,
+  products: Product[] = [],
+  staffList: StaffUser[] = []
+): Promise<Order[]> => {
+  const targetId = extractSheetId(onlineOpsSpreadsheetId);
+  if (!targetId) return [];
+  const planRows = await fetchOnlineDeliveryPlanFromSheet(targetId);
+  return buildSalesOrdersFromOnlineDeliveryPlanRows(planRows, products, staffList);
+};
+
+/**
+ * Saves or updates a Sales Motocycle order (paid items + freebies) in Total_DB_Online -> OnlineDeliveryPlan.
  * - Creates rows if new (auto-applying postal route mapping if configured).
  * - Updates rows in-place (preserving existing route/driver/status) if edited.
  * - Also upserts customer GPS coordinates into OnlineAddressPins when available.
@@ -3187,16 +3269,14 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
   );
 
   if (matchingExisting.length > 0) {
-    const updateIndices: number[] = [];
-    const updateData: any[][] = [];
+    const updatesByRowIndex = new Map<number, any[]>();
     const appendData: any[][] = [];
     const deleteIndices: number[] = [];
 
     const maxLen = Math.max(matchingExisting.length, nextRowValues.length);
     for (let i = 0; i < maxLen; i++) {
       if (i < matchingExisting.length && i < nextRowValues.length) {
-        updateIndices.push(matchingExisting[i].sheetsRowIndex as number);
-        updateData.push(nextRowValues[i]);
+        updatesByRowIndex.set(matchingExisting[i].sheetsRowIndex as number, nextRowValues[i]);
       } else if (i < nextRowValues.length) {
         appendData.push(nextRowValues[i]);
       } else if (i < matchingExisting.length) {
@@ -3204,14 +3284,16 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
       }
     }
 
-    if (updateIndices.length > 0) {
-      await updateRowsChunked(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME, updateIndices, updateData);
+    if (updatesByRowIndex.size > 0 || deleteIndices.length > 0) {
+      await applyRowMutationsDescending(
+        targetId,
+        ONLINE_DELIVERY_PLAN_TAB_NAME,
+        updatesByRowIndex,
+        deleteIndices
+      );
     }
     if (appendData.length > 0) {
       await appendRowsChunked(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME, appendData);
-    }
-    if (deleteIndices.length > 0) {
-      await deleteRowsDescending(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME, deleteIndices);
     }
   } else {
     await appendRowsChunked(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME, nextRowValues);
@@ -3331,7 +3413,9 @@ export const rolloverOnlineOrdersToDateInSheet = async (
   }
 
   const existingAll = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
-  const existingTargetByKey = new Map<string, OnlineOrderRawRow>();
+  const existingByRowIndex = new Map<number, OnlineOrderRawRow>();
+  const existingSourceQueueByDateKey = new Map<string, OnlineOrderRawRow[]>();
+  const preExistingTargetQueueByKey = new Map<string, OnlineOrderRawRow[]>();
   const completedOrCancelledNewerCrossKeys = new Set<string>();
 
   for (const ex of existingAll) {
@@ -3342,6 +3426,14 @@ export const rolloverOnlineOrdersToDateInSheet = async (
       ex.recipientName,
       ex.postalCode
     );
+    if (typeof ex.sheetsRowIndex === 'number' && ex.sheetsRowIndex >= 2) {
+      existingByRowIndex.set(ex.sheetsRowIndex, ex);
+      const srcMapKey = `${ex.planDate || ''}|${crossKey}`;
+      const srcList = existingSourceQueueByDateKey.get(srcMapKey) || [];
+      srcList.push(ex);
+      existingSourceQueueByDateKey.set(srcMapKey, srcList);
+    }
+
     if (
       (ex.deliveryStatus === 'completed' || ex.deliveryStatus === 'cancelled') &&
       (!ex.planDate || ex.planDate >= targetDate)
@@ -3358,9 +3450,9 @@ export const rolloverOnlineOrdersToDateInSheet = async (
         ex.recipientName,
         ex.postalCode
       );
-      if (!existingTargetByKey.has(targetKey)) {
-        existingTargetByKey.set(targetKey, ex);
-      }
+      const tList = preExistingTargetQueueByKey.get(targetKey) || [];
+      tList.push(ex);
+      preExistingTargetQueueByKey.set(targetKey, tList);
     }
   }
 
@@ -3368,6 +3460,7 @@ export const rolloverOnlineOrdersToDateInSheet = async (
   const pendingUpdatesByRowIndex = new Map<number, any[]>();
   const deleteRowIndices = new Set<number>();
   const processedSourceIndices = new Set<number>();
+  const consumedTargetIndices = new Set<number>();
   const appendData: any[][] = [];
 
   let movedExistingCount = 0;
@@ -3375,14 +3468,6 @@ export const rolloverOnlineOrdersToDateInSheet = async (
   let skippedDuplicateCount = 0;
 
   for (const row of rows) {
-    const srcIdx = typeof row.sheetsRowIndex === 'number' && row.sheetsRowIndex >= 2 ? row.sheetsRowIndex : null;
-    if (srcIdx !== null && processedSourceIndices.has(srcIdx)) {
-      continue;
-    }
-    if (srcIdx !== null) {
-      processedSourceIndices.add(srcIdx);
-    }
-
     const crossKey = buildCrossDateOrderSkuKey(
       row.orderNumber,
       row.sku,
@@ -3399,6 +3484,63 @@ export const rolloverOnlineOrdersToDateInSheet = async (
       row.postalCode
     );
 
+    // Re-resolve fresh sheetsRowIndex against live `existingAll` so stale UI row numbers NEVER hit the wrong row!
+    let srcIdx: number | null = null;
+    let liveSourceRow: OnlineOrderRawRow = row;
+    const hintedIdx =
+      typeof row.sheetsRowIndex === 'number' && row.sheetsRowIndex >= 2 ? row.sheetsRowIndex : null;
+
+    if (hintedIdx !== null) {
+      const liveAtHint = existingByRowIndex.get(hintedIdx);
+      if (
+        liveAtHint &&
+        !processedSourceIndices.has(hintedIdx) &&
+        liveAtHint.planDate === row.planDate &&
+        buildCrossDateOrderSkuKey(
+          liveAtHint.orderNumber,
+          liveAtHint.sku,
+          liveAtHint.productName,
+          liveAtHint.recipientName,
+          liveAtHint.postalCode
+        ) === crossKey
+      ) {
+        srcIdx = hintedIdx;
+        liveSourceRow = {
+          ...liveAtHint,
+          sellerNote: row.sellerNote || liveAtHint.sellerNote,
+        };
+      }
+    }
+
+    if (srcIdx === null && (row.source === 'sheets' || hintedIdx !== null)) {
+      const srcMapKey = `${row.planDate || ''}|${crossKey}`;
+      const candidates = existingSourceQueueByDateKey.get(srcMapKey) || [];
+      const matchedLive = candidates.find(
+        (c) =>
+          typeof c.sheetsRowIndex === 'number' &&
+          c.sheetsRowIndex >= 2 &&
+          !processedSourceIndices.has(c.sheetsRowIndex)
+      );
+      if (matchedLive && typeof matchedLive.sheetsRowIndex === 'number') {
+        srcIdx = matchedLive.sheetsRowIndex;
+        liveSourceRow = {
+          ...matchedLive,
+          sellerNote: row.sellerNote || matchedLive.sellerNote,
+        };
+      } else {
+        // Row was already moved/deleted in Sheets by another action since last poll — skip safely
+        skippedDuplicateCount++;
+        continue;
+      }
+    }
+
+    if (srcIdx !== null) {
+      if (processedSourceIndices.has(srcIdx)) {
+        continue;
+      }
+      processedSourceIndices.add(srcIdx);
+    }
+
     // If order is already completed/cancelled on targetDate or newer, clean up stale source row only
     if (completedOrCancelledNewerCrossKeys.has(crossKey)) {
       if (srcIdx !== null) {
@@ -3408,16 +3550,16 @@ export const rolloverOnlineOrdersToDateInSheet = async (
       continue;
     }
 
-    const stampedSellerNote = stampCarryoverSellerNote(row.sellerNote, {
-      fromDateIso: row.planDate,
-      fromRoute: row.assignedRoute,
-      fromDriver: row.assignedDriver,
+    const stampedSellerNote = stampCarryoverSellerNote(liveSourceRow.sellerNote, {
+      fromDateIso: liveSourceRow.planDate,
+      fromRoute: liveSourceRow.assignedRoute,
+      fromDriver: liveSourceRow.assignedDriver,
       reason: options?.reason,
-      deliveryStatus: row.deliveryStatus,
+      deliveryStatus: liveSourceRow.deliveryStatus,
     });
 
     const carriedRow: OnlineOrderRawRow = {
-      ...row,
+      ...liveSourceRow,
       planDate: targetDate,
       assignedRoute: '',
       assignedDriver: '',
@@ -3425,9 +3567,19 @@ export const rolloverOnlineOrdersToDateInSheet = async (
       sellerNote: stampedSellerNote,
     };
 
-    const existingTarget = existingTargetByKey.get(targetKey);
+    // Match 1-to-1 ONLY against rows that ALREADY existed on targetDate before this rollover
+    // (prevents two distinct same-day source rows with identical masked/scientific keys from deleting each other!)
+    const preExistingTargets = preExistingTargetQueueByKey.get(targetKey) || [];
+    const existingTarget = preExistingTargets.find(
+      (t) =>
+        typeof t.sheetsRowIndex === 'number' &&
+        t.sheetsRowIndex >= 2 &&
+        !consumedTargetIndices.has(t.sheetsRowIndex)
+    );
 
-    if (existingTarget) {
+    if (existingTarget && typeof existingTarget.sheetsRowIndex === 'number') {
+      consumedTargetIndices.add(existingTarget.sheetsRowIndex);
+
       // Target date ALREADY has this order+SKU -> Smart Merge into target row + Delete stale source row!
       if (srcIdx !== null && existingTarget.sheetsRowIndex === srcIdx) {
         skippedDuplicateCount++;
@@ -3435,8 +3587,6 @@ export const rolloverOnlineOrdersToDateInSheet = async (
       }
 
       if (
-        typeof existingTarget.sheetsRowIndex === 'number' &&
-        existingTarget.sheetsRowIndex >= 2 &&
         existingTarget.deliveryStatus !== 'completed' &&
         existingTarget.deliveryStatus !== 'cancelled'
       ) {
@@ -3454,12 +3604,12 @@ export const rolloverOnlineOrdersToDateInSheet = async (
           phone:
             existingTarget.phone && !/^\*+$/.test(existingTarget.phone)
               ? existingTarget.phone
-              : row.phone,
+              : liveSourceRow.phone,
           address:
             existingTarget.address && !/^\*+$/.test(existingTarget.address)
               ? existingTarget.address
-              : row.address,
-          isMasked: existingTarget.isMasked && row.isMasked,
+              : liveSourceRow.address,
+          isMasked: existingTarget.isMasked && liveSourceRow.isMasked,
         };
 
         pendingUpdatesByRowIndex.set(
@@ -3472,7 +3622,6 @@ export const rolloverOnlineOrdersToDateInSheet = async (
             nowStr
           )
         );
-        existingTargetByKey.set(targetKey, mergedTarget);
       }
 
       if (srcIdx !== null && srcIdx !== existingTarget.sheetsRowIndex) {
@@ -3482,45 +3631,31 @@ export const rolloverOnlineOrdersToDateInSheet = async (
       continue;
     }
 
-    // Target date does NOT have this order+SKU yet
+    // Target date does NOT have this order+SKU yet -> move row to targetDate
     if (srcIdx !== null) {
       pendingUpdatesByRowIndex.set(
         srcIdx,
         buildOnlineDeliveryPlanRowValues(targetDate, carriedRow, '', '', nowStr)
       );
-      existingTargetByKey.set(targetKey, carriedRow);
       movedExistingCount++;
     } else {
-      existingTargetByKey.set(targetKey, carriedRow);
       appendData.push(
         buildOnlineDeliveryPlanRowValues(targetDate, carriedRow, '', '', nowStr)
       );
     }
   }
 
-  // Strictly execute: 1) Update existing rows, 2) Append new rows, 3) Delete duplicate rows descending
-  const finalUpdateIndices = Array.from(pendingUpdatesByRowIndex.keys()).filter(
-    (idx) => !deleteRowIndices.has(idx)
+  // Strictly execute ALL updates + deletes together in DESCENDING row-index order (zero row-shift loss!),
+  // then append any brand-new unsaved rows afterwards.
+  const { deletedCount: deletedDuplicateCount } = await applyRowMutationsDescending(
+    spreadsheetId,
+    ONLINE_DELIVERY_PLAN_TAB_NAME,
+    pendingUpdatesByRowIndex,
+    deleteRowIndices
   );
-  if (finalUpdateIndices.length > 0) {
-    const finalUpdateData = finalUpdateIndices.map((idx) => pendingUpdatesByRowIndex.get(idx)!);
-    await updateRowsChunked(
-      spreadsheetId,
-      ONLINE_DELIVERY_PLAN_TAB_NAME,
-      finalUpdateIndices,
-      finalUpdateData
-    );
-  }
+
   if (appendData.length > 0) {
     await appendRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, appendData);
-  }
-  let deletedDuplicateCount = 0;
-  if (deleteRowIndices.size > 0) {
-    deletedDuplicateCount = await deleteRowsDescending(
-      spreadsheetId,
-      ONLINE_DELIVERY_PLAN_TAB_NAME,
-      Array.from(deleteRowIndices)
-    );
   }
 
   return {
@@ -3641,33 +3776,31 @@ export const cleanupDuplicateOnlinePlanRowsInSheet = async (
   }
 
   const nowStr = new Date().toLocaleString('th-TH');
-  const updateIndices = Array.from(updatesByIndex.keys()).filter((idx) => !deleteIndices.has(idx));
-  if (updateIndices.length > 0) {
-    const updateData = updateIndices.map((idx) => {
-      const k = updatesByIndex.get(idx)!;
-      return buildOnlineDeliveryPlanRowValues(
+  const serializedUpdates = new Map<number, any[]>();
+  for (const [idx, k] of updatesByIndex.entries()) {
+    if (deleteIndices.has(idx)) continue;
+    serializedUpdates.set(
+      idx,
+      buildOnlineDeliveryPlanRowValues(
         k.planDate || targetPlanDate || '',
         k,
         k.assignedRoute || '',
         k.assignedDriver || '',
         nowStr
-      );
-    });
-    await updateRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, updateIndices, updateData);
+      )
+    );
   }
 
-  const deletedCount =
-    deleteIndices.size > 0
-      ? await deleteRowsDescending(
-          spreadsheetId,
-          ONLINE_DELIVERY_PLAN_TAB_NAME,
-          Array.from(deleteIndices)
-        )
-      : 0;
+  const { updatedCount: updatedKeeperCount, deletedCount } = await applyRowMutationsDescending(
+    spreadsheetId,
+    ONLINE_DELIVERY_PLAN_TAB_NAME,
+    serializedUpdates,
+    deleteIndices
+  );
 
   return {
     deletedCount,
-    updatedKeeperCount: updateIndices.length,
+    updatedKeeperCount,
     duplicateGroupCount: sameDateScan.duplicateGroupCount,
     crossDateCleanedCount,
   };
@@ -4622,43 +4755,22 @@ export const saveHiredRateConfigToSheet = async (
     }
   }
 
-  // 4. Apply updates, appends, and descending deletes
-  if (updateRowIndices.length > 0) {
-    try {
-      await gasRequest(spreadsheetId, 'updateRows', HIRED_RATE_CONFIG_TAB_NAME, undefined, undefined, {
-        rowIndices: updateRowIndices,
-        rowsData: updateRowsData,
-      });
-    } catch {
-      for (let i = 0; i < updateRowIndices.length; i++) {
-        await gasRequest(
-          spreadsheetId,
-          'updateRow',
-          HIRED_RATE_CONFIG_TAB_NAME,
-          updateRowIndices[i],
-          updateRowsData[i]
-        );
-      }
-    }
+  // 4. Apply updates & deletes together in descending order, then append new rows
+  const updatesMap = new Map<number, any[]>();
+  for (let i = 0; i < updateRowIndices.length; i++) {
+    updatesMap.set(updateRowIndices[i], updateRowsData[i]);
+  }
+  if (updatesMap.size > 0 || deleteRowIndices.length > 0) {
+    await applyRowMutationsDescending(
+      spreadsheetId,
+      HIRED_RATE_CONFIG_TAB_NAME,
+      updatesMap,
+      deleteRowIndices
+    );
   }
 
   if (appendRowsData.length > 0) {
-    try {
-      await gasRequest(spreadsheetId, 'appendRows', HIRED_RATE_CONFIG_TAB_NAME, undefined, undefined, {
-        rowsData: appendRowsData,
-      });
-    } catch {
-      for (const row of appendRowsData) {
-        await gasRequest(spreadsheetId, 'appendRow', HIRED_RATE_CONFIG_TAB_NAME, undefined, row);
-      }
-    }
-  }
-
-  if (deleteRowIndices.length > 0) {
-    const sortedDesc = [...deleteRowIndices].sort((a, b) => b - a);
-    for (const rIdx of sortedDesc) {
-      await gasRequest(spreadsheetId, 'deleteRow', HIRED_RATE_CONFIG_TAB_NAME, rIdx);
-    }
+    await appendRowsChunked(spreadsheetId, HIRED_RATE_CONFIG_TAB_NAME, appendRowsData);
   }
 
   return {

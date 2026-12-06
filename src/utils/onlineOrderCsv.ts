@@ -1,5 +1,5 @@
 // Online order CSV & Excel parsing, SKU pack multiplier, Mon-Sat SLA, and Auto-Routing utilities
-import { FleetVehicle, Order, Product } from '../types';
+import { FleetVehicle, FreebieItem, Order, OrderItem, Product, StaffUser } from '../types';
 import { normalizeThaiPhone } from './phoneUtils';
 import { CarryoverMeta, parseCarryoverMeta } from './carryoverUtils';
 import { parseUrgentCancelMeta } from './urgentCancelUtils';
@@ -2308,11 +2308,12 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
   ].filter(Boolean);
   const buyerNote = buyerNoteParts.join(' ');
 
-  const sellerNoteParts = [
+  const baseSellerNoteParts = [
     order.salespersonName ? `เซลล์: ${order.salespersonName}` : '',
     order.requireTaxInvoice ? 'ขอใบกำกับภาษี' : '',
   ].filter(Boolean);
-  const sellerNote = sellerNoteParts.join(' · ');
+  const baseSellerNote = baseSellerNoteParts.join(' · ');
+  const discountVal = Math.max(0, Number(order.discount) || 0);
 
   const orderTime = formatThaiOrderTimeShort(order.createdAt);
   const deliveryStatus = mapSalesStatusToOnlineStatus(order.status);
@@ -2331,8 +2332,14 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
 
   (order.items || []).forEach((item, idx) => {
     const qty = Math.max(1, Number(item.quantity) || 1);
+    const unitPrice = Math.max(0, Number(item.unitPrice) || 0);
     const catalogSku = resolveCatalogSkuForSalesItem(products, item.productId, item.name);
     const sku = makeUniqueSku(catalogSku, `MC-ITEM-${idx + 1}`, false);
+    const itemSellerNoteTags: string[] = [];
+    if (baseSellerNote) itemSellerNoteTags.push(baseSellerNote);
+    if (unitPrice > 0) itemSellerNoteTags.push(`[ราคา@${unitPrice}]`);
+    if (idx === 0 && discountVal > 0) itemSellerNoteTags.push(`[ส่วนลด@${discountVal}]`);
+    const itemSellerNote = itemSellerNoteTags.join(' ');
     rows.push(
       enrichOnlineOrderRow({
         rowIndex: idx + 1,
@@ -2351,7 +2358,7 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
         sku,
         quantity: qty,
         buyerNote,
-        sellerNote,
+        sellerNote: itemSellerNote,
         orderTime,
         assignedRoute: order.deliveryVehicle || '',
         assignedDriver: order.deliveryDriverName || '',
@@ -2387,7 +2394,7 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
         sku,
         quantity: qty,
         buyerNote,
-        sellerNote,
+        sellerNote: baseSellerNote,
         orderTime,
         assignedRoute: order.deliveryVehicle || '',
         assignedDriver: order.deliveryDriverName || '',
@@ -2417,4 +2424,376 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
     addressQuery: pinParts.join(' '),
   };
 }
+
+const THAI_MONTH_TO_INDEX: Record<string, number> = {
+  'ม.ค.': 0, 'มกราคม': 0,
+  'ก.พ.': 1, 'กุมภาพันธ์': 1,
+  'มี.ค.': 2, 'มีนาคม': 2,
+  'เม.ย.': 3, 'เมษายน': 3,
+  'พ.ค.': 4, 'พฤษภาคม': 4,
+  'มิ.ย.': 5, 'มิถุนายน': 5,
+  'ก.ค.': 6, 'กรกฎาคม': 6,
+  'ส.ค.': 7, 'สิงหาคม': 7,
+  'ก.ย.': 8, 'กันยายน': 8,
+  'ต.ค.': 9, 'ตุลาคม': 9,
+  'พ.ย.': 10, 'พฤศจิกายน': 10,
+  'ธ.ค.': 11, 'ธันวาคม': 11,
+};
+
+function parseThaiOrderTimeToIso(
+  orderTime?: string,
+  planDate?: string,
+  updatedAt?: string
+): string {
+  const raw = String(orderTime || '').trim();
+  if (raw) {
+    // 1. Thai short format produced by formatThaiOrderTimeShort: "06 ธ.ค. 2026 14:30"
+    const thaiMatch = raw.match(
+      /^(\d{1,2})\s+([ก-๙.]+)\s+(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/
+    );
+    if (thaiMatch) {
+      const day = Number(thaiMatch[1]);
+      const monthIdx = THAI_MONTH_TO_INDEX[thaiMatch[2].trim()];
+      let year = Number(thaiMatch[3]);
+      if (year > 2400) year -= 543;
+      const hh = Number(thaiMatch[4] ?? 9);
+      const mi = Number(thaiMatch[5] ?? 0);
+      const ss = Number(thaiMatch[6] ?? 0);
+      if (monthIdx !== undefined && year >= 2000 && year <= 2100) {
+        const dt = new Date(year, monthIdx, day, hh, mi, ss);
+        if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+      }
+    }
+
+    // 2. Numeric dd/MM/yyyy HH:mm or dd-MM-yyyy HH:mm
+    const dmyMatch = raw.match(
+      /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/
+    );
+    if (dmyMatch) {
+      const day = Number(dmyMatch[1]);
+      const monthIdx = Number(dmyMatch[2]) - 1;
+      let year = Number(dmyMatch[3]);
+      if (year > 2400) year -= 543;
+      const hh = Number(dmyMatch[4] ?? 9);
+      const mi = Number(dmyMatch[5] ?? 0);
+      const ss = Number(dmyMatch[6] ?? 0);
+      if (monthIdx >= 0 && monthIdx <= 11 && year >= 2000 && year <= 2100) {
+        const dt = new Date(year, monthIdx, day, hh, mi, ss);
+        if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+      }
+    }
+
+    // 3. Direct ISO / Date parse
+    const direct = new Date(raw);
+    if (!Number.isNaN(direct.getTime())) return direct.toISOString();
+  }
+
+  // Fallback to planDate (YYYY-MM-DD)
+  const planMatch = String(planDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (planMatch) {
+    const dt = new Date(Number(planMatch[1]), Number(planMatch[2]) - 1, Number(planMatch[3]), 9, 0, 0);
+    if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+  }
+
+  // Fallback to updatedAt
+  const upd = updatedAt ? new Date(updatedAt) : null;
+  if (upd && !Number.isNaN(upd.getTime())) return upd.toISOString();
+
+  return new Date().toISOString();
+}
+
+function parsePaymentAndNoteFromBuyerNote(buyerNote?: string): {
+  paymentMethod: Order['paymentMethod'];
+  taggedNetAmount: number;
+  timeSlot: string;
+  cleanNote: string;
+} {
+  let text = String(buyerNote || '').trim();
+  let paymentMethod: Order['paymentMethod'] = 'transfer';
+  let taggedNetAmount = 0;
+
+  const paymentRegex = /\[(เก็บเงินสดหน้างาน|เครดิต|โอนเงินแล้ว)\s*฿?([\d,]+(?:\.\d+)?)\]/;
+  const payMatch = text.match(paymentRegex);
+  if (payMatch) {
+    const label = payMatch[1];
+    if (label === 'เก็บเงินสดหน้างาน') paymentMethod = 'cash';
+    else if (label === 'เครดิต') paymentMethod = 'credit';
+    else paymentMethod = 'transfer';
+    taggedNetAmount = Number(String(payMatch[2] || '0').replace(/,/g, '')) || 0;
+    text = text.replace(paymentRegex, '').trim();
+  }
+
+  // Extract optional delivery time slot e.g. "(ช่วงเช้า 09:00-12:00)" or "ช่วงเช้า"
+  let timeSlot = '';
+  const slotMatch = text.match(/\((?:ช่วงเช้า|ช่วงบ่าย|ตลอดวัน|เวลา)[^)]*\)/);
+  if (slotMatch) {
+    timeSlot = slotMatch[0].trim();
+    text = text.replace(slotMatch[0], '').trim();
+  }
+
+  return {
+    paymentMethod,
+    taggedNetAmount,
+    timeSlot,
+    cleanNote: text.replace(/\s{2,}/g, ' ').trim(),
+  };
+}
+
+function resolveCatalogProductForOnlineRow(
+  products: Product[],
+  sku?: string,
+  productName?: string
+): Product | undefined {
+  const cleanSku = String(sku || '')
+    .trim()
+    .toUpperCase()
+    .replace(/-FREE(?:-\d+)?$/i, '')
+    .replace(/-\d+$/, '');
+  if (cleanSku && !cleanSku.startsWith('MC-ITEM') && !cleanSku.startsWith('MC-FREE')) {
+    const byExactSku = products.find((p) => String(p.sku || '').trim().toUpperCase() === cleanSku);
+    if (byExactSku) return byExactSku;
+  }
+  const cleanName = String(productName || '')
+    .replace(/^\[(?:แถมฟรี|ของแถม)\]\s*/i, '')
+    .trim()
+    .toLowerCase();
+  if (cleanName) {
+    const byExactName = products.find(
+      (p) => String(p.name || '').trim().toLowerCase() === cleanName
+    );
+    if (byExactName) return byExactName;
+  }
+  return undefined;
+}
+
+/**
+ * Reconstructs Sales Motocycle `Order` objects directly from `Total_DB_Online -> OnlineDeliveryPlan` rows
+ * so Sales Motocycle OrderList and DashboardView read from a single source of truth with zero duplicates.
+ */
+export function buildSalesOrdersFromOnlineDeliveryPlanRows(
+  rows: OnlineOrderRawRow[],
+  products: Product[] = [],
+  staffList: StaffUser[] = []
+): Order[] {
+  const mcRows = (rows || []).filter((r) => isSalesMotocycleRow(r) && String(r.orderNumber || '').trim());
+  if (mcRows.length === 0) return [];
+
+  // Group by normalized orderNumber
+  const byOrderKey = new Map<string, OnlineOrderRawRow[]>();
+  for (const row of mcRows) {
+    const key = String(row.orderNumber || '').trim().toUpperCase();
+    if (!key) continue;
+    const list = byOrderKey.get(key) || [];
+    list.push(row);
+    byOrderKey.set(key, list);
+  }
+
+  const reconstructed: Order[] = [];
+
+  for (const [orderKey, allRowsForOrder] of byOrderKey.entries()) {
+    // If historical rows exist across multiple planDates, keep only the latest planDate to avoid double-counting items
+    let latestPlanDate = '';
+    for (const r of allRowsForOrder) {
+      const pd = String(r.planDate || '').trim();
+      if (pd > latestPlanDate) latestPlanDate = pd;
+    }
+    const orderRows = latestPlanDate
+      ? allRowsForOrder.filter((r) => String(r.planDate || '').trim() === latestPlanDate)
+      : allRowsForOrder;
+
+    const primary = orderRows[0];
+    if (!primary) continue;
+
+    // Aggregate status across rows of the same order
+    let resolvedOnlineStatus: OnlineDeliveryStatus = primary.deliveryStatus || 'pending';
+    if (orderRows.some((r) => r.deliveryStatus === 'completed')) {
+      resolvedOnlineStatus = 'completed';
+    } else if (orderRows.every((r) => r.deliveryStatus === 'cancelled')) {
+      resolvedOnlineStatus = 'cancelled';
+    } else if (orderRows.some((r) => r.deliveryStatus === 'delivering')) {
+      resolvedOnlineStatus = 'delivering';
+    } else if (orderRows.some((r) => r.deliveryStatus === 'deferred')) {
+      resolvedOnlineStatus = 'deferred';
+    } else if (orderRows.some((r) => r.deliveryStatus === 'carryover')) {
+      resolvedOnlineStatus = 'carryover';
+    }
+    const status = mapOnlineStatusToSalesStatus(resolvedOnlineStatus);
+
+    const { paymentMethod, taggedNetAmount, timeSlot, cleanNote } =
+      parsePaymentAndNoteFromBuyerNote(primary.buyerNote);
+
+    // Extract seller metadata across all rows (salesperson, tax invoice, discount)
+    const combinedSellerNote = orderRows.map((r) => String(r.sellerNote || '')).join(' ');
+    const requireTaxInvoice = combinedSellerNote.includes('ขอใบกำกับภาษี');
+
+    let salespersonName = '';
+    const salesMatch = combinedSellerNote.match(/เซลล์:\s*([^·\[\n]+)/);
+    if (salesMatch && salesMatch[1]) {
+      salespersonName = salesMatch[1].trim();
+    }
+
+    // Match salespersonName against staffList to fill accurate salespersonId & salespersonEmail
+    let matchedStaff: StaffUser | undefined;
+    if (salespersonName && staffList.length > 0) {
+      const normSales = salespersonName.toLowerCase();
+      matchedStaff =
+        staffList.find((u) => String(u.name || '').trim().toLowerCase() === normSales) ||
+        staffList.find(
+          (u) =>
+            String(u.name || '').trim().toLowerCase().includes(normSales) ||
+            normSales.includes(String(u.name || '').trim().toLowerCase())
+        );
+    }
+
+    const salespersonId =
+      matchedStaff?.id ||
+      (salespersonName
+        ? `mc-sales-${salespersonName.toLowerCase().replace(/\s+/g, '-')}`
+        : 'mc-sales-unknown');
+    const salespersonEmail = matchedStaff?.email || '';
+    const resolvedSalespersonName = matchedStaff?.name || salespersonName || 'Sales Motocycle';
+
+    // Extract explicit discount tag if stored
+    let explicitDiscount: number | null = null;
+    const discountMatch = combinedSellerNote.match(/\[ส่วนลด@([\d.,]+)\]/);
+    if (discountMatch && discountMatch[1]) {
+      const parsedDisc = Number(discountMatch[1].replace(/,/g, ''));
+      if (Number.isFinite(parsedDisc) && parsedDisc >= 0) {
+        explicitDiscount = parsedDisc;
+      }
+    }
+
+    // Separate paid items vs freebies
+    const items: OrderItem[] = [];
+    const freebies: FreebieItem[] = [];
+    let hasExplicitRowPrice = false;
+
+    orderRows.forEach((row, idx) => {
+      const rawName = String(row.productName || '').trim();
+      const rawSku = String(row.sku || '').trim();
+      const qty = Math.max(1, Number(row.quantity) || 1);
+      const isFreebieRow =
+        /^\[(?:ของแถม|แถมฟรี)\]/i.test(rawName) || /-FREE(?:-\d+)?$/i.test(rawSku);
+      const catalogProd = resolveCatalogProductForOnlineRow(products, rawSku, rawName);
+
+      if (isFreebieRow) {
+        const cleanFreeName = rawName.replace(/^\[(?:ของแถม|แถมฟรี)\]\s*/i, '').trim() || 'ของแถม';
+        freebies.push({
+          id: `free-${orderKey}-${idx}`,
+          productId: catalogProd?.id,
+          name: cleanFreeName,
+          quantity: qty,
+          unit: catalogProd?.unit || 'แพค',
+        });
+        return;
+      }
+
+      const rowPriceMatch = String(row.sellerNote || '').match(/\[ราคา@([\d.,]+)\]/);
+      let unitPrice = 0;
+      if (rowPriceMatch && rowPriceMatch[1]) {
+        const parsedPrice = Number(rowPriceMatch[1].replace(/,/g, ''));
+        if (Number.isFinite(parsedPrice) && parsedPrice >= 0) {
+          unitPrice = parsedPrice;
+          hasExplicitRowPrice = true;
+        }
+      }
+      if (unitPrice === 0 && catalogProd && Number(catalogProd.price) > 0) {
+        unitPrice = Number(catalogProd.price);
+      }
+
+      items.push({
+        id: `mc-item-${orderKey}-${idx}`,
+        productId: catalogProd?.id,
+        name: rawName || catalogProd?.name || 'สินค้า',
+        quantity: qty,
+        unitPrice,
+        subtotal: Math.round(qty * unitPrice * 100) / 100,
+        unit: catalogProd?.unit || 'แพค',
+      });
+    });
+
+    // Fallback for legacy single-item rows with unknown custom price: derive unitPrice from payment tag
+    if (
+      items.length === 1 &&
+      items[0].unitPrice === 0 &&
+      taggedNetAmount > 0 &&
+      items[0].quantity > 0
+    ) {
+      const derivedTotal = taggedNetAmount + (explicitDiscount ?? 0);
+      const derivedUnit = Math.round((derivedTotal / items[0].quantity) * 100) / 100;
+      items[0].unitPrice = derivedUnit;
+      items[0].subtotal = Math.round(derivedUnit * items[0].quantity * 100) / 100;
+    }
+
+    const itemsTotal = Math.round(items.reduce((sum, it) => sum + (it.subtotal || 0), 0) * 100) / 100;
+    let totalAmount = itemsTotal;
+    let discount = explicitDiscount ?? 0;
+    let netAmount = Math.max(0, totalAmount - discount);
+
+    if (taggedNetAmount > 0) {
+      if (itemsTotal <= 0) {
+        totalAmount = taggedNetAmount + discount;
+        netAmount = taggedNetAmount;
+      } else if (!hasExplicitRowPrice && explicitDiscount === null && taggedNetAmount !== itemsTotal) {
+        // Legacy row saved before [ราคา@]/[ส่วนลด@] tags: trust the payment tag's exact netAmount
+        if (taggedNetAmount < itemsTotal) {
+          discount = Math.round((itemsTotal - taggedNetAmount) * 100) / 100;
+          netAmount = taggedNetAmount;
+        } else {
+          totalAmount = taggedNetAmount;
+          netAmount = taggedNetAmount;
+        }
+      }
+    }
+
+    const createdAt = parseThaiOrderTimeToIso(primary.orderTime, latestPlanDate, primary.updatedAt);
+    const requestedDeliveryDate = latestPlanDate
+      ? timeSlot
+        ? `${latestPlanDate} ${timeSlot}`
+        : latestPlanDate
+      : '';
+
+    const assignedRoute =
+      orderRows.find((r) => String(r.assignedRoute || '').trim())?.assignedRoute || '';
+    const assignedDriver =
+      orderRows.find((r) => String(r.assignedDriver || '').trim())?.assignedDriver || '';
+
+    reconstructed.push({
+      id: `online-${orderKey.toLowerCase()}`,
+      orderNumber: primary.orderNumber.trim(),
+      customerName: primary.recipientName || 'ลูกค้า',
+      customerPhone: primary.phone || primary.rawPhone || '',
+      salespersonId,
+      salespersonName: resolvedSalespersonName,
+      salespersonEmail,
+      items,
+      freebies: freebies.length > 0 ? freebies : undefined,
+      totalAmount,
+      discount,
+      netAmount,
+      paymentMethod,
+      requireTaxInvoice,
+      requestedDeliveryDate,
+      note: cleanNote,
+      status,
+      deliveryVehicle: assignedRoute || undefined,
+      deliveryDriverName: assignedDriver || undefined,
+      location: {
+        address: primary.address || '',
+      },
+      createdAt,
+      updatedAt: primary.updatedAt || createdAt,
+      syncedToSheets: true,
+    });
+  }
+
+  reconstructed.sort((a, b) => {
+    const tA = new Date(a.createdAt).getTime() || 0;
+    const tB = new Date(b.createdAt).getTime() || 0;
+    return tB - tA;
+  });
+
+  return reconstructed;
+}
+
 

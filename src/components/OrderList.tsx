@@ -58,16 +58,25 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
 
   // 1. Filter orders strictly for current salesperson if sales data scope is 'own'
   const isSalesRole = isOwnDataScope(currentUser, 'sales');
+  const isSalesMotocycleRole = currentUser.role === 'sales_motorcycle';
 
   const baseOrders = useMemo(() => {
     if (isSalesRole) {
-      return orders.filter(
-        (ord) =>
-          ord.salespersonId === currentUser.id ||
-          (ord.salespersonEmail && ord.salespersonEmail.toLowerCase() === currentUser.email.toLowerCase()) ||
-          ord.salespersonName.toLowerCase().includes(currentUser.name.toLowerCase()) ||
-          currentUser.name.toLowerCase().includes(ord.salespersonName.toLowerCase())
-      );
+      const meName = String(currentUser.name || '').trim().toLowerCase();
+      const meEmail = String(currentUser.email || '').trim().toLowerCase();
+      return orders.filter((ord) => {
+        if (ord.salespersonId && ord.salespersonId === currentUser.id) return true;
+        if (
+          meEmail &&
+          ord.salespersonEmail &&
+          ord.salespersonEmail.trim().toLowerCase() === meEmail
+        ) {
+          return true;
+        }
+        const ordName = String(ord.salespersonName || '').trim().toLowerCase();
+        if (!ordName || !meName) return false;
+        return ordName.includes(meName) || meName.includes(ordName);
+      });
     }
     return orders;
   }, [orders, currentUser, isSalesRole]);
@@ -212,9 +221,11 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
               รายการออเดอร์
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {isSalesRole
-                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการในความรับผิดชอบของคุณ`
-                : `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการทั้งหมดในระบบ`}
+              {isSalesMotocycleRole
+                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการ (ดึงข้อมูลจาก Total_DB_Online)`
+                : isSalesRole
+                  ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการในความรับผิดชอบของคุณ`
+                  : `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการทั้งหมดในระบบ`}
             </p>
           </div>
         </div>

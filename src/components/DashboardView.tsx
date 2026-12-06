@@ -84,14 +84,23 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
 
   // Scope orders & customers according to user's effective sales data scope ('own' vs 'all')
   const isSalesRole = isOwnDataScope(currentUser, 'sales');
+  const isSalesMotocycleRole = currentUser.role === 'sales_motorcycle';
   const scopedOrders = isSalesRole
-    ? orders.filter(
-        (ord) =>
-          ord.salespersonId === currentUser.id ||
-          (ord.salespersonEmail && ord.salespersonEmail.toLowerCase() === currentUser.email.toLowerCase()) ||
-          ord.salespersonName.toLowerCase().includes(currentUser.name.toLowerCase()) ||
-          currentUser.name.toLowerCase().includes(ord.salespersonName.toLowerCase())
-      )
+    ? orders.filter((ord) => {
+        if (ord.salespersonId && ord.salespersonId === currentUser.id) return true;
+        const meEmail = String(currentUser.email || '').trim().toLowerCase();
+        if (
+          meEmail &&
+          ord.salespersonEmail &&
+          ord.salespersonEmail.trim().toLowerCase() === meEmail
+        ) {
+          return true;
+        }
+        const meName = String(currentUser.name || '').trim().toLowerCase();
+        const ordName = String(ord.salespersonName || '').trim().toLowerCase();
+        if (!ordName || !meName) return false;
+        return ordName.includes(meName) || meName.includes(ordName);
+      })
     : orders;
 
   // Filter orders by selected period
@@ -334,9 +343,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               สรุปภาพรวมยอดขาย
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {isSalesRole
-                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการในความรับผิดชอบของคุณ`
-                : `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการทั้งหมดในระบบ`}
+              {isSalesMotocycleRole
+                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการ (ดึงยอดขายจาก Total_DB_Online)`
+                : isSalesRole
+                  ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการในความรับผิดชอบของคุณ`
+                  : `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการทั้งหมดในระบบ`}
             </p>
           </div>
         </div>

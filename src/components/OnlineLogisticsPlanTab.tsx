@@ -107,7 +107,6 @@ import {
   saveOnlineDeliveryPlanBatchToSheet,
   saveOnlinePostalRoutesBatchToSheet,
   saveOnlineTaxInvoicesBatchToSheet,
-  syncSalesOrderStatusByOrderNumberInSheet,
   updateOnlinePlanRowsInSheet,
 } from '../services/googleSheets';
 import {
@@ -548,7 +547,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   currentUser,
   spreadsheetId,
   coreSpreadsheetId,
-  salesSpreadsheetId,
   onSalesOrderStatusSynced,
   sheetsConnected,
   onShowToast,
@@ -2055,32 +2053,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await updateOnlinePlanRowsInSheet(spreadsheetId, tripSavedRowsToUpdate);
       }
 
-      // 2-way sync: advance Sales Motocycle orders assigned to this truck to 'delivering' in Sales DB
-      if (salesSpreadsheetId) {
-        const mcOrders = trip.orders.filter((o) => isSalesMotocycleRow(o));
-        if (mcOrders.length > 0) {
-          const driverLabel = trip.driverName || trip.vehiclePlate || nextRoute;
-          await Promise.all(
-            mcOrders.map(async (mcOrd) => {
-              try {
-                const syncRes = await syncSalesOrderStatusByOrderNumberInSheet(
-                  salesSpreadsheetId,
-                  mcOrd.orderNumber,
-                  'delivering',
-                  {
-                    onlyIfCurrentStatusIn: ['pending', 'confirmed'],
-                    noteAppend: driverLabel ? `[จัดส่งโดย: ${driverLabel}]` : undefined,
-                  }
-                );
-                if (syncRes.updated) {
-                  onSalesOrderStatusSynced?.(mcOrd.orderNumber, 'delivering');
-                }
-              } catch (syncErr) {
-                console.warn('Sync Sales Motocycle status to Sales DB failed:', syncErr);
-              }
-            })
-          );
-        }
+      // Keep in-memory Sales Motocycle orders immediately synced when assigned to a truck (Total_DB_Online is single source of truth)
+      const mcOrders = trip.orders.filter((o) => isSalesMotocycleRow(o));
+      for (const mcOrd of mcOrders) {
+        onSalesOrderStatusSynced?.(mcOrd.orderNumber, 'delivering');
       }
 
       await loadFromGoogleSheets(true, 'plan_only');
@@ -2159,36 +2135,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await updateOnlinePlanRowsInSheet(spreadsheetId, existingRowsToRouteUpdate);
       }
 
-      // 2-way sync: advance saved Sales Motocycle orders that now have an assigned truck to 'delivering'
-      if (salesSpreadsheetId) {
-        const mcOrderMap = new Map<string, string>();
-        for (const r of [...rowsPrepared, ...existingRowsToRouteUpdate]) {
-          if (isSalesMotocycleRow(r) && (r.assignedRoute || r.assignedDriver)) {
-            mcOrderMap.set(r.orderNumber, r.assignedDriver || r.assignedRoute || '');
-          }
+      // Keep in-memory Sales Motocycle orders immediately synced when assigned to a truck (Total_DB_Online is single source of truth)
+      const mcOrderNos = new Set<string>();
+      for (const r of [...rowsPrepared, ...existingRowsToRouteUpdate]) {
+        if (isSalesMotocycleRow(r) && (r.assignedRoute || r.assignedDriver)) {
+          mcOrderNos.add(r.orderNumber);
         }
-        if (mcOrderMap.size > 0) {
-          await Promise.all(
-            Array.from(mcOrderMap.entries()).map(async ([orderNo, driverLabel]) => {
-              try {
-                const syncRes = await syncSalesOrderStatusByOrderNumberInSheet(
-                  salesSpreadsheetId,
-                  orderNo,
-                  'delivering',
-                  {
-                    onlyIfCurrentStatusIn: ['pending', 'confirmed'],
-                    noteAppend: driverLabel ? `[จัดส่งโดย: ${driverLabel}]` : undefined,
-                  }
-                );
-                if (syncRes.updated) {
-                  onSalesOrderStatusSynced?.(orderNo, 'delivering');
-                }
-              } catch (syncErr) {
-                console.warn('Sync Sales Motocycle batch status failed:', syncErr);
-              }
-            })
-          );
-        }
+      }
+      for (const orderNo of mcOrderNos) {
+        onSalesOrderStatusSynced?.(orderNo, 'delivering');
       }
 
       let savedMappingCount = 0;
@@ -2361,15 +2316,24 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   // O(1) Set-based matcher factory (avoids O(N*M) nested loops and redundant enrichOnlineOrderRow calls)
   const createOrdersRowMatcher = useCallback(
     (orders: OnlineGroupedOrder[]) => {
+      const rowIndexSet = new Set<number>();
       const groupKeySet = new Set<string>();
       const nonSciOrderNumberSet = new Set<string>();
       for (const ord of orders) {
+        if (Array.isArray(ord.sheetsRowIndices)) {
+          for (const idx of ord.sheetsRowIndices) {
+            if (typeof idx === 'number' && idx >= 2) rowIndexSet.add(idx);
+          }
+        }
         if (ord.orderGroupKey) groupKeySet.add(ord.orderGroupKey);
         if (!ord.hasScientificOrderId && ord.orderNumber) {
           nonSciOrderNumberSet.add(ord.orderNumber);
         }
       }
       return (rawRow: OnlineOrderRawRow): boolean => {
+        if (typeof rawRow.sheetsRowIndex === 'number' && rowIndexSet.has(rawRow.sheetsRowIndex)) {
+          return true;
+        }
         if (rawRow.orderGroupKey && groupKeySet.has(rawRow.orderGroupKey)) return true;
         if (rawRow.orderNumber && nonSciOrderNumberSet.has(rawRow.orderNumber)) return true;
         if (rawRow.orderGroupKey) return false;
@@ -3006,23 +2970,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         );
       }
 
-      // 2-way sync: mirror urgent cancellation back to Sales DB Orders for Sales Motocycle orders
-      if (salesSpreadsheetId && isSalesMotocycleRow(order)) {
-        try {
-          const syncRes = await syncSalesOrderStatusByOrderNumberInSheet(
-            salesSpreadsheetId,
-            order.orderNumber,
-            'cancelled',
-            {
-              noteAppend: `[ยกเลิกด่วน: ${finalReason}]`,
-            }
-          );
-          if (syncRes.updated) {
-            onSalesOrderStatusSynced?.(order.orderNumber, 'cancelled');
-          }
-        } catch (syncErr) {
-          console.warn('Sync urgent cancel to Sales DB failed:', syncErr);
-        }
+      // Keep in-memory Sales Motocycle orders immediately synced on urgent cancellation (Total_DB_Online is single source of truth)
+      if (isSalesMotocycleRow(order)) {
+        onSalesOrderStatusSynced?.(order.orderNumber, 'cancelled');
       }
 
       setOrderTripOverrides((prev) => {
@@ -4312,12 +4262,26 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               )}
 
               {(() => {
-                const allUnfinishedToday = [
-                  ...plannedTrips.flatMap((t) =>
-                    t.orders.filter((o) => isUnfinishedOnlineStatus(o.deliveryStatus))
-                  ),
-                  ...fullGroupedDataset.deferredOrders,
-                ];
+                // Use unfiltered fullGroupedDataset so active search/status/platform/SLA filters
+                // and masked (****) orders are NEVER accidentally dropped on end-of-day rollover!
+                const seenKeys = new Set<string>();
+                const allUnfinishedToday: OnlineGroupedOrder[] = [];
+                const pushIfUnfinished = (ord: OnlineGroupedOrder) => {
+                  if (!isUnfinishedOnlineStatus(ord.deliveryStatus)) return;
+                  const k = ord.orderGroupKey || ord.orderNumber;
+                  if (seenKeys.has(k)) return;
+                  seenKeys.add(k);
+                  allUnfinishedToday.push(ord);
+                };
+
+                fullGroupedDataset.waterOrders.forEach(pushIfUnfinished);
+                fullGroupedDataset.deferredOrders.forEach(pushIfUnfinished);
+                fullGroupedDataset.maskedOrders.forEach(pushIfUnfinished);
+
+                const maskedUnfinishedCount = fullGroupedDataset.maskedOrders.filter((o) =>
+                  isUnfinishedOnlineStatus(o.deliveryStatus)
+                ).length;
+
                 if (allUnfinishedToday.length === 0) return null;
                 return (
                   <button
@@ -4325,15 +4289,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     onClick={() =>
                       setRolloverModalState({
                         title: `ปิดรอบวันที่ ${formatThaiShortDate(selectedPlanDate)} · ยกยอดงานที่ส่งไม่หมด`,
-                        subtitle: `รวมงานค้างและออเดอร์ที่ยังไม่ได้จัดส่งสำเร็จทุกคันในวันที่ ${formatThaiShortDate(
-                          selectedPlanDate
-                        )}`,
+                        subtitle: `รวมออเดอร์ที่ยังจัดส่งไม่สำเร็จ งานค้าง${
+                          maskedUnfinishedCount > 0
+                            ? ` และรอเปิดที่อยู่ (${maskedUnfinishedCount} จุด)`
+                            : ''
+                        } ทั้งหมดในวันที่ ${formatThaiShortDate(selectedPlanDate)} (ไม่ถูกตัดตามตัวกรองหน้าจอ)`,
                         orders: allUnfinishedToday,
                       })
                     }
                     disabled={isRollingOver || isSyncingInline}
                     className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
-                    title="ปิดรอบวัน · ยกยอดเฉพาะออเดอร์ที่ยังจัดส่งไม่สำเร็จทั้งหมดของวันนี้ไปจัดแผนวันถัดไป"
+                    title="ปิดรอบวัน · ยกยอดออเดอร์ที่ยังจัดส่งไม่สำเร็จทั้งหมดของวันนี้ (รวมงานค้างและรอเปิดที่อยู่) ไปจัดแผนวันถัดไป"
                   >
                     <ArrowRightCircle className="w-3.5 h-3.5" />
                     <span>ปิดรอบวัน ({allUnfinishedToday.length})</span>

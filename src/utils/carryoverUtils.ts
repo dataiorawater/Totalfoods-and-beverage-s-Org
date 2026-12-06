@@ -25,6 +25,15 @@ export interface CarryoverMeta {
 
 const CARRYOVER_TAG_REGEX = /\[ยกยอด#(\d+)([^\]]*)\]/g;
 const DEFERRED_TAG_REGEX = /\[เลื่อนส่ง:\s*([^\]]+)\]/g;
+const SALES_PRICE_TAG_REGEX = /\[ราคา@[^\]]+\]/g;
+const SALES_DISCOUNT_TAG_REGEX = /\[ส่วนลด@[^\]]+\]/g;
+
+function extractSalesPricingTags(raw?: string): string[] {
+  const str = String(raw || '');
+  const priceTags = str.match(SALES_PRICE_TAG_REGEX) || [];
+  const discountTags = str.match(SALES_DISCOUNT_TAG_REGEX) || [];
+  return [...priceTags, ...discountTags];
+}
 
 function formatCompactDayMonth(isoDate?: string): string {
   if (!isoDate) return '';
@@ -105,6 +114,8 @@ export function parseCarryoverMeta(
     raw
       .replace(CARRYOVER_TAG_REGEX, '')
       .replace(DEFERRED_TAG_REGEX, '')
+      .replace(SALES_PRICE_TAG_REGEX, '')
+      .replace(SALES_DISCOUNT_TAG_REGEX, '')
   )
     .replace(/\s{2,}/g, ' ')
     .trim();
@@ -159,6 +170,7 @@ export function stampCarryoverSellerNote(
   options: StampCarryoverNoteOptions
 ): string {
   const prev = parseCarryoverMeta(existingSellerNote, options.deliveryStatus);
+  const preservedPricingTags = extractSalesPricingTags(existingSellerNote);
   const nextRound = Math.max(1, prev.round + 1);
   const fromDateStr = formatCompactDayMonth(options.fromDateIso);
   const effectiveReason = (options.reason || '').trim() || prev.deferredReason || '';
@@ -179,7 +191,8 @@ export function stampCarryoverSellerNote(
       ? `[ยกยอด#${nextRound} ${segments.join(' · ')}]`
       : `[ยกยอด#${nextRound}]`;
 
-  return prev.cleanSellerNote ? `${prev.cleanSellerNote} ${tag}` : tag;
+  const baseParts = [prev.cleanSellerNote, ...preservedPricingTags, tag].filter(Boolean);
+  return baseParts.join(' ');
 }
 
 export function stampDeferredReasonSellerNote(
