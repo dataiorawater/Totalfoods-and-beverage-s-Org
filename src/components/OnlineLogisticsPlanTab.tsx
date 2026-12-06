@@ -216,6 +216,31 @@ function formatCompactOrderTime(raw?: string): string {
   return s.length > 16 ? s.slice(0, 16) : s;
 }
 
+function cleanSellerNoteForDisplay(raw?: string): string {
+  return String(raw || '')
+    .replace(/\[ยกยอด[^\]]*\]/g, '')
+    .replace(/\[เลื่อนส่ง[^\]]*\]/g, '')
+    .replace(/(?:^|[·/|]\s*)(?:สายรถ|สาย)\s*[^·/|\n]+(?:\s*·\s*คันที่\s*\d+)?/g, '')
+    .replace(/(?:^|[·/|]\s*)[^·/|\n]*คันที่\s*\d+/g, '')
+    .replace(/^\s*[·/|]\s*/, '')
+    .replace(/\s*[·/|]\s*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function buildCleanOrderDisplayNote(
+  ord: Pick<OnlineGroupedOrder, 'buyerNote' | 'sellerNote' | 'carryoverMeta'>
+): string {
+  const cleanBuyer = String(ord.buyerNote || '')
+    .replace(/\[ยกยอด[^\]]*\]/g, '')
+    .replace(/\[เลื่อนส่ง[^\]]*\]/g, '')
+    .trim();
+  const cleanSeller = cleanSellerNoteForDisplay(
+    ord.carryoverMeta?.cleanSellerNote ?? ord.sellerNote
+  );
+  return [cleanBuyer, cleanSeller].filter(Boolean).join(' / ');
+}
+
 interface ProductSkuLookupIndex {
   exactMap: Map<string, Product>;
   compactMap: Map<string, Product>;
@@ -2734,7 +2759,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
           const districtLabel =
             ord.city && !/^\*+$/.test(ord.city) ? ord.city.split('/')[0].trim() : '';
-          const combinedNote = [ord.buyerNote, ord.sellerNote].filter(Boolean).join(' / ');
+          const combinedNote = buildCleanOrderDisplayNote(ord);
           const consolidatedProducts = aggregateOrderItemsByProductName(ord);
 
           return {
@@ -2748,7 +2773,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               ? ord.carryoverMeta.shortBadgeLabel
               : undefined,
             carryoverRepeated: ord.carryoverMeta.isRepeated,
-            carryoverReason: ord.carryoverMeta.reason || undefined,
             recipientName: ord.recipientName || '-',
             phone: ord.phone || '-',
             districtLabel,
@@ -4305,9 +4329,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         `${ord.address} ${ord.postalCode}`
                                       )}`
                                     : '';
-                                const combinedNote = [ord.buyerNote, ord.sellerNote]
-                                  .filter(Boolean)
-                                  .join(' / ');
+                                const combinedNote = buildCleanOrderDisplayNote(ord);
                                 const districtLabel =
                                   ord.city && !/^\*+$/.test(ord.city)
                                     ? ord.city.split('/')[0].trim()
@@ -4336,8 +4358,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 const hasAnyNoteOrTax =
                                   getOrderTaxStatus(ord).needsTaxInvoice ||
                                   ord.noteFlags.weekdayOfficeHoursOnly ||
-                                  Boolean(combinedNote) ||
-                                  Boolean(ord.carryoverMeta.reason);
+                                  Boolean(combinedNote);
                                 const orderMetaTooltip = [
                                   `ออเดอร์: ${ord.orderNumber}`,
                                   `ปณ.: ${ord.postalCode} · ${ord.platform}`,
@@ -4486,16 +4507,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                               [จ-ศ]
                                             </span>
                                           )}
-                                          {(ord.carryoverMeta.reason || combinedNote) && (
+                                          {combinedNote && (
                                             <span
                                               className="text-amber-800 truncate min-w-0"
-                                              title={[ord.carryoverMeta.reason, combinedNote]
-                                                .filter(Boolean)
-                                                .join(' · ')}
+                                              title={combinedNote}
                                             >
-                                              {[ord.carryoverMeta.reason, combinedNote]
-                                                .filter(Boolean)
-                                                .join(' · ')}
+                                              {combinedNote}
                                             </span>
                                           )}
                                         </div>
@@ -4912,9 +4929,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           </thead>
                           <tbody className="divide-y divide-slate-100 text-[11px]">
                             {group.orders.map((ord, idx) => {
-                              const combinedNote = [ord.buyerNote, ord.sellerNote]
-                                .filter(Boolean)
-                                .join(' / ');
+                              const combinedNote = buildCleanOrderDisplayNote(ord);
                               const districtLabel =
                                 ord.city && !/^\*+$/.test(ord.city)
                                   ? ord.city.split('/')[0].trim()
@@ -6179,9 +6194,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         districtLabel,
                         ord.postalCode
                       );
-                      const combinedNote = [ord.buyerNote, ord.sellerNote]
-                        .filter(Boolean)
-                        .join(' / ');
+                      const combinedNote = buildCleanOrderDisplayNote(ord);
                       const { matchedRecord, hasNoteRequest } = getOrderTaxStatus(ord);
                       const consolidatedProducts = aggregateOrderItemsByProductName(ord);
                       const hasMultipleProducts = consolidatedProducts.length > 1;
@@ -6214,13 +6227,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         noteParts.push(
                           <span key="office" className="font-bold text-amber-700">
                             [จ-ศ]
-                          </span>
-                        );
-                      }
-                      if (ord.carryoverMeta.reason) {
-                        noteParts.push(
-                          <span key="carry" className="text-indigo-700 font-medium">
-                            {ord.carryoverMeta.reason}
                           </span>
                         );
                       }

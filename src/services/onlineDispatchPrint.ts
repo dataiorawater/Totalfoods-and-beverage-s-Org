@@ -162,16 +162,13 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
               .join('<span class="prod-plus"> + </span>')
           : '<span class="muted-dash">-</span>';
 
-      // Single-line flowing inline notes + tax invoice
+      // Single-line flowing inline notes + tax invoice (no route or carryover notes)
       const noteSpans: string[] = [];
       if (ord.taxInvoiceSummary) {
         noteSpans.push(`<span class="tag-tax">${escapeHtml(ord.taxInvoiceSummary)}</span>`);
       }
       if (ord.weekdayOfficeHoursOnly) {
         noteSpans.push(`<span class="tag-office">[จ-ศ]</span>`);
-      }
-      if (ord.carryoverReason) {
-        noteSpans.push(`<span class="tag-carry">${escapeHtml(ord.carryoverReason)}</span>`);
       }
       if (ord.combinedNote) {
         noteSpans.push(`<span class="tag-note">${escapeHtml(ord.combinedNote)}</span>`);
