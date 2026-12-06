@@ -416,10 +416,21 @@ export const fetchSharedSystemConfig = async (
         sheet: SYSTEM_CONFIG_TAB_NAME,
       });
       const rows = Array.isArray(res?.values) ? res.values : [];
-      if (rows.length <= 1) return null;
+      if (rows.length === 0) return null;
+
+      // Support sheets both with a header row (key/value/updatedAt) and without one
+      const firstCellLower = String(rows[0]?.[0] || '').trim().toLowerCase();
+      const firstRowIsHeader =
+        firstCellLower === 'key' ||
+        firstCellLower === 'setting' ||
+        firstCellLower === 'name' ||
+        firstCellLower === 'ชื่อคีย์' ||
+        firstCellLower === 'รหัส';
+      const dataRows = firstRowIsHeader ? rows.slice(1) : rows;
+      if (dataRows.length === 0) return null;
 
       const config: SharedSystemConfig = {};
-      for (const row of rows.slice(1)) {
+      for (const row of dataRows) {
         const key = String(row?.[0] || '').trim();
         const value = String(row?.[1] || '').trim();
         const updatedAt = String(row?.[2] || '').trim();
@@ -511,10 +522,23 @@ export const testDomainSheetConnection = async (
       );
       const lowerMap = new Set(rawTabNames.map((k) => k.trim().toLowerCase()));
 
+      const tabAliases: Record<string, string[]> = {
+        [ORDERS_TAB_NAME.toLowerCase()]: [
+          'orders',
+          'รายการออเดอร์ (orders)',
+          'รายการออเดอร์',
+          'ออเดอร์',
+        ],
+        [ROUTES_TAB_NAME.toLowerCase()]: ['routes', 'route', 'สายวิ่ง', 'สายส่ง'],
+        [ROLES_TAB_NAME.toLowerCase()]: ['ระดับสิทธิ์ (roles)', 'roles', 'ระดับสิทธิ์'],
+      };
+
       const foundTabs: string[] = [];
       const missingTabs: string[] = [];
       for (const expected of expectedTabs) {
-        if (lowerMap.has(expected.trim().toLowerCase())) {
+        const expLower = expected.trim().toLowerCase();
+        const candidatesToCheck = tabAliases[expLower] || [expLower];
+        if (candidatesToCheck.some((cand) => lowerMap.has(cand))) {
           foundTabs.push(expected);
         } else {
           missingTabs.push(expected);
@@ -602,22 +626,38 @@ export const saveSharedSystemConfig = async (
 
       const rows: any[][] = Array.isArray(existingRes?.values) ? existingRes.values : [];
 
-      const keyToRowIndex = new Map<string, number>();
-      for (let i = 1; i < rows.length; i++) {
+      const firstCellLower = String(rows[0]?.[0] || '').trim().toLowerCase();
+      const startIndex =
+        firstCellLower === 'key' ||
+        firstCellLower === 'setting' ||
+        firstCellLower === 'name' ||
+        firstCellLower === 'ชื่อคีย์' ||
+        firstCellLower === 'รหัส'
+          ? 1
+          : 0;
+
+      const keyToRowIndices = new Map<string, number[]>();
+      for (let i = startIndex; i < rows.length; i++) {
         const k = String(rows[i]?.[0] || '').trim();
-        if (k) keyToRowIndex.set(k, i + 1);
+        if (k) {
+          const list = keyToRowIndices.get(k) || [];
+          list.push(i + 1);
+          keyToRowIndices.set(k, list);
+        }
       }
 
       for (const [key, value] of entries) {
-        const existingRowIdx = keyToRowIndex.get(key);
-        if (existingRowIdx) {
-          await postGasWithUrl(url, {
-            action: 'updateRow',
-            spreadsheetId,
-            sheet: SYSTEM_CONFIG_TAB_NAME,
-            rowIndex: existingRowIdx,
-            rowData: [key, value, nowIso],
-          });
+        const existingIndices = keyToRowIndices.get(key);
+        if (existingIndices && existingIndices.length > 0) {
+          for (const rowIdx of existingIndices) {
+            await postGasWithUrl(url, {
+              action: 'updateRow',
+              spreadsheetId,
+              sheet: SYSTEM_CONFIG_TAB_NAME,
+              rowIndex: rowIdx,
+              rowData: [key, value, nowIso],
+            });
+          }
         } else {
           await postGasWithUrl(url, {
             action: 'appendRow',
@@ -712,10 +752,21 @@ function serializeRoleRow(role: RoleDefinition): any[] {
 }
 
 export const parseRoles = (values: any[]): RoleDefinition[] => {
-  if (!values || values.length <= 1) return [];
+  if (!values || values.length === 0) return [];
+  const firstCell = String(values[0]?.[0] || '').trim().toLowerCase();
+  const firstRowIsHeader =
+    firstCell === 'id' ||
+    firstCell === 'roleid' ||
+    firstCell === 'role_id' ||
+    firstCell === 'รหัส' ||
+    firstCell === 'รหัสบทบาท' ||
+    firstCell === 'บทบาท';
+  const startIdx = firstRowIsHeader ? 1 : 0;
+  if (values.length <= startIdx) return [];
+
   const parsed: RoleDefinition[] = [];
-  for (let idx = 0; idx < values.length - 1; idx++) {
-    const row = values[idx + 1];
+  for (let i = startIdx; i < values.length; i++) {
+    const row = values[i];
     if (!row || !row[0]) continue;
     const id = String(row[0]).trim();
     if (!id) continue;
@@ -742,7 +793,7 @@ export const parseRoles = (values: any[]): RoleDefinition[] => {
     }
 
     parsed.push({
-      sheetsRowIndex: idx + 2,
+      sheetsRowIndex: i + 1,
       id,
       name: String(row[1] || id).trim(),
       description: String(row[2] || '').trim(),
@@ -760,7 +811,7 @@ export const parseRoles = (values: any[]): RoleDefinition[] => {
 export const fetchRolesFromSheets = async (id: string): Promise<RoleDefinition[]> => {
   try {
     const res = await gasRequest(id, 'getData', ROLES_TAB_NAME);
-    if (!res || !res.values || res.values.length <= 1) return [];
+    if (!res || !res.values || res.values.length === 0) return [];
     return parseRoles(res.values);
   } catch {
     return [];
@@ -3478,9 +3529,14 @@ export const parseDailyRouteSchedules = (values: any[]): Record<string, DailyRou
 };
 
 export const parseRouteScheduleHistory = (values: any[]): RouteScheduleHistoryEntry[] => {
-  if (!values || values.length <= 1) return [];
+  if (!values || values.length === 0) return [];
+  const firstId = String(values[0]?.[0] ?? '').trim();
+  const firstRowIsData = /^RSH-/i.test(firstId) || /^\d{4}-\d{2}-\d{2}/.test(String(values[0]?.[1] ?? '').trim());
+  const startIdx = firstRowIsData ? 0 : 1;
+  if (values.length <= startIdx) return [];
+
   const list: RouteScheduleHistoryEntry[] = [];
-  for (let i = 1; i < values.length; i++) {
+  for (let i = startIdx; i < values.length; i++) {
     const r = values[i] || [];
     const id = String(r[0] ?? '').trim();
     const timestamp = String(r[1] ?? '').trim();

@@ -834,6 +834,12 @@ export default function App() {
             ...DEFAULT_SHEETS_CONFIG, 
             ...parsed,
             spreadsheetId: parsed.spreadsheetId || DEFAULT_SHEETS_CONFIG.spreadsheetId,
+            salesSpreadsheetId:
+              parsed.salesSpreadsheetId || DEFAULT_SHEETS_CONFIG.salesSpreadsheetId,
+            logisticsSpreadsheetId:
+              parsed.logisticsSpreadsheetId || DEFAULT_SHEETS_CONFIG.logisticsSpreadsheetId,
+            onlineOpsSpreadsheetId:
+              parsed.onlineOpsSpreadsheetId || DEFAULT_SHEETS_CONFIG.onlineOpsSpreadsheetId,
             onlineSpreadsheetId:
               parsed.onlineSpreadsheetId || DEFAULT_SHEETS_CONFIG.onlineSpreadsheetId,
             onlinePhotoFolderId:

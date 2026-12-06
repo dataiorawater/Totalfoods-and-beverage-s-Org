@@ -428,6 +428,8 @@ export function useRealtimeNotifications({
     isLoggedIn,
     userKey,
     sheetsConfig?.spreadsheetId,
+    sheetsConfig?.salesSpreadsheetId,
+    sheetsConfig?.onlineOpsSpreadsheetId,
     subscriptions.hasAny,
     prefs.autoSyncEnabled,
     runPoll,
