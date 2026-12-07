@@ -130,18 +130,66 @@ const VALID_STATUS_SET = new Set<PublicTrackingStatus>([
   'cancelled',
 ]);
 
+function safeString(val: unknown, fallback = ''): string {
+  if (val === null || val === undefined) return fallback;
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  if (typeof val === 'object') {
+    const maybeMsg = (val as { message?: unknown }).message;
+    if (typeof maybeMsg === 'string' && maybeMsg.trim()) return maybeMsg.trim();
+  }
+  return fallback;
+}
+
+function extractSafeErrorMessage(payload: any, status: number): string {
+  if (payload && typeof payload === 'object') {
+    if (typeof payload.error === 'string' && payload.error.trim()) {
+      return payload.error.trim();
+    }
+    if (payload.error && typeof payload.error === 'object') {
+      const errCode = safeString(payload.error.code);
+      const errMsg = safeString(payload.error.message);
+      const upperCode = errCode.toUpperCase();
+      if (status === 404 || errCode === '404' || (upperCode === 'NOT_FOUND' && payload.success !== false)) {
+        return 'ไม่พบบริการ API ติดตามพัสดุบนเซิร์ฟเวอร์นี้ (404) กรุณาอัปเดตหรือลองใหม่อีกครั้ง';
+      }
+      if (
+        status >= 500 ||
+        upperCode.includes('TIMEOUT') ||
+        upperCode.includes('INVOCATION') ||
+        errCode === '500' ||
+        errCode === '502' ||
+        errCode === '503' ||
+        errCode === '504'
+      ) {
+        return 'ระบบหลังบ้านกำลังโหลดข้อมูลนานเกินกำหนดหรือขัดข้องชั่วคราว กรุณากดค้นหาใหม่อีกครั้ง';
+      }
+      if (errMsg) {
+        return `ไม่สามารถตรวจสอบข้อมูลได้ชั่วคราว (${errMsg})`;
+      }
+    }
+    if (typeof payload.message === 'string' && payload.message.trim()) {
+      return payload.message.trim();
+    }
+  }
+  if (status >= 500) {
+    return 'ระบบหลังบ้านขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง';
+  }
+  return 'ไม่พบข้อมูลคำสั่งซื้อ หรือเบอร์โทรศัพท์ 4 ตัวท้ายไม่ถูกต้อง';
+}
+
 function normalizeTrackingResult(raw: any): PublicTrackingResult | null {
   if (!raw || typeof raw !== 'object') return null;
-  const rawStatus = String(raw.status || 'pending') as PublicTrackingStatus;
+  const rawStatus = safeString(raw.status, 'pending') as PublicTrackingStatus;
   const status: PublicTrackingStatus = VALID_STATUS_SET.has(rawStatus) ? rawStatus : 'pending';
   const items = Array.isArray(raw.items)
     ? raw.items
         .filter((it: any) => it && typeof it === 'object')
         .map((it: any) => ({
-          name: String(it.name || 'สินค้า'),
-          sku: it.sku ? String(it.sku) : undefined,
+          name: safeString(it.name, 'สินค้า'),
+          sku: it.sku ? safeString(it.sku) || undefined : undefined,
           quantity: Number.isFinite(Number(it.quantity)) ? Number(it.quantity) : 1,
-          unit: String(it.unit || 'แพ็ค'),
+          unit: safeString(it.unit, 'แพ็ค'),
           isFreebie: Boolean(it.isFreebie),
         }))
     : [];
@@ -151,27 +199,27 @@ function normalizeTrackingResult(raw: any): PublicTrackingResult | null {
     : computedTotal;
 
   return {
-    orderNumber: String(raw.orderNumber || ''),
-    channelLabel: String(raw.channelLabel || 'สั่งซื้อออนไลน์'),
+    orderNumber: safeString(raw.orderNumber),
+    channelLabel: safeString(raw.channelLabel, 'สั่งซื้อออนไลน์'),
     sourceType: raw.sourceType === 'preorder' ? 'preorder' : 'online',
     status,
-    statusLabel: String(raw.statusLabel || 'รอดำเนินการ'),
-    customerDisplayName: String(raw.customerDisplayName || 'คุณลูกค้า'),
-    destinationSummary: String(raw.destinationSummary || 'ปลายทางตามที่อยู่ที่ลงทะเบียน'),
-    orderedAtDisplay: String(raw.orderedAtDisplay || ''),
-    plannedDeliveryDisplay: String(raw.plannedDeliveryDisplay || ''),
-    deliveredAtDisplay: String(raw.deliveredAtDisplay || ''),
-    updatedAtDisplay: String(raw.updatedAtDisplay || ''),
-    routeDisplay: String(raw.routeDisplay || ''),
-    driverDisplay: String(raw.driverDisplay || ''),
+    statusLabel: safeString(raw.statusLabel, 'รอดำเนินการ'),
+    customerDisplayName: safeString(raw.customerDisplayName, 'คุณลูกค้า'),
+    destinationSummary: safeString(raw.destinationSummary, 'ปลายทางตามที่อยู่ที่ลงทะเบียน'),
+    orderedAtDisplay: safeString(raw.orderedAtDisplay),
+    plannedDeliveryDisplay: safeString(raw.plannedDeliveryDisplay),
+    deliveredAtDisplay: safeString(raw.deliveredAtDisplay),
+    updatedAtDisplay: safeString(raw.updatedAtDisplay),
+    routeDisplay: safeString(raw.routeDisplay),
+    driverDisplay: safeString(raw.driverDisplay),
     items,
     totalQuantity,
     timeline: Array.isArray(raw.timeline)
       ? raw.timeline.filter((s: any) => s && typeof s === 'object').map((s: any, idx: number) => ({
-          key: String(s.key || `step-${idx}`),
-          label: String(s.label || ''),
-          description: String(s.description || ''),
-          timestamp: s.timestamp ? String(s.timestamp) : undefined,
+          key: safeString(s.key, `step-${idx}`),
+          label: safeString(s.label),
+          description: safeString(s.description),
+          timestamp: s.timestamp ? safeString(s.timestamp) || undefined : undefined,
           completed: Boolean(s.completed),
           active: Boolean(s.active),
         }))
@@ -181,9 +229,9 @@ function normalizeTrackingResult(raw: any): PublicTrackingResult | null {
           .filter((p: any) => p && typeof p === 'object' && typeof p.url === 'string' && p.url)
           .map((p: any) => ({
             key: p.key === 'receipt' || p.key === 'location' ? p.key : 'product',
-            label: String(p.label || 'หลักฐานการจัดส่ง'),
-            url: String(p.url),
-            fallbackUrl: p.fallbackUrl ? String(p.fallbackUrl) : undefined,
+            label: safeString(p.label, 'หลักฐานการจัดส่ง'),
+            url: safeString(p.url),
+            fallbackUrl: p.fallbackUrl ? safeString(p.fallbackUrl) || undefined : undefined,
           }))
       : [],
   };
@@ -202,8 +250,11 @@ class TrackingErrorBoundary extends React.Component<
     this.state = { hasError: false, message: '' };
   }
 
-  static getDerivedStateFromError(error: Error) {
-    return { hasError: true, message: error?.message || 'เกิดข้อผิดพลาดในการแสดงผล' };
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      hasError: true,
+      message: safeString(error, 'เกิดข้อผิดพลาดในการแสดงผล'),
+    };
   }
 
   render() {
@@ -303,9 +354,7 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
       const normalized = payload?.success ? normalizeTrackingResult(payload.data) : null;
       if (!res.ok || !normalized) {
         setResult(null);
-        setErrorMsg(
-          payload?.error || 'ไม่พบข้อมูลคำสั่งซื้อ หรือเบอร์โทรศัพท์ 4 ตัวท้ายไม่ถูกต้อง'
-        );
+        setErrorMsg(extractSafeErrorMessage(payload, res.status));
       } else {
         setResult(normalized);
       }
@@ -469,7 +518,7 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
               className="mt-4 p-3.5 rounded-xl bg-rose-50 border border-rose-200/80 text-rose-700 text-xs sm:text-sm flex items-start gap-2.5"
             >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="leading-relaxed">{errorMsg}</div>
+              <div className="leading-relaxed">{safeString(errorMsg, 'ไม่สามารถตรวจสอบข้อมูลได้')}</div>
             </div>
           )}
         </section>

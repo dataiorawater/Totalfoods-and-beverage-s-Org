@@ -203,20 +203,32 @@ async function fetchOrdersTabValues(
     return fetchSheetValues(gasUrl, cachedTarget.value.spreadsheetId, cachedTarget.value.tabName);
   }
 
-  const candidateTabs = ['รายการออเดอร์ (Orders)', 'Orders', 'รายการออเดอร์', 'ออเดอร์'];
+  const primaryTab = 'รายการออเดอร์ (Orders)';
+  const fallbackTabs = ['Orders', 'รายการออเดอร์', 'ออเดอร์'];
   const candidateSpreadsheets =
     salesSpreadsheetId && salesSpreadsheetId !== mainSpreadsheetId
       ? [salesSpreadsheetId, mainSpreadsheetId]
       : [salesSpreadsheetId || mainSpreadsheetId];
 
   for (const sid of candidateSpreadsheets) {
+    const primaryValues = await fetchSheetValues(gasUrl, sid, primaryTab);
+    if (Array.isArray(primaryValues) && primaryValues.length >= 1) {
+      resolvedOrdersTabCache.set(cacheKey, {
+        value: { spreadsheetId: sid, tabName: primaryTab },
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      });
+      return primaryValues;
+    }
+
     const results = await Promise.all(
-      candidateTabs.map(async (tab) => ({
+      fallbackTabs.map(async (tab) => ({
         tab,
         values: await fetchSheetValues(gasUrl, sid, tab),
       }))
     );
-    const nonEmpty = results.find((r) => Array.isArray(r.values) && r.values.length > 1);
+    const nonEmpty =
+      results.find((r) => Array.isArray(r.values) && r.values.length > 1) ||
+      results.find((r) => Array.isArray(r.values) && r.values.length >= 1);
     if (nonEmpty) {
       resolvedOrdersTabCache.set(cacheKey, {
         value: { spreadsheetId: sid, tabName: nonEmpty.tab },

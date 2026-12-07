@@ -56,19 +56,30 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   const phoneLast4 = pickQueryParam(req.query, 'phoneLast4');
   const clientIp = getClientIp(req);
 
-  const result = await lookupPublicTracking(orderNumber, phoneLast4, clientIp);
+  try {
+    const result = await lookupPublicTracking(orderNumber, phoneLast4, clientIp);
 
-  if (!result.success) {
-    const status =
-      result.code === 'RATE_LIMITED'
-        ? 429
-        : result.code === 'INVALID_INPUT'
-          ? 400
-          : result.code === 'SERVER_ERROR'
-            ? 500
-            : 404;
-    return sendJson(res, status, result);
+    if (!result.success) {
+      const status =
+        result.code === 'RATE_LIMITED'
+          ? 429
+          : result.code === 'INVALID_INPUT'
+            ? 400
+            : result.code === 'SERVER_ERROR'
+              ? 500
+              : 404;
+      return sendJson(res, status, result);
+    }
+
+    return sendJson(res, 200, result);
+  } catch (err: any) {
+    return sendJson(res, 500, {
+      success: false,
+      code: 'SERVER_ERROR',
+      error:
+        typeof err?.message === 'string' && err.message.trim()
+          ? err.message
+          : 'ไม่สามารถเชื่อมต่อข้อมูลติดตามพัสดุได้ชั่วคราว กรุณาลองใหม่อีกครั้ง',
+    });
   }
-
-  return sendJson(res, 200, result);
 }

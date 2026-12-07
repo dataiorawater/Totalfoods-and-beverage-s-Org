@@ -15,10 +15,16 @@ class RootErrorBoundary extends React.Component<
     this.state = { hasError: false, message: '' };
   }
 
-  static getDerivedStateFromError(error: Error) {
+  static getDerivedStateFromError(error: unknown) {
+    const rawMsg =
+      error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : typeof error === 'string'
+          ? error
+          : '';
     return {
       hasError: true,
-      message: error?.message || 'เกิดข้อผิดพลาดในการแสดงผลหน้าเว็บ',
+      message: rawMsg || 'เกิดข้อผิดพลาดในการแสดงผลหน้าเว็บ',
     };
   }
 
