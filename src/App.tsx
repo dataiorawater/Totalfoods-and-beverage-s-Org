@@ -200,6 +200,7 @@ const OnlineCustomerCasesView = lazyWithRetry(() => import('./components/OnlineC
 const DriverOnlineDeliveryView = lazyWithRetry(() => import('./components/DriverOnlineDeliveryView').then((m) => ({ default: m.DriverOnlineDeliveryView })), 'DriverOnlineDeliveryView');
 const DriverDeliveryMapView = lazyWithRetry(() => import('./components/DriverDeliveryMapView').then((m) => ({ default: m.DriverDeliveryMapView })), 'DriverDeliveryMapView');
 const DriverDeliverySummaryView = lazyWithRetry(() => import('./components/DriverDeliverySummaryView').then((m) => ({ default: m.DriverDeliverySummaryView })), 'DriverDeliverySummaryView');
+const PublicTrackingView = lazyWithRetry(() => import('./components/PublicTrackingView').then((m) => ({ default: m.PublicTrackingView })), 'PublicTrackingView');
 
 import {
   CheckCircle2,
@@ -541,6 +542,52 @@ export default function App() {
     const saved = localStorage.getItem('iora_logged_in');
     return saved === 'true';
   });
+  const [publicTrackingState, setPublicTrackingState] = useState<{
+    active: boolean;
+    orderNumber: string;
+  }>(() => {
+    if (typeof window === 'undefined') return { active: false, orderNumber: '' };
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const trackParam = params.get('track');
+      const isTrackPath = /^\/track\/?$/i.test(window.location.pathname);
+      if (trackParam !== null || isTrackPath) {
+        return { active: true, orderNumber: (trackParam || '').trim() };
+      }
+    } catch {
+      // ignore URL parse errors
+    }
+    return { active: false, orderNumber: '' };
+  });
+
+  const handleOpenPublicTracking = useCallback((orderNumber = '') => {
+    setPublicTrackingState({ active: true, orderNumber });
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('track', orderNumber);
+        window.history.replaceState({}, '', url.toString());
+      } catch {
+        // ignore history errors
+      }
+    }
+  }, []);
+
+  const handleClosePublicTracking = useCallback(() => {
+    setPublicTrackingState({ active: false, orderNumber: '' });
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('track');
+        if (/^\/track\/?$/i.test(url.pathname)) {
+          url.pathname = '/';
+        }
+        window.history.replaceState({}, '', url.toString());
+      } catch {
+        // ignore history errors
+      }
+    }
+  }, []);
 
   const [products, setProducts] = useState<Product[]>(() => {
     const saved = localStorage.getItem('iora_products');
@@ -1763,10 +1810,13 @@ export default function App() {
 
   // Initial mount sync: If user is already logged in or spreadsheet is configured
   useEffect(() => {
+    if (publicTrackingState.active && !isLoggedIn) {
+      return;
+    }
     if (sheetsConfig?.spreadsheetId) {
       loadAllDataFromDatabase();
     }
-  }, [sheetsConfig?.spreadsheetId, loadAllDataFromDatabase]);
+  }, [sheetsConfig?.spreadsheetId, loadAllDataFromDatabase, publicTrackingState.active, isLoggedIn]);
 
   // Set / Update user password
   const handleUpdateUserPassword = async (email: string, newPass: string): Promise<boolean> => {
@@ -3838,6 +3888,27 @@ export default function App() {
     }
   }, [loadAllDataFromDatabase, showToast]);
 
+  // Public Parcel Tracking View (?track=... or /track or triggered from login screen)
+  if (publicTrackingState.active) {
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center p-6">
+            <div className="flex items-center gap-2.5 text-slate-600 text-sm font-medium">
+              <Loader2 className="w-5 h-5 animate-spin text-[#2563EB]" />
+              <span>กำลังเปิดระบบตรวจสอบสถานะพัสดุ...</span>
+            </div>
+          </div>
+        }
+      >
+        <PublicTrackingView
+          initialOrderNumber={publicTrackingState.orderNumber}
+          onBackToLogin={handleClosePublicTracking}
+        />
+      </Suspense>
+    );
+  }
+
   // If user is not logged in, render the login screen
   if (!isLoggedIn) {
     return (
@@ -3882,6 +3953,7 @@ export default function App() {
           onPerformFullSync={loadAllDataFromDatabase}
           sheetsConnected={!!sheetsConfig?.spreadsheetId}
           isLoadingData={isLoadingData}
+          onOpenTracking={() => handleOpenPublicTracking('')}
           onLoginComplete={() => {
             setIsLoggedIn(true);
             setActiveTab(getDefaultLandingTab(currentUser, roleList));

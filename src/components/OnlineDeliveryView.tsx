@@ -61,6 +61,7 @@ import {
   ImageOff,
   ZoomIn,
   Loader2,
+  Link2,
 } from 'lucide-react';
 
 interface OnlineDeliveryViewProps {
@@ -916,6 +917,17 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
       }
     };
 
+    const handleCopyTrackingLink = async (jobId: string) => {
+      if (!jobId || typeof window === 'undefined') return;
+      const trackUrl = `${window.location.origin}/?track=${encodeURIComponent(jobId)}`;
+      try {
+        await navigator.clipboard.writeText(trackUrl);
+        onShowToast?.('success', 'คัดลอกลิงก์ติดตามพัสดุแล้ว', `ส่งลิงก์ให้ลูกค้าเช็คสถานะเลขที่ ${jobId} ได้ทันที (ยืนยันด้วยเบอร์โทร 4 ตัวท้าย)`);
+      } catch {
+        // fallback ignore
+      }
+    };
+
     const visibleRecords = useMemo(
       () => filteredRecords.slice(0, visibleCount),
       [filteredRecords, visibleCount]
@@ -1638,6 +1650,15 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                       ) : (
                         <Copy className="w-3.5 h-3.5" />
                       )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyTrackingLink(selectedRecord.jobId)}
+                      title="คัดลอกลิงก์ติดตามพัสดุสำหรับลูกค้า"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Link2 className="w-3 h-3" />
+                      <span>ลิงก์ติดตาม</span>
                     </button>
                   </div>
                 </div>

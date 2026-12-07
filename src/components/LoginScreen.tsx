@@ -11,6 +11,7 @@ interface LoginScreenProps {
   sheetsConnected: boolean;
   isLoadingData: boolean;
   onLoginComplete: () => void;
+  onOpenTracking?: () => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
@@ -19,6 +20,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   sheetsConnected,
   isLoadingData,
   onLoginComplete,
+  onOpenTracking,
 }) => {
   const [activeMode, setActiveMode] = useState<'signin' | 'forgot_password'>('signin');
   const [showSuccessPopup, setShowSuccessPopup] = useState(false);
@@ -241,8 +243,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </form>
           ) : null}
 
+          {onOpenTracking && (
+            <div className="mt-5 pt-4 border-t border-slate-100">
+              <button
+                id="btn-login-open-tracking"
+                type="button"
+                onClick={onOpenTracking}
+                className="w-full py-2.5 px-3 rounded-xl border border-slate-200 bg-[#F8FAFC] hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Package className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <span>ตรวจสอบสถานะพัสดุ (สำหรับลูกค้า)</span>
+              </button>
+            </div>
+          )}
+
           {!sheetsConnected && (
-            <div className="mt-5 text-center">
+            <div className="mt-4 text-center">
               <span className="inline-flex items-center gap-1.5 text-xs text-rose-500 font-medium">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>ไม่สามารถเชื่อมต่อฐานข้อมูลได้</span>

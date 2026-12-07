@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { StaffUser, Order, OrderItem, FreebieItem, Product, Customer, Route } from '../types';
 import { parseDateRobust } from '../utils/dateUtils';
 import {
@@ -24,6 +24,7 @@ import {
   Receipt,
   Check,
   Trash2,
+  Link2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { getLineShareUrl } from '../services/lineNotify';
@@ -170,6 +171,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   products = [],
   customers = [],
 }) => {
+  const [copiedTrackLink, setCopiedTrackLink] = useState(false);
   const canEditOrderPerm = !currentUser || hasPermission(currentUser, 'orders:edit');
   const canUpdateStatusPerm = !currentUser || hasPermission(currentUser, 'orders:update_status');
   const canDeleteOrderPerm = !currentUser || hasPermission(currentUser, 'orders:delete');
@@ -422,6 +424,18 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   const handlePrint = () => {
     window.print();
+  };
+
+  const handleCopyTrackingLink = async () => {
+    if (!order?.orderNumber || typeof window === 'undefined') return;
+    const trackUrl = `${window.location.origin}/?track=${encodeURIComponent(order.orderNumber)}`;
+    try {
+      await navigator.clipboard.writeText(trackUrl);
+      setCopiedTrackLink(true);
+      setTimeout(() => setCopiedTrackLink(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   return (
@@ -879,6 +893,29 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 </div>
               )
             )}
+
+            <button
+              id="btn-copy-order-track-link"
+              type="button"
+              onClick={handleCopyTrackingLink}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                copiedTrackLink
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-white border-slate-300 hover:bg-slate-100 text-slate-700'
+              }`}
+            >
+              {copiedTrackLink ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>คัดลอกลิงก์ติดตามแล้ว</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span>คัดลอกลิงก์ติดตาม</span>
+                </>
+              )}
+            </button>
 
             <a
               href={lineShareUrl}

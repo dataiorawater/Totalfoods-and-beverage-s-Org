@@ -10,6 +10,7 @@ import {
   computeOsrmRouteDirect,
   isValidLatLng,
 } from './src/utils/freeMapsCore.ts';
+import { lookupPublicTracking } from './src/utils/publicTrackingCore.ts';
 
 const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
 const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
@@ -2218,6 +2219,33 @@ async function startServer() {
         error: err?.message || 'เกิดข้อผิดพลาดในการคำนวณเส้นทาง',
       });
     }
+  });
+
+  // Public Customer Parcel Tracking (Read-only, Phone Last-4 Verified, Rate Limited)
+  app.get('/api/public/track', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const orderNumber = typeof req.query.orderNumber === 'string' ? req.query.orderNumber : '';
+    const phoneLast4 = typeof req.query.phoneLast4 === 'string' ? req.query.phoneLast4 : '';
+    const fwd = req.headers['x-forwarded-for'];
+    const clientIp =
+      (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim() ||
+      req.ip ||
+      req.socket?.remoteAddress ||
+      'unknown';
+
+    const result = await lookupPublicTracking(orderNumber, phoneLast4, clientIp);
+    if (!result.success) {
+      const status =
+        result.code === 'RATE_LIMITED'
+          ? 429
+          : result.code === 'INVALID_INPUT'
+            ? 400
+            : result.code === 'SERVER_ERROR'
+              ? 500
+              : 404;
+      return res.status(status).json(result);
+    }
+    return res.json(result);
   });
 
   // Ensure unmatched /api/* endpoints always return JSON instead of HTML
