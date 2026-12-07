@@ -200,7 +200,7 @@ const OnlineCustomerCasesView = lazyWithRetry(() => import('./components/OnlineC
 const DriverOnlineDeliveryView = lazyWithRetry(() => import('./components/DriverOnlineDeliveryView').then((m) => ({ default: m.DriverOnlineDeliveryView })), 'DriverOnlineDeliveryView');
 const DriverDeliveryMapView = lazyWithRetry(() => import('./components/DriverDeliveryMapView').then((m) => ({ default: m.DriverDeliveryMapView })), 'DriverDeliveryMapView');
 const DriverDeliverySummaryView = lazyWithRetry(() => import('./components/DriverDeliverySummaryView').then((m) => ({ default: m.DriverDeliverySummaryView })), 'DriverDeliverySummaryView');
-const PublicTrackingView = lazyWithRetry(() => import('./components/PublicTrackingView').then((m) => ({ default: m.PublicTrackingView })), 'PublicTrackingView');
+import { PublicTrackingView } from './components/PublicTrackingView';
 
 import {
   CheckCircle2,
@@ -1361,12 +1361,13 @@ export default function App() {
 
   // Auto-sync shared GAS URL & Drive folders with Google Sheets on startup
   useEffect(() => {
+    if (publicTrackingState.active && !isLoggedIn) return;
     const sid = sheetsConfig?.spreadsheetId;
     if (!sid) return;
     if (syncedConfigSpreadsheetRef.current === sid) return;
     syncedConfigSpreadsheetRef.current = sid;
     syncSharedConfigFromCloud(sheetsConfig);
-  }, [sheetsConfig, syncSharedConfigFromCloud]);
+  }, [sheetsConfig, syncSharedConfigFromCloud, publicTrackingState.active, isLoggedIn]);
 
   // Listen for self-healed config updates dispatched by googleDrive service
   useEffect(() => {
@@ -3891,21 +3892,10 @@ export default function App() {
   // Public Parcel Tracking View (?track=... or /track or triggered from login screen)
   if (publicTrackingState.active) {
     return (
-      <Suspense
-        fallback={
-          <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center p-6">
-            <div className="flex items-center gap-2.5 text-slate-600 text-sm font-medium">
-              <Loader2 className="w-5 h-5 animate-spin text-[#2563EB]" />
-              <span>กำลังเปิดระบบตรวจสอบสถานะพัสดุ...</span>
-            </div>
-          </div>
-        }
-      >
-        <PublicTrackingView
-          initialOrderNumber={publicTrackingState.orderNumber}
-          onBackToLogin={handleClosePublicTracking}
-        />
-      </Suspense>
+      <PublicTrackingView
+        initialOrderNumber={publicTrackingState.orderNumber}
+        onBackToLogin={handleClosePublicTracking}
+      />
     );
   }
 

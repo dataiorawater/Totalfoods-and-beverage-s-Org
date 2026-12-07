@@ -121,7 +121,130 @@ const PodPhotoCard: React.FC<{
   );
 };
 
-export const PublicTrackingView: React.FC<PublicTrackingViewProps> = ({
+const VALID_STATUS_SET = new Set<PublicTrackingStatus>([
+  'pending',
+  'confirmed',
+  'delivering',
+  'completed',
+  'deferred',
+  'cancelled',
+]);
+
+function normalizeTrackingResult(raw: any): PublicTrackingResult | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawStatus = String(raw.status || 'pending') as PublicTrackingStatus;
+  const status: PublicTrackingStatus = VALID_STATUS_SET.has(rawStatus) ? rawStatus : 'pending';
+  const items = Array.isArray(raw.items)
+    ? raw.items
+        .filter((it: any) => it && typeof it === 'object')
+        .map((it: any) => ({
+          name: String(it.name || 'สินค้า'),
+          sku: it.sku ? String(it.sku) : undefined,
+          quantity: Number.isFinite(Number(it.quantity)) ? Number(it.quantity) : 1,
+          unit: String(it.unit || 'แพ็ค'),
+          isFreebie: Boolean(it.isFreebie),
+        }))
+    : [];
+  const computedTotal = items.reduce((sum: number, it: { quantity: number }) => sum + (it.quantity || 0), 0);
+  const totalQuantity = Number.isFinite(Number(raw.totalQuantity))
+    ? Number(raw.totalQuantity)
+    : computedTotal;
+
+  return {
+    orderNumber: String(raw.orderNumber || ''),
+    channelLabel: String(raw.channelLabel || 'สั่งซื้อออนไลน์'),
+    sourceType: raw.sourceType === 'preorder' ? 'preorder' : 'online',
+    status,
+    statusLabel: String(raw.statusLabel || 'รอดำเนินการ'),
+    customerDisplayName: String(raw.customerDisplayName || 'คุณลูกค้า'),
+    destinationSummary: String(raw.destinationSummary || 'ปลายทางตามที่อยู่ที่ลงทะเบียน'),
+    orderedAtDisplay: String(raw.orderedAtDisplay || ''),
+    plannedDeliveryDisplay: String(raw.plannedDeliveryDisplay || ''),
+    deliveredAtDisplay: String(raw.deliveredAtDisplay || ''),
+    updatedAtDisplay: String(raw.updatedAtDisplay || ''),
+    routeDisplay: String(raw.routeDisplay || ''),
+    driverDisplay: String(raw.driverDisplay || ''),
+    items,
+    totalQuantity,
+    timeline: Array.isArray(raw.timeline)
+      ? raw.timeline.filter((s: any) => s && typeof s === 'object').map((s: any, idx: number) => ({
+          key: String(s.key || `step-${idx}`),
+          label: String(s.label || ''),
+          description: String(s.description || ''),
+          timestamp: s.timestamp ? String(s.timestamp) : undefined,
+          completed: Boolean(s.completed),
+          active: Boolean(s.active),
+        }))
+      : [],
+    photos: Array.isArray(raw.photos)
+      ? raw.photos
+          .filter((p: any) => p && typeof p === 'object' && typeof p.url === 'string' && p.url)
+          .map((p: any) => ({
+            key: p.key === 'receipt' || p.key === 'location' ? p.key : 'product',
+            label: String(p.label || 'หลักฐานการจัดส่ง'),
+            url: String(p.url),
+            fallbackUrl: p.fallbackUrl ? String(p.fallbackUrl) : undefined,
+          }))
+      : [],
+  };
+}
+
+class TrackingErrorBoundary extends React.Component<
+  { children: React.ReactNode; onBackToLogin?: () => void },
+  { hasError: boolean; message: string }
+> {
+  declare props: { children: React.ReactNode; onBackToLogin?: () => void };
+  state: { hasError: boolean; message: string };
+  declare setState: (s: { hasError: boolean; message: string }) => void;
+
+  constructor(props: { children: React.ReactNode; onBackToLogin?: () => void }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'เกิดข้อผิดพลาดในการแสดงผล' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#F1F5F9] text-[#0F172A] flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 p-6 text-center space-y-4 shadow-sm">
+            <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">เกิดข้อผิดพลาดในการแสดงผล</h2>
+              <p className="text-xs text-slate-500 mt-1">{this.state.message}</p>
+            </div>
+            <div className="flex gap-2 justify-center">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, message: '' })}
+                className="px-4 py-2.5 rounded-xl bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
+              >
+                ลองใหม่อีกครั้ง
+              </button>
+              {this.props.onBackToLogin && (
+                <button
+                  type="button"
+                  onClick={this.props.onBackToLogin}
+                  className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  กลับหน้าเข้าสู่ระบบ
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
   initialOrderNumber = '',
   onBackToLogin,
 }) => {
@@ -158,6 +281,8 @@ export const PublicTrackingView: React.FC<PublicTrackingViewProps> = ({
     }
 
     setIsLoading(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 35000);
     try {
       const params = new URLSearchParams({
         orderNumber: cleanOrder,
@@ -166,20 +291,33 @@ export const PublicTrackingView: React.FC<PublicTrackingViewProps> = ({
       const res = await fetch(`/api/public/track?${params.toString()}`, {
         method: 'GET',
         headers: { Accept: 'application/json' },
+        signal: controller.signal,
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setResult(null);
+        setErrorMsg('ไม่สามารถติดต่อบริการติดตามพัสดุได้ชั่วคราว กรุณาลองใหม่อีกครั้ง');
+        return;
+      }
       const payload = await res.json().catch(() => null);
-      if (!res.ok || !payload?.success || !payload?.data) {
+      const normalized = payload?.success ? normalizeTrackingResult(payload.data) : null;
+      if (!res.ok || !normalized) {
         setResult(null);
         setErrorMsg(
           payload?.error || 'ไม่พบข้อมูลคำสั่งซื้อ หรือเบอร์โทรศัพท์ 4 ตัวท้ายไม่ถูกต้อง'
         );
       } else {
-        setResult(payload.data as PublicTrackingResult);
+        setResult(normalized);
       }
-    } catch {
+    } catch (err: any) {
       setResult(null);
-      setErrorMsg('ไม่สามารถเชื่อมต่อระบบได้ชั่วคราว กรุณาลองใหม่อีกครั้ง');
+      if (err?.name === 'AbortError') {
+        setErrorMsg('การค้นหาใช้เวลานานเกินกำหนด กรุณาลองค้นหาใหม่อีกครั้ง');
+      } else {
+        setErrorMsg('ไม่สามารถเชื่อมต่อระบบได้ชั่วคราว กรุณาลองใหม่อีกครั้ง');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setIsLoading(false);
     }
   };
@@ -191,7 +329,7 @@ export const PublicTrackingView: React.FC<PublicTrackingViewProps> = ({
     setErrorMsg(null);
   };
 
-  const activeVisual = result ? STATUS_VISUALS[result.status] : null;
+  const activeVisual = result ? STATUS_VISUALS[result.status] || STATUS_VISUALS.pending : null;
   const ActiveStatusIcon = activeVisual?.icon || Package;
 
   return (
@@ -628,3 +766,9 @@ export const PublicTrackingView: React.FC<PublicTrackingViewProps> = ({
     </div>
   );
 };
+
+export const PublicTrackingView: React.FC<PublicTrackingViewProps> = (props) => (
+  <TrackingErrorBoundary onBackToLogin={props.onBackToLogin}>
+    <PublicTrackingViewInner {...props} />
+  </TrackingErrorBoundary>
+);

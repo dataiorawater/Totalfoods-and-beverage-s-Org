@@ -162,7 +162,7 @@ async function fetchSheetValues(
           spreadsheetId,
           sheet: sheetName,
         }),
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(25000),
       });
       const text = await res.text();
       if (text.includes('<!DOCTYPE html>') || text.includes('<html')) {
@@ -188,6 +188,44 @@ async function fetchSheetValues(
 
   inflightSheetFetches.set(cacheKey, fetchPromise);
   return fetchPromise;
+}
+
+const resolvedOrdersTabCache = new Map<string, CacheEntry<{ spreadsheetId: string; tabName: string }>>();
+
+async function fetchOrdersTabValues(
+  gasUrl: string,
+  salesSpreadsheetId: string,
+  mainSpreadsheetId: string
+): Promise<any[][]> {
+  const cacheKey = `${salesSpreadsheetId}::${mainSpreadsheetId}`;
+  const cachedTarget = resolvedOrdersTabCache.get(cacheKey);
+  if (cachedTarget && cachedTarget.expiresAt > Date.now()) {
+    return fetchSheetValues(gasUrl, cachedTarget.value.spreadsheetId, cachedTarget.value.tabName);
+  }
+
+  const candidateTabs = ['รายการออเดอร์ (Orders)', 'Orders', 'รายการออเดอร์', 'ออเดอร์'];
+  const candidateSpreadsheets =
+    salesSpreadsheetId && salesSpreadsheetId !== mainSpreadsheetId
+      ? [salesSpreadsheetId, mainSpreadsheetId]
+      : [salesSpreadsheetId || mainSpreadsheetId];
+
+  for (const sid of candidateSpreadsheets) {
+    const results = await Promise.all(
+      candidateTabs.map(async (tab) => ({
+        tab,
+        values: await fetchSheetValues(gasUrl, sid, tab),
+      }))
+    );
+    const nonEmpty = results.find((r) => Array.isArray(r.values) && r.values.length > 1);
+    if (nonEmpty) {
+      resolvedOrdersTabCache.set(cacheKey, {
+        value: { spreadsheetId: sid, tabName: nonEmpty.tab },
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      });
+      return nonEmpty.values;
+    }
+  }
+  return [];
 }
 
 async function resolveSystemTargets(): Promise<ResolvedSystemTargets> {
@@ -287,6 +325,7 @@ function cleanCell(val: unknown): string {
 
 function normalizeOrderLookupKey(val: unknown): string {
   return cleanCell(val)
+    .replace(/^#+/, '')
     .toUpperCase()
     .replace(/\s+/g, '');
 }
@@ -858,7 +897,7 @@ export async function lookupPublicTracking(
         fetchSheetValues(targets.gasUrl, targets.onlineSpreadsheetId, 'Jobs'),
         fetchSheetValues(targets.gasUrl, targets.onlineOpsSpreadsheetId, 'OnlineDeliveryPOD'),
         fetchSheetValues(targets.gasUrl, targets.onlineSpreadsheetId, 'Drivers'),
-        fetchSheetValues(targets.gasUrl, targets.salesSpreadsheetId, 'Orders'),
+        fetchOrdersTabValues(targets.gasUrl, targets.salesSpreadsheetId, targets.mainSpreadsheetId),
         fetchSheetValues(targets.gasUrl, targets.mainSpreadsheetId, 'Products'),
       ]);
 
