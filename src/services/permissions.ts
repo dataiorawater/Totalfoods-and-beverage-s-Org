@@ -25,7 +25,7 @@ export interface PermissionRowDef {
 }
 
 export interface PermissionModuleDef {
-  id: 'sales' | 'logistics' | 'online' | 'system';
+  id: 'sales' | 'logistics' | 'online' | 'driver' | 'store' | 'system';
   title: string;
   description: string;
   rows: PermissionRowDef[];
@@ -34,8 +34,8 @@ export interface PermissionModuleDef {
 export const PERMISSION_MODULES: PermissionModuleDef[] = [
   {
     id: 'sales',
-    title: '1. งานขาย (Sales)',
-    description: 'ภาพรวมยอดขาย รายการออเดอร์ ฐานลูกค้า เช็คอินร้านค้า และค่าใช้จ่าย',
+    title: '1. เมนูงานขาย (Sales)',
+    description: 'ภาพรวมยอดขาย รายการออเดอร์ ฐานลูกค้า เช็คอินร้านค้า และบันทึกค่าใช้จ่าย',
     rows: [
       {
         id: 'dashboard',
@@ -96,8 +96,8 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   },
   {
     id: 'logistics',
-    title: '2. โลจิสติกส์ (Logistics)',
-    description: 'แผนงานจัดส่ง กองรถ เงินประกัน รถจ้าง ใบโอนรถจ้าง และบันทึกบำรุงรักษา',
+    title: '2. เมนูโลจิสติกส์ (Logistics)',
+    description: 'ภาพรวมการจัดส่ง แผนงานจัดส่ง จัดการรถ เงินประกัน รถจ้าง ใบโอนรถจ้าง และบำรุงรักษารถ',
     rows: [
       {
         id: 'logistics_dashboard',
@@ -118,7 +118,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
       },
       {
         id: 'fleet_vehicles',
-        label: 'จัดการรถ (กองรถ)',
+        label: 'จัดการรถ',
         description: 'ข้อมูลทะเบียนรถ ประกัน ภาษี และ พ.ร.บ.',
         viewKey: 'fleet_vehicles:view',
         actions: [
@@ -178,37 +178,17 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
           { key: 'maintenance:edit', label: 'เพิ่ม/แก้ไขบันทึก', shortLabel: 'แก้ไข' },
         ],
       },
-      {
-        id: 'driver_jobs',
-        label: 'งานจัดส่งของฉัน (คนขับออนไลน์)',
-        description: 'หน้าจอสำหรับคนขับดูออเดอร์เฉพาะสายของตนเอง นำทาง โทรหาลูกค้า และถ่ายรูปยืนยันการส่ง',
-        viewKey: 'driver_jobs:view',
-        actions: [
-          { key: 'driver_jobs:view', label: 'ดูรายการงานจัดส่งของตนเอง', shortLabel: 'ดูงานตนเอง' },
-          {
-            key: 'driver_jobs:submit',
-            label: 'ถ่ายรูปและบันทึกผลการจัดส่ง (POD)',
-            shortLabel: 'ส่งงาน/ถ่ายรูป',
-            tone: 'accent',
-          },
-          {
-            key: 'driver_jobs:view_all',
-            label: 'สลับดูงานของคนขับทุกสาย (หัวหน้า/แอดมิน)',
-            shortLabel: 'ดูทุกสาย',
-          },
-        ],
-      },
     ],
   },
   {
     id: 'online',
-    title: '3. งานออนไลน์ (Online)',
+    title: '3. เมนูแอดมินออนไลน์ (Online Admin)',
     description: 'ข้อมูลการจัดส่งออนไลน์ (Shopee / Lazada / TikTok) และบันทึกเคสลูกค้า',
     rows: [
       {
         id: 'online_delivery',
-        label: 'ข้อมูลการจัดส่ง (ออนไลน์)',
-        description: 'ดูรายการจัดส่ง รูปหลักฐาน และกดยืนยันการตรวจสอบ',
+        label: 'ข้อมูลการจัดส่ง',
+        description: 'ดูรายการจัดส่งออนไลน์ รูปหลักฐาน และกดยืนยันการตรวจสอบ',
         viewKey: 'online_delivery:view',
         actions: [
           { key: 'online_delivery:view', label: 'ดูรายการและรูปหลักฐาน', shortLabel: 'ดู' },
@@ -244,34 +224,89 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
     ],
   },
   {
-    id: 'system',
-    title: '4. ระบบและรายงาน (System & Reports)',
-    description: 'การส่งออกข้อมูล จัดการสายงาน ผู้ใช้งาน บทบาท และตั้งค่าระบบ',
+    id: 'driver',
+    title: '4. เมนูพนักงานขับรถ (Driver)',
+    description: 'งานจัดส่งของฉัน แผนที่ลูกค้า และสรุปผลการจัดส่งรายวันสำหรับคนขับรถ',
     rows: [
       {
-        id: 'export',
-        label: 'ส่งออกรายงาน (Excel)',
-        description: 'ดาวน์โหลดรายงานยอดขาย ออเดอร์ และลูกค้าเป็นไฟล์ Excel',
-        viewKey: 'export:run',
-        actions: [{ key: 'export:run', label: 'ส่งออกรายงานได้', shortLabel: 'ส่งออก Excel', tone: 'accent' }],
+        id: 'driver_jobs',
+        label: 'งานจัดส่งของฉัน',
+        description: 'ดูรายการงานจัดส่งเฉพาะสายของตนเอง ถ่ายรูปและบันทึกผลการจัดส่ง (POD)',
+        viewKey: 'driver_jobs:view',
+        actions: [
+          { key: 'driver_jobs:view', label: 'ดูรายการงานจัดส่งของตนเอง', shortLabel: 'ดูงานตนเอง' },
+          {
+            key: 'driver_jobs:submit',
+            label: 'ถ่ายรูปและบันทึกผลการจัดส่ง (POD)',
+            shortLabel: 'ส่งงาน/ถ่ายรูป',
+            tone: 'accent',
+          },
+          {
+            key: 'driver_jobs:view_all',
+            label: 'สลับดูงานของคนขับทุกสาย (หัวหน้า/แอดมิน)',
+            shortLabel: 'ดูทุกสาย',
+          },
+        ],
       },
       {
-        id: 'routes',
-        label: 'จัดการสายการเข้าเยี่ยม',
-        description: 'เพิ่ม แก้ไข และผูกพนักงานขายเข้ากับสายวิ่ง',
-        viewKey: 'routes:manage',
-        actions: [{ key: 'routes:manage', label: 'จัดการสายงาน', shortLabel: 'จัดการสาย' }],
+        id: 'driver_map',
+        label: 'แผนที่ลูกค้า',
+        description: 'ดูแผนที่พิกัดร้านค้า ลำดับจุดส่ง และเปิดนำทางสำหรับพนักงานขับรถ',
+        viewKey: 'driver_map:view',
+        actions: [{ key: 'driver_map:view', label: 'เข้าดูแผนที่ลูกค้า', shortLabel: 'ดูแผนที่' }],
       },
+      {
+        id: 'driver_summary',
+        label: 'สรุปผลการจัดส่ง',
+        description: 'ดูสถิติและสรุปผลการจัดส่งรายวันของพนักงานขับรถ',
+        viewKey: 'driver_summary:view',
+        actions: [{ key: 'driver_summary:view', label: 'เข้าดูสรุปผลการจัดส่ง', shortLabel: 'ดูสรุปผล' }],
+      },
+    ],
+  },
+  {
+    id: 'store',
+    title: '5. เมนูสโตร์ (Store)',
+    description: 'จัดการคลังสินค้าและตรวจนับสต๊อคประจำวัน',
+    rows: [
+      {
+        id: 'store_daily_stock',
+        label: 'นับสต๊อครายวัน',
+        description: 'เข้าดูเมนูตรวจนับสต๊อครายวัน (เว้นว่างรอเชื่อมต่อข้อมูล)',
+        viewKey: 'store_daily_stock:view',
+        actions: [{ key: 'store_daily_stock:view', label: 'เข้าดูเมนูนับสต๊อครายวัน', shortLabel: 'เข้าดู' }],
+      },
+    ],
+  },
+  {
+    id: 'system',
+    title: '6. การจัดการ (System & Management)',
+    description: 'สิทธิ์ผู้ใช้งาน สายการเข้าเยี่ยม ส่งออกรายงาน และตั้งค่าระบบ',
+    rows: [
       {
         id: 'users',
-        label: 'จัดการผู้ใช้งานและบทบาท',
+        label: 'สิทธิ์ผู้ใช้งาน',
         description: 'เพิ่ม/แก้ไขบัญชีผู้ใช้ สร้างบทบาทใหม่ และกำหนดสิทธิ์',
         viewKey: 'users:manage',
         actions: [{ key: 'users:manage', label: 'จัดการผู้ใช้และสิทธิ์', shortLabel: 'จัดการสิทธิ์', tone: 'accent' }],
       },
       {
+        id: 'routes',
+        label: 'สายการเข้าเยี่ยม',
+        description: 'เพิ่ม แก้ไข และผูกพนักงานขายเข้ากับสายวิ่ง',
+        viewKey: 'routes:manage',
+        actions: [{ key: 'routes:manage', label: 'จัดการสายงาน', shortLabel: 'จัดการสาย' }],
+      },
+      {
+        id: 'export',
+        label: 'ส่งออกรายงาน',
+        description: 'ดาวน์โหลดรายงานยอดขาย ออเดอร์ และลูกค้าเป็นไฟล์ Excel',
+        viewKey: 'export:run',
+        actions: [{ key: 'export:run', label: 'ส่งออกรายงานได้', shortLabel: 'ส่งออก Excel', tone: 'accent' }],
+      },
+      {
         id: 'settings',
-        label: 'ตั้งค่าระบบ & การเชื่อมต่อ',
+        label: 'ตั้งค่าระบบ',
         description: 'เชื่อม Google Sheets, Drive โฟลเดอร์รูป และ LINE แจ้งเตือน',
         viewKey: 'settings:manage',
         actions: [{ key: 'settings:manage', label: 'ตั้งค่าระบบได้', shortLabel: 'ตั้งค่าระบบ', tone: 'danger' }],
@@ -313,7 +348,8 @@ export const TEAM_GROUP_OPTIONS: Array<{ value: TeamGroup; label: string; shortL
   { value: 'management', label: 'ผู้บริหาร / จัดการระบบ', shortLabel: 'ผู้บริหาร' },
   { value: 'sales', label: 'ฝ่ายขาย / เซลล์ (แสดงในตัวเลือกเซลล์)', shortLabel: 'ฝ่ายขาย' },
   { value: 'delivery', label: 'ทีมจัดส่ง / โลจิสติกส์ (แสดงในตัวเลือกคนขับ)', shortLabel: 'ทีมจัดส่ง' },
-  { value: 'online', label: 'ฝ่ายงานออนไลน์', shortLabel: 'งานออนไลน์' },
+  { value: 'online', label: 'ฝ่ายแอดมินออนไลน์', shortLabel: 'แอดมินออนไลน์' },
+  { value: 'store', label: 'ฝ่ายสโตร์ / คลังสินค้า', shortLabel: 'สโตร์' },
   { value: 'accounting', label: 'ฝ่ายบัญชี / การเงิน', shortLabel: 'บัญชี/การเงิน' },
   { value: 'general', label: 'ทั่วไป / ตรวจสอบ', shortLabel: 'ทั่วไป' },
 ];
@@ -384,7 +420,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'manager',
     name: 'ผู้จัดการฝ่ายขาย (Manager)',
-    description: 'ดูและจัดการข้อมูลทั้งบริษัท อัปเดตสถานะออเดอร์ โลจิสติกส์ งานออนไลน์ และส่งออกรายงานได้',
+    description: 'ดูและจัดการข้อมูลทั้งบริษัท อัปเดตสถานะออเดอร์ โลจิสติกส์ เมนูแอดมินออนไลน์ พนักงานขับรถ สโตร์ และส่งออกรายงานได้',
     color: 'indigo',
     isSystem: true,
     baseTeam: 'management',
@@ -394,7 +430,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'supervisor',
     name: 'หัวหน้างาน (Supervisor)',
-    description: 'กำกับดูแลทีมขายและงานปฏิบัติการ ดูภาพรวมทั้งบริษัท ตรวจเช็คอินและค่าใช้จ่ายของทีม จัดการสายเข้าเยี่ยม ดูแผนจัดส่ง และส่งออกรายงานได้',
+    description: 'กำกับดูแลทีมขายและงานปฏิบัติการ ตรวจเช็คอิน ค่าใช้จ่าย ดูแผนจัดส่ง เมนูแอดมินออนไลน์ พนักงานขับรถ สโตร์ และส่งออกรายงานได้',
     color: 'teal',
     isSystem: true,
     baseTeam: 'management',
@@ -416,8 +452,6 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'logistics_dashboard:view',
       'logistics:view',
       'logistics:edit',
-      'driver_jobs:view',
-      'driver_jobs:view_all',
       'fleet_vehicles:view',
       'deposits:view',
       'hired_vehicles:view',
@@ -427,9 +461,15 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'online_delivery:check',
       'online_customer_cases:view',
       'online_customer_cases:edit',
-      'export:run',
+      'driver_jobs:view',
+      'driver_jobs:view_all',
+      'driver_map:view',
+      'driver_summary:view',
+      'store_daily_stock:view',
+      'users:manage',
       'routes:manage',
-    ],
+      'export:run',
+    ].filter((p): p is PermissionKey => VALID_PERMISSION_SET.has(p)) as PermissionKey[],
     scopes: { sales: 'all', expenses: 'all' },
   },
   {
@@ -455,7 +495,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'delivery',
     name: 'ทีมจัดส่ง (Delivery)',
-    description: 'เข้าถึงระบบโลจิสติกส์ แผนงานจัดส่ง กองรถ เงินประกัน รถจ้าง ใบโอนรถจ้าง บำรุงรักษา และดูงานออนไลน์',
+    description: 'เข้าถึงระบบโลจิสติกส์ แผนงานจัดส่ง กองรถ เงินประกัน รถจ้าง ใบโอนรถจ้าง บำรุงรักษา เมนูพนักงานขับรถ และดูงานแอดมินออนไลน์',
     color: 'amber',
     isSystem: true,
     baseTeam: 'delivery',
@@ -463,9 +503,6 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'logistics_dashboard:view',
       'logistics:view',
       'logistics:edit',
-      'driver_jobs:view',
-      'driver_jobs:submit',
-      'driver_jobs:view_all',
       'fleet_vehicles:view',
       'fleet_vehicles:edit',
       'deposits:view',
@@ -479,26 +516,33 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'maintenance:edit',
       'online_delivery:view',
       'online_customer_cases:view',
+      'driver_jobs:view',
+      'driver_jobs:submit',
+      'driver_jobs:view_all',
+      'driver_map:view',
+      'driver_summary:view',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
   {
     id: 'driver',
     name: 'พนักงานขับรถ (Driver)',
-    description: 'ล็อกอินดูเฉพาะรายการจัดส่งออนไลน์ในสายของตนเอง นำทาง โทรหาลูกค้า และถ่ายรูปยืนยันการจัดส่ง (POD)',
+    description: 'ล็อกอินดูงานจัดส่งของฉันในสายตนเอง แผนที่ลูกค้า และสรุปผลการจัดส่ง พร้อมถ่ายรูปยืนยันการจัดส่ง (POD)',
     color: 'amber',
     isSystem: true,
     baseTeam: 'delivery',
     permissions: [
       'driver_jobs:view',
       'driver_jobs:submit',
+      'driver_map:view',
+      'driver_summary:view',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
   {
     id: 'online_admin',
     name: 'แอดมินงานออนไลน์ (Online Admin)',
-    description: 'ตรวจสอบงานออนไลน์ กดเปลี่ยนสถานะ "เช็คแล้ว" บันทึกและติดตามเคสลูกค้า ดูแผนจัดส่ง และส่งออกรายงานได้',
+    description: 'จัดการเมนูแอดมินออนไลน์ ตรวจสอบการจัดส่ง กดเปลี่ยนสถานะ "เช็คแล้ว" บันทึกเคสลูกค้า ดูแผนจัดส่ง พนักงานขับรถ และส่งออกรายงาน',
     color: 'emerald',
     isSystem: true,
     baseTeam: 'online',
@@ -512,14 +556,28 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'logistics:view',
       'driver_jobs:view',
       'driver_jobs:view_all',
+      'driver_map:view',
+      'driver_summary:view',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'own' },
   },
   {
+    id: 'store',
+    name: 'พนักงานสโตร์ (Store)',
+    description: 'เข้าใช้งานเมนูสโตร์ ตรวจนับสต๊อครายวัน และดูแลรายการสินค้าคงคลัง',
+    color: 'teal',
+    isSystem: true,
+    baseTeam: 'store',
+    permissions: [
+      'store_daily_stock:view',
+    ],
+    scopes: { sales: 'own', expenses: 'own' },
+  },
+  {
     id: 'accounting',
     name: 'ฝ่ายบัญชี / การเงิน (Accounting)',
-    description: 'ตรวจสอบยอดขาย ออเดอร์ ค่าใช้จ่าย เงินประกัน ค่ารถจ้าง ใบโอนรถจ้าง งานออนไลน์ (กดเช็คได้) เคสลูกค้า และส่งออกรายงาน Excel',
+    description: 'ตรวจสอบยอดขาย ออเดอร์ ค่าใช้จ่าย เงินประกัน ค่ารถจ้าง ใบโอนรถจ้าง เมนูแอดมินออนไลน์ นับสต๊อครายวัน และส่งออกรายงาน Excel',
     color: 'rose',
     isSystem: true,
     baseTeam: 'accounting',
@@ -539,6 +597,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'online_delivery:view',
       'online_delivery:check',
       'online_customer_cases:view',
+      'store_daily_stock:view',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'all' },
@@ -546,7 +605,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'viewer',
     name: 'ผู้ตรวจสอบ (Viewer)',
-    description: 'ดูข้อมูลภาพรวม ออเดอร์ โลจิสติกส์ ใบโอนรถจ้าง งานออนไลน์ เคสลูกค้า และส่งออกรายงานแบบอ่านอย่างเดียว',
+    description: 'ดูข้อมูลภาพรวม ออเดอร์ โลจิสติกส์ เมนูแอดมินออนไลน์ พนักงานขับรถ สโตร์ และส่งออกรายงานแบบอ่านอย่างเดียว',
     color: 'slate',
     isSystem: true,
     baseTeam: 'general',
@@ -565,6 +624,9 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'maintenance:view',
       'online_delivery:view',
       'online_customer_cases:view',
+      'driver_map:view',
+      'driver_summary:view',
+      'store_daily_stock:view',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'all' },
@@ -615,6 +677,7 @@ export function sanitizeTeamGroup(raw: unknown, fallback: TeamGroup = 'general')
     val === 'sales' ||
     val === 'delivery' ||
     val === 'online' ||
+    val === 'store' ||
     val === 'accounting' ||
     val === 'management' ||
     val === 'general'
@@ -725,45 +788,58 @@ export function normalizeUserOverridesAgainstRole(
 }
 
 const LEGACY_PERMISSION_MIGRATION_CUTOFF = '2026-12-03T02:00:00.000Z';
+const DRIVER_STORE_MIGRATION_CUTOFF = '2026-12-07T03:00:00.000Z';
 
 function migrateLegacyRolePermissions(
   permissions: PermissionKey[],
   updatedAt?: string
 ): PermissionKey[] {
-  const hasExplicitNewKeys = permissions.some(
+  const next = new Set<PermissionKey>(permissions);
+  const hasExplicitLegacyKeys = permissions.some(
     (p) => p.startsWith('hired_transfer_slips:') || p.startsWith('online_customer_cases:')
   );
-  if (hasExplicitNewKeys) return permissions;
 
-  // Roles saved after this schema update may intentionally omit the new menu permissions
-  if (updatedAt && updatedAt >= LEGACY_PERMISSION_MIGRATION_CUTOFF) {
-    return permissions;
+  // Roles saved before 2026-12-03 inherit hired_transfer_slips / online_customer_cases / driver_jobs defaults
+  if (!hasExplicitLegacyKeys && (!updatedAt || updatedAt < LEGACY_PERMISSION_MIGRATION_CUTOFF)) {
+    if (next.has('hired_vehicles:view')) {
+      next.add('hired_transfer_slips:view');
+    }
+    if (next.has('hired_vehicles:edit')) {
+      next.add('hired_transfer_slips:view');
+      next.add('hired_transfer_slips:edit');
+      next.add('hired_transfer_slips:delete');
+    }
+    if (next.has('online_delivery:view')) {
+      next.add('online_customer_cases:view');
+    }
+    if (next.has('online_delivery:check')) {
+      next.add('online_customer_cases:view');
+      next.add('online_customer_cases:edit');
+      next.add('online_customer_cases:delete');
+      next.add('driver_jobs:view');
+      next.add('driver_jobs:view_all');
+    }
+    if (next.has('logistics:edit')) {
+      next.add('driver_jobs:view');
+      next.add('driver_jobs:submit');
+      next.add('driver_jobs:view_all');
+    }
   }
 
-  const next = new Set<PermissionKey>(permissions);
-  if (next.has('hired_vehicles:view')) {
-    next.add('hired_transfer_slips:view');
+  // Roles saved before 2026-12-07 inherit driver_map:view, driver_summary:view, and store_daily_stock:view cleanly
+  const hasExplicitDriverStoreKeys = permissions.some(
+    (p) => p === 'driver_map:view' || p === 'driver_summary:view' || p === 'store_daily_stock:view'
+  );
+  if (!hasExplicitDriverStoreKeys && (!updatedAt || updatedAt < DRIVER_STORE_MIGRATION_CUTOFF)) {
+    if (next.has('driver_jobs:view')) {
+      next.add('driver_map:view');
+      next.add('driver_summary:view');
+    }
+    if (next.has('dashboard:view') && next.has('logistics_dashboard:view') && next.has('export:run')) {
+      next.add('store_daily_stock:view');
+    }
   }
-  if (next.has('hired_vehicles:edit')) {
-    next.add('hired_transfer_slips:view');
-    next.add('hired_transfer_slips:edit');
-    next.add('hired_transfer_slips:delete');
-  }
-  if (next.has('online_delivery:view')) {
-    next.add('online_customer_cases:view');
-  }
-  if (next.has('online_delivery:check')) {
-    next.add('online_customer_cases:view');
-    next.add('online_customer_cases:edit');
-    next.add('online_customer_cases:delete');
-    next.add('driver_jobs:view');
-    next.add('driver_jobs:view_all');
-  }
-  if (next.has('logistics:edit')) {
-    next.add('driver_jobs:view');
-    next.add('driver_jobs:submit');
-    next.add('driver_jobs:view_all');
-  }
+
   return ALL_PERMISSION_KEYS.filter((k) => next.has(k));
 }
 
@@ -1001,6 +1077,7 @@ export type AppNavTabId =
   | 'driver_jobs'
   | 'driver_map'
   | 'driver_summary'
+  | 'store_daily_stock'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -1019,16 +1096,17 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   expenses: 'expenses:view',
   logistics_dashboard: 'logistics_dashboard:view',
   logistics: 'logistics:view',
+  online_delivery: 'online_delivery:view',
+  online_customer_cases: 'online_customer_cases:view',
   driver_jobs: 'driver_jobs:view',
-  driver_map: 'driver_jobs:view',
-  driver_summary: 'driver_jobs:view',
+  driver_map: 'driver_map:view',
+  driver_summary: 'driver_summary:view',
+  store_daily_stock: 'store_daily_stock:view',
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
   hired_transfer_slips: 'hired_transfer_slips:view',
   maintenance: 'maintenance:view',
-  online_delivery: 'online_delivery:view',
-  online_customer_cases: 'online_customer_cases:view',
   export: 'export:run',
   routes: 'routes:manage',
   users: 'users:manage',
@@ -1038,11 +1116,12 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
 const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'dashboard',
   'logistics_dashboard',
+  'online_delivery',
+  'online_customer_cases',
   'driver_jobs',
   'driver_map',
   'driver_summary',
-  'online_delivery',
-  'online_customer_cases',
+  'store_daily_stock',
   'orders',
   'logistics',
   'customers',
@@ -1085,6 +1164,9 @@ export function getDefaultLandingTab(
   if (access.teamGroup === 'online') {
     if (access.permissions.has('online_delivery:view')) return 'online_delivery';
     if (access.permissions.has('online_customer_cases:view')) return 'online_customer_cases';
+  }
+  if (access.teamGroup === 'store' && access.permissions.has('store_daily_stock:view')) {
+    return 'store_daily_stock';
   }
   if (
     access.teamGroup === 'delivery' &&

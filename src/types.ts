@@ -167,6 +167,7 @@ export type BuiltInStaffRole =
   | 'delivery'
   | 'driver'
   | 'online_admin'
+  | 'store'
   | 'accounting'
   | 'viewer';
 
@@ -176,6 +177,7 @@ export type TeamGroup =
   | 'sales'
   | 'delivery'
   | 'online'
+  | 'store'
   | 'accounting'
   | 'management'
   | 'general';
@@ -195,7 +197,7 @@ export type RoleColorTone =
   | 'slate';
 
 export type PermissionKey =
-  // 1. งานขาย (Sales)
+  // 1. เมนูงานขาย (Sales)
   | 'dashboard:view'
   | 'orders:view'
   | 'orders:create'
@@ -213,13 +215,10 @@ export type PermissionKey =
   | 'expenses:create'
   | 'expenses:edit'
   | 'expenses:delete'
-  // 2. โลจิสติกส์ (Logistics)
+  // 2. เมนูโลจิสติกส์ (Logistics)
   | 'logistics_dashboard:view'
   | 'logistics:view'
   | 'logistics:edit'
-  | 'driver_jobs:view'
-  | 'driver_jobs:submit'
-  | 'driver_jobs:view_all'
   | 'fleet_vehicles:view'
   | 'fleet_vehicles:edit'
   | 'fleet_vehicles:delete'
@@ -232,16 +231,24 @@ export type PermissionKey =
   | 'hired_transfer_slips:delete'
   | 'maintenance:view'
   | 'maintenance:edit'
-  // 3. งานออนไลน์ (Online)
+  // 3. เมนูแอดมินออนไลน์ (Online Admin)
   | 'online_delivery:view'
   | 'online_delivery:check'
   | 'online_customer_cases:view'
   | 'online_customer_cases:edit'
   | 'online_customer_cases:delete'
-  // 4. ระบบและรายงาน (System & Tools)
-  | 'export:run'
-  | 'routes:manage'
+  // 4. เมนูพนักงานขับรถ (Driver)
+  | 'driver_jobs:view'
+  | 'driver_jobs:submit'
+  | 'driver_jobs:view_all'
+  | 'driver_map:view'
+  | 'driver_summary:view'
+  // 5. เมนูสโตร์ (Store)
+  | 'store_daily_stock:view'
+  // 6. การจัดการ (System & Tools)
   | 'users:manage'
+  | 'routes:manage'
+  | 'export:run'
   | 'settings:manage';
 
 export interface UserPermissionOverrides {

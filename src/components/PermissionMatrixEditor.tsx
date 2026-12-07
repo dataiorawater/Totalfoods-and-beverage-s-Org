@@ -230,7 +230,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
         </div>
       )}
 
-      {/* 4-Module Granular Permission Matrix */}
+      {/* 6-Module Granular Permission Matrix matching Sidebar */}
       <div className="space-y-4">
         {PERMISSION_MODULES.map((mod) => {
           const moduleKeys = mod.rows.flatMap((r) => r.actions.map((a) => a.key));

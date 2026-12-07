@@ -25,6 +25,7 @@ import {
   ClipboardCheck,
   Map as MapIcon,
   Receipt,
+  Warehouse,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
 import {
@@ -48,6 +49,7 @@ export type NavTabId =
   | 'driver_jobs'
   | 'driver_map'
   | 'driver_summary'
+  | 'store_daily_stock'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -323,8 +325,8 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         sidebarId: 'sidebar-tab-driver-map',
         tab: 'driver_map',
         icon: MapIcon,
-        title: 'แผนที่จัดส่งและลำดับจุดส่ง (สำหรับคนขับออนไลน์)',
-        label: 'แผนที่',
+        title: 'แผนที่ลูกค้าจัดส่งและลำดับจุดส่ง (สำหรับคนขับออนไลน์)',
+        label: 'แผนที่ลูกค้า',
       },
       {
         key: 'driver_summary',
@@ -390,6 +392,17 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       },
     ];
 
+    const allStoreItems: NavItemConfig[] = [
+      {
+        key: 'store_daily_stock',
+        sidebarId: 'sidebar-tab-store-daily-stock',
+        tab: 'store_daily_stock',
+        icon: Warehouse,
+        title: 'นับสต๊อครายวัน',
+        label: 'นับสต๊อครายวัน',
+      },
+    ];
+
     const isItemPermitted = (item: NavItemConfig): boolean => {
       if (item.tab) return canAccessTab(currentUser, item.tab, effectiveRoles);
       if (item.key === 'settings') return canManageSettings;
@@ -398,8 +411,9 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
     const salesItems = allSalesItems.filter(isItemPermitted);
     const logisticsItems = allLogisticsItems.filter(isItemPermitted);
-    const driverItems = allDriverItems.filter(isItemPermitted);
     const onlineItems = allOnlineItems.filter(isItemPermitted);
+    const driverItems = allDriverItems.filter(isItemPermitted);
+    const storeItems = allStoreItems.filter(isItemPermitted);
     const toolItems = allToolItems.filter(isItemPermitted);
 
     const groups: NavGroupConfig[] = [];
@@ -415,8 +429,9 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
     pushGroup('sales', 'เมนูงานขาย', salesItems);
     pushGroup('logistics', 'เมนูโลจิสติกส์', logisticsItems);
+    pushGroup('online', 'เมนูแอดมินออนไลน์', onlineItems);
     pushGroup('driver', 'เมนูพนักงานขับรถ', driverItems);
-    pushGroup('online', 'งานออนไลน์', onlineItems);
+    pushGroup('store', 'เมนูสโตร์', storeItems);
     pushGroup('tools', 'การจัดการ', toolItems);
 
     return groups;
@@ -469,8 +484,9 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     logistics_dashboard: 'สรุปจัดส่ง',
     logistics: 'แผนจัดส่ง',
     driver_jobs: 'งานของฉัน',
-    driver_map: 'แผนที่',
+    driver_map: 'แผนที่ลูกค้า',
     driver_summary: 'สรุปผล',
+    store_daily_stock: 'นับสต๊อก',
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',
     hired_vehicles: 'รถจ้าง',
