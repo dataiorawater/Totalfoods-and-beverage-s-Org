@@ -20,6 +20,8 @@ import {
   Upload,
   RotateCcw,
   Image as ImageIcon,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 import { exportExpensesToExcel } from '../services/excelExport';
 import { compressImageFile } from '../utils/geoUtils';
@@ -30,6 +32,8 @@ interface ExpenseManagementViewProps {
   currentUser: StaffUser;
   expenses: Expense[];
   onSaveExpense: (expense: Expense) => Promise<boolean>;
+  onUpdateExpense?: (expense: Expense) => Promise<boolean>;
+  onDeleteExpense?: (expense: Expense) => void;
   onShowToast: (type: 'success' | 'error', title: string, msg: string) => void;
 }
 
@@ -45,10 +49,13 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
   currentUser,
   expenses,
   onSaveExpense,
+  onUpdateExpense,
+  onDeleteExpense,
   onShowToast,
 }) => {
   const [activeTab, setActiveTab] = useState<'list' | 'export'>('list');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
 
   // Form State
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
@@ -99,6 +106,8 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
 
   const isRestrictedRole = isOwnDataScope(currentUser, 'expenses');
   const canCreateExpense = hasPermission(currentUser, 'expenses:create');
+  const canEditExpense = hasPermission(currentUser, 'expenses:edit');
+  const canDeleteExpense = hasPermission(currentUser, 'expenses:delete');
 
   const baseExpenses = useMemo(() => {
     if (isRestrictedRole) {
@@ -267,6 +276,27 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
     setEndAiDetectedVal('');
     setIsAutoFilledStart(false);
     setIsAutoFilledEnd(false);
+    setEditingExpense(null);
+  };
+
+  const handleOpenEditModal = (exp: Expense) => {
+    setEditingExpense(exp);
+    setDate(exp.date ? String(exp.date).slice(0, 10) : new Date().toISOString().slice(0, 10));
+    setExpenseType(exp.expenseType || EXPENSE_TYPES[0]);
+    setAmount(String(exp.amount ?? ''));
+    setNote(exp.note || '');
+    setPhotoDataUrl(exp.receiptUrl || '');
+    setStartMileage(exp.startMileage !== undefined && exp.startMileage !== null ? String(exp.startMileage) : '');
+    setEndMileage(exp.endMileage !== undefined && exp.endMileage !== null ? String(exp.endMileage) : '');
+    setStartMileagePhoto(exp.startMileagePhoto || '');
+    setEndMileagePhoto(exp.endMileagePhoto || '');
+    setStartAiNote('');
+    setEndAiNote('');
+    setStartAiDetectedVal('');
+    setEndAiDetectedVal('');
+    setIsAutoFilledStart(false);
+    setIsAutoFilledEnd(false);
+    setIsAddModalOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -284,25 +314,43 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
     const dist = (s !== undefined && end !== undefined && end >= s) ? Math.round((end - s) * 100) / 100 : undefined;
 
     setIsSubmitting(true);
-    const newExpense: Expense = {
-      id: `EXP-${Date.now()}`,
-      createdAt: new Date().toISOString(),
-      date,
-      salespersonId: currentUser.id,
-      salespersonName: currentUser.name,
-      expenseType,
-      amount: Number(cleanAmount),
-      note,
-      receiptUrl: photoDataUrl || undefined,
-      startMileage: s,
-      endMileage: end,
-      distance: dist,
-      startMileagePhoto: startMileagePhoto || undefined,
-      endMileagePhoto: endMileagePhoto || undefined,
-      status: 'pending',
-    };
+    let success = false;
+    if (editingExpense && onUpdateExpense) {
+      const updatedExpense: Expense = {
+        ...editingExpense,
+        date,
+        expenseType,
+        amount: Number(cleanAmount),
+        note,
+        receiptUrl: photoDataUrl || undefined,
+        startMileage: s,
+        endMileage: end,
+        distance: dist,
+        startMileagePhoto: startMileagePhoto || undefined,
+        endMileagePhoto: endMileagePhoto || undefined,
+      };
+      success = await onUpdateExpense(updatedExpense);
+    } else {
+      const newExpense: Expense = {
+        id: `EXP-${Date.now()}`,
+        createdAt: new Date().toISOString(),
+        date,
+        salespersonId: currentUser.id,
+        salespersonName: currentUser.name,
+        expenseType,
+        amount: Number(cleanAmount),
+        note,
+        receiptUrl: photoDataUrl || undefined,
+        startMileage: s,
+        endMileage: end,
+        distance: dist,
+        startMileagePhoto: startMileagePhoto || undefined,
+        endMileagePhoto: endMileagePhoto || undefined,
+        status: 'pending',
+      };
+      success = await onSaveExpense(newExpense);
+    }
 
-    const success = await onSaveExpense(newExpense);
     setIsSubmitting(false);
     if (success) {
       setIsAddModalOpen(false);
@@ -338,7 +386,10 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
           <button
             id="btn-open-add-expense"
             type="button"
-            onClick={() => setIsAddModalOpen(true)}
+            onClick={() => {
+              handleResetForm();
+              setIsAddModalOpen(true);
+            }}
             className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0"
           >
             <Plus className="w-4 h-4" />
@@ -573,6 +624,31 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
                         <span className="font-semibold text-slate-600">{exp.salespersonName}</span>
                       </div>
                     )}
+
+                    {((canEditExpense && onUpdateExpense) || (canDeleteExpense && onDeleteExpense)) && (
+                      <div className="flex items-center justify-end gap-1.5 pt-2.5 mt-2.5 border-t border-slate-100">
+                        {canEditExpense && onUpdateExpense && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditModal(exp)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[11px] font-bold transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>แก้ไข</span>
+                          </button>
+                        )}
+                        {canDeleteExpense && onDeleteExpense && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteExpense(exp)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>ลบ</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -641,13 +717,19 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
                   <Wallet className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="text-base sm:text-lg font-bold text-slate-800">บันทึกค่าใช้จ่ายใหม่</h2>
+                  <h2 className="text-base sm:text-lg font-bold text-slate-800">
+                    {editingExpense ? 'แก้ไขรายการค่าใช้จ่าย' : 'บันทึกค่าใช้จ่ายใหม่'}
+                  </h2>
                   <p className="text-[11px] text-slate-400 font-medium">ค่าน้ำมันพร้อมอ่านไมล์รถ หรือค่าใช้จ่ายทั่วไป</p>
                 </div>
               </div>
               <button
                 id="btn-close-expense-modal"
-                onClick={() => setIsAddModalOpen(false)}
+                type="button"
+                onClick={() => {
+                  setIsAddModalOpen(false);
+                  handleResetForm();
+                }}
                 className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-full transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1195,7 +1277,7 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
                     ) : (
                       <>
                         <CheckCircle2 className="w-4 h-4" />
-                        <span>บันทึกค่าใช้จ่าย</span>
+                        <span>{editingExpense ? 'บันทึกการแก้ไขค่าใช้จ่าย' : 'บันทึกค่าใช้จ่าย'}</span>
                       </>
                     )}
                   </button>

@@ -32,6 +32,8 @@ import {
   FleetVehicle,
   OnlineDeliveryPodRecord,
   OnlineDeliveryPodStatus,
+  OrderStatus,
+  Product,
   RoleDefinition,
   SheetsConfig,
   StaffUser,
@@ -54,6 +56,7 @@ import {
   OnlineGroupedOrder,
   OnlineOrderRawRow,
   groupOnlineOrdersByPostalCode,
+  isSalesMotocycleOrderNumber,
   loadSkuPackRules,
 } from '../utils/onlineOrderCsv';
 import {
@@ -68,6 +71,10 @@ import {
   haversineMeters,
 } from '../utils/freeMapsCore';
 import { toTelHref } from '../utils/phoneUtils';
+import {
+  buildDriverProductSkuLookup,
+  resolveDriverProductDisplayInfo,
+} from '../utils/driverProductMatch';
 import { DriverPodModal } from './DriverPodModal';
 import {
   parseUrgentCancelMeta,
@@ -82,8 +89,10 @@ interface DriverDeliveryMapViewProps {
   currentUser: StaffUser;
   roleList: RoleDefinition[];
   fleetVehicles: FleetVehicle[];
+  products?: Product[];
   sheetsConfig: SheetsConfig;
   sheetsConnected: boolean;
+  onSalesOrderStatusSynced?: (orderNumber: string, newStatus: OrderStatus) => void;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
 
@@ -344,10 +353,19 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
   currentUser,
   roleList,
   fleetVehicles,
+  products = [],
   sheetsConfig,
   sheetsConnected,
+  onSalesOrderStatusSynced,
   onShowToast,
 }) => {
+  const productSkuLookup = useMemo(() => buildDriverProductSkuLookup(products), [products]);
+  const resolveProductName = useCallback(
+    (sku?: string, fallbackProductName?: string) =>
+      resolveDriverProductDisplayInfo(sku, fallbackProductName, productSkuLookup),
+    [productSkuLookup]
+  );
+
   const canViewAllDrivers = useMemo(
     () => hasPermission(currentUser, 'driver_jobs:view_all', roleList),
     [currentUser, roleList]
@@ -1440,6 +1458,19 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       return next;
     });
 
+    if (
+      isSalesMotocycleOrderNumber(savedPod.orderNumber) ||
+      savedPod.platform === 'Sales Motocycle'
+    ) {
+      const mappedSalesStatus: OrderStatus =
+        newStatus === 'completed'
+          ? 'completed'
+          : newStatus === 'cancelled'
+          ? 'cancelled'
+          : 'pending';
+      onSalesOrderStatusSynced?.(savedPod.orderNumber, mappedSalesStatus);
+    }
+
     setPodModalOrder(null);
 
     // Advance automatically to next pending stop for smooth one-handed workflow
@@ -1978,6 +2009,19 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                       <span className="font-extrabold text-slate-900">
                         {activeStop.order.totalPacks} แพค
                       </span>
+                      {activeStop.order.items.length > 0 && (
+                        <>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-slate-700 font-semibold truncate max-w-[260px] sm:max-w-[360px]">
+                            {activeStop.order.items
+                              .map((it) => {
+                                const info = resolveProductName(it.sku, it.productName);
+                                return `${info.displayName} ×${it.quantity}`;
+                              })
+                              .join(', ')}
+                          </span>
+                        </>
+                      )}
                       {activeStop.distFromDriverMeters !== null && (
                         <>
                           <span className="text-slate-300">·</span>
@@ -2144,6 +2188,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
           allPlanRows={allPlanRows}
           currentUser={currentUser}
           fleetVehicles={fleetVehicles}
+          products={products}
           sheetsConfig={sheetsConfig}
           canSubmit={canSubmitPod}
           onClose={() => setPodModalOrder(null)}

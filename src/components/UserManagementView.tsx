@@ -240,16 +240,17 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       permissionOverrides: cleanedOverrides,
     };
 
-    let updatedList: StaffUser[];
-    if (isEdit) {
-      updatedList = staffList.map((u) => (u.id === userToSave.id ? userToSave : u));
-    } else {
-      if (staffList.some((u) => u.email.toLowerCase() === cleanEmail)) {
-        onShowToast('error', 'อีเมลซ้ำ', `อีเมล ${cleanEmail} มีอยู่ในระบบแล้ว`);
-        return;
-      }
-      updatedList = [...staffList, userToSave];
+    const duplicateEmailUser = staffList.find(
+      (u) => u.id !== userToSave.id && String(u.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (duplicateEmailUser) {
+      onShowToast('error', 'อีเมลซ้ำ', `อีเมล ${cleanEmail} มีอยู่ในระบบแล้ว`);
+      return;
     }
+
+    const updatedList: StaffUser[] = isEdit
+      ? staffList.map((u) => (u.id === userToSave.id ? userToSave : u))
+      : [...staffList, userToSave];
 
     // Security Guardrail: ensure at least 1 active account retains `users:manage`
     if (countActiveUserManagers(updatedList, normalizedRoles) === 0) {

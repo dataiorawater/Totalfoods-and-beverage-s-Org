@@ -29,6 +29,7 @@ import {
   getRoleShortDisplayName,
   hasAnyPermission,
   hasPermission,
+  isOwnDataScope,
   mergeRolesWithDefaults,
   setActiveRolesRegistry,
 } from './services/permissions';
@@ -59,12 +60,14 @@ import {
 import {
   appendOrderToSheet,
   updateOrderInSheet,
+  deleteOrderFromSheet,
   fetchOrdersFromSheet,
   fetchOnlineDeliveryPlanFromSheet,
   fetchRoutesFromSheet,
   saveRouteToSheet,
   deleteRouteFromSheet,
   updateOrderStatusInSheet,
+  getStatusLabelThai,
   upsertSalesMotocycleOrderToOnlinePlanSheet,
   syncOnlineDeliveryPlanStatusFromSalesOrder,
   fetchAllDataBulk,
@@ -80,10 +83,13 @@ import {
   syncCheckInToSheets,
   fetchCheckInsFromSheet,
   syncExpenseToSheets,
+  updateExpenseInSheet,
+  deleteExpenseFromSheet,
   fetchExpensesFromSheet,
   fetchDepositsFromSheet,
   syncHiredVehicleTripToSheets,
   updateHiredVehicleTripInSheet,
+  deleteHiredVehicleTripFromSheet,
   fetchHiredVehicleTripsFromSheet,
   syncMaintenanceToSheets,
   updateMaintenanceInSheet,
@@ -926,6 +932,15 @@ export default function App() {
       setToast((prev) => (prev?.id === id ? null : prev));
     }, 5000);
   }, []);
+
+  const showToastFromMessage = useCallback(
+    (message: string, type: 'success' | 'error' | 'info' = 'info') => {
+      const title =
+        type === 'success' ? 'ดำเนินการสำเร็จ' : type === 'error' ? 'เกิดข้อผิดพลาด' : 'แจ้งเตือน';
+      showToast(type, title, message);
+    },
+    [showToast]
+  );
 
   const mergeOrdersWithOnlineMotocycle = useCallback(
     (
@@ -1914,7 +1929,10 @@ export default function App() {
         return { success: false, message: `ไม่พบอีเมล "${email}" ในระบบ` };
       }
       if (!matchedUser.password) {
-        return { success: false, message: 'บัญชีนี้ยังไม่ได้ตั้งรหัสผ่าน กรุณาไปที่แท็บ "ตั้งรหัสผ่านใหม่"' };
+        return {
+          success: false,
+          message: 'บัญชีนี้ยังไม่ได้ตั้งรหัสผ่าน กรุณาติดต่อผู้ดูแลระบบหรือผู้จัดการเพื่อกำหนดรหัสผ่านเริ่มต้น',
+        };
       }
       if (String(matchedUser.password).trim() !== String(pass).trim()) {
         return { success: false, message: 'รหัสผ่านไม่ถูกต้อง' };
@@ -1965,8 +1983,7 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์สร้างออเดอร์ใหม่');
       return;
     }
-    const today = new Date();
-    const dateStr = today.toISOString().slice(0, 10).replace(/-/g, '');
+    const dateStr = formatNowUtcPlus7Iso().slice(0, 10).replace(/-/g, '');
     const randomSuffix = Math.floor(100 + Math.random() * 900);
     const isSalesMotocycleUser = currentUser?.role === 'sales_motorcycle';
     const orderNumber = isSalesMotocycleUser
@@ -2073,7 +2090,7 @@ export default function App() {
     }
     setSelectedOrderForDetail(null);
     setEditingOrder(order);
-    setActiveTab('new_order');
+    handleSelectTab('new_order');
   };
 
   // Update existing order handler (syncs local state and Google Sheets)
@@ -2152,6 +2169,52 @@ export default function App() {
     }
   };
 
+  // Delete Order Handler (with ConfirmModal and Google Sheets sync)
+  const handleDeleteOrder = (order: Order) => {
+    if (!hasPermission(currentUser, 'orders:delete', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบออเดอร์');
+      return;
+    }
+
+    setConfirmDialog({
+      isOpen: true,
+      title: `ยืนยันการลบออเดอร์ ${order.orderNumber}`,
+      message: `คุณต้องการลบออเดอร์ของ "${order.customerName}" (ยอด ฿${(order.netAmount || 0).toLocaleString()}) ใช่หรือไม่? การกระทำนี้ไม่สามารถกู้คืนได้`,
+      confirmText: 'ลบออเดอร์',
+      isDestructive: true,
+      onConfirm: () => {
+        setOrders((prev) => prev.filter((o) => o.id !== order.id));
+        if (selectedOrderForDetail?.id === order.id) {
+          setSelectedOrderForDetail(null);
+        }
+        playNotificationChime('success');
+        showToast('success', 'ลบออเดอร์สำเร็จ', `ลบออเดอร์ ${order.orderNumber} เรียบร้อยแล้ว`);
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+
+        if (sheetsConfig?.spreadsheetId) {
+          deleteOrderFromSheet(sheetsConfig, order)
+            .then((ok) => {
+              if (!ok) {
+                showToast(
+                  'error',
+                  'ลบข้อมูลบน Sheets ไม่สำเร็จ',
+                  `ไม่พบแถวของออเดอร์ ${order.orderNumber} บน Google Sheets`
+                );
+              }
+            })
+            .catch((err) => {
+              console.warn('Delete order in sheet failed:', err);
+              showToast(
+                'error',
+                'ซิงค์การลบบน Sheets ไม่สำเร็จ',
+                err?.message || 'กรุณาตรวจสอบการเชื่อมต่อแล้วลองรีเฟรชข้อมูล'
+              );
+            });
+        }
+      },
+    });
+  };
+
   // Handle Save Expense
   const handleSaveExpense = async (expense: import('./types').Expense) => {
     if (!hasPermission(currentUser, 'expenses:create', roleList)) {
@@ -2172,6 +2235,64 @@ export default function App() {
       showToast('error', 'บันทึกค่าใช้จ่ายไม่สำเร็จ', err.message || 'เกิดข้อผิดพลาดในการบันทึกข้อมูล');
       return false;
     }
+  };
+
+  // Handle Update Expense
+  const handleUpdateExpense = async (expense: import('./types').Expense) => {
+    if (!hasPermission(currentUser, 'expenses:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขรายการค่าใช้จ่าย');
+      return false;
+    }
+    try {
+      const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+      if (salesSpreadsheetId) {
+        await updateExpenseInSheet(salesSpreadsheetId, expense);
+      }
+      setExpenses((prev) => prev.map((e) => (e.id === expense.id ? expense : e)));
+      playNotificationChime('success');
+      showToast('success', 'อัปเดตค่าใช้จ่ายสำเร็จ', `อัปเดต ${expense.expenseType} ฿${(expense.amount || 0).toLocaleString()} เรียบร้อยแล้ว`);
+      return true;
+    } catch (err: any) {
+      console.error('Error updating expense:', err);
+      showToast('error', 'อัปเดตค่าใช้จ่ายไม่สำเร็จ', err.message || 'เกิดข้อผิดพลาดในการอัปเดตข้อมูล');
+      return false;
+    }
+  };
+
+  // Handle Delete Expense
+  const handleDeleteExpense = (expense: import('./types').Expense) => {
+    if (!hasPermission(currentUser, 'expenses:delete', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบรายการค่าใช้จ่าย');
+      return;
+    }
+
+    setConfirmDialog({
+      isOpen: true,
+      title: 'ยืนยันการลบรายการค่าใช้จ่าย',
+      message: `คุณต้องการลบรายการ "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()} ใช่หรือไม่?`,
+      confirmText: 'ลบค่าใช้จ่าย',
+      isDestructive: true,
+      onConfirm: () => {
+        setExpenses((prev) => prev.filter((e) => e.id !== expense.id));
+        playNotificationChime('success');
+        showToast('success', 'ลบค่าใช้จ่ายสำเร็จ', `ลบรายการ ${expense.expenseType} เรียบร้อยแล้ว`);
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+
+        const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+        if (salesSpreadsheetId) {
+          deleteExpenseFromSheet(salesSpreadsheetId, expense.id)
+            .then((deletedCount) => {
+              if (!deletedCount) {
+                showToast('error', 'ลบข้อมูลบน Sheets ไม่สำเร็จ', 'ไม่พบแถวรายการค่าใช้จ่ายนี้บน Google Sheets');
+              }
+            })
+            .catch((err) => {
+              console.warn('Delete expense in sheet failed:', err);
+              showToast('error', 'ซิงค์การลบบน Sheets ไม่สำเร็จ', err?.message || 'กรุณาตรวจสอบการเชื่อมต่อ');
+            });
+        }
+      },
+    });
   };
 
   // Background Sync Queue for instant optimistic Customer & Check-In saves
@@ -2460,7 +2581,7 @@ export default function App() {
     }
 
     playNotificationChime('success');
-    showToast('info', 'อัปเดตสถานะสำเร็จ', `เปลี่ยนสถานะเป็น: ${newStatus}`);
+    showToast('info', 'อัปเดตสถานะสำเร็จ', `เปลี่ยนสถานะเป็น: ${getStatusLabelThai(newStatus)}`);
 
     // Update in Google Sheets if connected
     const ord = orders.find((o) => o.id === orderId);
@@ -3230,17 +3351,45 @@ export default function App() {
   };
 
 
+  const ordersScopedForNavbar = useMemo(() => {
+    if (isOwnDataScope(currentUser, 'sales', roleList)) {
+      const meName = String(currentUser.name || '').trim().toLowerCase();
+      const meEmail = String(currentUser.email || '').trim().toLowerCase();
+      return ordersForCurrentView.filter((ord) => {
+        if (ord.salespersonId && ord.salespersonId === currentUser.id) return true;
+        if (
+          meEmail &&
+          ord.salespersonEmail &&
+          ord.salespersonEmail.trim().toLowerCase() === meEmail
+        ) {
+          return true;
+        }
+        const ordName = String(ord.salespersonName || '').trim().toLowerCase();
+        if (!ordName || !meName) return false;
+        return ordName.includes(meName) || meName.includes(ordName);
+      });
+    }
+    return ordersForCurrentView;
+  }, [ordersForCurrentView, currentUser, roleList]);
+
   // Today sales amount for Navbar badge
   const todaySalesAmount = useMemo(() => {
-    const today = new Date();
-    return orders
+    const todayBangkokYmd = formatNowUtcPlus7Iso().slice(0, 10);
+    const bangkokFmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Bangkok',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    return ordersScopedForNavbar
       .filter((o) => {
         if (o.status === 'cancelled') return false;
         const d = parseDateRobust(o.createdAt);
-        return d.getDate() === today.getDate() && d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear();
+        if (isNaN(d.getTime())) return false;
+        return bangkokFmt.format(d) === todayBangkokYmd;
       })
       .reduce((sum, o) => sum + (o.netAmount || 0), 0);
-  }, [orders]);
+  }, [ordersScopedForNavbar]);
 
   // Derive Partner Deposit Vehicles directly from FleetVehicles (Single Source of Truth)
   const partnerDepositVehicles = useMemo<PartnerDepositVehicle[]>(() => {
@@ -3520,6 +3669,13 @@ export default function App() {
     }
     setHiredVehicles((prev) => prev.filter((t) => t.id !== tripId));
     showToast('success', 'ลบสำเร็จ', 'ลบรายการรอบวิ่งงานเรียบร้อยแล้ว');
+
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (logisticsSpreadsheetId) {
+      deleteHiredVehicleTripFromSheet(logisticsSpreadsheetId, tripId).catch((e) => {
+        console.warn('Delete hired vehicle trip error:', e);
+      });
+    }
   };
 
   // Active / in-progress maintenance count for Navbar badge
@@ -3719,10 +3875,8 @@ export default function App() {
         )}
 
         <LoginScreen
-          staffList={staffList}
           onLoginAttempt={handleLoginAttempt}
           onPerformFullSync={loadAllDataFromDatabase}
-          onUpdatePassword={handleUpdateUserPassword}
           sheetsConnected={!!sheetsConfig?.spreadsheetId}
           isLoadingData={isLoadingData}
           onLoginComplete={() => {
@@ -3794,7 +3948,7 @@ export default function App() {
         onLogout={handleLogout}
         sheetsConfig={sheetsConfig}
         lineSettings={lineSettings}
-        orderCount={orders.length}
+        orderCount={ordersScopedForNavbar.length}
         customerCount={customers.length}
         todaySalesAmount={todaySalesAmount}
         depositCount={activeDepositsCount}
@@ -3902,7 +4056,7 @@ export default function App() {
               currentUser={currentUser}
               onSelectOrder={(ord) => setSelectedOrderForDetail(ord)}
               onUpdateStatus={handleUpdateStatus}
-              onOpenNewOrder={() => { setEditingOrder(null); setActiveTab('new_order'); }}
+              onOpenNewOrder={() => { setEditingOrder(null); setPreselectedCustomerForOrder(null); handleSelectTab('new_order'); }}
             />
           ) : activeTab === 'customers' ? (
             <CustomerManagementView
@@ -3911,13 +4065,13 @@ export default function App() {
               routes={routes}
               dailySchedules={dailySchedules}
               staffList={staffList}
-              onManageRoutes={() => setActiveTab('routes')}
+              onManageRoutes={() => handleSelectTab('routes')}
               onSaveCustomer={handleSaveCustomer}
               onDeleteCustomer={handleDeleteCustomer}
               onRefreshCustomers={handleRefreshCustomers}
               onOpenOrderForCustomer={(cust) => {
                 setPreselectedCustomerForOrder(cust);
-                setActiveTab('new_order');
+                handleSelectTab('new_order');
               }}
               onNavigateToCheckIn={(cust) => {
                 setPreselectedCustomerForCheckIn(cust);
@@ -3935,9 +4089,9 @@ export default function App() {
               onSaveCheckIn={handleSaveCheckIn}
               onOpenOrderForCustomer={(cust) => {
                 setPreselectedCustomerForOrder(cust);
-                setActiveTab('new_order');
+                handleSelectTab('new_order');
               }}
-              onManageRoutes={() => setActiveTab('routes')}
+              onManageRoutes={() => handleSelectTab('routes')}
               preselectedCustomerForCheckIn={preselectedCustomerForCheckIn}
               onClearPreselectedCustomer={() => setPreselectedCustomerForCheckIn(null)}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
@@ -3952,6 +4106,8 @@ export default function App() {
               currentUser={currentUser}
               expenses={expenses}
               onSaveExpense={handleSaveExpense}
+              onUpdateExpense={handleUpdateExpense}
+              onDeleteExpense={handleDeleteExpense}
               onShowToast={showToast}
             />
           ) : activeTab === 'users' ? (
@@ -3985,10 +4141,12 @@ export default function App() {
             />
           ) : activeTab === 'export' ? (
             <ExportReportView
-              orders={orders}
+              orders={ordersForCurrentView}
               staffList={staffList}
               checkIns={checkIns}
               customers={customers}
+              currentUser={currentUser}
+              roleList={roleList}
             />
           ) : activeTab === 'logistics_dashboard' ? (
             <LogisticsDashboardView
@@ -4000,11 +4158,11 @@ export default function App() {
               partnerDepositDeductions={partnerDepositDeductions}
               partnerDepositWithdrawals={partnerDepositWithdrawals}
               fleetVehicles={fleetVehicles}
-              onNavigateToLogistics={() => setActiveTab('logistics')}
-              onNavigateToMaintenance={() => setActiveTab('maintenance')}
-              onNavigateToHiredVehicles={() => setActiveTab('hired_vehicles')}
-              onNavigateToDeposits={() => setActiveTab('deposits')}
-              onNavigateToFleet={() => setActiveTab('fleet_vehicles')}
+              onNavigateToLogistics={() => handleSelectTab('logistics')}
+              onNavigateToMaintenance={() => handleSelectTab('maintenance')}
+              onNavigateToHiredVehicles={() => handleSelectTab('hired_vehicles')}
+              onNavigateToDeposits={() => handleSelectTab('deposits')}
+              onNavigateToFleet={() => handleSelectTab('fleet_vehicles')}
             />
           ) : activeTab === 'logistics' ? (
             <LogisticsManagementView
@@ -4030,7 +4188,7 @@ export default function App() {
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               isSyncing={isLoadingData}
               onRefresh={handleRefreshFromSheets}
-              onNavigateToFleet={() => setActiveTab('fleet_vehicles')}
+              onNavigateToFleet={() => handleSelectTab('fleet_vehicles')}
               onSaveDepositConfig={handleSavePartnerDepositConfig}
               onUnenrollVehicleDeposit={handleUnenrollPartnerDepositVehicle}
               onAddDeduction={handleAddPartnerDepositDeduction}
@@ -4053,7 +4211,7 @@ export default function App() {
               onDeleteTrip={handleDeleteHiredTrip}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               sheetsConfig={sheetsConfig}
-              onShowToast={showToast}
+              onShowToast={showToastFromMessage}
             />
           ) : activeTab === 'hired_transfer_slips' ? (
             <HiredTransferSlipsView
@@ -4061,7 +4219,7 @@ export default function App() {
               roleList={roleList}
               fleetVehicles={fleetVehicles}
               sheetsConfig={sheetsConfig}
-              onShowToast={showToast}
+              onShowToast={showToastFromMessage}
             />
           ) : activeTab === 'fleet_vehicles' ? (
             <FleetManagementView
@@ -4074,7 +4232,7 @@ export default function App() {
               onUpdateVehicle={handleUpdateFleetVehicle}
               onDeleteVehicle={handleDeleteFleetVehicle}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
-              onNavigateToMaintenance={() => setActiveTab('maintenance')}
+              onNavigateToMaintenance={() => handleSelectTab('maintenance')}
               onShowToast={showToast}
             />
           ) : activeTab === 'maintenance' ? (
@@ -4114,9 +4272,11 @@ export default function App() {
               currentUser={currentUser}
               roleList={roleList}
               fleetVehicles={fleetVehicles}
+              products={products}
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
+              onSalesOrderStatusSynced={handleSalesOrderStatusSyncedFromOnline}
             />
           ) : activeTab === 'driver_summary' ? (
             <DriverDeliverySummaryView
@@ -4154,21 +4314,26 @@ export default function App() {
               initialCustomer={preselectedCustomerForOrder}
               editingOrder={editingOrder}
               onClose={() => {
-                setActiveTab('orders');
                 setEditingOrder(null);
                 setPreselectedCustomerForOrder(null);
+                handleSelectTab('orders');
               }}
               onSubmitOrder={async (orderData) => {
                 await handleCreateOrder(orderData);
-                setActiveTab('orders');
+                setEditingOrder(null);
+                setPreselectedCustomerForOrder(null);
+                handleSelectTab('orders');
               }}
               onUpdateOrder={async (order) => {
                 await handleUpdateOrder(order);
-                setActiveTab('orders');
+                setEditingOrder(null);
+                setPreselectedCustomerForOrder(null);
+                handleSelectTab('orders');
               }}
               onRefreshProducts={async () => {
-                if (sheetsConfig?.spreadsheetId) {
-                  const freshProducts = await fetchProductsFromSheet(sheetsConfig.spreadsheetId);
+                const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
+                if (coreSpreadsheetId) {
+                  const freshProducts = await fetchProductsFromSheet(coreSpreadsheetId);
                   if (freshProducts && freshProducts.length > 0) {
                     setProducts(freshProducts);
                     showToast(
@@ -4179,6 +4344,8 @@ export default function App() {
                   }
                 }
               }}
+              onRefreshCustomers={handleRefreshCustomers}
+              sheetsConnected={!!sheetsConfig?.spreadsheetId}
             />
           ) : (
             <DashboardView
@@ -4186,9 +4353,9 @@ export default function App() {
               customers={customers}
               routes={routes}
               currentUser={currentUser}
-              onOpenNewOrder={() => { setEditingOrder(null); setActiveTab('new_order'); }}
-              onNavigateToLogistics={() => setActiveTab('logistics')}
-              onNavigateToCustomers={() => setActiveTab('customers')}
+              onOpenNewOrder={() => { setEditingOrder(null); setPreselectedCustomerForOrder(null); handleSelectTab('new_order'); }}
+              onNavigateToLogistics={() => handleSelectTab('logistics')}
+              onNavigateToCustomers={() => handleSelectTab('customers')}
             />
           )}
           </Suspense>
@@ -4225,8 +4392,9 @@ export default function App() {
           onSubmitOrder={handleCreateOrder}
           onUpdateOrder={handleUpdateOrder}
           onRefreshProducts={async () => {
-            if (sheetsConfig?.spreadsheetId) {
-              const freshProducts = await fetchProductsFromSheet(sheetsConfig.spreadsheetId);
+            const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
+            if (coreSpreadsheetId) {
+              const freshProducts = await fetchProductsFromSheet(coreSpreadsheetId);
               if (freshProducts && freshProducts.length > 0) {
                 setProducts(freshProducts);
                 showToast(
@@ -4266,6 +4434,7 @@ export default function App() {
           onClose={() => setSelectedOrderForDetail(null)}
           onUpdateStatus={handleUpdateStatus}
           onEditOrder={handleStartEditOrder}
+          onDeleteOrder={handleDeleteOrder}
         />
       )}
 
@@ -4282,7 +4451,7 @@ export default function App() {
           onLogout={handleLogout}
           onOpenUserManagement={() => {
             setIsRoleSwitcherOpen(false);
-            setActiveTab('users');
+            handleSelectTab('users');
           }}
           onUpdateProfile={handleUpdateOwnProfile}
           onChangePassword={handleChangeOwnPassword}

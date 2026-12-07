@@ -14,6 +14,7 @@ import {
   buildSalesOrdersFromOnlineDeliveryPlanRows,
   findDuplicateOnlinePlanRows,
   getOnlineStatusLabelThai,
+  isSalesMotocycleOrderNumber,
   mapSalesStatusToOnlineStatus,
   parseOnlineStatusFromThai,
 } from '../utils/onlineOrderCsv';
@@ -1830,6 +1831,62 @@ export const updateOrderStatusInSheet = async (
   }
 };
 
+export const deleteOrderFromSheet = async (
+  config: any,
+  order: Pick<Order, 'orderNumber' | 'sheetsRowIndex'>
+): Promise<number> => {
+  const cleanOrderNo = String(order?.orderNumber || '').trim().toUpperCase();
+  if (!cleanOrderNo) return 0;
+
+  if (isSalesMotocycleOrderNumber(cleanOrderNo)) {
+    const onlineOpsId = resolveDomainSpreadsheetId(config, 'onlineOps');
+    if (!onlineOpsId) return 0;
+    const existingPlanRows = await fetchOnlineDeliveryPlanFromSheet(onlineOpsId).catch(() => []);
+    const deleteIndices = existingPlanRows
+      .filter(
+        (r) =>
+          String(r.orderNumber || '').trim().toUpperCase() === cleanOrderNo &&
+          typeof r.sheetsRowIndex === 'number' &&
+          r.sheetsRowIndex >= 2
+      )
+      .map((r) => r.sheetsRowIndex as number);
+    if (deleteIndices.length === 0) return 0;
+    return await deleteRowsDescending(onlineOpsId, ONLINE_DELIVERY_PLAN_TAB_NAME, deleteIndices);
+  }
+
+  const targetSpreadsheetId = resolveDomainSpreadsheetId(config, 'sales');
+  if (!targetSpreadsheetId) return 0;
+
+  const primaryTab = config?.sheetName || ORDERS_TAB_NAME;
+  let activeTab = primaryTab;
+  let res: any = null;
+  try {
+    res = await gasRequest(targetSpreadsheetId, 'getData', activeTab);
+  } catch {
+    res = null;
+  }
+  if ((!res || !Array.isArray(res.values) || res.values.length <= 1) && activeTab !== ORDERS_TAB_NAME) {
+    activeTab = ORDERS_TAB_NAME;
+    try {
+      res = await gasRequest(targetSpreadsheetId, 'getData', activeTab);
+    } catch {
+      res = null;
+    }
+  }
+  const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+  const rowIndices: number[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const rowOrderNo = String(values[i]?.[0] ?? '').replace(/^'+/, '').trim().toUpperCase();
+    if (rowOrderNo === cleanOrderNo) {
+      rowIndices.push(i + 1);
+    }
+  }
+  if (rowIndices.length > 0) {
+    return await deleteRowsDescending(targetSpreadsheetId, activeTab, rowIndices);
+  }
+  return 0;
+};
+
 // --- OPTIMIZATION: BATCH FETCH ---
 export const parseUsers = (values: any[]): StaffUser[] => {
   if (!values || values.length <= 1) return [];
@@ -2152,25 +2209,58 @@ export const fetchCheckInsFromSheet = async (spreadsheetId: string): Promise<imp
 };
 
 // EXPENSES
+const buildExpenseRowData = (e: Expense) => [
+  e.id,
+  e.createdAt,
+  e.date,
+  e.salespersonId,
+  e.salespersonName,
+  e.expenseType,
+  e.amount,
+  e.receiptUrl || '',
+  e.note || '',
+  e.status || '',
+  e.startMileage !== undefined && e.startMileage !== null ? e.startMileage : '',
+  e.endMileage !== undefined && e.endMileage !== null ? e.endMileage : '',
+  e.distance !== undefined && e.distance !== null ? e.distance : '',
+  e.startMileagePhoto || '',
+  e.endMileagePhoto || '',
+];
+
 export const syncExpenseToSheets = async (id: string, e: Expense) => {
-  const rowData = [
-    e.id,
-    e.createdAt,
-    e.date,
-    e.salespersonId,
-    e.salespersonName,
-    e.expenseType,
-    e.amount,
-    e.receiptUrl || '',
-    e.note || '',
-    e.status || '',
-    e.startMileage !== undefined && e.startMileage !== null ? e.startMileage : '',
-    e.endMileage !== undefined && e.endMileage !== null ? e.endMileage : '',
-    e.distance !== undefined && e.distance !== null ? e.distance : '',
-    e.startMileagePhoto || '',
-    e.endMileagePhoto || '',
-  ];
-  await gasRequest(id, 'appendRow', EXPENSES_TAB_NAME, undefined, rowData);
+  await gasRequest(id, 'appendRow', EXPENSES_TAB_NAME, undefined, buildExpenseRowData(e));
+};
+
+export const updateExpenseInSheet = async (spreadsheetId: string, e: Expense): Promise<boolean> => {
+  const res = await gasRequest(spreadsheetId, 'getData', EXPENSES_TAB_NAME);
+  const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+  const targetId = String(e.id || '').trim();
+  const rowData = buildExpenseRowData(e);
+
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i]?.[0] ?? '').trim() === targetId) {
+      await gasRequest(spreadsheetId, 'updateRow', EXPENSES_TAB_NAME, i + 1, rowData);
+      return true;
+    }
+  }
+  await gasRequest(spreadsheetId, 'appendRow', EXPENSES_TAB_NAME, undefined, rowData);
+  return true;
+};
+
+export const deleteExpenseFromSheet = async (spreadsheetId: string, expenseId: string): Promise<number> => {
+  const res = await gasRequest(spreadsheetId, 'getData', EXPENSES_TAB_NAME);
+  const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+  const targetId = String(expenseId || '').trim();
+  if (!targetId) return 0;
+
+  const rowIndices: number[] = [];
+  for (let i = 1; i < values.length; i++) {
+    if (String(values[i]?.[0] ?? '').trim() === targetId) {
+      rowIndices.push(i + 1);
+    }
+  }
+  if (rowIndices.length === 0) return 0;
+  return await deleteRowsDescending(spreadsheetId, EXPENSES_TAB_NAME, rowIndices);
 };
 
 export const fetchExpensesFromSheet = async (spreadsheetId: string): Promise<Expense[]> => {

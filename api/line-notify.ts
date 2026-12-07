@@ -38,19 +38,29 @@ function isSafeExternalWebhookUrl(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:') return null;
-    const host = parsed.hostname.toLowerCase();
+    if (parsed.username || parsed.password) return null;
+    const rawHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const host = rawHost.startsWith('::ffff:') ? rawHost.slice(7) : rawHost;
+    if (!host || !host.includes('.')) return null;
     if (
       host === 'localhost' ||
       host === '0.0.0.0' ||
+      host === '::' ||
       host === '::1' ||
+      host.endsWith('.localhost') ||
       host.endsWith('.local') ||
       host.endsWith('.internal') ||
+      host.endsWith('.arpa') ||
+      /^0\./.test(host) ||
       /^127\./.test(host) ||
       /^10\./.test(host) ||
       /^192\.168\./.test(host) ||
       /^169\.254\./.test(host) ||
       /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-      /^f[cd][0-9a-f]{2}:/i.test(host)
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+      /^fe[89ab][0-9a-f]:/i.test(host) ||
+      /^f[cd][0-9a-f]{2}:/i.test(host) ||
+      /^ff[0-9a-f]{2}:/i.test(host)
     ) {
       return null;
     }
@@ -93,6 +103,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message, event: 'order_notification' }),
+          redirect: 'error',
           signal: AbortSignal.timeout(8000),
         });
         if (whRes.ok) {

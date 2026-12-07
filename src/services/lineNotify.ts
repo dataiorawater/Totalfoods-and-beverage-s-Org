@@ -90,9 +90,28 @@ export const sendLineNotification = async (
   const formattedText = formatLineOrderMessage(order);
 
   // 1. If custom Webhook URL is provided (Make/Zapier/Discord/Slack/LINE Bot)
-  if (webhookUrl && webhookUrl.trim()) {
+  const trimmedWebhook = webhookUrl?.trim() || '';
+  if (trimmedWebhook) {
+    let isHttpsWebhook = false;
     try {
-      const res = await fetch(webhookUrl.trim(), {
+      const parsedWebhook = new URL(trimmedWebhook);
+      isHttpsWebhook =
+        parsedWebhook.protocol === 'https:' &&
+        !parsedWebhook.username &&
+        !parsedWebhook.password;
+    } catch {
+      isHttpsWebhook = false;
+    }
+
+    if (!isHttpsWebhook) {
+      return {
+        success: false,
+        message: 'Webhook URL ไม่ถูกต้อง (กรุณาใช้ลิงก์ขึ้นต้นด้วย https:// เท่านั้น)',
+      };
+    }
+
+    try {
+      const res = await fetch(trimmedWebhook, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

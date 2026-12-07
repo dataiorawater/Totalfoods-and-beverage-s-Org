@@ -1,6 +1,8 @@
 import express from 'express';
 import path from 'path';
 import crypto from 'crypto';
+import net from 'net';
+import dns from 'dns/promises';
 import 'dotenv/config';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
@@ -118,6 +120,75 @@ function resolveValidatedGasUrl(candidate: unknown): string | null {
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
 
+function isPrivateOrReservedIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase();
+  if (!normalized) return true;
+
+  // Handle IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1)
+  if (normalized.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(normalized.slice(7));
+  }
+
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    const parts = normalized.split('.').map((p) => Number(p));
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // Multicast & reserved
+    return false;
+  }
+
+  if (version === 6) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (/^fe[89ab][0-9a-f]:/i.test(normalized)) return true; // Link-local fe80::/10
+    if (/^f[cd][0-9a-f]{2}:/i.test(normalized)) return true; // ULA fc00::/7
+    if (/^ff[0-9a-f]{2}:/i.test(normalized)) return true; // Multicast
+    return false;
+  }
+
+  return true;
+}
+
+async function validateSafeExternalWebhookUrl(rawUrl: string): Promise<string | null> {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (!host || !host.includes('.')) return null;
+    if (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.arpa')
+    ) {
+      return null;
+    }
+
+    if (net.isIP(host)) {
+      if (isPrivateOrReservedIp(host)) return null;
+      return parsed.toString();
+    }
+
+    const resolved = await dns.lookup(host, { all: true });
+    if (!Array.isArray(resolved) || resolved.length === 0) return null;
+    if (resolved.some((entry) => isPrivateOrReservedIp(entry.address))) {
+      return null;
+    }
+
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 async function ensureSubfolderWithToken(
   accessToken: string,
   parentFolderId: string,
@@ -172,6 +243,13 @@ async function ensureSubfolderWithToken(
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
+
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
 
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
@@ -1169,11 +1247,19 @@ async function startServer() {
           : null;
 
       if (candidateWebhook) {
+        const safeWebhookUrl = await validateSafeExternalWebhookUrl(candidateWebhook);
+        if (!safeWebhookUrl) {
+          return res.status(400).json({
+            success: false,
+            error: 'Webhook URL ไม่ถูกต้อง (ต้องเป็นลิงก์ https สาธารณะที่ตรวจสอบได้เท่านั้น)',
+          });
+        }
         try {
-          const whRes = await fetch(candidateWebhook, {
+          const whRes = await fetch(safeWebhookUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ message, event: 'order_notification' }),
+            redirect: 'error',
             signal: AbortSignal.timeout(8000),
           });
 
@@ -1299,8 +1385,20 @@ async function startServer() {
       });
 
       const mimeMatch = image.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,/);
-      const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+      const mimeType = mimeMatch ? mimeMatch[1].toLowerCase() : 'image/jpeg';
+      if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+        return res.status(400).json({
+          success: false,
+          error: `ไม่รองรับชนิดไฟล์รูปภาพ (${mimeType})`,
+        });
+      }
       const base64Data = image.replace(/^data:[a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+;base64,/, '');
+      if (base64Data.length > 20 * 1024 * 1024) {
+        return res.status(413).json({
+          success: false,
+          error: 'ไฟล์รูปภาพมีขนาดใหญ่เกิน 15 MB',
+        });
+      }
 
       const typeHint = mileageType === 'end' ? 'ไมล์กลับ (ไมล์สิ้นสุดการเดินทาง)' : 'ไมล์ไป (ไมล์เริ่มต้นการเดินทาง)';
 

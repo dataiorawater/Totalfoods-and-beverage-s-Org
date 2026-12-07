@@ -1,8 +1,9 @@
 import React, { useState, useMemo } from 'react';
-import { Customer, Order, StaffUser, StoreCheckIn } from '../types';
+import { Customer, Order, RoleDefinition, StaffUser, StoreCheckIn } from '../types';
 import { exportOrdersToExcel, exportCheckInsToExcel } from '../services/excelExport';
 import { calculateDistanceMeters, extractCustomerCoords, formatDistance } from '../utils/geoUtils';
-import { isUserInTeam } from '../services/permissions';
+import { parseDateRobust } from '../utils/dateUtils';
+import { isOwnDataScope, isUserInTeam } from '../services/permissions';
 import {
   FileSpreadsheet,
   Download,
@@ -20,68 +21,125 @@ interface ExportReportViewProps {
   staffList: StaffUser[];
   checkIns: StoreCheckIn[];
   customers?: Customer[];
+  currentUser?: StaffUser;
+  roleList?: RoleDefinition[];
 }
 
 const ORDER_STATUS_LABEL: Record<string, { label: string; className: string }> = {
   pending: { label: 'รอจัดส่ง', className: 'text-amber-700 bg-amber-50' },
   confirmed: { label: 'ยืนยันแล้ว', className: 'text-blue-700 bg-blue-50' },
-  delivered: { label: 'จัดส่งสำเร็จ', className: 'text-emerald-700 bg-emerald-50' },
+  delivering: { label: 'กำลังจัดส่ง', className: 'text-indigo-700 bg-indigo-50' },
+  completed: { label: 'จัดส่งสำเร็จ', className: 'text-emerald-700 bg-emerald-50' },
   cancelled: { label: 'ยกเลิก', className: 'text-rose-700 bg-rose-50' },
 };
+
+function getMonthKeyFromDateStr(rawDate?: string): string {
+  if (!rawDate) return '';
+  const trimmed = String(rawDate).trim();
+  if (!trimmed) return '';
+  const d = parseDateRobust(trimmed);
+  if (isNaN(d.getTime())) return trimmed.slice(0, 7);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getCurrentBangkokMonthKey(): string {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  const bkk = new Date(utc + 7 * 3600000);
+  return `${bkk.getFullYear()}-${String(bkk.getMonth() + 1).padStart(2, '0')}`;
+}
 
 export const ExportReportView: React.FC<ExportReportViewProps> = ({
   orders,
   staffList,
   checkIns,
   customers = [],
+  currentUser,
+  roleList,
 }) => {
-  const currentMonth = new Date().toISOString().slice(0, 7);
+  const currentMonth = getCurrentBangkokMonthKey();
+  const isRestrictedSales = Boolean(currentUser && isOwnDataScope(currentUser, 'sales', roleList));
+
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
-  const [selectedSalesperson, setSelectedSalesperson] = useState<string>('all');
+  const [selectedSalesperson, setSelectedSalesperson] = useState<string>(
+    isRestrictedSales && currentUser ? currentUser.id : 'all'
+  );
   const [activeTab, setActiveTab] = useState<'sales' | 'checkin'>('sales');
+
+  const scopedOrders = useMemo(() => {
+    if (!isRestrictedSales || !currentUser) return orders;
+    const meEmail = String(currentUser.email || '').trim().toLowerCase();
+    const meName = String(currentUser.name || '').trim().toLowerCase();
+    return orders.filter((o) => {
+      if (o.salespersonId && o.salespersonId === currentUser.id) return true;
+      if (meEmail && o.salespersonEmail && o.salespersonEmail.trim().toLowerCase() === meEmail) {
+        return true;
+      }
+      const oName = String(o.salespersonName || '').trim().toLowerCase();
+      return Boolean(meName && oName && (oName.includes(meName) || meName.includes(oName)));
+    });
+  }, [orders, isRestrictedSales, currentUser]);
+
+  const scopedCheckIns = useMemo(() => {
+    if (!isRestrictedSales || !currentUser) return checkIns;
+    const meName = String(currentUser.name || '').trim().toLowerCase();
+    return checkIns.filter((c) => {
+      if (c.salespersonId && c.salespersonId === currentUser.id) return true;
+      const cName = String(c.salespersonName || '').trim().toLowerCase();
+      return Boolean(meName && cName && (cName.includes(meName) || meName.includes(cName)));
+    });
+  }, [checkIns, isRestrictedSales, currentUser]);
 
   const uniqueMonths = useMemo(() => {
     const monthSet = new Set<string>([currentMonth]);
-    orders.forEach((o) => {
-      if (o.createdAt) monthSet.add(o.createdAt.slice(0, 7));
+    scopedOrders.forEach((o) => {
+      const m = getMonthKeyFromDateStr(o.createdAt);
+      if (m) monthSet.add(m);
     });
-    checkIns.forEach((c) => {
-      if (c.createdAt) monthSet.add(c.createdAt.slice(0, 7));
+    scopedCheckIns.forEach((c) => {
+      const m = getMonthKeyFromDateStr(c.createdAt);
+      if (m) monthSet.add(m);
     });
     return Array.from(monthSet).sort().reverse();
-  }, [orders, checkIns, currentMonth]);
+  }, [scopedOrders, scopedCheckIns, currentMonth]);
+
+  const effectiveSalespersonFilter =
+    isRestrictedSales && currentUser ? currentUser.id : selectedSalesperson;
 
   const selectedSalespersonName = useMemo(() => {
-    if (selectedSalesperson === 'all') return undefined;
-    return staffList.find((s) => s.id === selectedSalesperson)?.name;
-  }, [staffList, selectedSalesperson]);
+    if (effectiveSalespersonFilter === 'all') return undefined;
+    if (isRestrictedSales && currentUser && effectiveSalespersonFilter === currentUser.id) {
+      return currentUser.name;
+    }
+    return staffList.find((s) => s.id === effectiveSalespersonFilter)?.name;
+  }, [staffList, effectiveSalespersonFilter, isRestrictedSales, currentUser]);
 
   const filteredOrders = useMemo(() => {
-    let list = orders;
+    let list = scopedOrders;
     if (selectedMonth !== 'all') {
-      list = list.filter((o) => String(o.createdAt || '').startsWith(selectedMonth));
+      list = list.filter((o) => getMonthKeyFromDateStr(o.createdAt) === selectedMonth);
     }
-    if (selectedSalesperson !== 'all') {
-      list = list.filter((o) => o.salespersonId === selectedSalesperson);
+    if (!isRestrictedSales && effectiveSalespersonFilter !== 'all') {
+      list = list.filter((o) => o.salespersonId === effectiveSalespersonFilter);
     }
     return list;
-  }, [orders, selectedMonth, selectedSalesperson]);
+  }, [scopedOrders, selectedMonth, isRestrictedSales, effectiveSalespersonFilter]);
 
   const filteredCheckIns = useMemo(() => {
-    let list = checkIns;
+    let list = scopedCheckIns;
     if (selectedMonth !== 'all') {
-      list = list.filter((c) => String(c.createdAt || '').startsWith(selectedMonth));
+      list = list.filter((c) => getMonthKeyFromDateStr(c.createdAt) === selectedMonth);
     }
-    if (selectedSalesperson !== 'all') {
+    if (!isRestrictedSales && effectiveSalespersonFilter !== 'all') {
       const targetName = selectedSalespersonName?.trim().toLowerCase();
       list = list.filter((c) => {
-        if (c.salespersonId && c.salespersonId === selectedSalesperson) return true;
+        if (c.salespersonId && c.salespersonId === effectiveSalespersonFilter) return true;
         if (targetName && String(c.salespersonName || '').trim().toLowerCase() === targetName) return true;
         return false;
       });
     }
     return list;
-  }, [checkIns, selectedMonth, selectedSalesperson, selectedSalespersonName]);
+  }, [scopedCheckIns, selectedMonth, isRestrictedSales, effectiveSalespersonFilter, selectedSalespersonName]);
 
   const resolveDistanceMeters = (c: StoreCheckIn): number | undefined => {
     if (c.distanceMeters !== undefined && c.distanceMeters !== null && !isNaN(Number(c.distanceMeters))) {
@@ -105,20 +163,20 @@ export const ExportReportView: React.FC<ExportReportViewProps> = ({
   };
 
   const handleExportSales = () => {
-    exportOrdersToExcel(orders, {
+    exportOrdersToExcel(scopedOrders, {
       month: selectedMonth,
-      salespersonId: selectedSalesperson,
+      salespersonId: isRestrictedSales ? 'all' : effectiveSalespersonFilter,
       status: 'all',
     });
   };
 
   const handleExportCheckIns = () => {
     exportCheckInsToExcel(
-      checkIns,
+      scopedCheckIns,
       {
         month: selectedMonth,
-        salespersonId: selectedSalesperson,
-        salespersonName: selectedSalespersonName,
+        salespersonId: isRestrictedSales ? 'all' : effectiveSalespersonFilter,
+        salespersonName: isRestrictedSales ? undefined : selectedSalespersonName,
         status: 'all',
       },
       customers
@@ -264,18 +322,25 @@ export const ExportReportView: React.FC<ExportReportViewProps> = ({
                   <span>พนักงานขาย (เซลล์)</span>
                 </label>
                 <select
-                  value={selectedSalesperson}
+                  value={isRestrictedSales && currentUser ? currentUser.id : selectedSalesperson}
+                  disabled={isRestrictedSales}
                   onChange={(e) => setSelectedSalesperson(e.target.value)}
-                  className="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs sm:text-sm text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  className="w-full bg-slate-50 focus:bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs sm:text-sm text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 disabled:opacity-80 disabled:cursor-not-allowed"
                 >
-                  <option value="all">ดูผลงานรวมเซลล์ทุกคน</option>
-                  {staffList
-                    .filter((s) => isUserInTeam(s, 'sales'))
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
+                  {isRestrictedSales && currentUser ? (
+                    <option value={currentUser.id}>{currentUser.name} (ข้อมูลของคุณ)</option>
+                  ) : (
+                    <>
+                      <option value="all">ดูผลงานรวมเซลล์ทุกคน</option>
+                      {staffList
+                        .filter((s) => isUserInTeam(s, 'sales'))
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                    </>
+                  )}
                 </select>
               </div>
             </div>
@@ -394,7 +459,7 @@ export const ExportReportView: React.FC<ExportReportViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredOrders.slice(0, 15).map((ord, idx) => {
-                    const d = new Date(ord.createdAt);
+                    const d = ord.createdAt ? parseDateRobust(ord.createdAt) : new Date(NaN);
                     const dateLabel = !isNaN(d.getTime())
                       ? d.toLocaleDateString('th-TH', { day: '2-digit', month: '2-digit', year: '2-digit' })
                       : String(ord.createdAt || '').slice(0, 10) || '-';
@@ -464,7 +529,7 @@ export const ExportReportView: React.FC<ExportReportViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredCheckIns.slice(0, 15).map((item, idx) => {
-                    const d = new Date(item.createdAt);
+                    const d = item.createdAt ? parseDateRobust(item.createdAt) : new Date(NaN);
                     const dateTimeLabel = !isNaN(d.getTime())
                       ? `${d.toLocaleDateString('th-TH', { day: '2-digit', month: '2-digit', year: '2-digit' })} ${d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}`
                       : item.timestampStr || '-';

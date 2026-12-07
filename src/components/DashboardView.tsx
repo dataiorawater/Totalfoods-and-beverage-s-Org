@@ -103,6 +103,9 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       })
     : orders;
 
+  // Valid (non-cancelled) orders for revenue & sales analytics
+  const validOrders = scopedOrders.filter((ord) => ord.status !== 'cancelled');
+
   // Filter orders by selected period
   const filteredOrders = scopedOrders.filter((ord) => {
     const ordDate = parseDateRobust(ord.createdAt);
@@ -129,9 +132,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
     return true;
   });
 
-  // Calculate Today's specific metrics
+  const validFilteredOrders = filteredOrders.filter((ord) => ord.status !== 'cancelled');
+
+  // Calculate Today's specific metrics (excluding cancelled)
   const today = new Date();
-  const todayOrders = scopedOrders.filter((ord) => {
+  const todayOrders = validOrders.filter((ord) => {
     const d = parseDateRobust(ord.createdAt);
     return (
       d.getDate() === today.getDate() &&
@@ -141,11 +146,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   });
   const todaySales = todayOrders.reduce((sum, ord) => sum + (ord.netAmount || 0), 0);
 
-  // Period Metrics
-  const totalSales = filteredOrders.reduce((sum, ord) => sum + (ord.netAmount || 0), 0);
-  const totalOrdersCount = filteredOrders.length;
+  // Period Metrics (excluding cancelled from sales/units/order count)
+  const totalSales = validFilteredOrders.reduce((sum, ord) => sum + (ord.netAmount || 0), 0);
+  const totalOrdersCount = validFilteredOrders.length;
   const avgOrderValue = totalOrdersCount > 0 ? Math.round(totalSales / totalOrdersCount) : 0;
-  const totalUnitsSold = filteredOrders.reduce(
+  const totalUnitsSold = validFilteredOrders.reduce(
     (sum, ord) => sum + (ord.items || []).reduce((iSum, it) => iSum + (it.quantity || 0), 0),
     0
   );
@@ -166,7 +171,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
     salesByDayMap[key] = { label, amount: 0, count: 0 };
   }
 
-  scopedOrders.forEach((ord) => {
+  validOrders.forEach((ord) => {
     const d = parseDateRobust(ord.createdAt);
     // Format to YYYY-MM-DD (local time)
     const year = d.getFullYear();
@@ -185,7 +190,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
 
   // 2. Sales by Salesperson
   const salesByPersonMap: Record<string, { name: string; revenue: number; ordersCount: number }> = {};
-  filteredOrders.forEach((ord) => {
+  validFilteredOrders.forEach((ord) => {
     const name = ord.salespersonName;
     if (!salesByPersonMap[name]) {
       salesByPersonMap[name] = { name, revenue: 0, ordersCount: 0 };
@@ -199,7 +204,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
 
   // 3. Top Products
   const productSalesMap: Record<string, { name: string; quantity: number; revenue: number }> = {};
-  filteredOrders.forEach((ord) => {
+  validFilteredOrders.forEach((ord) => {
     (ord.items || []).forEach((it) => {
       if (!productSalesMap[it.name]) {
         productSalesMap[it.name] = { name: it.name, quantity: 0, revenue: 0 };
@@ -226,7 +231,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
 
     // Earliest order date per customer name as fallback for legacy rows without timestamp
     const earliestOrderByCustomerName = new Map<string, Date>();
-    scopedOrders.forEach((ord) => {
+    validOrders.forEach((ord) => {
       const key = String(ord.customerName || '').trim().toLowerCase();
       if (!key || !ord.createdAt) return;
       const d = parseDateRobust(ord.createdAt);

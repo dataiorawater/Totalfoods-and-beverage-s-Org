@@ -1,26 +1,21 @@
 import React, { useState } from 'react';
-import { StaffUser } from '../types';
 import { Mail, Lock, CheckCircle2, AlertCircle, AlertTriangle, Database, Package, Users, MapPin, Sparkles } from 'lucide-react';
 import { TotalEmblem } from './TotalLogo';
 
 interface LoginScreenProps {
-  staffList: StaffUser[];
   onLoginAttempt: (email: string, pass: string) => Promise<{success: boolean, message?: string}>;
   onPerformFullSync?: (options?: {
     isLogin?: boolean;
     onProgress?: (message: string, progressPercent?: number) => void;
   }) => Promise<{ success: boolean; message: string }>;
-  onUpdatePassword?: (email: string, newPassword: string) => Promise<boolean>;
   sheetsConnected: boolean;
   isLoadingData: boolean;
   onLoginComplete: () => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
-  staffList,
   onLoginAttempt,
   onPerformFullSync,
-  onUpdatePassword,
   sheetsConnected,
   isLoadingData,
   onLoginComplete,
@@ -80,48 +75,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }, 500);
     } else {
       setErrorMessage(res.message || 'รหัสผ่านไม่ถูกต้อง');
-    }
-  };
-
-  const handleForgotPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage(null);
-    setSuccessMessage(null);
-
-    const cleanEmail = emailInput.trim().toLowerCase();
-    if (!cleanEmail) {
-      setErrorMessage('กรุณากรอกอีเมล');
-      return;
-    }
-    if (passwordInput.length < 4) {
-      setErrorMessage('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 4 ตัวอักษร');
-      return;
-    }
-
-    setIsSaving(true);
-    try {
-      // Find user to ensure they exist
-      const userExists = staffList.find(u => String(u?.email || '').trim().toLowerCase() === cleanEmail);
-      if (!userExists) {
-        setErrorMessage('ไม่พบอีเมลนี้ในระบบ');
-        setIsSaving(false);
-        return;
-      }
-
-      if (onUpdatePassword) {
-        const success = await onUpdatePassword(cleanEmail, passwordInput);
-        if (success) {
-          setSuccessMessage('เปลี่ยนรหัสผ่านเรียบร้อยแล้ว กรุณาเข้าสู่ระบบด้วยรหัสผ่านใหม่');
-          setPasswordInput('');
-          setTimeout(() => setActiveMode('signin'), 2000);
-        } else {
-          setErrorMessage('ไม่สามารถบันทึกรหัสผ่านใหม่ได้');
-        }
-      }
-    } catch (err: any) {
-      setErrorMessage(err.message || 'เกิดข้อผิดพลาด');
-    } finally {
-      setIsSaving(false);
     }
   };
 
@@ -213,52 +166,32 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           )}
 
           {activeMode === 'forgot_password' ? (
-            <form onSubmit={handleForgotPassword} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1.5">อีเมลผู้ใช้งาน</label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="email"
-                    required
-                    value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
-                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F8FAFC] focus:bg-white border border-slate-200/80 text-sm focus:ring-2 focus:ring-[#2563EB]/15 focus:border-[#2563EB] text-[#0F172A] outline-none transition-all"
-                    placeholder="อีเมลที่ลงทะเบียนไว้"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1.5">ตั้งรหัสผ่านใหม่</label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    required
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F8FAFC] focus:bg-white border border-slate-200/80 text-sm focus:ring-2 focus:ring-[#2563EB]/15 focus:border-[#2563EB] text-[#0F172A] outline-none transition-all"
-                    placeholder="รหัสผ่านใหม่อย่างน้อย 4 ตัว"
-                  />
-                </div>
+            <div className="space-y-4">
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 text-xs text-slate-700 space-y-2 leading-relaxed">
+                <p className="font-semibold text-slate-900">
+                  ขั้นตอนการรีเซ็ตหรือขอรหัสผ่านใหม่
+                </p>
+                <p>
+                  เพื่อความปลอดภัยของบัญชีพนักงาน การรีเซ็ตรหัสผ่านจะดำเนินการผ่านผู้ดูแลระบบหรือผู้จัดการทีมในเมนู
+                  <span className="font-semibold text-slate-900"> จัดการผู้ใช้งาน</span>
+                </p>
+                <p className="text-slate-500">
+                  หากคุณยังจำรหัสผ่านเดิมได้ สามารถเข้าสู่ระบบแล้วเปลี่ยนรหัสผ่านด้วยตนเองได้ทันทีที่เมนูโปรไฟล์มุมขวาบน
+                </p>
               </div>
               <button
-                type="submit"
-                disabled={isSaving}
-                className="w-full py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white font-semibold text-sm transition-colors cursor-pointer shadow-xs"
+                type="button"
+                onClick={() => {
+                  setActiveMode('signin');
+                  setErrorMessage(null);
+                  setSuccessMessage(null);
+                  setPasswordInput('');
+                }}
+                className="w-full py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold text-sm transition-colors cursor-pointer shadow-xs"
               >
-                {isSaving ? 'กำลังดำเนินการ...' : 'ยืนยันเปลี่ยนรหัสผ่าน'}
+                กลับไปหน้าเข้าสู่ระบบ
               </button>
-              <div className="text-center pt-1">
-                <button
-                  type="button"
-                  onClick={() => { setActiveMode('signin'); setErrorMessage(null); setSuccessMessage(null); setPasswordInput(''); }}
-                  className="text-xs text-slate-500 hover:text-[#2563EB] font-medium transition-colors cursor-pointer"
-                >
-                  กลับไปหน้าเข้าสู่ระบบ
-                </button>
-              </div>
-            </form>
+            </div>
           ) : activeMode === 'signin' ? (
             <form onSubmit={handleEmailSignIn} className="space-y-4">
               <div>

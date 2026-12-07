@@ -1,12 +1,31 @@
 import { Customer, Order, StoreCheckIn } from '../types';
 import { getStatusLabelThai } from './googleSheets';
 import { calculateDistanceMeters, extractCustomerCoords, formatDistance } from '../utils/geoUtils';
+import { parseDateRobust } from '../utils/dateUtils';
 
 export interface ExcelExportOptions {
   month?: string; // e.g. "2026-09" or "all"
   salespersonId?: string; // "all" or specific
   salespersonName?: string; // optional name fallback for matching check-ins
   status?: string; // "all" or specific
+}
+
+function getMonthKeyFromDate(rawDate?: string): string {
+  if (!rawDate) return '';
+  const trimmed = String(rawDate).trim();
+  if (!trimmed) return '';
+  const d = parseDateRobust(trimmed);
+  if (isNaN(d.getTime())) return trimmed.slice(0, 7);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getBangkokDateYmd(): string {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  const bkk = new Date(utc + 7 * 3600000);
+  return `${bkk.getFullYear()}-${String(bkk.getMonth() + 1).padStart(2, '0')}-${String(
+    bkk.getDate()
+  ).padStart(2, '0')}`;
 }
 
 export const exportOrdersToExcel = async (
@@ -17,7 +36,7 @@ export const exportOrdersToExcel = async (
   let filtered = [...orders];
 
   if (options.month && options.month !== 'all') {
-    filtered = filtered.filter((ord) => ord.createdAt.startsWith(options.month!));
+    filtered = filtered.filter((ord) => getMonthKeyFromDate(ord.createdAt) === options.month);
   }
 
   if (options.salespersonId && options.salespersonId !== 'all') {
@@ -30,16 +49,20 @@ export const exportOrdersToExcel = async (
 
   // 1. Detailed Orders Sheet
   const orderRows = filtered.map((ord, idx) => {
-    const d = new Date(ord.createdAt);
-    const dateFormatted = d.toLocaleDateString('th-TH', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    const timeFormatted = d.toLocaleTimeString('th-TH', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+    const d = ord.createdAt ? parseDateRobust(ord.createdAt) : new Date(NaN);
+    const dateFormatted = !isNaN(d.getTime())
+      ? d.toLocaleDateString('th-TH', {
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        })
+      : String(ord.createdAt || '').slice(0, 10) || '-';
+    const timeFormatted = !isNaN(d.getTime())
+      ? d.toLocaleTimeString('th-TH', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '-';
 
     const itemsSummary = ord.items
       .map((it) => `${it.name} (x${it.quantity})`)
@@ -68,15 +91,21 @@ export const exportOrdersToExcel = async (
     };
   });
 
-  // 2. Monthly / Salesperson Summary Sheet
-  const salesSummaryMap: Record<string, { name: string; count: number; totalRevenue: number; completedCount: number }> = {};
+  // 2. Monthly / Salesperson Summary Sheet (exclude cancelled orders from revenue)
+  const salesSummaryMap: Record<
+    string,
+    { name: string; count: number; activeCount: number; totalRevenue: number; completedCount: number }
+  > = {};
   filtered.forEach((ord) => {
-    const key = ord.salespersonName;
+    const key = ord.salespersonName || 'ไม่ระบุ';
     if (!salesSummaryMap[key]) {
-      salesSummaryMap[key] = { name: key, count: 0, totalRevenue: 0, completedCount: 0 };
+      salesSummaryMap[key] = { name: key, count: 0, activeCount: 0, totalRevenue: 0, completedCount: 0 };
     }
     salesSummaryMap[key].count += 1;
-    salesSummaryMap[key].totalRevenue += ord.netAmount;
+    if (ord.status !== 'cancelled') {
+      salesSummaryMap[key].activeCount += 1;
+      salesSummaryMap[key].totalRevenue += ord.netAmount || 0;
+    }
     if (ord.status === 'completed') {
       salesSummaryMap[key].completedCount += 1;
     }
@@ -87,30 +116,35 @@ export const exportOrdersToExcel = async (
     'พนักงานขาย': item.name,
     'จำนวนออเดอร์ทั้งหมด': item.count,
     'ส่งมอบสำเร็จแล้ว': item.completedCount,
-    'ยอดขายรวม (บาท)': item.totalRevenue,
-    'ยอดเฉลี่ยต่อออเดอร์ (บาท)': item.count > 0 ? Math.round(item.totalRevenue / item.count) : 0,
+    'ยอดขายสุทธิไม่รวมยกเลิก (บาท)': item.totalRevenue,
+    'ยอดเฉลี่ยต่อออเดอร์ (บาท)':
+      item.activeCount > 0 ? Math.round(item.totalRevenue / item.activeCount) : 0,
   }));
 
-  // Overall totals
-  const totalRevenue = filtered.reduce((sum, ord) => sum + ord.netAmount, 0);
-  const totalCompletedRevenue = filtered
+  // Overall totals (exclude cancelled orders from revenue)
+  const nonCancelledOrders = filtered.filter((ord) => ord.status !== 'cancelled');
+  const totalRevenue = nonCancelledOrders.reduce((sum, ord) => sum + (ord.netAmount || 0), 0);
+  const totalCompletedRevenue = nonCancelledOrders
     .filter((ord) => ord.status === 'completed')
-    .reduce((sum, ord) => sum + ord.netAmount, 0);
+    .reduce((sum, ord) => sum + (ord.netAmount || 0), 0);
 
   const kpiRow = [
     { 'หัวข้อสรุป': 'จำนวนออเดอร์รวมทั้งหมด', 'ค่า': filtered.length },
-    { 'หัวข้อสรุป': 'ยอดขายรวมทั้งหมด (บาท)', 'ค่า': totalRevenue },
+    { 'หัวข้อสรุป': 'ออเดอร์ที่ใช้งาน (ไม่รวมยกเลิก)', 'ค่า': nonCancelledOrders.length },
+    { 'หัวข้อสรุป': 'ยอดขายรวมสุทธิไม่รวมยกเลิก (บาท)', 'ค่า': totalRevenue },
     { 'หัวข้อสรุป': 'ยอดส่งมอบสำเร็จ (บาท)', 'ค่า': totalCompletedRevenue },
-    { 'หัวข้อสรุป': 'ยอดเฉลี่ยต่อออเดอร์ (บาท)', 'ค่า': filtered.length ? Math.round(totalRevenue / filtered.length) : 0 },
+    {
+      'หัวข้อสรุป': 'ยอดเฉลี่ยต่อออเดอร์ (บาท)',
+      'ค่า': nonCancelledOrders.length ? Math.round(totalRevenue / nonCancelledOrders.length) : 0,
+    },
     { 'หัวข้อสรุป': 'วันที่ออกรายงาน', 'ค่า': new Date().toLocaleString('th-TH') },
   ];
 
   // Create Workbook
   const wb = XLSX.utils.book_new();
 
-  // Sheet 1: รายการออเดอร์
+  // Sheet 1: รายการออเดอร์ (17 columns matching orderRows keys)
   const wsOrders = XLSX.utils.json_to_sheet(orderRows);
-  // Set column widths
   wsOrders['!cols'] = [
     { wch: 6 },  // ลำดับ
     { wch: 18 }, // เลขที่ออเดอร์
@@ -119,15 +153,16 @@ export const exportOrdersToExcel = async (
     { wch: 22 }, // พนักงานขาย
     { wch: 24 }, // ชื่อลูกค้า
     { wch: 14 }, // เบอร์โทร
-    { wch: 35 }, // รายการ
-    { wch: 16 }, // จำนวน
-    { wch: 18 }, // ยอดรวม
+    { wch: 35 }, // รายการสินค้า
+    { wch: 16 }, // จำนวนรวม
+    { wch: 18 }, // ยอดรวมก่อนลด
     { wch: 14 }, // ส่วนลด
-    { wch: 18 }, // ยอดสุทธิ
-    { wch: 12 }, // วิธีชำระ
-    { wch: 16 }, // สถานะ
+    { wch: 18 }, // ยอดเงินสุทธิ
+    { wch: 12 }, // วิธีชำระเงิน
+    { wch: 34 }, // ใบกำกับภาษี
+    { wch: 16 }, // สถานะการจัดส่ง
     { wch: 25 }, // หมายเหตุ
-    { wch: 30 }, // แผนที่
+    { wch: 30 }, // ที่อยู่ / พิกัด Google Maps
   ];
   XLSX.utils.book_append_sheet(wb, wsOrders, 'รายการออเดอร์ทั้งหมด');
 
@@ -138,19 +173,19 @@ export const exportOrdersToExcel = async (
     { wch: 24 },
     { wch: 20 },
     { wch: 18 },
-    { wch: 20 },
+    { wch: 26 },
     { wch: 24 },
   ];
   XLSX.utils.book_append_sheet(wb, wsSummary, 'สรุปยอดขายแยกตามเซลล์');
 
   // Sheet 3: ภาพรวม KPI
   const wsKPI = XLSX.utils.json_to_sheet(kpiRow);
-  wsKPI['!cols'] = [{ wch: 30 }, { wch: 25 }];
+  wsKPI['!cols'] = [{ wch: 34 }, { wch: 25 }];
   XLSX.utils.book_append_sheet(wb, wsKPI, 'ภาพรวมสรุปผล');
 
   // File naming
   const monthSuffix = options.month && options.month !== 'all' ? `_ประจำเดือน_${options.month}` : '';
-  const fileName = `รายงานยอดขายและออเดอร์${monthSuffix}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const fileName = `รายงานยอดขายและออเดอร์${monthSuffix}_${getBangkokDateYmd()}.xlsx`;
 
   XLSX.writeFile(wb, fileName);
 };
@@ -164,7 +199,7 @@ export const exportCheckInsToExcel = async (
   let filtered = [...checkIns];
 
   if (options.month && options.month !== 'all') {
-    filtered = filtered.filter((c) => String(c.createdAt || '').startsWith(options.month!));
+    filtered = filtered.filter((c) => getMonthKeyFromDate(c.createdAt) === options.month);
   }
 
   if (options.salespersonId && options.salespersonId !== 'all') {
@@ -199,7 +234,7 @@ export const exportCheckInsToExcel = async (
   };
 
   const rows = filtered.map((c, idx) => {
-    const d = new Date(c.createdAt);
+    const d = c.createdAt ? parseDateRobust(c.createdAt) : new Date(NaN);
     const dateFormatted = !isNaN(d.getTime())
       ? d.toLocaleDateString('th-TH', {
           year: 'numeric',
@@ -249,7 +284,7 @@ export const exportCheckInsToExcel = async (
   XLSX.utils.book_append_sheet(wb, ws, 'รายการเช็คอินทั้งหมด');
 
   const monthSuffix = options.month && options.month !== 'all' ? `_ประจำเดือน_${options.month}` : '';
-  const fileName = `รายงานการเข้าเยี่ยมเช็คอิน${monthSuffix}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const fileName = `รายงานการเข้าเยี่ยมเช็คอิน${monthSuffix}_${getBangkokDateYmd()}.xlsx`;
 
   XLSX.writeFile(wb, fileName);
 };
@@ -262,7 +297,7 @@ export const exportExpensesToExcel = async (
   let filtered = [...expenses];
 
   if (options.month && options.month !== 'all') {
-    filtered = filtered.filter((e) => e.date.startsWith(options.month!));
+    filtered = filtered.filter((e) => getMonthKeyFromDate(e.date) === options.month);
   }
 
   const rows = filtered.map((e, idx) => {

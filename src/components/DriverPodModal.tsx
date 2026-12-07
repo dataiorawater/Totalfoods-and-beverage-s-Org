@@ -15,6 +15,7 @@ import {
   FleetVehicle,
   OnlineDeliveryPodRecord,
   OnlineDeliveryPodStatus,
+  Product,
   SheetsConfig,
   StaffUser,
 } from '../types';
@@ -39,6 +40,11 @@ import {
 } from '../utils/onlineOrderCsv';
 import { compressImageFile } from '../utils/geoUtils';
 import { stampDeferredReasonSellerNote } from '../utils/carryoverUtils';
+import {
+  DriverProductSkuLookupIndex,
+  buildDriverProductSkuLookup,
+  resolveDriverProductDisplayInfo,
+} from '../utils/driverProductMatch';
 
 type PhotoSlotKey = 'product' | 'receipt' | 'location';
 
@@ -89,7 +95,10 @@ function getBangkokDateTimeDisplays(date = new Date()): {
   };
 }
 
-function computeWaterSizeBreakdown(order: OnlineGroupedOrder): {
+function computeWaterSizeBreakdown(
+  order: OnlineGroupedOrder,
+  productLookup?: DriverProductSkuLookupIndex
+): {
   qty350ml: number;
   qty600ml: number;
   qty1500ml: number;
@@ -105,10 +114,13 @@ function computeWaterSizeBreakdown(order: OnlineGroupedOrder): {
 
   for (const it of order.items) {
     const skuUpper = String(it.sku || '').trim().toUpperCase();
-    const nameLower = String(it.productName || '').trim().toLowerCase();
+    const resolvedDisplayName = productLookup
+      ? resolveDriverProductDisplayInfo(it.sku, it.productName, productLookup).displayName
+      : String(it.productName || '').trim();
+    const nameLower = resolvedDisplayName.toLowerCase();
     if (skuUpper && !skuSet.includes(skuUpper)) skuSet.push(skuUpper);
     itemParts.push(
-      `${skuUpper || it.productName} ×${it.quantity}${!it.isNonWater && it.totalPacks > 0 ? ` (${it.totalPacks} แพค)` : ''}`
+      `${resolvedDisplayName || skuUpper} ×${it.quantity}${!it.isNonWater && it.totalPacks > 0 ? ` (${it.totalPacks} แพค)` : ''}`
     );
 
     if (it.isNonWater || it.totalPacks <= 0) continue;
@@ -159,6 +171,7 @@ export interface DriverPodModalProps {
   allPlanRows: OnlineOrderRawRow[];
   currentUser: StaffUser;
   fleetVehicles: FleetVehicle[];
+  products?: Product[];
   sheetsConfig: SheetsConfig;
   canSubmit: boolean;
   onClose: () => void;
@@ -175,6 +188,7 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
   allPlanRows,
   currentUser,
   fleetVehicles,
+  products = [],
   sheetsConfig,
   canSubmit,
   onClose,
@@ -328,7 +342,8 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
       }
 
       const nowMeta = getBangkokDateTimeDisplays(new Date());
-      const waterBreakdown = computeWaterSizeBreakdown(order);
+      const productLookup = buildDriverProductSkuLookup(products);
+      const waterBreakdown = computeWaterSizeBreakdown(order, productLookup);
       const needsTax = Boolean(needsTaxInvoice || order.noteFlags?.needsTaxInvoice);
 
       const statusLabel =

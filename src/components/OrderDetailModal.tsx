@@ -23,6 +23,7 @@ import {
   Compass,
   Receipt,
   Check,
+  Trash2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { getLineShareUrl } from '../services/lineNotify';
@@ -34,6 +35,7 @@ interface OrderDetailModalProps {
   onClose: () => void;
   onUpdateStatus: (orderId: string, newStatus: Order['status']) => void;
   onEditOrder?: (order: Order) => void;
+  onDeleteOrder?: (order: Order) => void;
   currentUser?: StaffUser;
   products?: Product[];
   customers?: Customer[];
@@ -163,18 +165,18 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   onClose,
   onUpdateStatus,
   onEditOrder,
+  onDeleteOrder,
   currentUser,
   products = [],
   customers = [],
 }) => {
-  if (!order) return null;
-
   const canEditOrderPerm = !currentUser || hasPermission(currentUser, 'orders:edit');
   const canUpdateStatusPerm = !currentUser || hasPermission(currentUser, 'orders:update_status');
+  const canDeleteOrderPerm = !currentUser || hasPermission(currentUser, 'orders:delete');
 
   // 1. Resolve Customer Data
   const matchedCustomer = useMemo(() => {
-    if (!customers || customers.length === 0) return null;
+    if (!order || !customers || customers.length === 0) return null;
     const cleanOrderName = String(order.customerName || '').trim().toLowerCase();
     const cleanOrderPhone = String(order.customerPhone || '').replace(/[^0-9]/g, '');
 
@@ -187,15 +189,15 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         return false;
       }) || null
     );
-  }, [customers, order.customerName, order.customerPhone]);
+  }, [customers, order]);
 
   // Phone resolution
-  const resolvedPhone = order.customerPhone?.trim() || matchedCustomer?.phone?.trim() || '';
+  const resolvedPhone = order?.customerPhone?.trim() || matchedCustomer?.phone?.trim() || '';
   const displayPhone = formatPhoneNumber(resolvedPhone);
 
   // Address resolution (Fixing raw URL being shown as address)
   const resolvedAddress = useMemo(() => {
-    const rawOrderAddr = order.location?.address?.trim() || '';
+    const rawOrderAddr = order?.location?.address?.trim() || '';
     // If order address is present and NOT a URL
     if (rawOrderAddr && !rawOrderAddr.startsWith('http://') && !rawOrderAddr.startsWith('https://') && !rawOrderAddr.startsWith('maps.')) {
       return rawOrderAddr;
@@ -205,16 +207,16 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       return matchedCustomer.address.trim();
     }
     // If only mapsUrl exists
-    const hasMapsUrl = order.location?.mapsUrl || matchedCustomer?.mapsUrl;
+    const hasMapsUrl = order?.location?.mapsUrl || matchedCustomer?.mapsUrl;
     if (hasMapsUrl) {
       return 'มีพิกัดแผนที่หมุดส่งของ (กดปุ่มนำทางด้านขวาเพื่อเปิดแผนที่)';
     }
     return 'ไม่ได้ระบุที่อยู่จัดส่ง';
-  }, [order.location, matchedCustomer]);
+  }, [order?.location, matchedCustomer]);
 
   // Google Maps URL resolution
   const resolvedMapsUrl = useMemo(() => {
-    const orderMaps = order.location?.mapsUrl?.trim();
+    const orderMaps = order?.location?.mapsUrl?.trim();
     if (orderMaps && (orderMaps.startsWith('http://') || orderMaps.startsWith('https://') || orderMaps.startsWith('maps.'))) {
       return orderMaps;
     }
@@ -225,19 +227,19 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     if (matchedCustomer?.latitude && matchedCustomer?.longitude) {
       return `https://www.google.com/maps/search/?api=1&query=${matchedCustomer.latitude},${matchedCustomer.longitude}`;
     }
-    if (order.location?.address && !order.location.address.startsWith('http')) {
+    if (order?.location?.address && !order.location.address.startsWith('http')) {
       return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.location.address)}`;
     }
     return '';
-  }, [order.location, matchedCustomer]);
+  }, [order?.location, matchedCustomer]);
 
   // Route Name
   const resolvedRouteName = matchedCustomer?.routeName || '';
 
   // 2. Resolve Items, Freebies & Pricing (Handling ฿0, multi-items, and product catalog reconciliation)
   const { resolvedItems, resolvedFreebies } = useMemo(() => {
-    const rawItems = order.items || [];
-    const rawFreebies = order.freebies || [];
+    const rawItems = order?.items || [];
+    const rawFreebies = order?.freebies || [];
 
     const parsedRegularItems: OrderItem[] = [];
     const parsedFreebieItems: FreebieItem[] = [...rawFreebies];
@@ -316,17 +318,18 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     });
 
     // Reconcile amounts if order.totalAmount is present
-    if (resolved.length === 1 && resolved[0].subtotal === 0 && order.totalAmount > 0) {
-      resolved[0].subtotal = order.totalAmount;
+    const orderTotal = order?.totalAmount || 0;
+    if (resolved.length === 1 && resolved[0].subtotal === 0 && orderTotal > 0) {
+      resolved[0].subtotal = orderTotal;
       resolved[0].unitPrice =
         resolved[0].quantity > 0
-          ? Math.round((order.totalAmount / resolved[0].quantity) * 100) / 100
-          : order.totalAmount;
-    } else if (resolved.length > 1 && order.totalAmount > 0) {
+          ? Math.round((orderTotal / resolved[0].quantity) * 100) / 100
+          : orderTotal;
+    } else if (resolved.length > 1 && orderTotal > 0) {
       const knownSum = resolved.reduce((sum, item) => sum + (item.subtotal || 0), 0);
       const zeroItems = resolved.filter((item) => !item.subtotal || item.subtotal === 0);
-      if (zeroItems.length === 1 && knownSum < order.totalAmount) {
-        const remaining = order.totalAmount - knownSum;
+      if (zeroItems.length === 1 && knownSum < orderTotal) {
+        const remaining = orderTotal - knownSum;
         zeroItems[0].subtotal = remaining;
         zeroItems[0].unitPrice =
           zeroItems[0].quantity > 0
@@ -339,20 +342,22 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
       resolvedItems: resolved,
       resolvedFreebies: parsedFreebieItems,
     };
-  }, [order.items, order.freebies, order.totalAmount, products]);
+  }, [order?.items, order?.freebies, order?.totalAmount, products]);
 
   // Recalculated total if totalAmount was 0 but items have subtotal
   const resolvedTotalAmount = useMemo(() => {
-    if (order.totalAmount && order.totalAmount > 0) return order.totalAmount;
+    if (order?.totalAmount && order.totalAmount > 0) return order.totalAmount;
     const sum = resolvedItems.reduce((acc, it) => acc + (it.subtotal || 0), 0);
     return sum > 0 ? sum : 0;
-  }, [order.totalAmount, resolvedItems]);
+  }, [order?.totalAmount, resolvedItems]);
 
   const resolvedNetAmount = useMemo(() => {
-    if (order.netAmount && order.netAmount > 0) return order.netAmount;
-    const net = resolvedTotalAmount - (order.discount || 0);
+    if (order?.netAmount && order.netAmount > 0) return order.netAmount;
+    const net = resolvedTotalAmount - (order?.discount || 0);
     return net > 0 ? net : 0;
-  }, [order.netAmount, resolvedTotalAmount, order.discount]);
+  }, [order?.netAmount, resolvedTotalAmount, order?.discount]);
+
+  if (!order) return null;
 
   // 3. Status Badge Component with all 5 statuses
   const getStatusBadge = (status: Order['status']) => {
@@ -410,7 +415,10 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     customerPhone: resolvedPhone,
   });
 
-  const isEditable = order.status !== 'completed' && order.status !== 'cancelled';
+  const isEditable =
+    order.status !== 'delivering' &&
+    order.status !== 'completed' &&
+    order.status !== 'cancelled';
 
   const handlePrint = () => {
     window.print();
@@ -855,11 +863,19 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 </button>
               ) : (
                 <div
-                  title="ไม่สามารถแก้ไขออเดอร์ที่จัดส่งสำเร็จหรือยกเลิกแล้วได้"
+                  title="ไม่สามารถแก้ไขออเดอร์ที่กำลังจัดส่ง จัดส่งสำเร็จ หรือยกเลิกแล้วได้"
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 text-slate-400 text-xs sm:text-sm font-medium border border-slate-200 cursor-not-allowed select-none"
                 >
                   <Lock className="w-3.5 h-3.5 text-slate-400" />
-                  <span>ล็อกการแก้ไข ({order.status === 'completed' ? 'ส่งมอบสำเร็จ' : 'ยกเลิก'})</span>
+                  <span>
+                    ล็อกการแก้ไข (
+                    {order.status === 'delivering'
+                      ? 'กำลังจัดส่ง'
+                      : order.status === 'completed'
+                      ? 'ส่งมอบสำเร็จ'
+                      : 'ยกเลิก'}
+                    )
+                  </span>
                 </div>
               )
             )}
@@ -894,6 +910,18 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>ส่งมอบสำเร็จ</span>
+              </button>
+            )}
+
+            {onDeleteOrder && canDeleteOrderPerm && (
+              <button
+                id="btn-delete-order-detail-footer"
+                type="button"
+                onClick={() => onDeleteOrder(order)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>ลบออเดอร์</span>
               </button>
             )}
           </div>
