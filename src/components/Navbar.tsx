@@ -486,7 +486,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     driver_jobs: 'งานของฉัน',
     driver_map: 'แผนที่ลูกค้า',
     driver_summary: 'สรุปผล',
-    store_daily_stock: 'นับสต๊อก',
+    store_daily_stock: 'นับสต๊อค',
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',
     hired_vehicles: 'รถจ้าง',

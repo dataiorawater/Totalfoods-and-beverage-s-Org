@@ -844,6 +844,41 @@ export const saveRoleToSheet = async (
   }
 };
 
+export const syncAllRolesToSheet = async (
+  id: string,
+  roles: RoleDefinition[]
+): Promise<{ created: number; updated: number; syncedRoles: RoleDefinition[] }> => {
+  const existing = await fetchRolesFromSheets(id);
+  const existingById = new Map<string, RoleDefinition>();
+  existing.forEach((r) => existingById.set(r.id, r));
+
+  let created = 0;
+  let updated = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const role of roles) {
+    const found = existingById.get(role.id);
+    const rowData = serializeRoleRow({
+      ...role,
+      updatedAt: nowIso,
+    });
+    if (found && found.sheetsRowIndex) {
+      await gasRequest(id, 'updateRow', ROLES_TAB_NAME, found.sheetsRowIndex, rowData);
+      updated += 1;
+    } else {
+      await gasRequest(id, 'appendRow', ROLES_TAB_NAME, undefined, rowData);
+      created += 1;
+    }
+  }
+
+  const freshRoles = await fetchRolesFromSheets(id);
+  return {
+    created,
+    updated,
+    syncedRoles: freshRoles.length > 0 ? freshRoles : roles.map((r) => ({ ...r, updatedAt: nowIso })),
+  };
+};
+
 export const deleteRoleFromSheet = async (id: string, roleId: string): Promise<boolean> => {
   if (!roleId || roleId === 'admin') return false;
   const existing = await fetchRolesFromSheets(id);

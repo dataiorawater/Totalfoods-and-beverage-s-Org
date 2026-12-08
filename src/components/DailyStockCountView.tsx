@@ -40,6 +40,7 @@ interface DailyStockCountViewProps {
   products: Product[];
   currentUser: StaffUser | null;
   coreSpreadsheetId?: string;
+  canEdit?: boolean;
   onRefreshProducts?: () => Promise<void> | void;
   onShowToast?: (type: 'success' | 'error' | 'info' | 'warning', title: string, message?: string) => void;
 }
@@ -275,6 +276,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
   products,
   currentUser,
   coreSpreadsheetId,
+  canEdit = true,
   onRefreshProducts,
   onShowToast,
 }) => {
@@ -580,6 +582,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
 
   // Quick inline +/- and numeric input handlers
   const handleStepQty = (g: GroupedStockProduct, delta: number) => {
+    if (!canEdit) return;
     updateProductDraft(g.groupKey, (prev) => {
       const current = prev?.countedQty ?? 0;
       const nextVal = Math.max(0, current + delta);
@@ -592,6 +595,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
   };
 
   const handleDirectInputChange = (g: GroupedStockProduct, rawValue: string) => {
+    if (!canEdit) return;
     const digitsOnly = rawValue.replace(/[^\d]/g, '');
     if (digitsOnly === '') {
       updateProductDraft(g.groupKey, (prev) => ({
@@ -620,6 +624,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
 
   // Open Pallet & Multi-Stack Calculator Bottom Sheet
   const openCalculatorForProduct = (g: GroupedStockProduct) => {
+    if (!canEdit) return;
     const existing = draftMap[g.groupKey];
     const effectivePerPallet = getEffectivePerPallet(g);
 
@@ -809,6 +814,10 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
   };
 
   const handleSaveButtonClick = () => {
+    if (!canEdit) {
+      onShowToast?.('warning', 'ไม่มีสิทธิ์บันทึก', 'บัญชีนี้มีสิทธิ์ดูรายการและประวัติการนับสต๊อคเท่านั้น');
+      return;
+    }
     if (summaryStats.countedCount === 0) {
       onShowToast?.('warning', 'ยังไม่มีรายการที่นับ', 'กรุณากรอกยอดอย่างน้อย 1 รายการก่อนบันทึก');
       return;
@@ -1105,6 +1114,13 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
          ===================================================================== */}
       {activeSubTab === 'count' && (
         <>
+          {!canEdit && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-600 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-slate-500 shrink-0" />
+              <span>โหมดดูข้อมูลอย่างเดียว — บัญชีนี้สามารถดูยอดนับและประวัติย้อนหลังได้เท่านั้น</span>
+            </div>
+          )}
+
           {/* Search & Filter Controls */}
           <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-3 space-y-2.5">
             <div className="relative">
@@ -1325,9 +1341,9 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleStepQty(group, -1)}
-                        disabled={!isCounted || (countedVal ?? 0) <= 0}
+                        disabled={!canEdit || !isCounted || (countedVal ?? 0) <= 0}
                         aria-label={`ลดจำนวน ${group.name}`}
-                        className="h-11 w-11 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40"
+                        className="h-11 w-11 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Minus className="w-4 h-4" />
                       </button>
@@ -1336,11 +1352,12 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
                         type="text"
                         inputMode="numeric"
                         pattern="[0-9]*"
+                        disabled={!canEdit}
                         value={countedVal === null ? '' : String(countedVal)}
                         onChange={(e) => handleDirectInputChange(group, e.target.value)}
-                        placeholder={`กรอกยอด (${group.unit})`}
+                        placeholder={canEdit ? `กรอกยอด (${group.unit})` : 'ยังไม่นับ'}
                         aria-label={`ยอดนับจริง ${group.name}`}
-                        className={`h-11 flex-1 min-w-0 px-2 text-center font-mono text-lg font-extrabold rounded-xl border focus:outline-none focus:ring-2 tabular-nums ${
+                        className={`h-11 flex-1 min-w-0 px-2 text-center font-mono text-lg font-extrabold rounded-xl border focus:outline-none focus:ring-2 tabular-nums disabled:opacity-75 disabled:cursor-not-allowed ${
                           isCounted
                             ? 'bg-white border-emerald-400 text-slate-900 focus:border-emerald-600 focus:ring-emerald-100'
                             : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 placeholder:text-xs placeholder:font-sans placeholder:font-medium focus:bg-white focus:border-[#1D4ED8] focus:ring-blue-100'
@@ -1350,21 +1367,24 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleStepQty(group, 1)}
+                        disabled={!canEdit}
                         aria-label={`เพิ่มจำนวน ${group.name}`}
-                        className="h-11 w-11 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 cursor-pointer"
+                        className="h-11 w-11 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Plus className="w-4 h-4" />
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => openCalculatorForProduct(group)}
-                        className="h-11 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 active:bg-blue-200/70 border border-blue-200 text-[#1D4ED8] text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                        title={`เปิดเครื่องคิดเลขพาเลท (${effectivePerPallet} ${group.unit}/พาเลท)`}
-                      >
-                        <Calculator className="w-4 h-4 shrink-0" />
-                        <span>พาเลท</span>
-                      </button>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => openCalculatorForProduct(group)}
+                          className="h-11 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 active:bg-blue-200/70 border border-blue-200 text-[#1D4ED8] text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                          title={`เปิดเครื่องคิดเลขพาเลท (${effectivePerPallet} ${group.unit}/พาเลท)`}
+                        >
+                          <Calculator className="w-4 h-4 shrink-0" />
+                          <span>พาเลท</span>
+                        </button>
+                      )}
                     </div>
 
                     {/* Formula Breakdown & Note Preview (when entered via calculator) */}
@@ -1382,13 +1402,15 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
                             </span>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => openCalculatorForProduct(group)}
-                          className="text-[11px] font-bold text-[#1D4ED8] hover:underline cursor-pointer shrink-0"
-                        >
-                          แก้ไข
-                        </button>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openCalculatorForProduct(group)}
+                            className="text-[11px] font-bold text-[#1D4ED8] hover:underline cursor-pointer shrink-0"
+                          >
+                            แก้ไข
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1398,7 +1420,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
           )}
 
           {/* Sticky Mobile Bottom Save Bar */}
-          {groupedProducts.length > 0 && (
+          {canEdit && groupedProducts.length > 0 && (
             <div className="fixed bottom-0 left-0 right-0 lg:left-[260px] z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-4px_20px_rgba(15,23,42,0.08)] px-4 py-3">
               <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
                 <div className="min-w-0">

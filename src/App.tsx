@@ -4366,6 +4366,7 @@ export default function App() {
               products={products}
               currentUser={currentUser}
               coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
+              canEdit={hasPermission(currentUser, 'store_daily_stock:edit', roleList)}
               onRefreshProducts={async () => {
                 const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
                 if (coreSpreadsheetId) {

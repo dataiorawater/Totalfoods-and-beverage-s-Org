@@ -109,7 +109,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
       {
         id: 'logistics',
         label: 'แผนงานจัดส่ง',
-        description: 'จัดสายรถ มอบหมายคนขับ และอัปเดตสถานะจัดส่ง',
+        description: 'จัดสายรถ มอบหมายคนขับ เพิ่มหมายเหตุ พิมพ์ใบเบิกสินค้า และอัปเดตสถานะจัดส่ง',
         viewKey: 'logistics:view',
         actions: [
           { key: 'logistics:view', label: 'ดูแผนจัดส่ง', shortLabel: 'ดู' },
@@ -267,14 +267,22 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   {
     id: 'store',
     title: '5. เมนูสโตร์ (Store)',
-    description: 'จัดการคลังสินค้าและตรวจนับสต๊อคประจำวัน',
+    description: 'จัดการคลังสินค้า ตรวจนับสต๊อคประจำวัน และตรวจสอบประวัติการนับย้อนหลัง',
     rows: [
       {
         id: 'store_daily_stock',
         label: 'นับสต๊อครายวัน',
-        description: 'ตรวจนับสต๊อคประจำวัน บันทึกแยกประวัติ และดูประวัติย้อนหลัง',
+        description: 'ตรวจนับสต๊อครายวัน ใช้เครื่องคิดเลขพาเลท บันทึกประวัติรายวัน และส่งออก CSV',
         viewKey: 'store_daily_stock:view',
-        actions: [{ key: 'store_daily_stock:view', label: 'เข้าดูเมนูนับสต๊อครายวัน', shortLabel: 'เข้าดู' }],
+        actions: [
+          { key: 'store_daily_stock:view', label: 'ดูรายการและประวัติการนับสต๊อค', shortLabel: 'ดู/ประวัติ' },
+          {
+            key: 'store_daily_stock:edit',
+            label: 'บันทึกและแก้ไขการนับสต๊อครายวัน',
+            shortLabel: 'นับ/บันทึก',
+            tone: 'accent',
+          },
+        ],
       },
     ],
   },
@@ -363,7 +371,7 @@ export const ROLE_COLOR_OPTIONS: Array<{
 }> = [
   { value: 'purple', label: 'ม่วง (ผู้ดูแล)', dotClass: 'bg-purple-600', textClass: 'text-purple-700', subtleBgClass: 'bg-purple-50' },
   { value: 'indigo', label: 'คราม (ผู้จัดการ)', dotClass: 'bg-indigo-600', textClass: 'text-indigo-700', subtleBgClass: 'bg-indigo-50' },
-  { value: 'teal', label: 'เขียวน้ำทะเล (หัวหน้างาน)', dotClass: 'bg-teal-600', textClass: 'text-teal-700', subtleBgClass: 'bg-teal-50' },
+  { value: 'teal', label: 'เขียวน้ำทะเล (หัวหน้างาน / สโตร์)', dotClass: 'bg-teal-600', textClass: 'text-teal-700', subtleBgClass: 'bg-teal-50' },
   { value: 'blue', label: 'น้ำเงิน (งานขาย Pre-Order)', dotClass: 'bg-blue-600', textClass: 'text-blue-700', subtleBgClass: 'bg-blue-50' },
   { value: 'cyan', label: 'ฟ้า (งานขาย Motocycle)', dotClass: 'bg-cyan-600', textClass: 'text-cyan-700', subtleBgClass: 'bg-cyan-50' },
   { value: 'amber', label: 'ส้มอำพัน (จัดส่ง)', dotClass: 'bg-amber-600', textClass: 'text-amber-700', subtleBgClass: 'bg-amber-50' },
@@ -466,6 +474,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_map:view',
       'driver_summary:view',
       'store_daily_stock:view',
+      'store_daily_stock:edit',
       'users:manage',
       'routes:manage',
       'export:run',
@@ -564,13 +573,14 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   },
   {
     id: 'store',
-    name: 'พนักงานสโตร์ (Store)',
-    description: 'เข้าใช้งานเมนูสโตร์ ตรวจนับสต๊อครายวัน และดูแลรายการสินค้าคงคลัง',
+    name: 'สโตร์ (Store)',
+    description: 'เข้าใช้งานเมนูสโตร์ ตรวจนับสต๊อครายวัน ใช้เครื่องคิดเลขพาเลท บันทึกและตรวจสอบประวัติสต๊อค',
     color: 'teal',
     isSystem: true,
     baseTeam: 'store',
     permissions: [
       'store_daily_stock:view',
+      'store_daily_stock:edit',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
@@ -789,12 +799,26 @@ export function normalizeUserOverridesAgainstRole(
 
 const LEGACY_PERMISSION_MIGRATION_CUTOFF = '2026-12-03T02:00:00.000Z';
 const DRIVER_STORE_MIGRATION_CUTOFF = '2026-12-07T03:00:00.000Z';
+const STORE_STOCK_EDIT_MIGRATION_CUTOFF = '2026-12-08T12:00:00.000Z';
+
+export function getDefaultRoleTemplate(roleId: string): RoleDefinition | undefined {
+  const cleanId = String(roleId || '').trim().toLowerCase();
+  const found = DEFAULT_ROLES.find((r) => r.id.toLowerCase() === cleanId);
+  if (!found) return undefined;
+  return {
+    ...found,
+    permissions: [...found.permissions],
+    scopes: { ...found.scopes },
+  };
+}
 
 function migrateLegacyRolePermissions(
   permissions: PermissionKey[],
-  updatedAt?: string
+  updatedAt?: string,
+  roleId?: string
 ): PermissionKey[] {
   const next = new Set<PermissionKey>(permissions);
+  const cleanRoleId = String(roleId || '').trim().toLowerCase();
   const hasExplicitLegacyKeys = permissions.some(
     (p) => p.startsWith('hired_transfer_slips:') || p.startsWith('online_customer_cases:')
   );
@@ -836,6 +860,24 @@ function migrateLegacyRolePermissions(
       next.add('driver_summary:view');
     }
     if (next.has('dashboard:view') && next.has('logistics_dashboard:view') && next.has('export:run')) {
+      next.add('store_daily_stock:view');
+    }
+  }
+
+  // Roles saved before store_daily_stock:edit was introduced inherit up-to-date Store counting permissions cleanly
+  const hasExplicitStoreEdit = permissions.includes('store_daily_stock:edit');
+  if (!hasExplicitStoreEdit && (!updatedAt || updatedAt < STORE_STOCK_EDIT_MIGRATION_CUTOFF)) {
+    if (cleanRoleId === 'store') {
+      next.add('store_daily_stock:view');
+      next.add('store_daily_stock:edit');
+    } else if (
+      cleanRoleId === 'manager' ||
+      cleanRoleId === 'supervisor' ||
+      (next.has('store_daily_stock:view') && next.has('logistics:edit'))
+    ) {
+      next.add('store_daily_stock:view');
+      next.add('store_daily_stock:edit');
+    } else if (cleanRoleId === 'accounting' || cleanRoleId === 'viewer') {
       next.add('store_daily_stock:view');
     }
   }
@@ -884,7 +926,7 @@ export function mergeRolesWithDefaults(sheetRoles?: RoleDefinition[] | null): Ro
       }
 
       const sanitizedPerms = sanitizePermissionsList(incoming.permissions);
-      const migratedPerms = migrateLegacyRolePermissions(sanitizedPerms, incoming.updatedAt);
+      const migratedPerms = migrateLegacyRolePermissions(sanitizedPerms, incoming.updatedAt, cleanId);
 
       mergedMap.set(cleanId, {
         id: cleanId,
@@ -1037,7 +1079,7 @@ export function isUserInTeam(
 }
 
 const ROLE_ENGLISH_SUFFIX_REGEX =
-  /\s*\(\s*(?:Admin|Manager|Supervisor|Sales|Delivery|Driver|Online Admin|Accounting|Viewer|Logistics)\s*\)\s*$/i;
+  /\s*\(\s*(?:Admin|Manager|Supervisor|Sales|Delivery|Driver|Online Admin|Store|Accounting|Viewer|Logistics)\s*\)\s*$/i;
 
 export function formatRoleShortName(name: string | undefined | null): string {
   const raw = String(name || '').trim();
@@ -1158,6 +1200,11 @@ export function getDefaultLandingTab(
   // Dedicated driver role always lands straight on their own mobile job list
   if (access.roleDef.id === 'driver' && access.permissions.has('driver_jobs:view')) {
     return 'driver_jobs';
+  }
+
+  // Dedicated store role always lands straight on daily stock count
+  if (access.roleDef.id === 'store' && access.permissions.has('store_daily_stock:view')) {
+    return 'store_daily_stock';
   }
 
   // Respect natural home tab by team when permitted

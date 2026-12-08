@@ -11,7 +11,7 @@ export const ROLE_SHORT_LABELS: Record<string, string> = {
   delivery: 'ทีมจัดส่ง',
   driver: 'พนักงานขับรถ',
   online_admin: 'แอดมินงานออนไลน์',
-  store: 'พนักงานสโตร์',
+  store: 'สโตร์',
   accounting: 'ฝ่ายบัญชี',
   viewer: 'ผู้ตรวจสอบ',
 };
@@ -26,7 +26,7 @@ export const ROLE_FULL_LABELS: Record<string, string> = {
   delivery: 'ทีมจัดส่ง (Logistics)',
   driver: 'พนักงานขับรถ (Driver)',
   online_admin: 'แอดมินงานออนไลน์ (Online Admin)',
-  store: 'พนักงานสโตร์ (Store)',
+  store: 'สโตร์ (Store)',
   accounting: 'ฝ่ายบัญชี / การเงิน (Accounting)',
   viewer: 'ผู้ตรวจสอบ (Viewer)',
 };

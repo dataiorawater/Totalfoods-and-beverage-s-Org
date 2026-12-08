@@ -245,6 +245,7 @@ export type PermissionKey =
   | 'driver_summary:view'
   // 5. เมนูสโตร์ (Store)
   | 'store_daily_stock:view'
+  | 'store_daily_stock:edit'
   // 6. การจัดการ (System & Tools)
   | 'users:manage'
   | 'routes:manage'

@@ -21,6 +21,7 @@ import {
   BadgeCheck,
   RotateCcw,
   Package,
+  Warehouse,
 } from 'lucide-react';
 import { UserAvatar } from './UserAvatar';
 import { compressAvatarImageFile } from '../utils/geoUtils';
@@ -151,6 +152,8 @@ export const RoleSwitcherModal: React.FC<RoleSwitcherModalProps> = ({
         ? Truck
         : def.baseTeam === 'online'
         ? Package
+        : def.id === 'store' || def.baseTeam === 'store'
+        ? Warehouse
         : def.id === 'viewer'
         ? Eye
         : Briefcase;

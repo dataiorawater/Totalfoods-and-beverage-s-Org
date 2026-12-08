@@ -31,6 +31,8 @@ import {
   ChevronUp,
   Plus,
   AlertCircle,
+  UploadCloud,
+  RotateCcw,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { UserAvatar } from './UserAvatar';
@@ -44,6 +46,7 @@ import {
   fetchUsersFromSheets,
   saveRoleToSheet,
   saveUserToSheet,
+  syncAllRolesToSheet,
 } from '../services/googleSheets';
 import {
   ALL_PERMISSION_KEYS,
@@ -52,6 +55,7 @@ import {
   computeEffectiveAccess,
   countActiveUserManagers,
   formatRoleShortName,
+  getDefaultRoleTemplate,
   getRoleColorStyle,
   getTeamGroupLabel,
   mergeRolesWithDefaults,
@@ -200,9 +204,10 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   };
 
   const handleFormRoleChange = (nextRoleId: string) => {
+    const prevRoleDef = resolveRoleDefinition(formRole, normalizedRoles);
     const nextRoleDef = resolveRoleDefinition(nextRoleId, normalizedRoles);
     setFormRole(nextRoleDef.id);
-    if (!editingUser) {
+    if (!editingUser || formTeamGroup === prevRoleDef.baseTeam) {
       setFormTeamGroup(nextRoleDef.baseTeam);
     }
     setFormOverrides((prev) => normalizeUserOverridesAgainstRole(prev, nextRoleDef));
@@ -470,9 +475,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         fetchRolesFromSheets(sheetsConfig.spreadsheetId),
       ]);
 
-      if (fetchedRoles && fetchedRoles.length > 0) {
-        onUpdateRoleList(mergeRolesWithDefaults(fetchedRoles));
-      }
+      onUpdateRoleList(mergeRolesWithDefaults(fetchedRoles));
       if (fetchedUsers && fetchedUsers.length > 0) {
         onUpdateStaffList(fetchedUsers);
       }
@@ -481,7 +484,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         'success',
         'ซิงค์ข้อมูลสิทธิ์สำเร็จ',
         `อัปเดตผู้ใช้ ${fetchedUsers.length} บัญชี · บทบาท ${
-          fetchedRoles.length > 0 ? mergeRolesWithDefaults(fetchedRoles).length : normalizedRoles.length
+          mergeRolesWithDefaults(fetchedRoles).length
         } แม่แบบ`
       );
     } catch (e: any) {
@@ -489,6 +492,49 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     } finally {
       setIsSyncing(false);
     }
+  };
+
+  const handleSyncAllRolesToSheet = async () => {
+    if (!sheetsConfig?.spreadsheetId) {
+      onShowToast('info', 'ยังไม่ได้เชื่อมต่อ Sheets', 'กรุณาเชื่อมต่อ Google Sheets ในหน้าตั้งค่า');
+      return;
+    }
+
+    setIsSyncing(true);
+    try {
+      const result = await syncAllRolesToSheet(sheetsConfig.spreadsheetId, normalizedRoles);
+      const merged = mergeRolesWithDefaults(result.syncedRoles);
+      onUpdateRoleList(merged);
+      onShowToast(
+        'success',
+        'อัปเดตบทบาทและสิทธิ์ลง Sheets สำเร็จ',
+        `เพิ่มใหม่ ${result.created} บทบาท · อัปเดต ${result.updated} บทบาท ลงแท็บ "${ROLES_TAB_NAME}"`
+      );
+    } catch (e: any) {
+      onShowToast(
+        'error',
+        'อัปเดตบทบาทลง Sheets ไม่สำเร็จ',
+        e?.message || 'กรุณาลองใหม่อีกครั้ง'
+      );
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleApplyDefaultRoleTemplate = () => {
+    if (!editingRole || editingRole.id === 'admin') return;
+    const def = getDefaultRoleTemplate(editingRole.id);
+    if (!def) return;
+    setRoleDescription(def.description);
+    setRoleBaseTeam(def.baseTeam);
+    setRoleColor(def.color);
+    setRolePermissions([...def.permissions]);
+    setRoleScopes({ ...def.scopes });
+    onShowToast(
+      'info',
+      'โหลดสิทธิ์มาตรฐานล่าสุดแล้ว',
+      `อัปเดตสิทธิ์เริ่มต้นของ "${def.name}" เรียบร้อย กด "บันทึกการแก้ไขบทบาท" เพื่อยืนยัน`
+    );
   };
 
   return (
@@ -770,11 +816,27 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
             {/* Role Catalog List */}
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums">
-                <span className="font-semibold text-slate-700">
-                  บทบาททั้งหมด ({normalizedRoles.length} แม่แบบ)
-                </span>
-                <span className="text-[11px]">แท็บ Google Sheets: {ROLES_TAB_NAME}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 tabular-nums">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-semibold text-slate-700">
+                    บทบาททั้งหมด ({normalizedRoles.length} แม่แบบ)
+                  </span>
+                  <span className="text-[11px] text-slate-400">· แท็บ Google Sheets: {ROLES_TAB_NAME}</span>
+                </div>
+
+                {sheetsConfig?.spreadsheetId && (
+                  <button
+                    id="btn-sync-roles-to-sheet"
+                    type="button"
+                    disabled={isSyncing}
+                    onClick={handleSyncAllRolesToSheet}
+                    title="บันทึกบทบาทตั้งต้นทั้งหมด (รวมถึง สโตร์) และสิทธิ์ล่าสุดลงแท็บระดับสิทธิ์ใน Google Sheets"
+                    className="px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100/80 text-blue-700 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5" />
+                    <span>อัปเดตบทบาทลง Sheets</span>
+                  </button>
+                )}
               </div>
 
               <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-2xl overflow-hidden bg-white">
@@ -1271,7 +1333,23 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
               </div>
 
               {/* Permission Matrix Editor for Role */}
-              <div className="p-4 rounded-xl bg-white border border-slate-200/90">
+              <div className="p-4 rounded-xl bg-white border border-slate-200/90 space-y-3">
+                {editingRole && editingRole.id !== 'admin' && getDefaultRoleTemplate(editingRole.id) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                    <span className="text-[11px] text-slate-500">
+                      ต้องการอัปเดตสิทธิ์ของบทบาทนี้ให้ตรงกับเมนูและฟังก์ชันล่าสุดของระบบ?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleApplyDefaultRoleTemplate}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>ใช้สิทธิ์มาตรฐานล่าสุด</span>
+                    </button>
+                  </div>
+                )}
+
                 <PermissionMatrixEditor
                   mode="role"
                   permissions={rolePermissions}
