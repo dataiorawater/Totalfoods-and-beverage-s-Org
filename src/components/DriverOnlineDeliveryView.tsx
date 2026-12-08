@@ -2134,6 +2134,31 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                       )}
                     </div>
                   )}
+                  {effectiveStatus === 'cancelled' && (() => {
+                    const cancelMeta = parseUrgentCancelMeta(ord.sellerNote, 'cancelled');
+                    return (
+                      <div className="rounded-lg bg-rose-50/80 border border-rose-200/80 px-2.5 py-2 text-[11px] text-rose-900 space-y-0.5">
+                        <div className="font-semibold">
+                          เหตุผลยกเลิก: {cancelMeta.reason || 'แอดมินแจ้งยกเลิกด่วน'}
+                        </div>
+                        {(cancelMeta.cancelledBy || cancelMeta.cancelledTimeLabel) && (
+                          <div className="text-rose-800/90 flex flex-wrap items-center gap-x-1.5">
+                            {cancelMeta.cancelledBy && (
+                              <span>
+                                ผู้ส่งเคส: <strong className="text-rose-950">{cancelMeta.cancelledBy}</strong>
+                              </span>
+                            )}
+                            {cancelMeta.cancelledBy && cancelMeta.cancelledTimeLabel && (
+                              <span aria-hidden="true">·</span>
+                            )}
+                            {cancelMeta.cancelledTimeLabel && (
+                              <span className="tabular-nums">เวลา {cancelMeta.cancelledTimeLabel} น.</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Compact Mobile-Friendly Action Bar */}

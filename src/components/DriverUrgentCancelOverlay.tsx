@@ -181,12 +181,15 @@ export const DriverUrgentCancelAlertModal: React.FC<DriverUrgentCancelAlertModal
                   </div>
                 )}
 
-                <div className="pt-1 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                <div className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
                   <span className="text-rose-700 font-medium">
                     เหตุผล: {meta.reason || 'แอดมินแจ้งยกเลิกด่วน'}
                   </span>
                   {meta.cancelledBy && (
-                    <span className="text-slate-400 shrink-0">โดย {meta.cancelledBy}</span>
+                    <span className="text-slate-600 shrink-0">
+                      ผู้ส่งเคส:{' '}
+                      <strong className="font-semibold text-slate-900">{meta.cancelledBy}</strong>
+                    </span>
                   )}
                 </div>
               </div>
@@ -322,9 +325,22 @@ export const DriverReturnToWarehouseBanner: React.FC<DriverReturnToWarehouseBann
                       {ord.recipientName}
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    {meta.reason || 'ยกเลิกด่วน'}
-                    {meta.cancelledTimeLabel ? ` · ยกเลิก ${meta.cancelledTimeLabel} น.` : ''}
+                  <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    <span>{meta.reason || 'ยกเลิกด่วน'}</span>
+                    {meta.cancelledBy && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-semibold text-slate-700">
+                          แอดมิน: {meta.cancelledBy}
+                        </span>
+                      </>
+                    )}
+                    {meta.cancelledTimeLabel && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>ยกเลิก {meta.cancelledTimeLabel} น.</span>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="text-right shrink-0">

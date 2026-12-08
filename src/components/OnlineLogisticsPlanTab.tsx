@@ -2511,9 +2511,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     let totalPacks = 0;
     let acknowledgedCount = 0;
     const unackedKeys: string[] = [];
+    const cancelledBySet = new Set<string>();
     for (const ord of orders) {
       totalPacks += ord.totalPacks || 0;
       const meta = parseUrgentCancelMeta(ord.sellerNote, 'cancelled');
+      if (meta.cancelledBy) cancelledBySet.add(meta.cancelledBy);
       if (meta.isAcknowledged) {
         acknowledgedCount++;
       } else {
@@ -2526,6 +2528,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       acknowledgedCount,
       unackedCount: unackedKeys.length,
       unackedKeys,
+      cancelledByNames: Array.from(cancelledBySet),
     };
   }, [fullGroupedDataset.cancelledOrders]);
 
@@ -4367,7 +4370,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const { order, trip } = urgentCancelModalState;
     const finalReason =
       urgentCancelCustomReason.trim() || urgentCancelReason || 'ลูกค้าขอยกเลิกด่วน';
-    const cancelledBy = currentUser?.fullName || currentUser?.username || 'แอดมิน';
+    const cancelledBy =
+      currentUser?.name?.trim() ||
+      (currentUser as any)?.fullName?.trim() ||
+      currentUser?.email?.trim() ||
+      'แอดมิน';
     const fallbackRoute = trip?.tripId || trip?.baseRoute || order.assignedRoute || '';
     const fallbackDriver =
       trip?.driverName || trip?.vehiclePlate || order.assignedDriver || '';
@@ -5923,10 +5930,20 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-rose-800/80 mt-0.5">
-                      {urgentCancelledSummary.unackedCount > 0
-                        ? 'ระบบซิงค์สถานะการกดรับทราบจากรถอัตโนมัติทุก 12 วินาที'
-                        : 'คนขับทุกคันรับทราบแล้ว และรายการถูกตัดออกจากใบเบิกและแผนที่จัดส่งเรียบร้อย'}
+                    <p className="text-[11px] text-rose-800/80 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>
+                        {urgentCancelledSummary.unackedCount > 0
+                          ? 'ระบบซิงค์สถานะการกดรับทราบจากรถอัตโนมัติทุก 12 วินาที'
+                          : 'คนขับทุกคันรับทราบแล้ว และรายการถูกตัดออกจากใบเบิกและแผนที่จัดส่งเรียบร้อย'}
+                      </span>
+                      {urgentCancelledSummary.cancelledByNames.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-rose-950">
+                            ผู้ส่งเคสยกเลิก: {urgentCancelledSummary.cancelledByNames.join(', ')}
+                          </span>
+                        </>
+                      )}
                     </p>
                   </div>
                 </button>
@@ -5969,7 +5986,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         <th className="py-2 px-2 whitespace-nowrap">ผู้รับ / เบอร์โทร</th>
                         <th className="py-2 px-2 whitespace-nowrap">รถ / คนขับที่แจ้งเตือน</th>
                         <th className="py-2 px-2 text-right whitespace-nowrap">คืนคลัง</th>
-                        <th className="py-2 px-2">เหตุผล / เวลายกเลิก</th>
+                        <th className="py-2 px-2">เหตุผลยกเลิก / ผู้ส่งเคส</th>
                         <th className="py-2 px-2 whitespace-nowrap">สถานะคนขับรับทราบ</th>
                         <th className="py-2 pl-2 pr-4 text-right whitespace-nowrap">จัดการ</th>
                       </tr>
@@ -6009,9 +6026,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               <div className="text-slate-800 font-medium">
                                 {meta.reason || 'ยกเลิกการจัดส่ง'}
                               </div>
-                              <div className="text-[11px] text-slate-500 tabular-nums">
-                                {meta.cancelledTimeLabel ? `เวลา ${meta.cancelledTimeLabel} น.` : ''}
-                                {meta.cancelledBy ? ` · โดย ${meta.cancelledBy}` : ''}
+                              <div className="text-[11px] text-slate-500 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
+                                {meta.cancelledBy && (
+                                  <span className="font-semibold text-slate-700">
+                                    แอดมิน: {meta.cancelledBy}
+                                  </span>
+                                )}
+                                {meta.cancelledBy && meta.cancelledTimeLabel && (
+                                  <span aria-hidden="true">·</span>
+                                )}
+                                {meta.cancelledTimeLabel && (
+                                  <span>เวลา {meta.cancelledTimeLabel} น.</span>
+                                )}
                               </div>
                             </td>
                             <td className="py-2 px-2 whitespace-nowrap">
@@ -8331,7 +8357,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         <th className="py-2 px-2">ผู้รับ / เบอร์โทร / ที่อยู่</th>
                         <th className="py-2 px-2">สินค้า</th>
                         <th className="py-2 px-2 text-right whitespace-nowrap">แพค</th>
-                        <th className="py-2 px-2">เหตุผลยกเลิก / สายเดิม</th>
+                        <th className="py-2 px-2">เหตุผลยกเลิก / ผู้ส่งเคส</th>
                         <th className="py-2 pl-2 pr-4 text-right whitespace-nowrap">กู้คืนออเดอร์</th>
                       </tr>
                     </thead>
@@ -8399,16 +8425,20 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             <td className="py-2.5 px-2 text-right font-mono font-bold text-rose-700 tabular-nums whitespace-nowrap">
                               {ord.totalPacks}
                             </td>
-                            <td className="py-2.5 px-2 min-w-[160px] max-w-[240px]">
+                            <td className="py-2.5 px-2 min-w-[170px] max-w-[260px]">
                               <div className="text-slate-800 font-medium">
                                 {meta.reason || 'ยกเลิกการจัดส่ง'}
                               </div>
+                              {meta.cancelledBy && (
+                                <div className="text-[11px] font-semibold text-slate-700 mt-0.5">
+                                  แอดมินผู้ส่งเคส: {meta.cancelledBy}
+                                </div>
+                              )}
                               <div className="text-[11px] text-slate-500">
                                 {meta.routeLabel || ord.assignedRoute || '-'}
                                 {meta.driverLabel || ord.assignedDriver
                                   ? ` · ${meta.driverLabel || ord.assignedDriver}`
                                   : ''}
-                                {meta.cancelledBy ? ` · โดย ${meta.cancelledBy}` : ''}
                               </div>
                             </td>
                             <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
@@ -9854,22 +9884,36 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     {urgentCancelModalState.order.address}
                   </div>
                 )}
-                <div className="pt-1.5 mt-1 border-t border-slate-200/80 flex items-center justify-between gap-2 text-slate-700">
-                  <span className="inline-flex items-center gap-1.5 font-semibold">
-                    <Truck className="w-3.5 h-3.5 text-rose-600" />
-                    แจ้งเตือนไปยัง:{' '}
-                    {urgentCancelModalState.trip?.driverName ||
-                      urgentCancelModalState.trip?.vehiclePlate ||
-                      urgentCancelModalState.order.assignedDriver ||
-                      'ยังไม่ได้ระบุคนขับ'}
-                  </span>
-                  {(urgentCancelModalState.trip?.tripId ||
-                    urgentCancelModalState.order.assignedRoute) && (
-                    <span className="text-slate-500">
-                      {urgentCancelModalState.trip?.tripId ||
-                        urgentCancelModalState.order.assignedRoute}
+                <div className="pt-1.5 mt-1 border-t border-slate-200/80 space-y-1 text-slate-700">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <Truck className="w-3.5 h-3.5 text-rose-600" />
+                      แจ้งเตือนไปยัง:{' '}
+                      {urgentCancelModalState.trip?.driverName ||
+                        urgentCancelModalState.trip?.vehiclePlate ||
+                        urgentCancelModalState.order.assignedDriver ||
+                        'ยังไม่ได้ระบุคนขับ'}
                     </span>
-                  )}
+                    {(urgentCancelModalState.trip?.tripId ||
+                      urgentCancelModalState.order.assignedRoute) && (
+                      <span className="text-slate-500">
+                        {urgentCancelModalState.trip?.tripId ||
+                          urgentCancelModalState.order.assignedRoute}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span>
+                      ผู้กดส่งเคสยกเลิก:{' '}
+                      <strong className="text-slate-900">
+                        {currentUser?.name?.trim() ||
+                          (currentUser as any)?.fullName?.trim() ||
+                          currentUser?.email?.trim() ||
+                          'แอดมิน'}
+                      </strong>
+                    </span>
+                    <span className="text-slate-400">จะถูกบันทึกแนบไปกับเคสอัตโนมัติ</span>
+                  </div>
                 </div>
               </div>
 
