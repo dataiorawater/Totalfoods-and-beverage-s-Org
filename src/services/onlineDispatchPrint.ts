@@ -162,10 +162,20 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
               .join('<span class="prod-plus"> + </span>')
           : '<span class="muted-dash">-</span>';
 
-      // Single-line flowing inline notes + tax invoice (no route or carryover notes)
+      // Single-line flowing inline notes + tax invoice + carryover note (no route note)
       const noteSpans: string[] = [];
       if (ord.taxInvoiceSummary) {
         noteSpans.push(`<span class="tag-tax">${escapeHtml(ord.taxInvoiceSummary)}</span>`);
+      }
+      if (ord.carryoverLabel) {
+        const carryText = ord.carryoverReason
+          ? `[${ord.carryoverLabel}: ${ord.carryoverReason}]`
+          : `[${ord.carryoverLabel}]`;
+        noteSpans.push(
+          `<span class="${ord.carryoverRepeated ? 'flag-crit' : 'tag-carry'}">${escapeHtml(
+            carryText
+          )}</span>`
+        );
       }
       if (ord.weekdayOfficeHoursOnly) {
         noteSpans.push(`<span class="tag-office">[จ-ศ]</span>`);
@@ -174,17 +184,10 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
         noteSpans.push(`<span class="tag-note">${escapeHtml(ord.combinedNote)}</span>`);
       }
 
-      // Concise inline urgency/carryover tag next to order number (only when actionable)
+      // Concise inline urgency tag next to order number (carryover moved to notes column)
       const orderFlags: string[] = [];
       if (ord.slaPriority === 'critical') {
         orderFlags.push(`<span class="flag-crit">ด่วน</span>`);
-      }
-      if (ord.carryoverLabel) {
-        orderFlags.push(
-          `<span class="${ord.carryoverRepeated ? 'flag-crit' : 'flag-carry'}">${escapeHtml(
-            ord.carryoverLabel
-          )}</span>`
-        );
       }
 
       const compactAddr = compactThaiAddress(ord.address, ord.districtLabel, ord.postalCode);
@@ -199,7 +202,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
         </td>
         <td class="col-recipient">${escapeHtml(ord.recipientName || '-')}</td>
         <td class="col-phone">${escapeHtml(ord.phone || '-')}</td>
-        <td class="col-address">${escapeHtml(compactAddr)}</td>
+        <td class="col-address" title="${escapeHtml(compactAddr)}">${escapeHtml(compactAddr)}</td>
         <td class="col-items">${itemsInlineHtml}</td>
         <td class="col-packs">${ord.totalPacks.toLocaleString()}</td>
         <td class="col-notes">${
@@ -434,7 +437,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-order {
-      width: 12.8%;
+      width: 11.3%;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -476,14 +479,15 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-address {
-      width: 33.5%;
+      width: 34.0%;
       color: #1E293B !important;
-      word-wrap: break-word;
-      overflow-wrap: anywhere;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .col-items {
-      width: 14.0%;
+      width: 13.5%;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -509,7 +513,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-notes {
-      width: 12.0%;
+      width: 13.5%;
       word-wrap: break-word;
       overflow-wrap: anywhere;
     }

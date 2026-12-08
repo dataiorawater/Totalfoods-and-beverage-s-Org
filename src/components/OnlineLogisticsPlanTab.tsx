@@ -3254,6 +3254,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               ? ord.carryoverMeta.shortBadgeLabel
               : undefined,
             carryoverRepeated: ord.carryoverMeta.isRepeated,
+            carryoverReason:
+              ord.carryoverMeta.reason || ord.carryoverMeta.deferredReason || undefined,
             recipientName: ord.recipientName || '-',
             phone: ord.phone || '-',
             districtLabel,
@@ -6871,7 +6873,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                       <th className="py-1 px-1.5 border-r border-slate-200 whitespace-nowrap">
                         เบอร์โทร
                       </th>
-                      <th className="py-1 px-1.5 border-r border-slate-200 min-w-[230px]">
+                      <th className="py-1 px-1.5 border-r border-slate-200 w-[260px] xl:w-[320px] max-w-[260px] xl:max-w-[320px] whitespace-nowrap">
                         ที่อยู่จัดส่ง
                       </th>
                       <th className="py-1 px-1.5 border-r border-slate-200 min-w-[130px]">
@@ -6926,6 +6928,25 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           </span>
                         );
                       }
+                      if (ord.carryoverMeta.isCarryover && ord.carryoverMeta.shortBadgeLabel) {
+                        const carryReason =
+                          ord.carryoverMeta.reason || ord.carryoverMeta.deferredReason;
+                        const carryDisplay = carryReason
+                          ? `[${ord.carryoverMeta.shortBadgeLabel}: ${carryReason}]`
+                          : `[${ord.carryoverMeta.shortBadgeLabel}]`;
+                        noteParts.push(
+                          <span
+                            key="carryover"
+                            className={
+                              ord.carryoverMeta.isRepeated
+                                ? 'font-bold text-[#DC2626]'
+                                : 'font-bold text-indigo-700'
+                            }
+                          >
+                            {carryDisplay}
+                          </span>
+                        );
+                      }
                       if (ord.noteFlags.weekdayOfficeHoursOnly) {
                         noteParts.push(
                           <span key="office" className="font-bold text-amber-700">
@@ -6964,17 +6985,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 ด่วน
                               </span>
                             )}
-                            {ord.carryoverMeta.isCarryover && (
-                              <span
-                                className={`ml-1 text-[9.5px] font-bold ${
-                                  ord.carryoverMeta.isRepeated
-                                    ? 'text-[#DC2626]'
-                                    : 'text-indigo-700'
-                                }`}
-                              >
-                                {ord.carryoverMeta.shortBadgeLabel}
-                              </span>
-                            )}
                           </td>
                           {/* 2. ผู้รับ */}
                           <td className="py-0.5 px-1.5 border-r border-slate-200 max-w-[120px]">
@@ -6987,8 +6997,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             {ord.phone || '-'}
                           </td>
                           {/* 4. ที่อยู่จัดส่ง */}
-                          <td className="py-0.5 px-1.5 border-r border-slate-200 text-[10.5px] text-slate-800 leading-tight">
-                            {compactAddress}
+                          <td
+                            className="py-0.5 px-1.5 border-r border-slate-200 text-[10.5px] text-slate-800 leading-tight w-[260px] xl:w-[320px] max-w-[260px] xl:max-w-[320px]"
+                            title={compactAddress}
+                          >
+                            <div className="truncate whitespace-nowrap overflow-hidden text-ellipsis">
+                              {compactAddress}
+                            </div>
                           </td>
                           {/* 5. ชื่อสินค้า */}
                           <td className="py-0.5 px-1.5 border-r border-slate-200 max-w-[180px]">
