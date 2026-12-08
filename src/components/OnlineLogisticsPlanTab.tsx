@@ -115,6 +115,7 @@ import {
 } from '../services/onlineDispatchPrint';
 import { CarryoverPullBanner, PriorDayCarryoverGroup } from './CarryoverPullBanner';
 import { OnlineRolloverModal } from './OnlineRolloverModal';
+import { TotalEmblem } from './TotalLogo';
 import {
   isPriorDateWithinWindow,
   isUnfinishedOnlineStatus,
@@ -6807,41 +6808,44 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             </div>
 
             <div className="p-4 overflow-y-auto space-y-2.5">
-              {/* Compact 2-Row Document Header (Title + Details/Metrics left, Date top-right) */}
-              <div className="flex items-start justify-between gap-3 border-b border-slate-900 pb-1.5">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-sm font-extrabold text-slate-900 leading-snug">
-                    {printSheet.title}
-                  </div>
-                  <div className="text-[11px] text-slate-600 tabular-nums leading-snug">
-                    <span>{printSheet.subtitle}</span>
-                    {printSheet.vehiclePlate ? <span> · รถ: {printSheet.vehiclePlate}</span> : null}
-                    {printSheet.driverName ? <span> · คนขับ: {printSheet.driverName}</span> : null}
-                    <span>
-                      {' '}
-                      · จุดส่ง{' '}
-                      <strong className="font-mono text-slate-900">
-                        {printSheet.stopCount}
-                        {printSheet.maxStops ? `/${printSheet.maxStops}` : ''}
-                      </strong>
-                    </span>
-                    <span>
-                      {' '}
-                      · แพคจริง{' '}
-                      <strong className="font-mono text-[#1D4ED8]">
-                        {printSheet.totalPacks.toLocaleString()}
-                        {printSheet.maxPacks ? `/${printSheet.maxPacks.toLocaleString()}` : ''}
-                      </strong>
-                    </span>
-                    {printSheet.taxInvoiceCount > 0 && (
-                      <span className="font-bold text-[#1D4ED8]">
+              {/* Compact 2-Row Document Header (Logo + Title/Details left, Date top-right) */}
+              <div className="flex items-center justify-between gap-3 border-b border-slate-900 pb-1.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <TotalEmblem className="w-9 h-9 shrink-0" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-sm font-extrabold text-slate-900 leading-snug">
+                      {printSheet.title}
+                    </div>
+                    <div className="text-[11px] text-slate-600 tabular-nums leading-snug">
+                      <span>{printSheet.subtitle}</span>
+                      {printSheet.vehiclePlate ? <span> · รถ: {printSheet.vehiclePlate}</span> : null}
+                      {printSheet.driverName ? <span> · คนขับ: {printSheet.driverName}</span> : null}
+                      <span>
                         {' '}
-                        · ใบกำกับ {printSheet.taxInvoiceCount} ชุด
+                        · จุดส่ง{' '}
+                        <strong className="font-mono text-slate-900">
+                          {printSheet.stopCount}
+                          {printSheet.maxStops ? `/${printSheet.maxStops}` : ''}
+                        </strong>
                       </span>
-                    )}
+                      <span>
+                        {' '}
+                        · แพคจริง{' '}
+                        <strong className="font-mono text-[#1D4ED8]">
+                          {printSheet.totalPacks.toLocaleString()}
+                          {printSheet.maxPacks ? `/${printSheet.maxPacks.toLocaleString()}` : ''}
+                        </strong>
+                      </span>
+                      {printSheet.taxInvoiceCount > 0 && (
+                        <span className="font-bold text-[#1D4ED8]">
+                          {' '}
+                          · ใบกำกับ {printSheet.taxInvoiceCount} ชุด
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
-                <div className="text-xs font-bold text-slate-900 whitespace-nowrap shrink-0 tabular-nums">
+                <div className="text-xs font-bold text-slate-900 whitespace-nowrap shrink-0 tabular-nums self-start">
                   วันที่ {formatThaiShortDate(selectedPlanDate)}
                 </div>
               </div>
@@ -6869,29 +6873,31 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 <table className="w-full text-left border-collapse text-[11px] border border-slate-300">
                   <thead>
                     <tr className="bg-slate-100 border-b border-slate-400 text-[10px] font-bold text-slate-700">
-                      <th className="py-1 px-1 border-r border-slate-200 w-7 text-center">#</th>
-                      <th className="py-1 px-1.5 border-r border-slate-200 whitespace-nowrap">
+                      <th className="py-1 px-1 border-r border-slate-200 w-[1%] text-center whitespace-nowrap">
+                        #
+                      </th>
+                      <th className="py-1 px-1.5 border-r border-slate-200 w-[1%] whitespace-nowrap">
                         เลขออเดอร์
                       </th>
                       <th className="py-1 px-1.5 border-r border-slate-200 whitespace-nowrap">
                         ผู้รับ
                       </th>
-                      <th className="py-1 px-1.5 border-r border-slate-200 whitespace-nowrap">
+                      <th className="py-1 px-1.5 border-r border-slate-200 w-[1%] whitespace-nowrap">
                         เบอร์โทร
                       </th>
-                      <th className="py-1 px-1.5 border-r border-slate-200 w-[260px] xl:w-[320px] max-w-[260px] xl:max-w-[320px] whitespace-nowrap">
+                      <th className="py-1 px-1.5 border-r border-slate-200 w-[260px] xl:w-[340px] max-w-[260px] xl:max-w-[340px] whitespace-nowrap">
                         ที่อยู่จัดส่ง
                       </th>
-                      <th className="py-1 px-1.5 border-r border-slate-200 min-w-[130px]">
+                      <th className="py-1 px-1.5 border-r border-slate-200 w-[1%] whitespace-nowrap">
                         ชื่อสินค้า
                       </th>
-                      <th className="py-1 px-1.5 border-r border-slate-200 text-right w-12 whitespace-nowrap">
+                      <th className="py-1 px-1.5 border-r border-slate-200 text-right w-[1%] whitespace-nowrap">
                         แพค
                       </th>
-                      <th className="py-1 px-1.5 border-r border-slate-200 min-w-[125px]">
+                      <th className="py-1 px-1.5 border-r border-slate-200 min-w-[110px]">
                         หมายเหตุ / ใบกำกับภาษี
                       </th>
-                      <th className="py-1 px-1 text-center w-11 whitespace-nowrap">
+                      <th className="py-1 px-1 text-center w-[1%] whitespace-nowrap">
                         สำเร็จ
                       </th>
                     </tr>
@@ -6963,7 +6969,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             {idx + 1}
                           </td>
                           {/* 1. เลขออเดอร์ */}
-                          <td className="py-0.5 px-1.5 border-r border-slate-200 whitespace-nowrap">
+                          <td className="py-0.5 px-1.5 border-r border-slate-200 w-[1%] whitespace-nowrap">
                             <span className="font-mono font-bold text-slate-900 text-[10.5px]">
                               {ord.orderNumber}
                             </span>
@@ -6985,12 +6991,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             </div>
                           </td>
                           {/* 3. เบอร์โทร */}
-                          <td className="py-0.5 px-1.5 border-r border-slate-200 whitespace-nowrap font-mono text-[10.5px] font-semibold text-[#1D4ED8]">
+                          <td className="py-0.5 px-1.5 border-r border-slate-200 w-[1%] whitespace-nowrap font-mono text-[10.5px] font-semibold text-[#1D4ED8]">
                             {ord.phone || '-'}
                           </td>
                           {/* 4. ที่อยู่จัดส่ง */}
                           <td
-                            className="py-0.5 px-1.5 border-r border-slate-200 text-[10.5px] text-slate-800 leading-tight w-[260px] xl:w-[320px] max-w-[260px] xl:max-w-[320px]"
+                            className="py-0.5 px-1.5 border-r border-slate-200 text-[10.5px] text-slate-800 leading-tight w-[260px] xl:w-[340px] max-w-[260px] xl:max-w-[340px]"
                             title={compactAddress}
                           >
                             <div className="truncate whitespace-nowrap overflow-hidden text-ellipsis">
@@ -6998,7 +7004,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             </div>
                           </td>
                           {/* 5. ชื่อสินค้า */}
-                          <td className="py-0.5 px-1.5 border-r border-slate-200 max-w-[200px]">
+                          <td className="py-0.5 px-1.5 border-r border-slate-200 w-[1%] max-w-[280px] whitespace-nowrap">
                             {consolidatedProducts.length === 0 ? (
                               <span className="text-slate-300">-</span>
                             ) : hasMultipleProducts ? (
@@ -7024,7 +7030,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             )}
                           </td>
                           {/* 6. จำนวนแพค */}
-                          <td className="py-0.5 px-1.5 border-r border-slate-200 text-right font-mono font-bold text-[#1D4ED8] whitespace-nowrap">
+                          <td className="py-0.5 px-1.5 border-r border-slate-200 text-right font-mono font-bold text-[#1D4ED8] w-[1%] whitespace-nowrap">
                             {hasMultipleProducts ? (
                               <div className="divide-y divide-dashed divide-slate-200">
                                 {consolidatedProducts.map((prod, pIdx) => (

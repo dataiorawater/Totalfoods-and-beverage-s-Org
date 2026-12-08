@@ -125,6 +125,105 @@ function getDensityTier(orderCount: number): 'comfort' | 'compact' | 'ultra' {
   return 'comfort';
 }
 
+const TOTAL_EMBLEM_SVG = `<svg viewBox="14 14 228 228" class="doc-logo" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="TOTAL Foods &amp; Beverage Logo">
+  <defs>
+    <clipPath id="dispatch-total-clip">
+      <circle cx="128" cy="128" r="95" />
+    </clipPath>
+  </defs>
+  <circle cx="128" cy="128" r="102" fill="#ffffff" stroke="#1D5297" stroke-width="17" />
+  <g clip-path="url(#dispatch-total-clip)">
+    <rect x="0" y="0" width="256" height="256" fill="#ffffff" />
+    <circle cx="104" cy="85" r="14" fill="#5A88B7" />
+    <path d="M 110 100 C 136 68, 174 76, 193 103 C 208 123, 204 156, 189 176 C 174 196, 136 198, 113 186 C 90 175, 94 122, 110 100 Z" fill="#1B75BC" />
+    <path d="M 48 110 C 63 99, 86 103, 105 122 C 132 149, 170 145, 185 176 C 166 206, 120 218, 86 210 C 55 202, 40 167, 44 133 C 46 122, 47 114, 48 110 Z" fill="#12376A" />
+    <path d="M 105 122 C 124 110, 151 114, 166 133 C 180 151, 185 176, 166 195 C 147 210, 116 206, 105 191 C 86 166, 91 136, 105 122 Z" fill="#174E93" opacity="0.85" />
+  </g>
+</svg>`;
+
+function measureVisualChars(text: string): number {
+  return String(text || '')
+    .replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '')
+    .trim().length;
+}
+
+function clampNum(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function computeFittedColumnWidths(
+  orders: PrintableDispatchOrderRow[],
+  density: 'comfort' | 'compact' | 'ultra'
+) {
+  const pagePx = 1075;
+  const monoCharPx = density === 'ultra' ? 4.4 : density === 'compact' ? 4.75 : 5.1;
+  const textCharPx = density === 'ultra' ? 4.35 : density === 'compact' ? 4.75 : 5.1;
+  const cellPadPx = density === 'ultra' ? 6 : density === 'compact' ? 7 : 9;
+
+  let maxOrderChars = 9; // 'เลขออเดอร์'
+  let maxPhoneChars = 8; // 'เบอร์โทร'
+  let maxItemChars = 8; // 'ชื่อสินค้า'
+  let maxPackChars = 3; // 'แพค'
+
+  for (const ord of orders) {
+    const orderLen =
+      measureVisualChars(ord.orderNumber) + (ord.slaPriority === 'critical' ? 3.5 : 0);
+    if (orderLen > maxOrderChars) maxOrderChars = orderLen;
+
+    const phoneLen = measureVisualChars(ord.phone || '-');
+    if (phoneLen > maxPhoneChars) maxPhoneChars = phoneLen;
+
+    const multi = ord.items.length > 1;
+    for (const it of ord.items) {
+      const itemLen = measureVisualChars(it.displayName) + (multi ? 2 : 0);
+      if (itemLen > maxItemChars) maxItemChars = itemLen;
+      const packLen = String(it.totalPacks.toLocaleString()).length;
+      if (packLen > maxPackChars) maxPackChars = packLen;
+    }
+    const totalPackLen = String(ord.totalPacks.toLocaleString()).length;
+    if (totalPackLen > maxPackChars) maxPackChars = totalPackLen;
+  }
+
+  const idxPct = 2.2;
+  const orderPct = Number(
+    clampNum(((maxOrderChars * monoCharPx + cellPadPx + 6) / pagePx) * 100, 7.6, 16.5).toFixed(2)
+  );
+  const phonePct = Number(
+    clampNum(((maxPhoneChars * monoCharPx + cellPadPx + 6) / pagePx) * 100, 5.4, 8.8).toFixed(2)
+  );
+  const itemsPct = Number(
+    clampNum(((maxItemChars * textCharPx + cellPadPx + 8) / pagePx) * 100, 7.5, 22.0).toFixed(2)
+  );
+  const packsPct = Number(
+    clampNum(((Math.max(30, maxPackChars * monoCharPx + cellPadPx + 7)) / pagePx) * 100, 3.0, 4.6).toFixed(2)
+  );
+  const donePct = 2.8;
+  const recipientPct = 9.8;
+  let notesPct = 13.0;
+  let addressPct = Number(
+    (100 - idxPct - orderPct - recipientPct - phonePct - itemsPct - packsPct - notesPct - donePct).toFixed(2)
+  );
+  if (addressPct < 24.0) {
+    const deficit = 24.0 - addressPct;
+    notesPct = Math.max(9.5, Number((notesPct - deficit).toFixed(2)));
+    addressPct = Number(
+      (100 - idxPct - orderPct - recipientPct - phonePct - itemsPct - packsPct - notesPct - donePct).toFixed(2)
+    );
+  }
+
+  return {
+    idxPct,
+    orderPct,
+    recipientPct,
+    phonePct,
+    addressPct,
+    itemsPct,
+    packsPct,
+    notesPct,
+    donePct,
+  };
+}
+
 function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintParams): string {
   const printedAt = new Date().toLocaleString('th-TH', {
     day: '2-digit',
@@ -135,6 +234,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
   });
 
   const density = getDensityTier(params.orders.length);
+  const colWidths = computeFittedColumnWidths(params.orders, density);
 
   // Ultra-compact inline pick-list chips (grouped by product name)
   const productChipsHtml = params.productSummary
@@ -230,6 +330,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       @page { size: A4 landscape; margin: 4.5mm 5.5mm; }
       html, body { font-size: 7.4px; line-height: 1.1; }
       .doc-header { padding-bottom: 3px; margin-bottom: 3.5px; }
+      .doc-logo { width: 24px; height: 24px; }
       .doc-title { font-size: 11px; }
       .doc-meta-line { font-size: 8px; }
       .sku-strip { padding: 3px 5px; margin-bottom: 3.5px; gap: 2px 6px; }
@@ -247,6 +348,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       @page { size: A4 landscape; margin: 5mm 6mm; }
       html, body { font-size: 8px; line-height: 1.15; }
       .doc-header { padding-bottom: 3.5px; margin-bottom: 4px; }
+      .doc-logo { width: 27px; height: 27px; }
       .doc-title { font-size: 11.5px; }
       .doc-meta-line { font-size: 8.5px; }
       .sku-strip { padding: 3.5px 6px; margin-bottom: 4px; gap: 3px 7px; }
@@ -263,6 +365,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       @page { size: A4 landscape; margin: 5.5mm 6.5mm; }
       html, body { font-size: 8.6px; line-height: 1.2; }
       .doc-header { padding-bottom: 4px; margin-bottom: 5px; }
+      .doc-logo { width: 30px; height: 30px; }
       .doc-title { font-size: 12px; }
       .doc-meta-line { font-size: 9px; }
       .sku-strip { padding: 4px 7px; margin-bottom: 5px; gap: 3px 8px; }
@@ -305,13 +408,25 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       print-color-adjust: exact;
     }
 
-    /* Compact 2-Row Document Header (Title + Details/Metrics left, Date top-right) */
+    /* Compact 2-Row Document Header (Logo + Title/Details left, Date top-right) */
     .doc-header {
       display: flex;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
       gap: 12px;
       border-bottom: 1.4px solid #0F172A;
+    }
+
+    .doc-brand-group {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .doc-logo {
+      flex-shrink: 0;
+      display: block;
     }
 
     .doc-left {
@@ -354,6 +469,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       font-variant-numeric: tabular-nums;
       flex-shrink: 0;
       text-align: right;
+      align-self: flex-start;
     }
 
     /* Compact Inline Pick-List Strip */
@@ -440,16 +556,16 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       background: #F8FAFC;
     }
 
-    /* Calibrated 9-Column Proportions = 100% of 286mm printable width */
+    /* Dynamically Fitted 9-Column Proportions = 100% of A4 Landscape printable width */
     .col-idx {
-      width: 2.2%;
+      width: ${colWidths.idxPct}%;
       text-align: center !important;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       color: #64748B !important;
     }
 
     .col-order {
-      width: 11.3%;
+      width: ${colWidths.orderPct}%;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -474,7 +590,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-recipient {
-      width: 10.5%;
+      width: ${colWidths.recipientPct}%;
       font-weight: 600;
       white-space: nowrap;
       overflow: hidden;
@@ -482,7 +598,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-phone {
-      width: 7.5%;
+      width: ${colWidths.phonePct}%;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-weight: 600;
       color: #1D4ED8 !important;
@@ -491,7 +607,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-address {
-      width: 34.0%;
+      width: ${colWidths.addressPct}%;
       color: #1E293B !important;
       white-space: nowrap;
       overflow: hidden;
@@ -499,7 +615,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-items {
-      width: 13.5%;
+      width: ${colWidths.itemsPct}%;
       overflow: hidden;
     }
 
@@ -534,7 +650,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-packs {
-      width: 4.5%;
+      width: ${colWidths.packsPct}%;
       text-align: right !important;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-weight: 700;
@@ -555,7 +671,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-notes {
-      width: 13.5%;
+      width: ${colWidths.notesPct}%;
       word-wrap: break-word;
       overflow-wrap: anywhere;
     }
@@ -588,7 +704,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .col-done {
-      width: 3.0%;
+      width: ${colWidths.donePct}%;
       text-align: center !important;
       vertical-align: middle !important;
     }
@@ -658,18 +774,21 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
 </head>
 <body>
   <div class="doc-header">
-    <div class="doc-left">
-      <div class="doc-title">${escapeHtml(params.title)}</div>
-      <div class="doc-meta-line">
-        ${escapeHtml(params.subtitle)}${
-          vehicleInfoParts.length > 0 ? ` · ${escapeHtml(vehicleInfoParts.join(' · '))}` : ''
-        } · จุดส่ง <strong>${params.stopCount}${params.maxStops ? `/${params.maxStops}` : ''}</strong> · แพคจริง <strong class="accent">${params.totalPacks.toLocaleString()}${
-          params.maxPacks ? `/${params.maxPacks.toLocaleString()}` : ''
-        }</strong>${
-          params.taxInvoiceCount > 0
-            ? ` · <span class="tax-alert">ใบกำกับ ${params.taxInvoiceCount} ชุด</span>`
-            : ''
-        }
+    <div class="doc-brand-group">
+      ${TOTAL_EMBLEM_SVG}
+      <div class="doc-left">
+        <div class="doc-title">${escapeHtml(params.title)}</div>
+        <div class="doc-meta-line">
+          ${escapeHtml(params.subtitle)}${
+            vehicleInfoParts.length > 0 ? ` · ${escapeHtml(vehicleInfoParts.join(' · '))}` : ''
+          } · จุดส่ง <strong>${params.stopCount}${params.maxStops ? `/${params.maxStops}` : ''}</strong> · แพคจริง <strong class="accent">${params.totalPacks.toLocaleString()}${
+            params.maxPacks ? `/${params.maxPacks.toLocaleString()}` : ''
+          }</strong>${
+            params.taxInvoiceCount > 0
+              ? ` · <span class="tax-alert">ใบกำกับ ${params.taxInvoiceCount} ชุด</span>`
+              : ''
+          }
+        </div>
       </div>
     </div>
     <div class="doc-date-right doc-meta-line">วันที่ ${escapeHtml(params.planDateLabel)}</div>
