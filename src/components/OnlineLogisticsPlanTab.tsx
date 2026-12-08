@@ -49,6 +49,8 @@ import {
   CheckCircle2,
   PackageX,
   Pencil,
+  Bike,
+  ArrowDownToLine,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
@@ -493,10 +495,31 @@ function getStatusSelectClasses(status: OnlineDeliveryStatus): string {
       return 'bg-slate-100 text-slate-700 border-slate-300';
     case 'carryover':
       return 'bg-indigo-50 text-indigo-700 border-indigo-200';
+    case 'mc_inbox':
+      return 'bg-cyan-50 text-cyan-800 border-cyan-200';
     case 'pending':
     default:
       return 'bg-amber-50 text-amber-700 border-amber-200';
   }
+}
+
+function extractMcSalespersonName(sellerNote?: string): string {
+  const match = String(sellerNote || '').match(/เซลล์:\s*([^·\[\n]+)/);
+  return match?.[1]?.trim() || '';
+}
+
+function extractMcPaymentTag(buyerNote?: string): {
+  label: string;
+  tone: 'amber' | 'emerald' | 'indigo' | 'slate';
+} | null {
+  const raw = String(buyerNote || '');
+  const cashMatch = raw.match(/\[(เก็บเงินสดหน้างาน[^\]]*)\]/);
+  if (cashMatch?.[1]) return { label: cashMatch[1].trim(), tone: 'amber' };
+  const transferMatch = raw.match(/\[(โอนเงินแล้ว[^\]]*)\]/);
+  if (transferMatch?.[1]) return { label: transferMatch[1].trim(), tone: 'emerald' };
+  const creditMatch = raw.match(/\[(เครดิต[^\]]*)\]/);
+  if (creditMatch?.[1]) return { label: creditMatch[1].trim(), tone: 'indigo' };
+  return null;
 }
 
 function getSlaTextClasses(priority: SlaPriorityLevel): string {
@@ -664,8 +687,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   // View & filter state
   const [viewMode, setViewMode] = useState<
-    'by_truck' | 'route_map' | 'by_postal' | 'backlog' | 'held_excluded' | 'all_rows'
+    'by_truck' | 'mc_inbox' | 'route_map' | 'by_postal' | 'backlog' | 'held_excluded' | 'all_rows'
   >('by_truck');
+  const [mcDateFilter, setMcDateFilter] = useState<'all' | 'selected_date'>('all');
+  const [selectedMcOrderKeys, setSelectedMcOrderKeys] = useState<Set<string>>(() => new Set());
+  const [mcRouteOverrides, setMcRouteOverrides] = useState<Record<string, string>>({});
+  const [isPullingMcOrders, setIsPullingMcOrders] = useState<boolean>(false);
   const [focusedMapTripId, setFocusedMapTripId] = useState<string | null>(null);
 
   // Backlog Rollover state (next working day Mon-Sat + local fallback store when Sheets offline)
@@ -1520,6 +1547,79 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
     return map;
   }, [fullGroupedDataset.groupedOrders]);
+
+  // Motorcycle Sales Inbox Queue across ALL dates (held until dispatcher clicks "ดึงเข้าแผนจัดรถ")
+  const mcInboxOrdersAllDates = useMemo(() => {
+    const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
+    const mcRows = sourceRows
+      .filter((r) => r.deliveryStatus === 'mc_inbox')
+      .map((r) => enrichOnlineOrderRow(r, skuRules));
+    if (mcRows.length === 0) return [] as Array<{ order: OnlineGroupedOrder; planDate: string }>;
+
+    const byDate = new Map<string, OnlineOrderRawRow[]>();
+    for (const r of mcRows) {
+      const d = String(r.planDate || selectedPlanDate).trim() || selectedPlanDate;
+      const list = byDate.get(d) || [];
+      list.push(r);
+      byDate.set(d, list);
+    }
+
+    const entries: Array<{ order: OnlineGroupedOrder; planDate: string }> = [];
+    for (const [planDate, rowsForDate] of byDate.entries()) {
+      const grouped = groupOnlineOrdersByPostalCode(rowsForDate, {
+        planDateIso: planDate,
+        skuRules,
+      });
+      for (const ord of grouped.mcInboxOrders) {
+        entries.push({ order: ord, planDate });
+      }
+    }
+
+    entries.sort((a, b) => {
+      const aMatch = a.planDate === selectedPlanDate ? 0 : 1;
+      const bMatch = b.planDate === selectedPlanDate ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+      if (a.planDate !== b.planDate) return a.planDate.localeCompare(b.planDate);
+      return b.order.orderNumber.localeCompare(a.order.orderNumber);
+    });
+    return entries;
+  }, [sheetAllRows, localCarryoverRows, canUseSheets, skuRules, selectedPlanDate]);
+
+  const visibleMcInboxEntries = useMemo(() => {
+    const q = deferredSearchTerm.trim().toLowerCase();
+    return mcInboxOrdersAllDates.filter(({ order, planDate }) => {
+      if (mcDateFilter === 'selected_date' && planDate !== selectedPlanDate) return false;
+      if (!q) return true;
+      return (
+        order.orderNumber.toLowerCase().includes(q) ||
+        order.recipientName.toLowerCase().includes(q) ||
+        order.phone.toLowerCase().includes(q) ||
+        order.address.toLowerCase().includes(q) ||
+        order.postalCode.toLowerCase().includes(q) ||
+        order.sellerNote.toLowerCase().includes(q) ||
+        order.buyerNote.toLowerCase().includes(q) ||
+        order.items.some(
+          (it) =>
+            it.productName.toLowerCase().includes(q) || it.sku.toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [mcInboxOrdersAllDates, mcDateFilter, selectedPlanDate, deferredSearchTerm]);
+
+  const mcInboxTotalPacks = useMemo(
+    () => mcInboxOrdersAllDates.reduce((s, e) => s + e.order.totalPacks, 0),
+    [mcInboxOrdersAllDates]
+  );
+
+  const mcInboxForSelectedDateCount = useMemo(
+    () => mcInboxOrdersAllDates.filter((e) => e.planDate === selectedPlanDate).length,
+    [mcInboxOrdersAllDates, selectedPlanDate]
+  );
+
+  const pulledMcOrdersForSelectedDate = useMemo(
+    () => fullGroupedDataset.waterOrders.filter((ord) => isSalesMotocycleRow(ord)),
+    [fullGroupedDataset.waterOrders]
+  );
 
   // Filtered rows for interactive tables/views (short-circuits to activeRows reference when unfiltered)
   const baseFilteredRows = useMemo(() => {
@@ -2413,9 +2513,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return changed ? { ...prev, orders: nextOrders } : prev;
     });
 
+    const targetPlanDate =
+      order.deliveryStatus === 'mc_inbox'
+        ? order.rows?.[0]?.planDate || selectedPlanDate
+        : selectedPlanDate;
+
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map((r) =>
-        r.planDate === selectedPlanDate && matchOrderRow(r) ? applyCustomNoteToRow(r) : r
+        r.planDate === targetPlanDate && matchOrderRow(r) ? applyCustomNoteToRow(r) : r
       );
       setLocalCarryoverRows(nextLocal);
       saveLocalCarryoverRows(nextLocal);
@@ -2428,14 +2533,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return;
     }
 
-    const affectedSavedRows = savedRowsForSelectedDate
+    const affectedSavedRows = (
+      order.deliveryStatus === 'mc_inbox'
+        ? sheetAllRows.filter((r) => r.planDate === targetPlanDate)
+        : savedRowsForSelectedDate
+    )
       .filter(matchOrderRow)
       .map(applyCustomNoteToRow);
 
     if (affectedSavedRows.length > 0 && spreadsheetId) {
       setSheetAllRows((prev) =>
         prev.map((r) =>
-          r.planDate === selectedPlanDate && matchOrderRow(r) ? applyCustomNoteToRow(r) : r
+          r.planDate === targetPlanDate && matchOrderRow(r) ? applyCustomNoteToRow(r) : r
         )
       );
       setIsSavingCustomNote(true);
@@ -2600,6 +2709,199 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       'ดึงกลับเข้าแผนวันนี้แล้ว',
       `คืน ${orders.length} ออเดอร์กลับเข้าคิวจัดรถวันที่ ${formatThaiShortDate(selectedPlanDate)}`
     );
+  };
+
+  // Pull Motorcycle Sales inbox order(s) into today's active delivery truck plan
+  const handlePullMcOrdersToPlan = async (orders: OnlineGroupedOrder[]) => {
+    if (orders.length === 0) return;
+
+    const orderByKey = new Map<string, OnlineGroupedOrder>();
+    const orderKeyByNum = new Map<string, string>();
+    for (const ord of orders) {
+      const normNum = String(ord.orderNumber || '').trim().toUpperCase();
+      if (!normNum) continue;
+      orderByKey.set(ord.orderGroupKey, ord);
+      orderKeyByNum.set(normNum, ord.orderGroupKey);
+    }
+    if (orderKeyByNum.size === 0) return;
+
+    // Resolve target route & driver per order (explicit dropdown choice > postal rule > auto-routing)
+    const targetAssignByNum = new Map<string, { route: string; driver: string }>();
+    for (const ord of orders) {
+      const normNum = String(ord.orderNumber || '').trim().toUpperCase();
+      if (!normNum) continue;
+      const overrideRoute = String(mcRouteOverrides[ord.orderGroupKey] || '').trim();
+      const hasValidZip =
+        !ord.isMasked &&
+        ord.postalCode &&
+        ord.postalCode !== 'MASKED' &&
+        ord.postalCode !== 'UNKNOWN' &&
+        /^\d{5}$/.test(ord.postalCode);
+
+      let resolvedRoute = '';
+      let resolvedDriver = '';
+
+      if (overrideRoute && overrideRoute !== 'AUTO') {
+        resolvedRoute = overrideRoute;
+        const matchedTrip = plannedTrips.find(
+          (t) => t.tripId === overrideRoute || t.baseZone === overrideRoute
+        );
+        const matchedMapping = postalMappings.find(
+          (m) => m.routeName === overrideRoute && m.driverName
+        );
+        resolvedDriver = matchedTrip?.driverName || matchedMapping?.driverName || '';
+      } else if (hasValidZip) {
+        const mapped = postalMappingMap.get(ord.postalCode);
+        resolvedRoute = routeAssignments[ord.postalCode] || mapped?.routeName || '';
+        resolvedDriver = driverAssignments[ord.postalCode] || mapped?.driverName || '';
+      }
+
+      targetAssignByNum.set(normNum, { route: resolvedRoute, driver: resolvedDriver });
+    }
+
+    const totalPacks = orders.reduce((s, o) => s + o.totalPacks, 0);
+    const applyRowPull = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
+      if (row.deliveryStatus !== 'mc_inbox') return row;
+      const normNum = String(row.orderNumber || '').trim().toUpperCase();
+      const assign = targetAssignByNum.get(normNum);
+      if (!assign) return row;
+      return {
+        ...row,
+        planDate: selectedPlanDate,
+        deliveryStatus: 'pending' as OnlineDeliveryStatus,
+        assignedRoute: assign.route,
+        assignedDriver: assign.driver,
+        updatedAt: new Date().toLocaleString('th-TH'),
+      };
+    };
+
+    const pulledKeys = new Set(orders.map((o) => o.orderGroupKey));
+
+    if (!canUseSheets) {
+      const nextLocal = localCarryoverRows.map(applyRowPull);
+      setLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal);
+      setSelectedMcOrderKeys((prev) => {
+        const next = new Set(prev);
+        pulledKeys.forEach((k) => next.delete(k));
+        return next;
+      });
+      setMcRouteOverrides((prev) => {
+        const next = { ...prev };
+        pulledKeys.forEach((k) => delete next[k]);
+        return next;
+      });
+      onShowToast?.(
+        'success',
+        'ดึงเข้าแผนจัดรถเรียบร้อย',
+        `นำงานเซลล์มอเตอร์ไซค์ ${orders.length} ออเดอร์ (${totalPacks.toLocaleString()} แพค) เข้าแผนวันที่ ${formatThaiShortDate(selectedPlanDate)}`
+      );
+      return;
+    }
+
+    const affectedRows = sheetAllRows
+      .filter(
+        (r) =>
+          r.deliveryStatus === 'mc_inbox' &&
+          targetAssignByNum.has(String(r.orderNumber || '').trim().toUpperCase())
+      )
+      .map(applyRowPull);
+
+    if (affectedRows.length === 0) return;
+
+    setSheetAllRows((prev) => prev.map(applyRowPull));
+    setIsPullingMcOrders(true);
+    try {
+      if (spreadsheetId) {
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+      }
+      setSelectedMcOrderKeys((prev) => {
+        const next = new Set(prev);
+        pulledKeys.forEach((k) => next.delete(k));
+        return next;
+      });
+      setMcRouteOverrides((prev) => {
+        const next = { ...prev };
+        pulledKeys.forEach((k) => delete next[k]);
+        return next;
+      });
+      onShowToast?.(
+        'success',
+        'ดึงเข้าแผนจัดรถเรียบร้อย',
+        `นำงานเซลล์มอเตอร์ไซค์ ${orders.length} ออเดอร์ (${totalPacks.toLocaleString()} แพค) เข้าแผนวันที่ ${formatThaiShortDate(selectedPlanDate)} แล้ว`
+      );
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'ดึงเข้าแผนจัดรถไม่สำเร็จ',
+        err?.message || 'กรุณาลองใหม่อีกครั้ง'
+      );
+      await loadFromGoogleSheets(true, 'plan_only');
+    } finally {
+      setIsPullingMcOrders(false);
+    }
+  };
+
+  // Return a pulled (not yet delivered/completed) Motorcycle Sales order back to the Motorcycle Sales queue tab
+  const handleReturnMcOrderToInbox = async (order: OnlineGroupedOrder) => {
+    const normNum = String(order.orderNumber || '').trim().toUpperCase();
+    if (!normNum) return;
+
+    const applyReturn = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
+      if (
+        row.planDate !== selectedPlanDate ||
+        String(row.orderNumber || '').trim().toUpperCase() !== normNum
+      ) {
+        return row;
+      }
+      return {
+        ...row,
+        deliveryStatus: 'mc_inbox' as OnlineDeliveryStatus,
+        assignedRoute: '',
+        assignedDriver: '',
+        updatedAt: new Date().toLocaleString('th-TH'),
+      };
+    };
+
+    if (!canUseSheets) {
+      const nextLocal = localCarryoverRows.map(applyReturn);
+      setLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal);
+      onShowToast?.(
+        'info',
+        'ส่งกลับแถบงานเซลล์มอเตอร์ไซค์แล้ว',
+        `ย้ายออเดอร์ ${order.orderNumber} กลับไปพักในแถบงานเซลล์มอเตอร์ไซค์`
+      );
+      return;
+    }
+
+    const affectedRows = savedRowsForSelectedDate
+      .filter((r) => String(r.orderNumber || '').trim().toUpperCase() === normNum)
+      .map(applyReturn);
+
+    if (affectedRows.length === 0) return;
+
+    setSheetAllRows((prev) => prev.map(applyReturn));
+    setIsPullingMcOrders(true);
+    try {
+      if (spreadsheetId) {
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+      }
+      onShowToast?.(
+        'info',
+        'ส่งกลับแถบงานเซลล์มอเตอร์ไซค์แล้ว',
+        `ย้ายออเดอร์ ${order.orderNumber} กลับไปพักในแถบงานเซลล์มอเตอร์ไซค์เรียบร้อย`
+      );
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'ส่งกลับไม่สำเร็จ',
+        err?.message || 'กรุณาลองใหม่อีกครั้ง'
+      );
+      await loadFromGoogleSheets(true, 'plan_only');
+    } finally {
+      setIsPullingMcOrders(false);
+    }
   };
 
   // Rollover deferred/unfinished orders to next working day (Mon-Sat) in Google Sheets or local storage (2A + 3A)
@@ -4199,8 +4501,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         onPullOrders={handlePullPriorDayOrders}
       />
 
-      {/* Empty State when no data on selected date and no staged upload */}
-      {activeRows.length === 0 ? (
+      {/* Empty State when no data on selected date, no staged upload, and no Motorcycle Sales inbox orders */}
+      {activeRows.length === 0 && mcInboxOrdersAllDates.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-12 text-center space-y-4">
           <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
             <Upload className="w-6 h-6" />
@@ -4323,6 +4625,16 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   title="คลิกเพื่อกรองเฉพาะออเดอร์ขอใบกำกับภาษี"
                 >
                   ใบกำกับภาษี {datasetSummary.taxInvoiceCount}
+                </button>
+              )}
+
+              {mcInboxOrdersAllDates.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('mc_inbox')}
+                  className="text-cyan-700 font-bold hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  งานมอเตอร์ไซค์ {mcInboxOrdersAllDates.length}
                 </button>
               )}
 
@@ -4610,6 +4922,24 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   <span>จัดแผนรถ ({plannedTrips.length} คัน)</span>
                 </button>
                 <button
+                  id="tab-logistics-mc-inbox"
+                  type="button"
+                  onClick={() => setViewMode('mc_inbox')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                    viewMode === 'mc_inbox'
+                      ? 'bg-white text-cyan-700 shadow-2xs'
+                      : mcInboxOrdersAllDates.length > 0
+                      ? 'text-cyan-800 hover:text-cyan-950'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Bike className="w-3.5 h-3.5" />
+                  <span>งานเซลล์มอเตอร์ไซค์ ({mcInboxOrdersAllDates.length})</span>
+                  {mcInboxOrdersAllDates.length > 0 && viewMode !== 'mc_inbox' && (
+                    <span className="w-2 h-2 rounded-full bg-cyan-500 shrink-0" />
+                  )}
+                </button>
+                <button
                   type="button"
                   onClick={() => setViewMode('route_map')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
@@ -4745,13 +5075,25 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               </div>
 
               {visibleTrips.length === 0 ? (
-                <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
+                <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
                   <div className="text-sm font-bold text-slate-800">
                     ไม่พบออเดอร์น้ำดื่มพร้อมจัดรถตามเงื่อนไขที่กรอง
                   </div>
                   <p className="text-xs text-slate-500">
-                    ลองล้างตัวกรอง หรือตรวจสอบออเดอร์ที่ยังปิดบังที่อยู่ (****) ในแท็บ "รอเปิดที่อยู่ / ไม่ใช่น้ำดื่ม"
+                    ลองล้างตัวกรอง อัปโหลดไฟล์ BigSeller หรือดึงออเดอร์จากแถบงานเซลล์มอเตอร์ไซค์เข้าแผนจัดรถ
                   </p>
+                  {mcInboxOrdersAllDates.length > 0 && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('mc_inbox')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <Bike className="w-4 h-4" />
+                        <span>เปิดแถบงานเซลล์มอเตอร์ไซค์ ({mcInboxOrdersAllDates.length} ออเดอร์รอดึง)</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -5984,6 +6326,526 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {/* ========================================================================
+              4B-1B. VIEW MODE: MOTORCYCLE SALES INBOX (งานเซลล์มอเตอร์ไซค์)
+             ======================================================================== */}
+          {viewMode === 'mc_inbox' && (
+            <div className="space-y-4">
+              {/* Pending Queue Card */}
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+                <div className="px-4 py-4 border-b border-slate-200 bg-cyan-50/40 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <Bike className="w-4 h-4 text-cyan-700 shrink-0" />
+                      <h3 className="text-sm font-bold text-slate-900">
+                        งานเซลล์มอเตอร์ไซค์ — รอดึงเข้าแผนจัดรถ ({mcInboxOrdersAllDates.length} ออเดอร์ ·{' '}
+                        {mcInboxTotalPacks.toLocaleString()} แพค)
+                      </h3>
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      ออเดอร์ที่เซลล์มอเตอร์ไซค์คีย์เข้ามาจะพักอยู่ในแถบนี้ก่อน — กดปุ่ม{' '}
+                      <strong>&ldquo;ดึงเข้าแผนจัดรถ&rdquo;</strong> เพื่อนำเข้าแผนจัดส่งวันที่{' '}
+                      <strong className="text-[#1D4ED8]">{formatThaiShortDate(selectedPlanDate)}</strong>{' '}
+                      และจัดสายรถให้ทันที
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {mcInboxOrdersAllDates.length > 0 && (
+                      <div className="inline-flex items-center p-0.5 rounded-xl bg-white border border-slate-200 text-[11px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setMcDateFilter('all')}
+                          className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                            mcDateFilter === 'all'
+                              ? 'bg-slate-900 text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          ทุกวัน ({mcInboxOrdersAllDates.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMcDateFilter('selected_date')}
+                          className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                            mcDateFilter === 'selected_date'
+                              ? 'bg-slate-900 text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          ตรงวันที่แผน ({mcInboxForSelectedDateCount})
+                        </button>
+                      </div>
+                    )}
+
+                    {canUseSheets && (
+                      <button
+                        type="button"
+                        disabled={isLoadingSheets || isPullingMcOrders}
+                        onClick={() => void loadFromGoogleSheets(false, 'plan_only')}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        title="โหลดออเดอร์เซลล์มอเตอร์ไซค์ล่าสุดจาก Google Sheets"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${isLoadingSheets ? 'animate-spin text-[#1D4ED8]' : ''}`}
+                        />
+                        <span>รีเฟรช</span>
+                      </button>
+                    )}
+
+                    {(() => {
+                      const selectedVisibleOrders = visibleMcInboxEntries
+                        .map((e) => e.order)
+                        .filter((o) => selectedMcOrderKeys.has(o.orderGroupKey));
+                      if (selectedVisibleOrders.length > 0) {
+                        return (
+                          <button
+                            type="button"
+                            disabled={isPullingMcOrders}
+                            onClick={() => void handlePullMcOrdersToPlan(selectedVisibleOrders)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            {isPullingMcOrders ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <ArrowDownToLine className="w-3.5 h-3.5" />
+                            )}
+                            <span>ดึงที่เลือกเข้าแผน ({selectedVisibleOrders.length})</span>
+                          </button>
+                        );
+                      }
+                      return null;
+                    })()}
+
+                    {visibleMcInboxEntries.length > 0 && (
+                      <button
+                        id="btn-pull-all-mc-to-plan"
+                        type="button"
+                        disabled={isPullingMcOrders}
+                        onClick={() =>
+                          void handlePullMcOrdersToPlan(visibleMcInboxEntries.map((e) => e.order))
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {isPullingMcOrders ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ArrowDownToLine className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          ดึงทั้งหมดเข้าแผนจัดรถ ({visibleMcInboxEntries.length})
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {visibleMcInboxEntries.length === 0 ? (
+                  <div className="p-10 text-center space-y-2.5">
+                    <div className="w-11 h-11 rounded-2xl bg-cyan-50 text-cyan-600 flex items-center justify-center mx-auto">
+                      <Bike className="w-5 h-5" />
+                    </div>
+                    <div className="text-sm font-bold text-slate-800">
+                      {mcInboxOrdersAllDates.length === 0
+                        ? 'ยังไม่มีออเดอร์เซลล์มอเตอร์ไซค์รอดึงเข้าแผน'
+                        : 'ไม่พบออเดอร์ตามเงื่อนไขที่กรอง'}
+                    </div>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                      {mcInboxOrdersAllDates.length === 0
+                        ? 'เมื่อพนักงานขายหน่วยรถจักรยานยนต์ (Motocycle) คีย์ออเดอร์ใหม่เข้ามา รายการจะปรากฏในแถบนี้เพื่อให้กดดึงเข้าแผนจัดรถได้ทันที'
+                        : 'ลองเปลี่ยนตัวกรองเป็น "ทุกวัน" หรือล้างคำค้นหา'}
+                    </p>
+                    {plannedTrips.length > 0 && mcInboxOrdersAllDates.length === 0 && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('by_truck')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>ไปหน้าจัดแผนรถ ({plannedTrips.length} คัน)</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 bg-slate-50/70">
+                          <th className="py-2.5 pl-3.5 pr-1.5 w-8 text-center">
+                            <input
+                              type="checkbox"
+                              aria-label="เลือกออเดอร์เซลล์มอเตอร์ไซค์ทั้งหมด"
+                              checked={
+                                visibleMcInboxEntries.length > 0 &&
+                                visibleMcInboxEntries.every((e) =>
+                                  selectedMcOrderKeys.has(e.order.orderGroupKey)
+                                )
+                              }
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setSelectedMcOrderKeys((prev) => {
+                                  const next = new Set(prev);
+                                  visibleMcInboxEntries.forEach((entry) => {
+                                    if (checked) next.add(entry.order.orderGroupKey);
+                                    else next.delete(entry.order.orderGroupKey);
+                                  });
+                                  return next;
+                                });
+                              }}
+                              className="w-3.5 h-3.5 rounded border-slate-300 text-[#1D4ED8] cursor-pointer"
+                            />
+                          </th>
+                          <th className="py-2.5 px-1.5 w-8 text-center">#</th>
+                          <th className="py-2.5 px-2 whitespace-nowrap">วันขอส่ง / ปณ.</th>
+                          <th className="py-2.5 px-2 w-[175px] whitespace-nowrap">ออเดอร์ / เซลล์</th>
+                          <th className="py-2.5 px-2">ลูกค้า / ที่อยู่ / หมายเหตุ</th>
+                          <th className="py-2.5 px-2 min-w-[200px]">สินค้า</th>
+                          <th className="py-2.5 px-2 w-[68px] text-right whitespace-nowrap">แพค</th>
+                          <th className="py-2.5 pl-2 pr-3.5 text-right whitespace-nowrap">
+                            สายรถปลายทาง / ดึงเข้าแผน
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {visibleMcInboxEntries.map(({ order: ord, planDate }, idx) => {
+                          const isChecked = selectedMcOrderKeys.has(ord.orderGroupKey);
+                          const salespersonName = extractMcSalespersonName(ord.sellerNote);
+                          const paymentTag = extractMcPaymentTag(ord.buyerNote);
+                          const hasValidZip =
+                            !ord.isMasked &&
+                            ord.postalCode &&
+                            ord.postalCode !== 'MASKED' &&
+                            ord.postalCode !== 'UNKNOWN' &&
+                            /^\d{5}$/.test(ord.postalCode);
+                          const suggestedZone = hasValidZip ? getZoneForPostal(ord.postalCode) : '';
+                          const chosenRoute = mcRouteOverrides[ord.orderGroupKey] || 'AUTO';
+                          const displayNote = buildCleanOrderDisplayNote(ord);
+
+                          return (
+                            <tr
+                              key={`${planDate}::${ord.orderGroupKey}`}
+                              className={`align-top transition-colors ${
+                                isChecked ? 'bg-cyan-50/40' : 'hover:bg-slate-50/70'
+                              }`}
+                            >
+                              <td className="py-2.5 pl-3.5 pr-1.5 text-center">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`เลือกออเดอร์ ${ord.orderNumber}`}
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    const nextChecked = e.target.checked;
+                                    setSelectedMcOrderKeys((prev) => {
+                                      const next = new Set(prev);
+                                      if (nextChecked) next.add(ord.orderGroupKey);
+                                      else next.delete(ord.orderGroupKey);
+                                      return next;
+                                    });
+                                  }}
+                                  className="w-3.5 h-3.5 rounded border-slate-300 text-[#1D4ED8] cursor-pointer mt-0.5"
+                                />
+                              </td>
+                              <td className="py-2.5 px-1.5 text-center font-mono tabular-nums text-[11px] text-slate-400">
+                                {idx + 1}
+                              </td>
+                              <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
+                                <div className="flex items-center gap-1">
+                                  <span className="font-semibold text-slate-800 text-[11px]">
+                                    {formatThaiShortDate(planDate)}
+                                  </span>
+                                  {planDate === selectedPlanDate && (
+                                    <span className="text-[10px] font-bold text-cyan-700">
+                                      · ตรงวันแผน
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 font-mono font-bold text-[#1D4ED8] leading-tight">
+                                  {hasValidZip ? ord.postalCode : (
+                                    <span className="font-sans text-[11px] font-semibold text-amber-700">
+                                      ไม่ระบุ ปณ.
+                                    </span>
+                                  )}
+                                </div>
+                                {suggestedZone && (
+                                  <div
+                                    className="text-[10px] text-slate-500 truncate max-w-[135px] mt-0.5"
+                                    title={suggestedZone}
+                                  >
+                                    {suggestedZone}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
+                                <div className="font-mono font-bold text-slate-900 text-[11px] leading-tight">
+                                  {ord.orderNumber}
+                                </div>
+                                <div className="mt-0.5 text-[11px] font-semibold text-cyan-700 truncate max-w-[165px]">
+                                  {salespersonName || 'เซลล์มอเตอร์ไซค์'}
+                                </div>
+                                {paymentTag && (
+                                  <div
+                                    className={`mt-0.5 text-[10px] font-semibold truncate max-w-[165px] ${
+                                      paymentTag.tone === 'amber'
+                                        ? 'text-amber-700'
+                                        : paymentTag.tone === 'emerald'
+                                        ? 'text-emerald-700'
+                                        : 'text-indigo-700'
+                                    }`}
+                                    title={paymentTag.label}
+                                  >
+                                    {paymentTag.label}
+                                  </div>
+                                )}
+                                {ord.orderTime && (
+                                  <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                                    คีย์ {formatCompactOrderTime(ord.orderTime)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-2 min-w-[200px] max-w-[280px]">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className="font-semibold text-slate-900 truncate"
+                                    title={ord.recipientName || '-'}
+                                  >
+                                    {ord.recipientName || '-'}
+                                  </span>
+                                  {ord.phone && (
+                                    <a
+                                      href={toTelHref(ord.phone)}
+                                      className="font-mono text-[11px] text-slate-500 hover:text-[#1D4ED8] shrink-0"
+                                    >
+                                      {ord.phone}
+                                    </a>
+                                  )}
+                                </div>
+                                <div
+                                  className="text-slate-600 text-[11px] truncate mt-0.5"
+                                  title={ord.address || '-'}
+                                >
+                                  {ord.address || '-'}
+                                </div>
+                                <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                                  {getOrderTaxStatus(ord).needsTaxInvoice &&
+                                    renderOrderTaxInvoiceBadge(ord)}
+                                  {displayNote ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => openNoteEditorModal(ord)}
+                                      className="inline-flex items-center gap-1 text-[10px] text-amber-800 hover:text-amber-950 hover:underline cursor-pointer max-w-full truncate"
+                                      title={`${displayNote}\n(คลิกเพื่อแก้ไขหมายเหตุ)`}
+                                    >
+                                      <Pencil className="w-2.5 h-2.5 shrink-0" />
+                                      <span className="truncate">{displayNote}</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => openNoteEditorModal(ord)}
+                                      className="inline-flex items-center gap-0.5 text-[10px] text-slate-400 hover:text-[#1D4ED8] cursor-pointer"
+                                    >
+                                      <Plus className="w-2.5 h-2.5" />
+                                      <span>เพิ่มหมายเหตุ</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-2 min-w-[200px] max-w-[260px]">
+                                <div className="space-y-0.5">
+                                  {ord.items
+                                    .filter((it) => !it.isNonWater)
+                                    .map((it, i) => {
+                                      const prodInfo = resolveProductName(it.sku, it.productName);
+                                      return (
+                                        <div
+                                          key={i}
+                                          title={buildProductTooltip(
+                                            prodInfo,
+                                            it.sku,
+                                            `${it.quantity} ชุด (${it.totalPacks} แพค)`
+                                          )}
+                                          className="flex items-baseline justify-between gap-2 leading-snug min-w-0"
+                                        >
+                                          <div className="flex items-baseline gap-1.5 min-w-0">
+                                            <span className="font-mono text-[10px] font-semibold text-slate-500 shrink-0">
+                                              {it.sku || '-'}
+                                            </span>
+                                            <span className="text-slate-800 font-medium truncate">
+                                              {prodInfo.displayName}
+                                            </span>
+                                          </div>
+                                          <span className="font-mono text-[11px] font-bold text-slate-700 tabular-nums shrink-0">
+                                            ×{it.quantity}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                                <div className="font-bold text-[#1D4ED8] leading-tight">
+                                  {ord.totalPacks} แพค
+                                </div>
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  {ord.totalQuantity} หน่วย
+                                </div>
+                              </td>
+                              <td className="py-2.5 pl-2 pr-3.5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <select
+                                    value={chosenRoute}
+                                    onChange={(e) =>
+                                      setMcRouteOverrides((prev) => ({
+                                        ...prev,
+                                        [ord.orderGroupKey]: e.target.value,
+                                      }))
+                                    }
+                                    aria-label={`เลือกสายรถปลายทางสำหรับ ${ord.orderNumber}`}
+                                    className="h-7 max-w-[145px] px-2 rounded-lg border border-slate-200 bg-white text-[11px] font-medium text-slate-700 focus:outline-none focus:border-[#1D4ED8] cursor-pointer"
+                                  >
+                                    <option value="AUTO">
+                                      {hasValidZip ? 'อัตโนมัติตาม ปณ.' : 'จัดสายอัตโนมัติ'}
+                                    </option>
+                                    {plannedTrips.map((t) => (
+                                      <option key={`trip-${t.tripId}`} value={t.tripId}>
+                                        คันที่มี: {t.tripId}
+                                      </option>
+                                    ))}
+                                    {availableRouteOptions
+                                      .filter((r) => !plannedTrips.some((t) => t.tripId === r))
+                                      .map((r) => (
+                                        <option key={`route-${r}`} value={r}>
+                                          {r}
+                                        </option>
+                                      ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    disabled={isPullingMcOrders}
+                                    onClick={() => void handlePullMcOrdersToPlan([ord])}
+                                    className="h-7 px-2.5 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                  >
+                                    <ArrowDownToLine className="w-3 h-3" />
+                                    <span>ดึงเข้าแผนจัดรถ</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Already-pulled Motorcycle Sales orders for selectedPlanDate */}
+              {pulledMcOrdersForSelectedDate.length > 0 && (
+                <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <h4 className="text-xs font-bold text-slate-900">
+                        ออเดอร์เซลล์มอเตอร์ไซค์ที่ดึงเข้าแผนวันที่ {formatThaiShortDate(selectedPlanDate)} แล้ว (
+                        {pulledMcOrdersForSelectedDate.length} ออเดอร์ ·{' '}
+                        {pulledMcOrdersForSelectedDate
+                          .reduce((s, o) => s + o.totalPacks, 0)
+                          .toLocaleString()}{' '}
+                        แพค)
+                      </h4>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('by_truck')}
+                      className="text-xs font-bold text-[#1D4ED8] hover:underline cursor-pointer"
+                    >
+                      ดูในหน้าจัดแผนรถ →
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-500 bg-slate-50/40">
+                          <th className="py-2 pl-4 pr-2 whitespace-nowrap">ออเดอร์ / เซลล์</th>
+                          <th className="py-2 px-2">ลูกค้า / ที่อยู่</th>
+                          <th className="py-2 px-2 whitespace-nowrap">สายรถ / คนขับ</th>
+                          <th className="py-2 px-2 text-right whitespace-nowrap">แพค</th>
+                          <th className="py-2 px-2 whitespace-nowrap">สถานะ</th>
+                          <th className="py-2 pl-2 pr-4 text-right whitespace-nowrap">จัดการ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {pulledMcOrdersForSelectedDate.map((ord) => {
+                          const salespersonName = extractMcSalespersonName(ord.sellerNote);
+                          const canReturn =
+                            ord.deliveryStatus === 'pending' || ord.deliveryStatus === 'carryover';
+                          return (
+                            <tr key={ord.orderGroupKey} className="hover:bg-slate-50/60">
+                              <td className="py-2 pl-4 pr-2 whitespace-nowrap">
+                                <div className="font-mono font-bold text-slate-900 text-[11px]">
+                                  {ord.orderNumber}
+                                </div>
+                                <div className="text-[10px] text-cyan-700 font-semibold">
+                                  {salespersonName || 'เซลล์มอเตอร์ไซค์'}
+                                </div>
+                              </td>
+                              <td className="py-2 px-2 max-w-[260px]">
+                                <div className="font-semibold text-slate-800 truncate">
+                                  {ord.recipientName || '-'}
+                                </div>
+                                <div className="text-[11px] text-slate-500 truncate">
+                                  {ord.address || '-'}
+                                </div>
+                              </td>
+                              <td className="py-2 px-2 whitespace-nowrap">
+                                <div className="font-semibold text-slate-800">
+                                  {ord.assignedRoute || getZoneForPostal(ord.postalCode)}
+                                </div>
+                                {ord.assignedDriver && (
+                                  <div className="text-[10px] text-slate-500">
+                                    คนขับ: {ord.assignedDriver}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                                {ord.totalPacks} แพค
+                              </td>
+                              <td className="py-2 px-2 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${getStatusSelectClasses(
+                                    ord.deliveryStatus
+                                  )}`}
+                                >
+                                  {getOnlineStatusLabelThai(ord.deliveryStatus)}
+                                </span>
+                              </td>
+                              <td className="py-2 pl-2 pr-4 text-right whitespace-nowrap">
+                                {canReturn ? (
+                                  <button
+                                    type="button"
+                                    disabled={isPullingMcOrders}
+                                    onClick={() => void handleReturnMcOrderToInbox(ord)}
+                                    className="px-2 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                  >
+                                    ส่งกลับแถบมอเตอร์ไซค์
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

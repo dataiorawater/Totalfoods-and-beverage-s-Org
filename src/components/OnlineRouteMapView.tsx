@@ -286,7 +286,13 @@ function buildStopsForTrip(trip: PlannedTruckTrip): DeliveryStop[] {
   const orderedKeys: string[] = [];
 
   for (const ord of trip.orders) {
-    if (ord.deliveryStatus === 'cancelled' || ord.deliveryStatus === 'deferred') continue;
+    if (
+      ord.deliveryStatus === 'cancelled' ||
+      ord.deliveryStatus === 'deferred' ||
+      ord.deliveryStatus === 'mc_inbox'
+    ) {
+      continue;
+    }
     const addrNorm = (ord.address || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const stopKey = ord.isMasked
       ? `masked::${ord.orderNumber}`

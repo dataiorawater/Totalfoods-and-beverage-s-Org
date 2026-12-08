@@ -6,6 +6,7 @@ import {
   isSyntheticRowId,
 } from '../utils/customerDuplicateUtils';
 import {
+  OnlineDeliveryStatus,
   OnlineOrderRawRow,
   OnlinePostalRouteMapping,
   buildCrossDateOrderSkuKey,
@@ -3360,24 +3361,38 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
       r.sheetsRowIndex >= 2
   );
 
-  // Auto-resolve route/driver from OnlinePostalRoutes if not already assigned
+  const isNewOrder = matchingExisting.length === 0;
+  const hasExplicitDispatchAssignment = Boolean(
+    String(order.deliveryVehicle || '').trim() || String(order.deliveryDriverName || '').trim()
+  );
+  const existingStatus = matchingExisting[0]?.deliveryStatus;
+  const shouldHoldInMcInbox =
+    (isNewOrder &&
+      !hasExplicitDispatchAssignment &&
+      (order.status === 'pending' || order.status === 'confirmed' || !order.status)) ||
+    (!isNewOrder && existingStatus === 'mc_inbox');
+
+  // Auto-resolve route/driver from OnlinePostalRoutes only once order is in active plan (not while held in mc_inbox)
   const matchedPostalRule =
-    postalCode && postalCode.length === 5
+    !shouldHoldInMcInbox && postalCode && postalCode.length === 5
       ? postalRoutes.find((m) => String(m.postalCode || '').trim() === postalCode)
       : undefined;
 
-  const preservedRoute =
-    matchingExisting.find((r) => r.assignedRoute)?.assignedRoute ||
-    order.deliveryVehicle ||
-    matchedPostalRule?.routeName ||
-    '';
-  const preservedDriver =
-    matchingExisting.find((r) => r.assignedDriver)?.assignedDriver ||
-    order.deliveryDriverName ||
-    matchedPostalRule?.driverName ||
-    '';
-  const preservedStatus =
-    matchingExisting.length > 0
+  const preservedRoute = shouldHoldInMcInbox
+    ? ''
+    : matchingExisting.find((r) => r.assignedRoute)?.assignedRoute ||
+      order.deliveryVehicle ||
+      matchedPostalRule?.routeName ||
+      '';
+  const preservedDriver = shouldHoldInMcInbox
+    ? ''
+    : matchingExisting.find((r) => r.assignedDriver)?.assignedDriver ||
+      order.deliveryDriverName ||
+      matchedPostalRule?.driverName ||
+      '';
+  const preservedStatus: OnlineDeliveryStatus = shouldHoldInMcInbox
+    ? 'mc_inbox'
+    : matchingExisting.length > 0
       ? matchingExisting[0].deliveryStatus || mapSalesStatusToOnlineStatus(order.status)
       : mapSalesStatusToOnlineStatus(order.status);
 

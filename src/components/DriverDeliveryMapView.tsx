@@ -678,7 +678,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
 
   // Scoped rows & driver switcher options
   const dateRows = useMemo(
-    () => allPlanRows.filter((r) => r.planDate === selectedDate),
+    () => allPlanRows.filter((r) => r.planDate === selectedDate && r.deliveryStatus !== 'mc_inbox'),
     [allPlanRows, selectedDate]
   );
 

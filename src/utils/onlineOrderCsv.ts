@@ -72,6 +72,7 @@ export function mapOnlineStatusToSalesStatus(status?: OnlineDeliveryStatus | str
       return 'cancelled';
     case 'deferred':
     case 'carryover':
+    case 'mc_inbox':
     case 'pending':
     default:
       return 'pending';
@@ -84,7 +85,8 @@ export type OnlineDeliveryStatus =
   | 'completed'
   | 'cancelled'
   | 'deferred'
-  | 'carryover';
+  | 'carryover'
+  | 'mc_inbox';
 
 export const DEFAULT_VEHICLE_MAX_STOPS = 45;
 export const DEFAULT_VEHICLE_MAX_PACKS = 450;
@@ -397,6 +399,7 @@ const DELIVERY_STATUS_KEEPER_RANK: Record<OnlineDeliveryStatus, number> = {
   carryover: 2,
   deferred: 1,
   pending: 0,
+  mc_inbox: -1,
 };
 
 export interface DuplicateOnlinePlanScanResult {
@@ -710,6 +713,8 @@ export function getOnlineStatusLabelThai(status?: OnlineDeliveryStatus | string)
       return 'งานค้าง (เลื่อนส่ง)';
     case 'carryover':
       return 'ยกยอดจากวันก่อน';
+    case 'mc_inbox':
+      return 'รอดึงเข้าแผน (มอเตอร์ไซค์)';
     case 'pending':
     default:
       return 'รอจัดส่ง';
@@ -723,6 +728,9 @@ export function parseOnlineStatusFromThai(raw?: string): OnlineDeliveryStatus {
   if (s === 'cancelled' || s.includes('ยกเลิก')) return 'cancelled';
   if (s === 'deferred' || s.includes('งานค้าง') || s.includes('เลื่อนส่ง')) return 'deferred';
   if (s === 'carryover' || s.includes('ยกยอด')) return 'carryover';
+  if (s === 'mc_inbox' || s.includes('รอดึงเข้าแผน') || s.includes('งานเซลล์มอเตอร์ไซค์')) {
+    return 'mc_inbox';
+  }
   return 'pending';
 }
 
@@ -1331,6 +1339,7 @@ export function groupOnlineOrdersByPostalCode(
   waterOrders: OnlineGroupedOrder[];
   deferredOrders: OnlineGroupedOrder[];
   cancelledOrders: OnlineGroupedOrder[];
+  mcInboxOrders: OnlineGroupedOrder[];
   nonWaterOrders: OnlineGroupedOrder[];
   maskedOrders: OnlineGroupedOrder[];
   postalGroups: PostalCodeRouteGroup[];
@@ -1481,6 +1490,9 @@ export function groupOnlineOrdersByPostalCode(
   });
 
   const nonWaterOrders = allGroupedOrders.filter((o) => o.isNonWaterOnly);
+  const mcInboxOrders = allGroupedOrders.filter(
+    (o) => !o.isNonWaterOnly && o.deliveryStatus === 'mc_inbox'
+  );
   const deferredOrders = allGroupedOrders.filter(
     (o) => !o.isNonWaterOnly && o.deliveryStatus === 'deferred'
   );
@@ -1490,25 +1502,29 @@ export function groupOnlineOrdersByPostalCode(
   const waterOrders = allGroupedOrders.filter(
     (o) =>
       !o.isNonWaterOnly &&
-      !o.isMasked &&
+      (!o.isMasked || isSalesMotocycleRow(o)) &&
       o.deliveryStatus !== 'deferred' &&
-      o.deliveryStatus !== 'cancelled'
+      o.deliveryStatus !== 'cancelled' &&
+      o.deliveryStatus !== 'mc_inbox'
   );
   const maskedOrders = allGroupedOrders.filter(
     (o) =>
       !o.isNonWaterOnly &&
       o.isMasked &&
+      !isSalesMotocycleRow(o) &&
       o.deliveryStatus !== 'deferred' &&
-      o.deliveryStatus !== 'cancelled'
+      o.deliveryStatus !== 'cancelled' &&
+      o.deliveryStatus !== 'mc_inbox'
   );
 
-  // 2. Group active water orders (plus masked water orders) by Postal Code (excluding deferred & cancelled)
+  // 2. Group active water orders (plus masked water orders) by Postal Code (excluding deferred, cancelled, and mc_inbox)
   const zipMap = new Map<string, OnlineGroupedOrder[]>();
   for (const ord of allGroupedOrders) {
     if (
       ord.isNonWaterOnly ||
       ord.deliveryStatus === 'deferred' ||
-      ord.deliveryStatus === 'cancelled'
+      ord.deliveryStatus === 'cancelled' ||
+      ord.deliveryStatus === 'mc_inbox'
     ) {
       continue;
     }
@@ -1595,6 +1611,7 @@ export function groupOnlineOrdersByPostalCode(
     waterOrders,
     deferredOrders,
     cancelledOrders,
+    mcInboxOrders,
     nonWaterOrders,
     maskedOrders,
     postalGroups,

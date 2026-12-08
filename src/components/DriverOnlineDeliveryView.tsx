@@ -621,7 +621,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
 
   // Rows for selected date
   const dateRows = useMemo(
-    () => allPlanRows.filter((r) => r.planDate === selectedDate),
+    () => allPlanRows.filter((r) => r.planDate === selectedDate && r.deliveryStatus !== 'mc_inbox'),
     [allPlanRows, selectedDate]
   );
 

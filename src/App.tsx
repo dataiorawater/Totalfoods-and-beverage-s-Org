@@ -2081,8 +2081,8 @@ export default function App() {
                 );
                 showToast(
                   'info',
-                  'บันทึกเข้า Total_DB_Online แล้ว',
-                  `${orderNumber} เข้าแท็บ OnlineDeliveryPlan (${res.syncedRows} รายการ · วันที่ส่ง ${res.planDate})`
+                  'ส่งเข้าแถบงานเซลล์มอเตอร์ไซค์แล้ว',
+                  `${orderNumber} รอดึงเข้าแผนจัดรถในเมนูแผนงานจัดส่ง (${res.syncedRows} รายการ · วันที่ขอส่ง ${res.planDate})`
                 );
               }
             })

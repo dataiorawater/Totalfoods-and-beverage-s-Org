@@ -1133,9 +1133,9 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
               <div className="flex items-start gap-2 text-xs text-cyan-900">
                 <Truck className="w-4 h-4 text-cyan-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold">บันทึกลง Total_DB_Online โดยตรง (แพลตฟอร์ม: Sales Motocycle)</p>
+                  <p className="font-bold">ส่งเข้าแถบ "งานเซลล์มอเตอร์ไซค์" ในแผนงานจัดส่ง (แพลตฟอร์ม: Sales Motocycle)</p>
                   <p className="text-[11px] text-cyan-800/80 mt-0.5">
-                    ข้อมูลที่อยู่ รหัสไปรษณีย์ สินค้า และของแถมจะถูกบันทึกลงแท็บ OnlineDeliveryPlan ใน Total_DB_Online เท่านั้นเพื่อป้องกันออเดอร์ซ้ำ และใช้แสดงในหน้ารายการออเดอร์และภาพรวมยอดขายโดยตรง
+                    ออเดอร์จะถูกพักไว้ในแถบงานเซลล์มอเตอร์ไซค์ก่อนเพื่อให้ฝ่ายจัดส่งกดดึงเข้าแผนจัดรถ โดยข้อมูลยังคงแสดงในรายการออเดอร์และภาพรวมยอดขายของเซลล์ทันที
                   </p>
                 </div>
               </div>
