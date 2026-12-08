@@ -333,7 +333,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       .doc-logo { width: 24px; height: 24px; }
       .doc-title { font-size: 11px; }
       .doc-meta-line { font-size: 8px; }
-      .sku-strip { padding: 3px 5px; margin-bottom: 3.5px; gap: 2px 6px; }
+      .sku-strip { padding: 3px 5px; margin-top: 3.5px; gap: 2px 6px; }
       .sku-chip { font-size: 7.5px; }
       table.dispatch-table th { font-size: 7.4px; padding: 2px 2.5px; }
       table.dispatch-table td { font-size: 7.4px; padding: 1.4px 2.5px; line-height: 1.1; }
@@ -351,7 +351,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       .doc-logo { width: 27px; height: 27px; }
       .doc-title { font-size: 11.5px; }
       .doc-meta-line { font-size: 8.5px; }
-      .sku-strip { padding: 3.5px 6px; margin-bottom: 4px; gap: 3px 7px; }
+      .sku-strip { padding: 3.5px 6px; margin-top: 4px; gap: 3px 7px; }
       .sku-chip { font-size: 8px; }
       table.dispatch-table th { font-size: 8px; padding: 2.5px 3px; }
       table.dispatch-table td { font-size: 8px; padding: 2px 3px; line-height: 1.15; }
@@ -368,7 +368,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       .doc-logo { width: 30px; height: 30px; }
       .doc-title { font-size: 12px; }
       .doc-meta-line { font-size: 9px; }
-      .sku-strip { padding: 4px 7px; margin-bottom: 5px; gap: 3px 8px; }
+      .sku-strip { padding: 4px 7px; margin-top: 5px; gap: 3px 8px; }
       .sku-chip { font-size: 8.5px; }
       table.dispatch-table th { font-size: 8.4px; padding: 3px 4px; }
       table.dispatch-table td { font-size: 8.5px; padding: 2.5px 4px; line-height: 1.2; }
@@ -392,7 +392,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
   <title>${escapeHtml(params.title)}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <style>
     * {
       box-sizing: border-box;
@@ -402,7 +402,8 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       margin: 0;
       padding: 0;
       background: #ffffff;
-      color: #0F172A;
+      color: #000000;
+      font-weight: 600;
       font-family: 'Prompt', 'Sarabun', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
@@ -414,7 +415,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      border-bottom: 1.4px solid #0F172A;
+      border-bottom: 1.6px solid #000000;
     }
 
     .doc-brand-group {
@@ -437,56 +438,58 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .doc-title {
-      font-weight: 700;
-      color: #0F172A;
+      font-weight: 800;
+      color: #000000;
       line-height: 1.2;
     }
 
     .doc-meta-line {
-      color: #334155;
-      font-weight: 500;
+      color: #000000;
+      font-weight: 600;
       font-variant-numeric: tabular-nums;
       line-height: 1.25;
     }
 
     .doc-meta-line strong {
-      color: #0F172A;
+      color: #000000;
+      font-weight: 800;
     }
 
     .doc-meta-line .accent {
-      color: #1D4ED8;
+      color: #000000;
+      font-weight: 800;
     }
 
     .doc-meta-line .tax-alert {
-      color: #1D4ED8;
-      font-weight: 700;
+      color: #000000;
+      font-weight: 800;
     }
 
     .doc-date-right {
       white-space: nowrap;
-      font-weight: 700;
-      color: #0F172A;
+      font-weight: 800;
+      color: #000000;
       font-variant-numeric: tabular-nums;
       flex-shrink: 0;
       text-align: right;
       align-self: flex-start;
     }
 
-    /* Compact Inline Pick-List Strip */
+    /* Compact Inline Pick-List Summary Strip (Below Table) */
     .sku-strip {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      background: #F8FAFC;
-      border: 1px solid #CBD5E1;
+      background: #F1F5F9;
+      border: 1.2px solid #000000;
       border-radius: 4px;
       break-inside: avoid;
       page-break-inside: avoid;
     }
 
     .sku-strip-label {
-      font-weight: 700;
-      color: #1E293B;
+      font-weight: 800;
+      color: #000000;
       white-space: nowrap;
       margin-right: 2px;
     }
@@ -500,21 +503,21 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .sku-name {
-      color: #0F172A;
-      font-weight: 500;
+      color: #000000;
+      font-weight: 700;
     }
 
     .sku-packs {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      color: #1D4ED8;
-      font-weight: 700;
+      color: #000000;
+      font-weight: 800;
     }
 
     /* High-Density Single-Line Dispatch Table */
     table.dispatch-table {
       width: 100%;
       border-collapse: collapse;
-      border: 1px solid #94A3B8;
+      border: 1.2px solid #000000;
       table-layout: fixed;
       font-variant-numeric: tabular-nums;
     }
@@ -524,12 +527,12 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     table.dispatch-table th {
-      background: #F1F5F9;
-      color: #1E293B;
-      font-weight: 700;
+      background: #E2E8F0;
+      color: #000000;
+      font-weight: 800;
       text-align: left;
-      border-bottom: 1px solid #64748B;
-      border-right: 1px solid #CBD5E1;
+      border-bottom: 1.2px solid #000000;
+      border-right: 1px solid #475569;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -546,10 +549,11 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     table.dispatch-table td {
-      border-bottom: 1px solid #E2E8F0;
-      border-right: 1px solid #E2E8F0;
+      border-bottom: 1px solid #64748B;
+      border-right: 1px solid #64748B;
       vertical-align: middle;
-      color: #0F172A;
+      color: #000000;
+      font-weight: 600;
     }
 
     table.dispatch-table tbody tr:nth-child(even) {
@@ -561,7 +565,8 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       width: ${colWidths.idxPct}%;
       text-align: center !important;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      color: #64748B !important;
+      font-weight: 700 !important;
+      color: #000000 !important;
     }
 
     .col-order {
@@ -573,25 +578,26 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
 
     .order-no {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-weight: 700;
-      color: #0F172A;
+      font-weight: 800;
+      color: #000000;
     }
 
     .flag-crit {
-      color: #DC2626;
-      font-weight: 700;
-      font-size: 0.9em;
+      color: #000000;
+      font-weight: 800;
+      font-size: 0.92em;
     }
 
     .flag-carry {
-      color: #4338CA;
-      font-weight: 700;
-      font-size: 0.9em;
+      color: #000000;
+      font-weight: 800;
+      font-size: 0.92em;
     }
 
     .col-recipient {
       width: ${colWidths.recipientPct}%;
-      font-weight: 600;
+      font-weight: 700 !important;
+      color: #000000 !important;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -600,15 +606,16 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     .col-phone {
       width: ${colWidths.phonePct}%;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-weight: 600;
-      color: #1D4ED8 !important;
+      font-weight: 700 !important;
+      color: #000000 !important;
       white-space: nowrap;
       overflow: hidden;
     }
 
     .col-address {
       width: ${colWidths.addressPct}%;
-      color: #1E293B !important;
+      color: #000000 !important;
+      font-weight: 600;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -626,8 +633,8 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .prod-line {
-      font-weight: 500;
-      color: #0F172A;
+      font-weight: 700;
+      color: #000000;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -639,22 +646,22 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .prod-stack .prod-line + .prod-line {
-      border-top: 1px dashed #CBD5E1;
+      border-top: 1px dashed #475569;
       margin-top: 1px;
       padding-top: 2px;
     }
 
     .prod-bullet {
-      color: #2563EB;
-      font-weight: 700;
+      color: #000000;
+      font-weight: 800;
     }
 
     .col-packs {
       width: ${colWidths.packsPct}%;
       text-align: right !important;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-weight: 700;
-      color: #1D4ED8 !important;
+      font-weight: 800 !important;
+      color: #000000 !important;
       white-space: nowrap;
     }
 
@@ -665,42 +672,46 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .pack-stack .pack-line + .pack-line {
-      border-top: 1px dashed #CBD5E1;
+      border-top: 1px dashed #475569;
       margin-top: 1px;
       padding-top: 2px;
     }
 
     .col-notes {
       width: ${colWidths.notesPct}%;
+      color: #000000 !important;
+      font-weight: 600;
       word-wrap: break-word;
       overflow-wrap: anywhere;
     }
 
     .tag-tax {
-      color: #1D4ED8;
-      font-weight: 700;
+      color: #000000;
+      font-weight: 800;
     }
 
     .tag-office {
-      color: #B45309;
-      font-weight: 700;
+      color: #000000;
+      font-weight: 800;
     }
 
     .tag-carry {
-      color: #4338CA;
-      font-weight: 600;
+      color: #000000;
+      font-weight: 800;
     }
 
     .tag-note {
-      color: #92400E;
+      color: #000000;
+      font-weight: 600;
     }
 
     .sep {
-      color: #CBD5E1;
+      color: #000000;
+      font-weight: 700;
     }
 
     .muted-dash {
-      color: #CBD5E1;
+      color: #000000;
     }
 
     .col-done {
@@ -713,22 +724,22 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      border: 1.1px solid #475569;
+      border: 1.3px solid #000000;
       border-radius: 2px;
-      font-weight: 700;
-      color: #16A34A;
+      font-weight: 800;
+      color: #000000;
       background: #FFFFFF;
       vertical-align: middle;
     }
 
     .check-box-xs {
-      border-color: #64748B;
+      border-color: #000000;
       flex-shrink: 0;
     }
 
     /* 3-Column Formal Signature Footer */
     .doc-footer {
-      color: #334155;
+      color: #000000;
       break-inside: avoid;
       page-break-inside: avoid;
     }
@@ -746,25 +757,27 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     }
 
     .sig-line {
-      color: #475569;
+      color: #000000;
+      font-weight: 600;
       white-space: nowrap;
     }
 
     .sig-role {
-      font-weight: 700;
-      color: #0F172A;
+      font-weight: 800;
+      color: #000000;
       margin-top: 2px;
     }
 
     .sig-sub {
-      color: #475569;
-      font-weight: 500;
+      color: #000000;
+      font-weight: 700;
     }
 
     .print-stamp-row {
       margin-top: 4px;
       text-align: right;
-      color: #94A3B8;
+      color: #000000;
+      font-weight: 600;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 0.88em;
     }
@@ -794,11 +807,6 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     <div class="doc-date-right doc-meta-line">วันที่ ${escapeHtml(params.planDateLabel)}</div>
   </div>
 
-  <div class="sku-strip">
-    <span class="sku-strip-label">ใบเบิกขึ้นรถ:</span>
-    ${productChipsHtml}
-  </div>
-
   <table class="dispatch-table">
     <thead>
       <tr>
@@ -817,6 +825,11 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       ${rowsHtml}
     </tbody>
   </table>
+
+  <div class="sku-strip">
+    <span class="sku-strip-label">ใบเบิกขึ้นรถ:</span>
+    ${productChipsHtml}
+  </div>
 
   <div class="doc-footer">
     <div class="sig-grid">
