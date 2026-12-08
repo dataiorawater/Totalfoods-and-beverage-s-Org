@@ -207,3 +207,25 @@ export function stampDeferredReasonSellerNote(
   const tag = `[เลื่อนส่ง: ${cleanReason}]`;
   return withoutOldDeferred ? `${withoutOldDeferred} ${tag}` : tag;
 }
+
+const URGENT_CANCEL_PRESERVE_REGEX = /\[ยกเลิกด่วน\|[^\]]*\]/g;
+
+export function replaceManualSellerNote(
+  existingSellerNote: string | undefined,
+  manualNote: string
+): string {
+  const raw = String(existingSellerNote || '');
+  const preservedTags: string[] = [
+    ...extractSalesPricingTags(raw),
+    ...(raw.match(CARRYOVER_TAG_REGEX) || []),
+    ...(raw.match(DEFERRED_TAG_REGEX) || []),
+    ...(raw.match(URGENT_CANCEL_PRESERVE_REGEX) || []),
+  ];
+
+  const cleanManual = String(manualNote || '')
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return [cleanManual, ...preservedTags].filter(Boolean).join(' ');
+}

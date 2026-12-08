@@ -48,6 +48,7 @@ import {
   BellRing,
   CheckCircle2,
   PackageX,
+  Pencil,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
@@ -86,6 +87,7 @@ import {
   buildOnlineRowDedupKey,
   enrichOnlineOrderRow,
   evaluateOrderSla,
+  extractOrderNoteFlags,
   findDuplicateOnlinePlanRows,
   getNextWorkingDayMonSat,
   getOnlineStatusLabelThai,
@@ -119,6 +121,8 @@ import { TotalEmblem } from './TotalLogo';
 import {
   isPriorDateWithinWindow,
   isUnfinishedOnlineStatus,
+  parseCarryoverMeta,
+  replaceManualSellerNote,
   stampCarryoverSellerNote,
   stampDeferredReasonSellerNote,
 } from '../utils/carryoverUtils';
@@ -282,6 +286,15 @@ function buildCleanOrderDisplayNote(
   );
   return [cleanBuyer, cleanSeller].filter(Boolean).join(' / ');
 }
+
+const QUICK_DELIVERY_NOTE_PRESETS = [
+  'โทรก่อนส่ง',
+  'ส่งช่วงเช้า',
+  'ส่งช่วงบ่าย',
+  'ฝากป้อมยามได้',
+  'ส่ง จ-ศ เวลาราชการ',
+  'เก็บเงินสดหน้างาน',
+] as const;
 
 interface ProductSkuLookupIndex {
   exactMap: Map<string, Product>;
@@ -734,6 +747,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     subtitle?: string;
     orders: OnlineGroupedOrder[];
   } | null>(null);
+
+  // Custom Note Editor Modal (add/edit manual delivery notes per order)
+  const [noteEditorModalState, setNoteEditorModalState] = useState<{
+    order: OnlineGroupedOrder;
+    draft: string;
+  } | null>(null);
+  const [isSavingCustomNote, setIsSavingCustomNote] = useState<boolean>(false);
 
   // 1A + 3C + 4A: Compact UI controls state
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState<boolean>(false);
@@ -2348,6 +2368,103 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     },
     [skuRules]
   );
+
+  // Open custom note editor modal for an order
+  const openNoteEditorModal = useCallback((ord: OnlineGroupedOrder) => {
+    const initialNote = cleanSellerNoteForDisplay(
+      ord.carryoverMeta?.cleanSellerNote ?? ord.sellerNote
+    );
+    setNoteEditorModalState({ order: ord, draft: initialNote });
+  }, []);
+
+  // Save custom note for an order into pendingRows / localStorage / Google Sheets & live print preview
+  const handleSaveOrderCustomNote = async () => {
+    if (!noteEditorModalState || isSavingCustomNote) return;
+    const { order, draft } = noteEditorModalState;
+    const cleanDraft = draft.replace(/\r?\n+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    const matchOrderRow = createOrdersRowMatcher([order]);
+
+    const applyCustomNoteToRow = (r: OnlineOrderRawRow): OnlineOrderRawRow => ({
+      ...r,
+      sellerNote: replaceManualSellerNote(r.sellerNote, cleanDraft),
+    });
+
+    if (pendingRows.length > 0) {
+      setPendingRows((prev) =>
+        prev.map((r) => (matchOrderRow(r) ? applyCustomNoteToRow(r) : r))
+      );
+    }
+
+    // Keep open Dispatch Sheet Preview (Modal 3) synchronized immediately
+    setPrintSheet((prev) => {
+      if (!prev) return prev;
+      let changed = false;
+      const nextOrders = prev.orders.map((o) => {
+        if (o.orderGroupKey !== order.orderGroupKey) return o;
+        changed = true;
+        const nextSellerNote = replaceManualSellerNote(o.sellerNote, cleanDraft);
+        return {
+          ...o,
+          sellerNote: nextSellerNote,
+          carryoverMeta: parseCarryoverMeta(nextSellerNote, o.deliveryStatus),
+          noteFlags: extractOrderNoteFlags(o.buyerNote, nextSellerNote),
+        };
+      });
+      return changed ? { ...prev, orders: nextOrders } : prev;
+    });
+
+    if (!canUseSheets) {
+      const nextLocal = localCarryoverRows.map((r) =>
+        r.planDate === selectedPlanDate && matchOrderRow(r) ? applyCustomNoteToRow(r) : r
+      );
+      setLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal);
+      setNoteEditorModalState(null);
+      onShowToast?.(
+        'success',
+        cleanDraft ? 'บันทึกหมายเหตุแล้ว' : 'ล้างหมายเหตุเพิ่มเติมแล้ว',
+        `ออเดอร์ ${order.orderNumber}${cleanDraft ? `: ${cleanDraft}` : ''}`
+      );
+      return;
+    }
+
+    const affectedSavedRows = savedRowsForSelectedDate
+      .filter(matchOrderRow)
+      .map(applyCustomNoteToRow);
+
+    if (affectedSavedRows.length > 0 && spreadsheetId) {
+      setSheetAllRows((prev) =>
+        prev.map((r) =>
+          r.planDate === selectedPlanDate && matchOrderRow(r) ? applyCustomNoteToRow(r) : r
+        )
+      );
+      setIsSavingCustomNote(true);
+      setIsSyncingInline(true);
+      try {
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
+      } catch (err: any) {
+        onShowToast?.(
+          'error',
+          'บันทึกหมายเหตุลง Sheets ไม่สำเร็จ',
+          err?.message || 'กรุณาลองใหม่อีกครั้ง'
+        );
+        await loadFromGoogleSheets(true, 'plan_only');
+        setIsSavingCustomNote(false);
+        setIsSyncingInline(false);
+        return;
+      } finally {
+        setIsSavingCustomNote(false);
+        setIsSyncingInline(false);
+      }
+    }
+
+    setNoteEditorModalState(null);
+    onShowToast?.(
+      'success',
+      cleanDraft ? 'บันทึกหมายเหตุแล้ว' : 'ล้างหมายเหตุเพิ่มเติมแล้ว',
+      `ออเดอร์ ${order.orderNumber}${cleanDraft ? `: ${cleanDraft}` : ''}`
+    );
+  };
 
   // Send 1 or more orders (or an entire unassigned/overflow trip) into Backlog (deferred)
   const handleDeferOrdersToBacklog = async (
@@ -5179,31 +5296,54 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         {ord.totalPacks}
                                       </span>
                                     </td>
-                                    {/* 7. หมายเหตุ และใบกำกับภาษี (Single Inline Line) */}
-                                    <td className="py-1 px-1.5 min-w-[125px] max-w-[190px]">
-                                      {hasAnyNoteOrTax ? (
-                                        <div className="flex items-center gap-1 text-[10px] min-w-0">
-                                          {renderOrderTaxInvoiceBadge(ord)}
-                                          {ord.noteFlags.weekdayOfficeHoursOnly && (
-                                            <span
-                                              className="font-semibold text-[#D97706] whitespace-nowrap shrink-0"
-                                              title="ส่งจันทร์–ศุกร์ เวลาราชการเท่านั้น"
-                                            >
-                                              [จ-ศ]
-                                            </span>
-                                          )}
-                                          {combinedNote && (
-                                            <span
-                                              className="text-amber-800 truncate min-w-0"
-                                              title={combinedNote}
-                                            >
-                                              {combinedNote}
-                                            </span>
-                                          )}
-                                        </div>
-                                      ) : (
-                                        <span className="text-slate-300">-</span>
-                                      )}
+                                    {/* 7. หมายเหตุ และใบกำกับภาษี (Single Inline Line + Quick Edit Note) */}
+                                    <td className="py-1 px-1.5 min-w-[135px] max-w-[205px]">
+                                      <div className="flex items-center justify-between gap-1 min-w-0 group/note">
+                                        {hasAnyNoteOrTax ? (
+                                          <div className="flex items-center gap-1 text-[10px] min-w-0 flex-1">
+                                            {renderOrderTaxInvoiceBadge(ord)}
+                                            {ord.noteFlags.weekdayOfficeHoursOnly && (
+                                              <span
+                                                className="font-semibold text-[#D97706] whitespace-nowrap shrink-0"
+                                                title="ส่งจันทร์–ศุกร์ เวลาราชการเท่านั้น"
+                                              >
+                                                [จ-ศ]
+                                              </span>
+                                            )}
+                                            {combinedNote && (
+                                              <button
+                                                type="button"
+                                                onClick={() => openNoteEditorModal(ord)}
+                                                className="text-left text-amber-800 hover:text-amber-950 hover:underline truncate min-w-0 cursor-pointer"
+                                                title={`${combinedNote}\n(คลิกเพื่อแก้ไขหมายเหตุ)`}
+                                              >
+                                                {combinedNote}
+                                              </button>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => openNoteEditorModal(ord)}
+                                            className="inline-flex items-center gap-0.5 text-[10px] text-slate-400 hover:text-[#1D4ED8] transition-colors cursor-pointer whitespace-nowrap"
+                                            title="เพิ่มหมายเหตุเพิ่มเติมสำหรับออเดอร์นี้"
+                                          >
+                                            <Plus className="w-2.5 h-2.5 shrink-0" />
+                                            <span>เพิ่มหมายเหตุ</span>
+                                          </button>
+                                        )}
+                                        {hasAnyNoteOrTax && (
+                                          <button
+                                            type="button"
+                                            onClick={() => openNoteEditorModal(ord)}
+                                            className="p-0.5 rounded text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50 transition-colors shrink-0 cursor-pointer"
+                                            title="เพิ่ม / แก้ไขหมายเหตุ"
+                                            aria-label={`แก้ไขหมายเหตุ ${ord.orderNumber}`}
+                                          >
+                                            <Pencil className="w-2.5 h-2.5" />
+                                          </button>
+                                        )}
+                                      </div>
                                     </td>
                                     {/* Card-only: สถานะ / ย้ายคัน (Side-by-Side Horizontal Row) */}
                                     <td className="py-1 px-1.5 text-right whitespace-nowrap">
@@ -5735,28 +5875,51 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 >
                                   <span className="font-bold text-[#1D4ED8]">{ord.totalPacks}</span>
                                 </td>
-                                <td className="py-1 px-1.5 min-w-[125px] max-w-[190px]">
-                                  {hasAnyNoteOrTax ? (
-                                    <div className="flex items-center gap-1 text-[10px] min-w-0">
-                                      {getOrderTaxStatus(ord).needsTaxInvoice &&
-                                        renderOrderTaxInvoiceBadge(ord)}
-                                      {ord.noteFlags.weekdayOfficeHoursOnly && (
-                                        <span className="font-semibold text-[#D97706] whitespace-nowrap shrink-0">
-                                          [จ-ศ]
-                                        </span>
-                                      )}
-                                      {combinedNote && (
-                                        <span
-                                          className="text-amber-800 truncate min-w-0"
-                                          title={combinedNote}
-                                        >
-                                          {combinedNote}
-                                        </span>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <span className="text-slate-300">-</span>
-                                  )}
+                                <td className="py-1 px-1.5 min-w-[135px] max-w-[205px]">
+                                  <div className="flex items-center justify-between gap-1 min-w-0">
+                                    {hasAnyNoteOrTax ? (
+                                      <div className="flex items-center gap-1 text-[10px] min-w-0 flex-1">
+                                        {getOrderTaxStatus(ord).needsTaxInvoice &&
+                                          renderOrderTaxInvoiceBadge(ord)}
+                                        {ord.noteFlags.weekdayOfficeHoursOnly && (
+                                          <span className="font-semibold text-[#D97706] whitespace-nowrap shrink-0">
+                                            [จ-ศ]
+                                          </span>
+                                        )}
+                                        {combinedNote && (
+                                          <button
+                                            type="button"
+                                            onClick={() => openNoteEditorModal(ord)}
+                                            className="text-left text-amber-800 hover:text-amber-950 hover:underline truncate min-w-0 cursor-pointer"
+                                            title={`${combinedNote}\n(คลิกเพื่อแก้ไขหมายเหตุ)`}
+                                          >
+                                            {combinedNote}
+                                          </button>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => openNoteEditorModal(ord)}
+                                        className="inline-flex items-center gap-0.5 text-[10px] text-slate-400 hover:text-[#1D4ED8] transition-colors cursor-pointer whitespace-nowrap"
+                                        title="เพิ่มหมายเหตุเพิ่มเติมสำหรับออเดอร์นี้"
+                                      >
+                                        <Plus className="w-2.5 h-2.5 shrink-0" />
+                                        <span>เพิ่มหมายเหตุ</span>
+                                      </button>
+                                    )}
+                                    {hasAnyNoteOrTax && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openNoteEditorModal(ord)}
+                                        className="p-0.5 rounded text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50 transition-colors shrink-0 cursor-pointer"
+                                        title="เพิ่ม / แก้ไขหมายเหตุ"
+                                        aria-label={`แก้ไขหมายเหตุ ${ord.orderNumber}`}
+                                      >
+                                        <Pencil className="w-2.5 h-2.5" />
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="py-1 px-1.5 text-right whitespace-nowrap">
                                   <select
@@ -6010,9 +6173,35 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               >
                                 {ord.address || '-'}
                               </div>
-                              {getOrderTaxStatus(ord).needsTaxInvoice && (
-                                <div className="mt-1">{renderOrderTaxInvoiceBadge(ord)}</div>
-                              )}
+                              {(() => {
+                                const backlogNote = buildCleanOrderDisplayNote(ord);
+                                return (
+                                  <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                                    {getOrderTaxStatus(ord).needsTaxInvoice &&
+                                      renderOrderTaxInvoiceBadge(ord)}
+                                    {backlogNote ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => openNoteEditorModal(ord)}
+                                        className="inline-flex items-center gap-1 text-[10px] text-amber-800 hover:text-amber-950 hover:underline cursor-pointer max-w-full truncate"
+                                        title={`${backlogNote}\n(คลิกเพื่อแก้ไขหมายเหตุ)`}
+                                      >
+                                        <Pencil className="w-2.5 h-2.5 shrink-0" />
+                                        <span className="truncate">{backlogNote}</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => openNoteEditorModal(ord)}
+                                        className="inline-flex items-center gap-0.5 text-[10px] text-slate-400 hover:text-[#1D4ED8] cursor-pointer"
+                                      >
+                                        <Plus className="w-2.5 h-2.5" />
+                                        <span>เพิ่มหมายเหตุ</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="py-2 px-2 min-w-[200px] max-w-[260px]">
                               <div className="space-y-0.5">
@@ -7021,20 +7210,31 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               ord.totalPacks.toLocaleString()
                             )}
                           </td>
-                          {/* 7. หมายเหตุ และใบกำกับภาษี */}
+                          {/* 7. หมายเหตุ และใบกำกับภาษี (คลิกเพิ่ม/แก้ไขได้ทันทีในพรีวิว) */}
                           <td className="py-0.5 px-1.5 border-r border-slate-500 text-[10px] leading-tight text-black">
-                            {noteParts.length > 0 ? (
-                              <div className="flex flex-wrap items-center gap-x-1">
-                                {noteParts.map((part, pIdx) => (
-                                  <React.Fragment key={pIdx}>
-                                    {pIdx > 0 && <span className="text-black font-bold">·</span>}
-                                    {part}
-                                  </React.Fragment>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="text-black">-</span>
-                            )}
+                            <div className="flex items-center justify-between gap-1">
+                              {noteParts.length > 0 ? (
+                                <div className="flex flex-wrap items-center gap-x-1 min-w-0">
+                                  {noteParts.map((part, pIdx) => (
+                                    <React.Fragment key={pIdx}>
+                                      {pIdx > 0 && <span className="text-black font-bold">·</span>}
+                                      {part}
+                                    </React.Fragment>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-black">-</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openNoteEditorModal(ord)}
+                                className="p-0.5 rounded text-slate-500 hover:text-[#1D4ED8] hover:bg-blue-50 shrink-0 cursor-pointer print:hidden"
+                                title="เพิ่ม / แก้ไขหมายเหตุ"
+                                aria-label={`แก้ไขหมายเหตุ ${ord.orderNumber}`}
+                              >
+                                <Pencil className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
                           </td>
                           {/* จัดส่งสำเร็จ */}
                           <td className="py-0.5 px-1 text-center align-middle">
@@ -7297,6 +7497,172 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   </>
                 )}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================
+          MODAL 7: ADD / EDIT CUSTOM DELIVERY NOTE (เพิ่ม / แก้ไขหมายเหตุเอง)
+         ======================================================================== */}
+      {noteEditorModalState && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!isSavingCustomNote) setNoteEditorModalState(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <Pencil className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                  <span>เพิ่ม / แก้ไขหมายเหตุจัดส่ง</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                  ออเดอร์ <span className="font-mono font-bold text-slate-800">{noteEditorModalState.order.orderNumber}</span>
+                  {noteEditorModalState.order.recipientName
+                    ? ` · ${noteEditorModalState.order.recipientName}`
+                    : ''}
+                  {` · ${noteEditorModalState.order.totalPacks} แพค`}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingCustomNote}
+                onClick={() => setNoteEditorModalState(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer disabled:opacity-50"
+                aria-label="ปิดหน้าต่างแก้ไขหมายเหตุ"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5">
+              {noteEditorModalState.order.buyerNote && (
+                <div className="rounded-xl bg-amber-50/70 border border-amber-200 px-3.5 py-2.5 text-xs">
+                  <div className="text-[10.5px] font-bold text-amber-900 mb-0.5">
+                    หมายเหตุจากลูกค้า (ต้นฉบับ)
+                  </div>
+                  <div className="text-amber-950 leading-relaxed break-words">
+                    {noteEditorModalState.order.buyerNote}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="custom-delivery-note-input"
+                    className="text-xs font-bold text-slate-800"
+                  >
+                    หมายเหตุเพิ่มเติม (แสดงในแผนจัดส่งและใบเบิกสินค้าขึ้นรถ)
+                  </label>
+                  {noteEditorModalState.draft.trim() && (
+                    <button
+                      type="button"
+                      disabled={isSavingCustomNote}
+                      onClick={() =>
+                        setNoteEditorModalState((prev) => (prev ? { ...prev, draft: '' } : prev))
+                      }
+                      className="text-[11px] font-semibold text-rose-600 hover:text-rose-700 hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      ล้างข้อความ
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  id="custom-delivery-note-input"
+                  rows={3}
+                  autoFocus
+                  value={noteEditorModalState.draft}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNoteEditorModalState((prev) => (prev ? { ...prev, draft: val } : prev));
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveOrderCustomNote();
+                    } else if (e.key === 'Escape' && !isSavingCustomNote) {
+                      setNoteEditorModalState(null);
+                    }
+                  }}
+                  placeholder="พิมพ์หมายเหตุเพิ่มเติม เช่น โทรก่อนส่ง, ส่งหลัง 14:00 น., ฝากนิติบุคคล..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-blue-100 resize-none"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-500">ข้อความด่วน (คลิกเพื่อเพิ่ม)</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_DELIVERY_NOTE_PRESETS.map((preset) => {
+                    const alreadyIncluded = noteEditorModalState.draft.includes(preset);
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={isSavingCustomNote}
+                        onClick={() => {
+                          setNoteEditorModalState((prev) => {
+                            if (!prev) return prev;
+                            const cur = prev.draft.trim();
+                            if (cur.includes(preset)) return prev;
+                            return {
+                              ...prev,
+                              draft: cur ? `${cur}, ${preset}` : preset,
+                            };
+                          });
+                        }}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                          alreadyIncluded
+                            ? 'bg-blue-50 border-blue-300 text-[#1D4ED8]'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-blue-300 hover:bg-blue-50/50'
+                        }`}
+                      >
+                        + {preset}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-[10.5px] text-slate-400 hidden sm:inline">
+                กด Ctrl+Enter เพื่อบันทึกทันที
+              </span>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  disabled={isSavingCustomNote}
+                  onClick={() => setNoteEditorModalState(null)}
+                  className="h-9 px-4 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingCustomNote}
+                  onClick={() => void handleSaveOrderCustomNote()}
+                  className="h-9 px-4 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingCustomNote ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>กำลังบันทึก...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>บันทึกหมายเหตุ</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>
