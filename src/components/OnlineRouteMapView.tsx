@@ -318,7 +318,7 @@ function buildStopsForTrip(trip: PlannedTruckTrip): DeliveryStop[] {
         totalPacks: ord.totalPacks,
         hasMasked: ord.isMasked,
         hasUrgentSla: ord.sla?.priority === 'critical' || Boolean(ord.sla?.isOverdue),
-        hasCarryover: ord.deliveryStatus === 'carryover',
+        hasCarryover: Boolean(ord.carryoverMeta?.isCarryover || ord.deliveryStatus === 'carryover'),
       };
     } else {
       const existing = groupedByKey[stopKey];
@@ -332,7 +332,7 @@ function buildStopsForTrip(trip: PlannedTruckTrip): DeliveryStop[] {
       }
       if (ord.isMasked) existing.hasMasked = true;
       if (ord.sla?.priority === 'critical' || ord.sla?.isOverdue) existing.hasUrgentSla = true;
-      if (ord.deliveryStatus === 'carryover') existing.hasCarryover = true;
+      if (ord.carryoverMeta?.isCarryover || ord.deliveryStatus === 'carryover') existing.hasCarryover = true;
     }
   }
 

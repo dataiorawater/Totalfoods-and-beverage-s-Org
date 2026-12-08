@@ -492,7 +492,9 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       for (const tok of driverIdentity.tokens) {
         if (!tok) continue;
         if (assigned === tok) return true;
-        if (tok.length >= 3 && (assigned.includes(tok) || tok.includes(assigned))) return true;
+        if (tok.length >= 3 && assigned.length >= 3 && (assigned.includes(tok) || tok.includes(assigned))) {
+          return true;
+        }
       }
       return false;
     },
@@ -518,9 +520,11 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       if (!silent) setIsLoading(true);
       setLoadError(null);
       try {
-        const [planRows, remotePods, remoteTax, remoteProducts] = await Promise.all([
+        const [planRows, remotePodsResult, remoteTax, remoteProducts] = await Promise.all([
           fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId),
-          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
+          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId, { throwOnError: true }).catch(
+            () => null
+          ),
           fetchOnlineTaxInvoicesFromSheet(onlineOpsSpreadsheetId).catch(() => []),
           coreSpreadsheetId
             ? fetchProductsFromSheet(coreSpreadsheetId).catch(() => [])
@@ -532,7 +536,11 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
           setSheetProducts(remoteProducts);
         }
 
-        const mergedPods = mergeOnlineDeliveryPods(remotePods, loadLocalOnlineDeliveryPods());
+        const mergedPods = mergeOnlineDeliveryPods(
+          remotePodsResult ?? [],
+          loadLocalOnlineDeliveryPods(),
+          { remoteAuthoritative: remotePodsResult !== null }
+        );
         setPodRecords(mergedPods);
         saveLocalOnlineDeliveryPods(mergedPods);
 
@@ -697,12 +705,22 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     return map;
   }, [podRecords, selectedDate]);
 
-  // Effective status for each stop (completed POD wins; else Admin urgent cancel wins over old deferred POD; else POD/plan status)
+  // Effective status for each stop (completed POD wins; else Admin urgent cancel wins; else live active plan wins over older synced deferred POD)
   const getEffectiveStatus = useCallback(
     (ord: OnlineGroupedOrder): OnlineDeliveryStatus => {
       const pod = podByOrderKey.get(ord.orderNumber.trim().toUpperCase());
       if (pod?.status === 'completed') return 'completed';
       if (ord.deliveryStatus === 'cancelled') return 'cancelled';
+      if (pod?.status === 'cancelled') return 'cancelled';
+      if (
+        pod?.status === 'deferred' &&
+        pod.sheetsRowIndex &&
+        (ord.deliveryStatus === 'pending' ||
+          ord.deliveryStatus === 'delivering' ||
+          ord.deliveryStatus === 'carryover')
+      ) {
+        return ord.deliveryStatus;
+      }
       if (pod) return pod.status;
       return ord.deliveryStatus || 'pending';
     },

@@ -212,7 +212,9 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
       for (const tok of driverIdentity.tokens) {
         if (!tok) continue;
         if (assigned === tok) return true;
-        if (tok.length >= 3 && (assigned.includes(tok) || tok.includes(assigned))) return true;
+        if (tok.length >= 3 && assigned.length >= 3 && (assigned.includes(tok) || tok.includes(assigned))) {
+          return true;
+        }
       }
       return false;
     },
@@ -233,15 +235,21 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
       if (!silent) setIsLoading(true);
       setLoadError(null);
       try {
-        const [planRows, remotePods, remoteTax] = await Promise.all([
+        const [planRows, remotePodsResult, remoteTax] = await Promise.all([
           fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId),
-          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
+          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId, { throwOnError: true }).catch(
+            () => null
+          ),
           fetchOnlineTaxInvoicesFromSheet(onlineOpsSpreadsheetId).catch(() => []),
         ]);
 
         setAllPlanRows(planRows);
 
-        const mergedPods = mergeOnlineDeliveryPods(remotePods, loadLocalOnlineDeliveryPods());
+        const mergedPods = mergeOnlineDeliveryPods(
+          remotePodsResult ?? [],
+          loadLocalOnlineDeliveryPods(),
+          { remoteAuthoritative: remotePodsResult !== null }
+        );
         setPodRecords(mergedPods);
         saveLocalOnlineDeliveryPods(mergedPods);
 
@@ -371,6 +379,18 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
   const getEffectiveStatus = useCallback(
     (ord: OnlineGroupedOrder): OnlineDeliveryStatus => {
       const pod = podByOrderKey.get(ord.orderNumber.trim().toUpperCase());
+      if (pod?.status === 'completed') return 'completed';
+      if (ord.deliveryStatus === 'cancelled') return 'cancelled';
+      if (pod?.status === 'cancelled') return 'cancelled';
+      if (
+        pod?.status === 'deferred' &&
+        pod.sheetsRowIndex &&
+        (ord.deliveryStatus === 'pending' ||
+          ord.deliveryStatus === 'delivering' ||
+          ord.deliveryStatus === 'carryover')
+      ) {
+        return ord.deliveryStatus;
+      }
       if (pod) return pod.status;
       return ord.deliveryStatus || 'pending';
     },
@@ -447,8 +467,18 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
       platformMap.set(platName, platEntry);
     }
 
-    // Also include deferred PODs recorded on selectedDate whose plan rows have already been auto-moved
-    // to next working day's "รอจัดแผน" queue, so today's driver summary & LINE report remain 100% accurate.
+    // Also include deferred PODs recorded on selectedDate ONLY when the order still exists in OnlineDeliveryPlan
+    // and was genuinely moved forward to a later date (> selectedDate) rather than deleted, returned to staging on
+    // selectedDate, or reassigned to another driver on selectedDate.
+    const planRowsByOrderNum = new Map<string, OnlineOrderRawRow[]>();
+    for (const r of allPlanRows) {
+      const k = String(r.orderNumber || '').trim().toUpperCase();
+      if (!k) continue;
+      const list = planRowsByOrderNum.get(k) || [];
+      list.push(r);
+      planRowsByOrderNum.set(k, list);
+    }
+
     const seenOrderNums = new Set(
       groupedStops.map((o) => String(o.orderNumber || '').trim().toUpperCase())
     );
@@ -462,6 +492,16 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
         if (!matchesCurrentDriver(pod.driverName)) continue;
       } else if (adminDriverFilter !== '__all__') {
         if (String(pod.driverName || '').trim() !== adminDriverFilter) continue;
+      }
+
+      // Cross-check against live OnlineDeliveryPlan so deleted/reassigned/same-day-unstaged orders never ghost-count
+      if (allPlanRows.length > 0) {
+        const matchedPlanRows = planRowsByOrderNum.get(normNum);
+        if (!matchedPlanRows || matchedPlanRows.length === 0) continue;
+        const stillOnSelectedDate = matchedPlanRows.some((r) => r.planDate === selectedDate);
+        if (stillOnSelectedDate) continue;
+        const movedToFutureDate = matchedPlanRows.some((r) => (r.planDate || '') > selectedDate);
+        if (!movedToFutureDate) continue;
       }
 
       seenOrderNums.add(normNum);
@@ -559,8 +599,10 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
       issueList,
       completedList,
     };
+    // Include allPlanRows in summary deps
   }, [
     groupedStops,
+    allPlanRows,
     getEffectiveStatus,
     podByOrderKey,
     taxInvoiceMap,
@@ -877,7 +919,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
       </div>
 
       {/* Empty State */}
-      {!isLoading && groupedStops.length === 0 ? (
+      {!isLoading && groupedStops.length === 0 && summary.totalStops === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200/80 p-8 sm:p-12 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
             <Truck className="w-6 h-6" />

@@ -2237,7 +2237,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
     return activeRows.filter((row) => {
       if (platformFilter !== 'ALL' && row.platform !== platformFilter) return false;
-      if (statusFilter !== 'ALL' && (row.deliveryStatus || 'pending') !== statusFilter) return false;
+      if (statusFilter !== 'ALL') {
+        if (statusFilter === 'carryover') {
+          if (!parseCarryoverMeta(row.sellerNote, row.deliveryStatus).isCarryover) return false;
+        } else if ((row.deliveryStatus || 'pending') !== statusFilter) {
+          return false;
+        }
+      }
       if (q) {
         const matchedTax = taxInvoiceByOrderMap.get(normalizeShopeeOrderNumber(row.orderNumber));
         const hit =
@@ -2390,7 +2396,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         savedRowCount += savedRows.length;
         for (const r of savedRows) {
           const nextDriver = trip.driverName || trip.vehiclePlate || r.assignedDriver || '';
-          if (r.assignedRoute !== nextRoute || r.assignedDriver !== nextDriver) {
+          const needsDispatchStatus =
+            r.deliveryStatus === 'pending' || r.deliveryStatus === 'carryover';
+          if (
+            r.assignedRoute !== nextRoute ||
+            r.assignedDriver !== nextDriver ||
+            needsDispatchStatus
+          ) {
             changedSavedCount++;
           }
         }
@@ -2445,7 +2457,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         else taxInvoicePendingFileCount++;
       }
       if (o.noteFlags.weekdayOfficeHoursOnly) officeHoursCount++;
-      if (o.deliveryStatus === 'carryover') carryoverCount++;
+      if (o.carryoverMeta.isCarryover) carryoverCount++;
       if (o.missingFromLatestUpload) missingFromUploadCount++;
     }
 
@@ -2747,16 +2759,28 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     );
 
     // 2. Any already-saved rows in Google Sheets assigned to this truck whose route/driver changed
+    //    OR that are still waiting ('pending' / 'carryover') and need to transition to 'delivering'
     const tripSavedRowsToUpdate: OnlineOrderRawRow[] = [];
+    let transitionedToDeliveringCount = 0;
     for (const row of savedRowsForSelectedDate) {
       if (row.isMasked || row.isNonWater) continue;
       if (!tripOrderGroupKeys.has(row.orderGroupKey || row.orderNumber)) continue;
       const nextDriver = trip.driverName || trip.vehiclePlate || row.assignedDriver || '';
-      if (row.assignedRoute !== nextRoute || row.assignedDriver !== nextDriver) {
+      const needsDispatchStatus =
+        row.deliveryStatus === 'pending' || row.deliveryStatus === 'carryover';
+      if (
+        row.assignedRoute !== nextRoute ||
+        row.assignedDriver !== nextDriver ||
+        needsDispatchStatus
+      ) {
+        if (needsDispatchStatus) transitionedToDeliveringCount++;
         tripSavedRowsToUpdate.push({
           ...row,
           assignedRoute: nextRoute,
           assignedDriver: nextDriver,
+          deliveryStatus: needsDispatchStatus
+            ? ('delivering' as OnlineDeliveryStatus)
+            : row.deliveryStatus,
         });
       }
     }
@@ -2776,11 +2800,21 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       let savedNewRows = 0;
 
       if (tripPendingRows.length > 0) {
-        const preparedPending = tripPendingRows.map((row) => ({
-          ...row,
-          assignedRoute: nextRoute,
-          assignedDriver: trip.driverName || trip.vehiclePlate || driverAssignments[row.postalCode] || '',
-        }));
+        const preparedPending = tripPendingRows.map((row) => {
+          const shouldSetDelivering =
+            !row.deliveryStatus ||
+            row.deliveryStatus === 'pending' ||
+            row.deliveryStatus === 'carryover';
+          if (shouldSetDelivering) transitionedToDeliveringCount++;
+          return {
+            ...row,
+            assignedRoute: nextRoute,
+            assignedDriver: trip.driverName || trip.vehiclePlate || driverAssignments[row.postalCode] || '',
+            deliveryStatus: shouldSetDelivering
+              ? ('delivering' as OnlineDeliveryStatus)
+              : row.deliveryStatus,
+          };
+        });
         const batchRes = await saveOnlineDeliveryPlanBatchToSheet(
           spreadsheetId,
           selectedPlanDate,
@@ -2800,8 +2834,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await updateOnlinePlanRowsInSheet(spreadsheetId, tripSavedRowsToUpdate);
       }
 
-      // Keep in-memory Sales Motocycle orders immediately synced when assigned to a truck (Total_DB_Online is single source of truth)
-      const mcOrders = trip.orders.filter((o) => isSalesMotocycleRow(o));
+      // Keep in-memory Sales Motocycle orders immediately synced when dispatched on a truck (skip completed/cancelled/deferred)
+      const mcOrders = trip.orders.filter(
+        (o) =>
+          isSalesMotocycleRow(o) &&
+          o.deliveryStatus !== 'completed' &&
+          o.deliveryStatus !== 'cancelled' &&
+          o.deliveryStatus !== 'deferred'
+      );
       for (const mcOrd of mcOrders) {
         onSalesOrderStatusSynced?.(mcOrd.orderNumber, 'delivering');
       }
@@ -2811,6 +2851,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       const summaryParts: string[] = [];
       if (savedNewRows > 0) summaryParts.push(`เพิ่มใหม่ ${savedNewRows} แถว`);
       if (tripSavedRowsToUpdate.length > 0) summaryParts.push(`อัปเดต ${tripSavedRowsToUpdate.length} แถว`);
+      if (transitionedToDeliveringCount > 0) {
+        summaryParts.push('ปรับสถานะเป็น "กำลังจัดส่ง" แล้ว');
+      }
 
       onShowToast?.(
         'success',
@@ -2840,14 +2883,21 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     setIsSavingToSheets(true);
     setUploadError(null);
     try {
-      // Attach planned trip route & vehicle driver to each water row before saving
+      // Attach planned trip route & vehicle driver to each water row before saving (and promote waiting rows on trucks to 'delivering')
       const rowsPrepared = enrichedPendingRows.map((row) => {
         const trip = orderToTripMap.get(row.orderGroupKey || row.orderNumber);
         if (trip) {
+          const shouldSetDelivering =
+            !row.deliveryStatus ||
+            row.deliveryStatus === 'pending' ||
+            row.deliveryStatus === 'carryover';
           return {
             ...row,
             assignedRoute: trip.tripId,
             assignedDriver: trip.driverName || trip.vehiclePlate || driverAssignments[row.postalCode] || '',
+            deliveryStatus: shouldSetDelivering
+              ? ('delivering' as OnlineDeliveryStatus)
+              : row.deliveryStatus,
           };
         }
         return row;
@@ -2862,7 +2912,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         { skipMasked: skipMaskedOnSave, skipNonWater: skipNonWaterOnSave }
       );
 
-      // Also persist newly auto-routed truck & driver assignments for existing saved/carryover rows on selectedPlanDate
+      // Also persist newly auto-routed truck & driver assignments (and promote pending/carryover -> delivering) for existing saved rows on selectedPlanDate
       const existingRowsToRouteUpdate: OnlineOrderRawRow[] = [];
       for (const row of savedRowsForSelectedDate) {
         if (row.isMasked || row.isNonWater || row.deliveryStatus === 'deferred') continue;
@@ -2870,11 +2920,20 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         if (!trip) continue;
         const nextRoute = trip.tripId;
         const nextDriver = trip.driverName || trip.vehiclePlate || row.assignedDriver || '';
-        if (row.assignedRoute !== nextRoute || row.assignedDriver !== nextDriver) {
+        const needsDispatchStatus =
+          row.deliveryStatus === 'pending' || row.deliveryStatus === 'carryover';
+        if (
+          row.assignedRoute !== nextRoute ||
+          row.assignedDriver !== nextDriver ||
+          needsDispatchStatus
+        ) {
           existingRowsToRouteUpdate.push({
             ...row,
             assignedRoute: nextRoute,
             assignedDriver: nextDriver,
+            deliveryStatus: needsDispatchStatus
+              ? ('delivering' as OnlineDeliveryStatus)
+              : row.deliveryStatus,
           });
         }
       }
@@ -2882,10 +2941,16 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await updateOnlinePlanRowsInSheet(spreadsheetId, existingRowsToRouteUpdate);
       }
 
-      // Keep in-memory Sales Motocycle orders immediately synced when assigned to a truck (Total_DB_Online is single source of truth)
+      // Keep in-memory Sales Motocycle orders immediately synced when assigned to a truck (skip completed/cancelled/deferred)
       const mcOrderNos = new Set<string>();
       for (const r of [...rowsPrepared, ...existingRowsToRouteUpdate]) {
-        if (isSalesMotocycleRow(r) && (r.assignedRoute || r.assignedDriver)) {
+        if (
+          isSalesMotocycleRow(r) &&
+          (r.assignedRoute || r.assignedDriver) &&
+          r.deliveryStatus !== 'completed' &&
+          r.deliveryStatus !== 'cancelled' &&
+          r.deliveryStatus !== 'deferred'
+        ) {
           mcOrderNos.add(r.orderNumber);
         }
       }
@@ -3458,6 +3523,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       const nextLocal = localCarryoverRows.map(applyReturn);
       setLocalCarryoverRows(nextLocal);
       saveLocalCarryoverRows(nextLocal);
+      onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
       onShowToast?.(
         'info',
         'ส่งกลับแถบงานเซลล์มอเตอร์ไซค์แล้ว',
@@ -3478,6 +3544,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (spreadsheetId) {
         await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
       }
+      onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
       onShowToast?.(
         'info',
         'ส่งกลับแถบงานเซลล์มอเตอร์ไซค์แล้ว',
@@ -3843,21 +3910,22 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Return assigned pending/carryover non-MC orders back to the "รอจัดแผน" staging tab
+  // Return assigned non-MC unfinished orders (pending / carryover / delivering) back to the "รอจัดแผน" staging tab
   const handleReturnOrdersToUnassigned = async (
     orders: OnlineGroupedOrder[],
     label?: string
   ) => {
+    const isReturnableStatus = (st?: OnlineDeliveryStatus) =>
+      st === 'pending' || st === 'carryover' || st === 'delivering';
+
     const eligible = orders.filter(
-      (o) =>
-        !isSalesMotocycleRow(o) &&
-        (o.deliveryStatus === 'pending' || o.deliveryStatus === 'carryover')
+      (o) => !isSalesMotocycleRow(o) && isReturnableStatus(o.deliveryStatus)
     );
     if (eligible.length === 0) {
       onShowToast?.(
         'info',
         'ไม่สามารถย้ายกลับรอจัดแผนได้',
-        'ย้ายกลับได้เฉพาะออเดอร์ BigSeller ที่ยังอยู่ในสถานะ "รอจัดส่ง" หรือ "ยกยอด" (ยังไม่เริ่มจัดส่ง)'
+        'ย้ายกลับได้เฉพาะออเดอร์ BigSeller ที่ยังไม่จัดส่งสำเร็จ เลื่อนส่ง หรือยกเลิก'
       );
       return;
     }
@@ -3872,7 +3940,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (row.planDate !== selectedPlanDate) return row;
       const normNum = String(row.orderNumber || '').trim().toUpperCase();
       if (!targetNums.has(normNum)) return row;
-      if (row.deliveryStatus !== 'pending' && row.deliveryStatus !== 'carryover') return row;
+      if (!isReturnableStatus(row.deliveryStatus)) return row;
       return {
         ...row,
         deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
@@ -3903,10 +3971,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const affectedRows = savedRowsForSelectedDate
       .filter((r) => {
         const normNum = String(r.orderNumber || '').trim().toUpperCase();
-        return (
-          targetNums.has(normNum) &&
-          (r.deliveryStatus === 'pending' || r.deliveryStatus === 'carryover')
-        );
+        return targetNums.has(normNum) && isReturnableStatus(r.deliveryStatus);
       })
       .map(applyReturn);
 
@@ -6519,7 +6584,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                   (o) =>
                                     !isSalesMotocycleRow(o) &&
                                     (o.deliveryStatus === 'pending' ||
-                                      o.deliveryStatus === 'carryover')
+                                      o.deliveryStatus === 'carryover' ||
+                                      o.deliveryStatus === 'delivering')
                                 );
                                 const tripCompleted = trip.orders.length - tripUnfinished.length;
                                 const saveStatus = tripSaveStatusMap.get(trip.tripId);
@@ -6544,7 +6610,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                           )
                                         }
                                         className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-800 border border-slate-200 hover:border-amber-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
-                                        title={`ถอดออเดอร์ BigSeller ที่ยังไม่เริ่มส่ง (${tripReturnableBigSeller.length} จุด) กลับไปพักในแถบรอจัดแผน`}
+                                        title={`ถอดออเดอร์ BigSeller ที่ยังไม่ส่งสำเร็จ (${tripReturnableBigSeller.length} จุด) กลับไปพักในแถบรอจัดแผน`}
                                       >
                                         <CornerUpLeft className="w-3.5 h-3.5" />
                                         <span>คืนรอจัดแผน ({tripReturnableBigSeller.length})</span>
@@ -6603,8 +6669,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         !canUseSheets
                                           ? 'กรุณาเชื่อมต่อ Google Sheets ก่อนบันทึกแผนรถ'
                                           : isAlreadySynced
-                                          ? `แผนรถ ${trip.tripId} บันทึกลง Google Sheets แล้ว (กดเพื่อตรวจสอบอีกครั้ง)`
-                                          : `บันทึกแผนรถเฉพาะคัน ${trip.tripId} ลง Google Sheets`
+                                          ? `แผนรถ ${trip.tripId} บันทึกลง Google Sheets และปรับสถานะเป็นกำลังจัดส่งแล้ว`
+                                          : `บันทึกแผนรถเฉพาะคัน ${trip.tripId} ลง Google Sheets และเปลี่ยนสถานะออเดอร์ที่รอส่งเป็น "กำลังจัดส่ง"`
                                       }
                                     >
                                       {isSavingThisTrip ? (
@@ -7076,7 +7142,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                           <option value="__NEW_TRIP__">+ แยกคันใหม่</option>
                                           {!isSalesMotocycleRow(ord) &&
                                             (ord.deliveryStatus === 'pending' ||
-                                              ord.deliveryStatus === 'carryover') && (
+                                              ord.deliveryStatus === 'carryover' ||
+                                              ord.deliveryStatus === 'delivering') && (
                                               <option value="__RETURN_UNASSIGNED__">
                                                 ↩ ย้ายกลับรอจัดแผน
                                               </option>
@@ -7084,7 +7151,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         </select>
                                         {!isSalesMotocycleRow(ord) &&
                                           (ord.deliveryStatus === 'pending' ||
-                                            ord.deliveryStatus === 'carryover') && (
+                                            ord.deliveryStatus === 'carryover' ||
+                                            ord.deliveryStatus === 'delivering') && (
                                             <button
                                               type="button"
                                               disabled={isSyncingInline || isMatchingUnassigned}
@@ -8106,7 +8174,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           const canReturn =
                             ord.deliveryStatus === 'unassigned' ||
                             ord.deliveryStatus === 'pending' ||
-                            ord.deliveryStatus === 'carryover';
+                            ord.deliveryStatus === 'carryover' ||
+                            ord.deliveryStatus === 'delivering';
                           return (
                             <tr key={ord.orderGroupKey} className="hover:bg-slate-50/60">
                               <td className="py-2 pl-4 pr-2 whitespace-nowrap">

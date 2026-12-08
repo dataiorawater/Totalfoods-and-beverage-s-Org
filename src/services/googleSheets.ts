@@ -3307,7 +3307,11 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
           planDate,
           assignedRoute: isUnassigned ? '' : carryoverRoute,
           assignedDriver: isUnassigned ? '' : carryoverDriver,
-          deliveryStatus: isUnassigned ? 'unassigned' : 'carryover',
+          deliveryStatus: isUnassigned
+            ? 'unassigned'
+            : row.deliveryStatus === 'delivering'
+            ? 'delivering'
+            : 'carryover',
           sellerNote: stampedSellerNote,
           buyerNote: row.buyerNote || primaryPrior.buyerNote,
           phone: row.phone && !/^\*+$/.test(row.phone) ? row.phone : primaryPrior.phone,
@@ -6058,15 +6062,33 @@ export function saveLocalOnlineDeliveryPods(pods: OnlineDeliveryPodRecord[]): vo
 
 export function mergeOnlineDeliveryPods(
   remotePods: OnlineDeliveryPodRecord[],
-  localPods: OnlineDeliveryPodRecord[]
+  localPods: OnlineDeliveryPodRecord[],
+  options?: { remoteAuthoritative?: boolean }
 ): OnlineDeliveryPodRecord[] {
   const byKey = new Map<string, OnlineDeliveryPodRecord>();
   const makeKey = (p: OnlineDeliveryPodRecord) =>
     `${String(p.planDate || '').trim()}::${String(p.orderNumber || '').trim().toUpperCase()}`;
 
+  const remoteKeys = new Set<string>();
+  for (const p of remotePods) {
+    if (!p?.orderNumber) continue;
+    remoteKeys.add(makeKey(p));
+  }
+
   for (const p of localPods) {
     if (!p?.orderNumber) continue;
-    byKey.set(makeKey(p), p);
+    const key = makeKey(p);
+    // When Google Sheets fetch succeeded authoritatively, drop any previously synced local POD
+    // (has sheetsRowIndex) that no longer exists in Google Sheets so deleted rows never resurrect.
+    if (
+      options?.remoteAuthoritative &&
+      typeof p.sheetsRowIndex === 'number' &&
+      p.sheetsRowIndex >= 2 &&
+      !remoteKeys.has(key)
+    ) {
+      continue;
+    }
+    byKey.set(key, p);
   }
   for (const p of remotePods) {
     if (!p?.orderNumber) continue;
@@ -6244,14 +6266,16 @@ async function ensureOnlineDeliveryPodTabReady(spreadsheetId: string): Promise<a
 }
 
 export const fetchOnlineDeliveryPodsFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { throwOnError?: boolean }
 ): Promise<OnlineDeliveryPodRecord[]> => {
   if (!spreadsheetId) return [];
   try {
     const res = await gasRequest(spreadsheetId, 'getData', ONLINE_DELIVERY_POD_TAB_NAME);
     const values: any[][] = Array.isArray(res?.values) ? res.values : [];
     return parseOnlineDeliveryPodRows(values);
-  } catch {
+  } catch (err) {
+    if (options?.throwOnError) throw err;
     return [];
   }
 };

@@ -1063,7 +1063,9 @@ export function mergeSavedAndUploadedOnlineRows(
   if (uploadedRows.length === 0) {
     return {
       mergedRows: enrichedSaved.map((r) => ({ ...r, missingFromLatestUpload: false })),
-      existingCarryoverRowCount: enrichedSaved.filter((r) => r.deliveryStatus === 'carryover').length,
+      existingCarryoverRowCount: enrichedSaved.filter(
+        (r) => parseCarryoverMeta(r.sellerNote, r.deliveryStatus).isCarryover
+      ).length,
       matchedExistingCount: 0,
       missingFromUploadRowCount: 0,
       missingFromUploadOrderCount: 0,
@@ -1109,7 +1111,7 @@ export function mergeSavedAndUploadedOnlineRows(
   let unmaskUpgradeCount = 0;
 
   for (const sv of enrichedSaved) {
-    if (sv.deliveryStatus === 'carryover') {
+    if (parseCarryoverMeta(sv.sellerNote, sv.deliveryStatus).isCarryover) {
       existingCarryoverRowCount++;
     }
     const cleanOrd = String(sv.orderNumber || '').trim().toUpperCase();
