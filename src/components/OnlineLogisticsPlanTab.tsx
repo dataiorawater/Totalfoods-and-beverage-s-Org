@@ -107,10 +107,12 @@ import {
   fetchOnlinePostalRoutesFromSheet,
   fetchOnlineTaxInvoicesFromSheet,
   fetchProductsFromSheet,
+  fetchSharedSystemConfig,
   rolloverOnlineOrdersToDateInSheet,
   saveOnlineDeliveryPlanBatchToSheet,
   saveOnlinePostalRoutesBatchToSheet,
   saveOnlineTaxInvoicesBatchToSheet,
+  saveSharedSystemConfig,
   updateOnlinePlanRowsInSheet,
 } from '../services/googleSheets';
 import {
@@ -172,19 +174,78 @@ function saveLocalCarryoverRows(rows: OnlineOrderRawRow[]): void {
   }
 }
 
+const ISO_DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseUnavailableVehiclesMap(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const cleaned: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!ISO_DATE_KEY_RE.test(k) || !Array.isArray(v)) continue;
+    cleaned[k] = Array.from(
+      new Set(
+        v
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim())
+      )
+    );
+  }
+  return cleaned;
+}
+
+function pruneUnavailableVehiclesMap(
+  map: Record<string, string[]>,
+  maxDates = 60
+): Record<string, string[]> {
+  const keys = Object.keys(map)
+    .filter((k) => ISO_DATE_KEY_RE.test(k))
+    .sort((a, b) => b.localeCompare(a))
+    .slice(0, maxDates);
+  const next: Record<string, string[]> = {};
+  for (const k of keys) {
+    next[k] = map[k];
+  }
+  return next;
+}
+
+function resolveUnavailableVehiclesForDate(
+  map: Record<string, string[]>,
+  targetDate: string
+): {
+  ids: string[];
+  inheritedFromDate: string | null;
+  latestPriorDate: string | null;
+} {
+  const priorDates = Object.keys(map)
+    .filter((k) => ISO_DATE_KEY_RE.test(k) && k < targetDate)
+    .sort((a, b) => b.localeCompare(a));
+  const latestPriorDate = priorDates.length > 0 ? priorDates[0] : null;
+
+  if (Object.prototype.hasOwnProperty.call(map, targetDate)) {
+    return {
+      ids: map[targetDate] || [],
+      inheritedFromDate: null,
+      latestPriorDate,
+    };
+  }
+  if (latestPriorDate) {
+    return {
+      ids: map[latestPriorDate] || [],
+      inheritedFromDate: latestPriorDate,
+      latestPriorDate,
+    };
+  }
+  return {
+    ids: [],
+    inheritedFromDate: null,
+    latestPriorDate: null,
+  };
+}
+
 function loadUnavailableVehiclesByDate(): Record<string, string[]> {
   try {
     const raw = localStorage.getItem(DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const cleaned: Record<string, string[]> = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      if (Array.isArray(v)) {
-        cleaned[k] = v.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
-      }
-    }
-    return cleaned;
+    return parseUnavailableVehiclesMap(JSON.parse(raw));
   } catch {
     return {};
   }
@@ -762,11 +823,21 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const [newMapNotes, setNewMapNotes] = useState<string>('');
   const [isSavingMappingModal, setIsSavingMappingModal] = useState<boolean>(false);
 
-  // Daily Fleet Availability selector (per selectedPlanDate, persisted in localStorage)
+  // Daily Fleet Availability selector (per selectedPlanDate, inherits latest prior day by default, persisted in localStorage + SystemConfig)
   const [unavailableByDate, setUnavailableByDate] = useState<Record<string, string[]>>(() =>
     loadUnavailableVehiclesByDate()
   );
+  const locallyEditedVehicleDatesRef = useRef<Set<string>>(new Set());
+  const vehicleSyncTimerRef = useRef<number | null>(null);
   const [isFleetAvailabilityOpen, setIsFleetAvailabilityOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (vehicleSyncTimerRef.current !== null) {
+        window.clearTimeout(vehicleSyncTimerRef.current);
+      }
+    };
+  }, []);
 
   // 1B: Rollover modal for per-truck or whole-day unfinished orders
   const [rolloverModalState, setRolloverModalState] = useState<{
@@ -833,10 +904,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [fleetVehicles]
   );
 
-  const todayUnavailableVehicleIds = useMemo(
-    () => unavailableByDate[selectedPlanDate] || [],
+  const resolvedTodayVehicles = useMemo(
+    () => resolveUnavailableVehiclesForDate(unavailableByDate, selectedPlanDate),
     [unavailableByDate, selectedPlanDate]
   );
+
+  const todayUnavailableVehicleIds = resolvedTodayVehicles.ids;
+  const vehiclesInheritedFromDate = resolvedTodayVehicles.inheritedFromDate;
+  const latestPriorVehicleDate = resolvedTodayVehicles.latestPriorDate;
 
   const todayUnavailableSet = useMemo(
     () => new Set(todayUnavailableVehicleIds),
@@ -848,32 +923,68 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [readyStatusFleetVehicles, todayUnavailableSet]
   );
 
-  const persistUnavailableMap = (next: Record<string, string[]>) => {
-    setUnavailableByDate(next);
+  const persistUnavailableMap = (next: Record<string, string[]>, editedDate?: string) => {
+    const pruned = pruneUnavailableVehiclesMap(next, 60);
+    if (editedDate) {
+      locallyEditedVehicleDatesRef.current.add(editedDate);
+    }
+    setUnavailableByDate(pruned);
     try {
-      localStorage.setItem(DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY, JSON.stringify(next));
+      localStorage.setItem(DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY, JSON.stringify(pruned));
     } catch {
       // ignore storage errors
+    }
+    const configSheetId = coreSpreadsheetId || spreadsheetId;
+    if (canUseSheets && configSheetId) {
+      if (vehicleSyncTimerRef.current !== null) {
+        window.clearTimeout(vehicleSyncTimerRef.current);
+      }
+      vehicleSyncTimerRef.current = window.setTimeout(() => {
+        saveSharedSystemConfig(configSheetId, {
+          onlineUnavailableVehiclesByDateJson: JSON.stringify(pruned),
+        }).catch(() => {
+          // keep localStorage copy silently if cloud sync fails
+        });
+      }, 600);
     }
   };
 
   const handleToggleVehicleAvailableToday = (vehicleId: string) => {
-    const current = unavailableByDate[selectedPlanDate] || [];
+    // Start from the effective list (which includes carried-over selections from the prior day)
+    const current = todayUnavailableVehicleIds;
     const exists = current.includes(vehicleId);
     const updatedList = exists
       ? current.filter((id) => id !== vehicleId)
-      : [...current, vehicleId];
-    persistUnavailableMap({
-      ...unavailableByDate,
-      [selectedPlanDate]: updatedList,
-    });
+      : Array.from(new Set([...current, vehicleId]));
+    persistUnavailableMap(
+      {
+        ...unavailableByDate,
+        [selectedPlanDate]: updatedList,
+      },
+      selectedPlanDate
+    );
   };
 
   const handleSetAllVehiclesAvailableToday = (allAvailable: boolean) => {
-    persistUnavailableMap({
-      ...unavailableByDate,
-      [selectedPlanDate]: allAvailable ? [] : readyStatusFleetVehicles.map((v) => v.id),
-    });
+    persistUnavailableMap(
+      {
+        ...unavailableByDate,
+        [selectedPlanDate]: allAvailable ? [] : readyStatusFleetVehicles.map((v) => v.id),
+      },
+      selectedPlanDate
+    );
+  };
+
+  const handleApplyPriorDayVehicles = () => {
+    if (!latestPriorVehicleDate) return;
+    const priorList = unavailableByDate[latestPriorVehicleDate] || [];
+    persistUnavailableMap(
+      {
+        ...unavailableByDate,
+        [selectedPlanDate]: [...priorList],
+      },
+      selectedPlanDate
+    );
   };
 
   const postalMappingMap = useMemo(() => {
@@ -1261,18 +1372,50 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           const planRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
           setSheetAllRows(planRows);
         } else {
-          const [planRows, mappings, sheetTaxInvoices, fetchedProducts] = await Promise.all([
-            fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
-            fetchOnlinePostalRoutesFromSheet(spreadsheetId),
-            fetchOnlineTaxInvoicesFromSheet(spreadsheetId).catch(() => []),
-            products.length === 0
-              ? fetchProductsFromSheet(coreSpreadsheetId || spreadsheetId).catch(() => [])
-              : Promise.resolve<Product[]>([]),
-          ]);
+          const configSheetId = coreSpreadsheetId || spreadsheetId;
+          const [planRows, mappings, sheetTaxInvoices, fetchedProducts, sharedConfig] =
+            await Promise.all([
+              fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
+              fetchOnlinePostalRoutesFromSheet(spreadsheetId),
+              fetchOnlineTaxInvoicesFromSheet(spreadsheetId).catch(() => []),
+              products.length === 0
+                ? fetchProductsFromSheet(configSheetId).catch(() => [])
+                : Promise.resolve<Product[]>([]),
+              fetchSharedSystemConfig(configSheetId).catch(() => null),
+            ]);
           setSheetAllRows(planRows);
           setPostalMappings(mappings);
           if (fetchedProducts.length > 0) {
             setSheetProducts(fetchedProducts);
+          }
+          if (sharedConfig?.onlineUnavailableVehiclesByDateJson) {
+            try {
+              const cloudMap = parseUnavailableVehiclesMap(
+                JSON.parse(sharedConfig.onlineUnavailableVehiclesByDateJson)
+              );
+              if (Object.keys(cloudMap).length > 0) {
+                setUnavailableByDate((prev) => {
+                  const merged: Record<string, string[]> = { ...prev };
+                  for (const [dateKey, ids] of Object.entries(cloudMap)) {
+                    if (!locallyEditedVehicleDatesRef.current.has(dateKey)) {
+                      merged[dateKey] = ids;
+                    }
+                  }
+                  const pruned = pruneUnavailableVehiclesMap(merged, 60);
+                  try {
+                    localStorage.setItem(
+                      DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY,
+                      JSON.stringify(pruned)
+                    );
+                  } catch {
+                    // ignore storage errors
+                  }
+                  return pruned;
+                });
+              }
+            } catch {
+              // ignore malformed cloud JSON
+            }
           }
           if (sheetTaxInvoices.length > 0) {
             setTaxInvoiceRecords((prev) => {
@@ -1299,7 +1442,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         }
       }
     },
-    [spreadsheetId, products.length, onShowToast]
+    [spreadsheetId, coreSpreadsheetId, products.length, onShowToast]
   );
 
   useEffect(() => {
@@ -4116,18 +4259,35 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           <div className="pt-3 border-t border-slate-200 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <div className="text-xs font-bold text-slate-900">
-                  เลือกรถที่ออกวิ่งรอบวันที่ {formatThaiShortDate(selectedPlanDate)} · พร้อมวิ่ง{' '}
-                  <span className="font-mono text-[#1D4ED8] tabular-nums">
-                    {availableTodayCount}/{readyStatusFleetVehicles.length}
-                  </span>{' '}
-                  คัน
+                <div className="text-xs font-bold text-slate-900 flex items-center flex-wrap gap-x-2 gap-y-0.5">
+                  <span>
+                    เลือกรถที่ออกวิ่งรอบวันที่ {formatThaiShortDate(selectedPlanDate)} · พร้อมวิ่ง{' '}
+                    <span className="font-mono text-[#1D4ED8] tabular-nums">
+                      {availableTodayCount}/{readyStatusFleetVehicles.length}
+                    </span>{' '}
+                    คัน
+                  </span>
+                  {vehiclesInheritedFromDate && (
+                    <span className="text-[11px] font-medium text-blue-700">
+                      (ยกค่าเริ่มต้นจากวันที่ {formatThaiShortDate(vehiclesInheritedFromDate)})
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  เอาเครื่องหมายถูกออกหากคนขับลาหยุดหรือรถติดงานอื่น — ระบบจะสลับไปใช้รถเสริมหรือรถประจำสายถัดไปให้อัตโนมัติ
+                  เอาเครื่องหมายถูกออกหากคนขับลาหยุดหรือรถติดงานอื่น — ระบบจะยกบันทึกของวันก่อนมาเป็นค่าเริ่มต้นให้อัตโนมัติ และสลับไปใช้รถเสริมหรือรถประจำสายถัดไปให้
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {!vehiclesInheritedFromDate && latestPriorVehicleDate && (
+                  <button
+                    type="button"
+                    onClick={handleApplyPriorDayVehicles}
+                    className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                    title={`ดึงรายการรถที่บันทึกไว้ของวันที่ ${formatThaiShortDate(latestPriorVehicleDate)}`}
+                  >
+                    ใช้ค่าจากวันก่อน
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleSetAllVehiclesAvailableToday(true)}
