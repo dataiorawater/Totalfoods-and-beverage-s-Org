@@ -6265,6 +6265,13 @@ async function ensureOnlineDeliveryPodTabReady(spreadsheetId: string): Promise<a
   return existingRows;
 }
 
+const verifiedPodTabSpreadsheets = new Set<string>();
+const podRowIndexSessionCache = new Map<string, { rowCount: number; byKey: Map<string, number> }>();
+
+function makePodSessionKey(planDate?: string, orderNumber?: string): string {
+  return `${normalizeSheetsPlanDate(planDate)}::${String(orderNumber || '').replace(/^'+/, '').trim().toUpperCase()}`;
+}
+
 export const fetchOnlineDeliveryPodsFromSheet = async (
   spreadsheetId: string,
   options?: { throwOnError?: boolean }
@@ -6273,7 +6280,18 @@ export const fetchOnlineDeliveryPodsFromSheet = async (
   try {
     const res = await gasRequest(spreadsheetId, 'getData', ONLINE_DELIVERY_POD_TAB_NAME);
     const values: any[][] = Array.isArray(res?.values) ? res.values : [];
-    return parseOnlineDeliveryPodRows(values);
+    const parsed = parseOnlineDeliveryPodRows(values);
+    if (values.length >= 1) {
+      verifiedPodTabSpreadsheets.add(spreadsheetId);
+      const byKey = new Map<string, number>();
+      for (const p of parsed) {
+        if (typeof p.sheetsRowIndex === 'number' && p.sheetsRowIndex >= 2) {
+          byKey.set(makePodSessionKey(p.planDate, p.orderNumber), p.sheetsRowIndex);
+        }
+      }
+      podRowIndexSessionCache.set(spreadsheetId, { rowCount: values.length, byKey });
+    }
+    return parsed;
   } catch (err) {
     if (options?.throwOnError) throw err;
     return [];
@@ -6282,12 +6300,51 @@ export const fetchOnlineDeliveryPodsFromSheet = async (
 
 export const upsertOnlineDeliveryPodToSheet = async (
   spreadsheetId: string,
-  pod: OnlineDeliveryPodRecord
+  pod: OnlineDeliveryPodRecord,
+  options?: { fastPath?: boolean }
 ): Promise<OnlineDeliveryPodRecord> => {
   if (!spreadsheetId) return pod;
-  const existingRows = await ensureOnlineDeliveryPodTabReady(spreadsheetId);
   const cleanPlanDate = normalizeSheetsPlanDate(pod.planDate);
   const cleanOrderKey = String(pod.orderNumber || '').replace(/^'+/, '').trim().toUpperCase();
+  const sessionKey = `${cleanPlanDate}::${cleanOrderKey}`;
+  const cacheEntry = podRowIndexSessionCache.get(spreadsheetId);
+  const serialized = serializeOnlineDeliveryPodRow(pod);
+
+  // Fast-path 1: Known row index from state or session cache -> direct updateRow (0 full-sheet reads!)
+  const knownRowIndex =
+    typeof pod.sheetsRowIndex === 'number' && pod.sheetsRowIndex >= 2
+      ? pod.sheetsRowIndex
+      : cacheEntry?.byKey.get(sessionKey);
+
+  if (knownRowIndex && knownRowIndex >= 2 && verifiedPodTabSpreadsheets.has(spreadsheetId)) {
+    await gasRequest(
+      spreadsheetId,
+      'updateRow',
+      ONLINE_DELIVERY_POD_TAB_NAME,
+      knownRowIndex,
+      serialized
+    );
+    if (cacheEntry && cleanPlanDate && cleanOrderKey) {
+      cacheEntry.byKey.set(sessionKey, knownRowIndex);
+    }
+    return { ...pod, sheetsRowIndex: knownRowIndex };
+  }
+
+  // Fast-path 2: Tab already verified in this session and order not yet in POD sheet -> direct appendRow (0 full-sheet reads!)
+  if (options?.fastPath && verifiedPodTabSpreadsheets.has(spreadsheetId) && cacheEntry) {
+    await gasRequest(spreadsheetId, 'appendRow', ONLINE_DELIVERY_POD_TAB_NAME, undefined, serialized);
+    cacheEntry.rowCount += 1;
+    const estimatedRowIndex = cacheEntry.rowCount;
+    if (cleanPlanDate && cleanOrderKey) {
+      cacheEntry.byKey.set(sessionKey, estimatedRowIndex);
+    }
+    return { ...pod, sheetsRowIndex: estimatedRowIndex };
+  }
+
+  // Standard path: ensure tab & headers exist and scan for duplicates
+  const existingRows = await ensureOnlineDeliveryPodTabReady(spreadsheetId);
+  verifiedPodTabSpreadsheets.add(spreadsheetId);
+  const nextByKey = new Map<string, number>();
 
   let matchedRowIndex = -1;
   for (let i = 1; i < existingRows.length; i++) {
@@ -6296,16 +6353,18 @@ export const upsertOnlineDeliveryPodToSheet = async (
     const rowId = String(row[0] ?? '').replace(/^'+/, '').trim();
     const rowDate = normalizeSheetsPlanDate(row[1]);
     const rowOrder = String(row[2] ?? '').replace(/^'+/, '').trim().toUpperCase();
+    if (rowDate && rowOrder) {
+      nextByKey.set(`${rowDate}::${rowOrder}`, i + 1);
+    }
     if (
-      (pod.id && rowId === pod.id) ||
-      (cleanPlanDate && cleanOrderKey && rowDate === cleanPlanDate && rowOrder === cleanOrderKey)
+      matchedRowIndex === -1 &&
+      ((pod.id && rowId === pod.id) ||
+        (cleanPlanDate && cleanOrderKey && rowDate === cleanPlanDate && rowOrder === cleanOrderKey))
     ) {
       matchedRowIndex = i + 1;
-      break;
     }
   }
 
-  const serialized = serializeOnlineDeliveryPodRow(pod);
   if (matchedRowIndex >= 2) {
     await gasRequest(
       spreadsheetId,
@@ -6314,11 +6373,17 @@ export const upsertOnlineDeliveryPodToSheet = async (
       matchedRowIndex,
       serialized
     );
+    podRowIndexSessionCache.set(spreadsheetId, { rowCount: existingRows.length, byKey: nextByKey });
     return { ...pod, sheetsRowIndex: matchedRowIndex };
   }
 
   await gasRequest(spreadsheetId, 'appendRow', ONLINE_DELIVERY_POD_TAB_NAME, undefined, serialized);
-  return { ...pod, sheetsRowIndex: existingRows.length + 1 };
+  const appendedRowIndex = existingRows.length + 1;
+  if (cleanPlanDate && cleanOrderKey) {
+    nextByKey.set(sessionKey, appendedRowIndex);
+  }
+  podRowIndexSessionCache.set(spreadsheetId, { rowCount: appendedRowIndex, byKey: nextByKey });
+  return { ...pod, sheetsRowIndex: appendedRowIndex };
 };
 
 // ============================================================================

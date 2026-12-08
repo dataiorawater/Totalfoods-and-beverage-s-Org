@@ -31,15 +31,17 @@ import {
 import {
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   getDriveImageDisplayUrl,
-  uploadOnlineDeliveryPhotoToDrive,
+  preUploadOnlineDeliveryPhoto,
+  resolveOnlineDeliveryPhotoUrl,
 } from '../services/googleDrive';
 import {
   OnlineDeliveryStatus,
   OnlineGroupedOrder,
   OnlineOrderRawRow,
+  getNextWorkingDayMonSat,
 } from '../utils/onlineOrderCsv';
 import { compressImageFile } from '../utils/geoUtils';
-import { stampDeferredReasonSellerNote } from '../utils/carryoverUtils';
+import { stampCarryoverSellerNote } from '../utils/carryoverUtils';
 import {
   DriverProductSkuLookupIndex,
   buildDriverProductSkuLookup,
@@ -205,6 +207,13 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
     receipt: existingPod?.photoReceiptUrl || '',
     location: existingPod?.photoLocationUrl || '',
   });
+  const [photoUploadState, setPhotoUploadState] = useState<
+    Record<PhotoSlotKey, 'idle' | 'uploading' | 'done'>
+  >({
+    product: existingPod?.photoProductUrl ? 'done' : 'idle',
+    receipt: existingPod?.photoReceiptUrl ? 'done' : 'idle',
+    location: existingPod?.photoLocationUrl ? 'done' : 'idle',
+  });
   const [gpsCoords, setGpsCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(
     existingPod?.latitude !== undefined && existingPod?.longitude !== undefined
       ? { lat: existingPod.latitude, lng: existingPod.longitude }
@@ -263,8 +272,30 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
   const handleSelectPhoto = async (slot: PhotoSlotKey, file?: File | null) => {
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 1080, 1080, 0.72);
+      const compressed = await compressImageFile(file, 960, 960, 0.68);
       setPhotoDrafts((prev) => ({ ...prev, [slot]: compressed }));
+      setPhotoUploadState((prev) => ({ ...prev, [slot]: 'uploading' }));
+
+      const { driverName } = resolveOrderDriverMeta();
+      void preUploadOnlineDeliveryPhoto(compressed, {
+        orderNumber: order.orderNumber,
+        planDate,
+        slot,
+        driverName,
+        customFolderId: sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+      })
+        .then((res) => {
+          const uploadedUrl = res.webViewLink || res.thumbnailUrl;
+          if (uploadedUrl) {
+            setPhotoDrafts((prev) => (prev[slot] === compressed ? { ...prev, [slot]: uploadedUrl } : prev));
+            setPhotoUploadState((prev) => ({ ...prev, [slot]: 'done' }));
+          } else {
+            setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
+          }
+        })
+        .catch(() => {
+          setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
+        });
     } catch {
       onShowToast?.('error', 'อ่านไฟล์รูปไม่สำเร็จ', 'กรุณาลองถ่ายรูปหรือเลือกรูปใหม่อีกครั้ง');
     }
@@ -319,27 +350,32 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
     const { vehiclePlate, driverName, driverPhone } = resolveOrderDriverMeta();
 
     try {
-      const uploadedUrls: PhotoDraftState = { ...photoDrafts };
-      const slots: Array<{ key: PhotoSlotKey; label: string }> = [
-        { key: 'product', label: 'รูปสินค้า' },
-        { key: 'receipt', label: 'รูปใบส่งของ' },
-        { key: 'location', label: 'รูปหน้างาน' },
-      ];
+      // 1. Resolve any remaining photo uploads IN PARALLEL (0ms if pre-upload already finished!)
+      const slotKeys: PhotoSlotKey[] = ['product', 'receipt', 'location'];
+      const hasPendingUploads = slotKeys.some((k) => photoDrafts[k]?.startsWith('data:'));
+      if (hasPendingUploads) {
+        setSubmitStepLabel('กำลังอัปโหลดรูปภาพขึ้น Google Drive...');
+      }
 
-      for (const s of slots) {
-        const val = photoDrafts[s.key];
-        if (val && val.startsWith('data:')) {
-          setSubmitStepLabel(`กำลังอัปโหลด${s.label}ขึ้น Google Drive...`);
-          const uploadRes = await uploadOnlineDeliveryPhotoToDrive(val, {
+      const resolvedPhotos = await Promise.all(
+        slotKeys.map(async (slot) => {
+          const val = photoDrafts[slot];
+          if (!val || !val.startsWith('data:')) return val || '';
+          return await resolveOnlineDeliveryPhotoUrl(val, {
             orderNumber: order.orderNumber,
             planDate,
-            slot: s.key,
+            slot,
             driverName,
             customFolderId: sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
           });
-          uploadedUrls[s.key] = uploadRes.webViewLink || uploadRes.thumbnailUrl;
-        }
-      }
+        })
+      );
+
+      const uploadedUrls: PhotoDraftState = {
+        product: resolvedPhotos[0],
+        receipt: resolvedPhotos[1],
+        location: resolvedPhotos[2],
+      };
 
       const nowMeta = getBangkokDateTimeDisplays(new Date());
       const productLookup = buildDriverProductSkuLookup(products);
@@ -400,51 +436,72 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
         deliveredAt: nowMeta.iso,
         deliveredDateDisplay: nowMeta.dateDisplay,
         deliveredTimeDisplay: nowMeta.timeDisplay,
-        syncedCompletedJobs: false,
+        syncedCompletedJobs: podStatus === 'completed',
         updatedAt: nowMeta.iso,
         sheetsRowIndex: existingPod?.sheetsRowIndex,
       };
 
-      let completedJobsSyncWarning = '';
-      if (podStatus === 'completed') {
-        setSubmitStepLabel('กำลังส่งข้อมูลเข้าเมนู ข้อมูลการจัดส่ง (Completed_Jobs)...');
-        const cjRes = await syncDriverPodToCompletedJobsSheet(newPod, {
-          spreadsheetId: sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID,
-          gasUrl: sheetsConfig?.gasUrl,
-        });
-        if (cjRes.success) {
-          newPod = { ...newPod, syncedCompletedJobs: true };
-        } else {
-          completedJobsSyncWarning = cjRes.error || 'ซิงก์ Completed_Jobs ไม่สำเร็จ';
-        }
-      }
-
-      const onlineOpsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
-      if (onlineOpsSpreadsheetId) {
-        setSubmitStepLabel('กำลังบันทึกหลักฐานลงฐานข้อมูล OnlineDeliveryPOD...');
-        newPod = await upsertOnlineDeliveryPodToSheet(onlineOpsSpreadsheetId, newPod);
-      }
-
       const targetKey = order.orderNumber.trim().toUpperCase();
+      const nextWorkingDate = getNextWorkingDayMonSat(planDate);
+      const nowDisplayStr = new Date().toLocaleString('th-TH');
       const matchingPlanRows = allPlanRows
         .filter(
           (r) =>
             r.planDate === planDate &&
             String(r.orderNumber || '').trim().toUpperCase() === targetKey
         )
-        .map((r) => ({
-          ...r,
-          deliveryStatus: podStatus as OnlineDeliveryStatus,
-          sellerNote:
-            podStatus === 'deferred' && driverNote.trim()
-              ? stampDeferredReasonSellerNote(r.sellerNote, driverNote.trim())
-              : r.sellerNote,
-        }));
+        .map((r) => {
+          if (podStatus === 'deferred') {
+            return {
+              ...r,
+              planDate: nextWorkingDate,
+              deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
+              assignedRoute: '',
+              assignedDriver: '',
+              sellerNote: stampCarryoverSellerNote(r.sellerNote, {
+                fromDateIso: r.planDate || planDate,
+                fromRoute: r.assignedRoute,
+                fromDriver: r.assignedDriver,
+                reason: driverNote.trim() || 'เลื่อนส่ง',
+                deliveryStatus: 'deferred',
+              }),
+              updatedAt: nowDisplayStr,
+            };
+          }
+          return {
+            ...r,
+            deliveryStatus: podStatus as OnlineDeliveryStatus,
+            updatedAt: nowDisplayStr,
+          };
+        });
 
-      if (onlineOpsSpreadsheetId && matchingPlanRows.length > 0) {
-        setSubmitStepLabel('กำลังอัปเดตสถานะในแผนงานจัดส่งออนไลน์...');
-        await updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows);
-      }
+      // 2. Execute OnlineDeliveryPOD (fastPath) + Completed_Jobs + OnlineDeliveryPlan ALL IN PARALLEL!
+      setSubmitStepLabel('กำลังบันทึกข้อมูลลงระบบพร้อมกัน...');
+      const onlineOpsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+      const [savedPod, cjRes] = await Promise.all([
+        onlineOpsSpreadsheetId
+          ? upsertOnlineDeliveryPodToSheet(onlineOpsSpreadsheetId, newPod, { fastPath: true })
+          : Promise.resolve(newPod),
+        podStatus === 'completed'
+          ? syncDriverPodToCompletedJobsSheet(newPod, {
+              spreadsheetId: sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID,
+              gasUrl: sheetsConfig?.gasUrl,
+            })
+          : Promise.resolve<{ success: boolean; error?: string }>({ success: true }),
+        onlineOpsSpreadsheetId && matchingPlanRows.length > 0
+          ? updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows)
+          : Promise.resolve(0),
+      ]);
+
+      const completedJobsSyncWarning =
+        podStatus === 'completed' && cjRes && !cjRes.success
+          ? cjRes.error || 'ซิงก์ Completed_Jobs ไม่สำเร็จ'
+          : '';
+
+      newPod = {
+        ...savedPod,
+        syncedCompletedJobs: podStatus === 'completed' ? Boolean(cjRes?.success) : false,
+      };
 
       if (completedJobsSyncWarning) {
         onShowToast?.(
@@ -604,7 +661,10 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
                       {currentVal && (
                         <button
                           type="button"
-                          onClick={() => setPhotoDrafts((prev) => ({ ...prev, [slot.key]: '' }))}
+                          onClick={() => {
+                            setPhotoDrafts((prev) => ({ ...prev, [slot.key]: '' }));
+                            setPhotoUploadState((prev) => ({ ...prev, [slot.key]: 'idle' }));
+                          }}
                           aria-label={`ลบ${slot.title}`}
                           className="w-8 h-8 rounded-lg flex items-center justify-center text-rose-500 hover:bg-rose-50 cursor-pointer"
                         >
@@ -620,8 +680,25 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
                         className="relative aspect-[4/3] w-full rounded-xl overflow-hidden border border-slate-200 bg-white cursor-pointer"
                       >
                         <img src={previewSrc} alt={slot.title} className="w-full h-full object-cover" />
-                        <span className="absolute bottom-1 right-1 px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-semibold">
-                          {currentVal.startsWith('data:') ? 'พร้อมอัปโหลด' : 'บันทึกแล้ว'}
+                        <span
+                          className={`absolute bottom-1 right-1 px-2 py-0.5 rounded-md text-white text-[10px] font-semibold inline-flex items-center gap-1 ${
+                            photoUploadState[slot.key] === 'uploading'
+                              ? 'bg-blue-600/90'
+                              : !currentVal.startsWith('data:') || photoUploadState[slot.key] === 'done'
+                              ? 'bg-emerald-600/90'
+                              : 'bg-slate-900/75'
+                          }`}
+                        >
+                          {photoUploadState[slot.key] === 'uploading' ? (
+                            <>
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                              กำลังอัปโหลด
+                            </>
+                          ) : !currentVal.startsWith('data:') || photoUploadState[slot.key] === 'done' ? (
+                            'อัปโหลดแล้ว'
+                          ) : (
+                            'พร้อมส่ง'
+                          )}
                         </span>
                       </button>
                     ) : (

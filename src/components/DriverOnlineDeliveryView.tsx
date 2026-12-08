@@ -54,7 +54,8 @@ import {
 import {
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   getDriveImageDisplayUrl,
-  uploadOnlineDeliveryPhotoToDrive,
+  preUploadOnlineDeliveryPhoto,
+  resolveOnlineDeliveryPhotoUrl,
 } from '../services/googleDrive';
 import { hasPermission } from '../services/permissions';
 import {
@@ -416,12 +417,45 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     receipt: '',
     location: '',
   });
+  const [photoUploadState, setPhotoUploadState] = useState<
+    Record<PhotoSlotKey, 'idle' | 'uploading' | 'done'>
+  >({
+    product: 'idle',
+    receipt: 'idle',
+    location: 'idle',
+  });
   const [gpsCoords, setGpsCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
   const [isCapturingGps, setIsCapturingGps] = useState<boolean>(false);
   const [gpsError, setGpsError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitStepLabel, setSubmitStepLabel] = useState<string>('');
   const [copiedTextFlag, setCopiedTextFlag] = useState<string | null>(null);
+
+  // Instant-save background sync queue (optimistic UI + parallel cloud sync + safe retry)
+  interface BackgroundPodSyncJob {
+    orderKey: string;
+    orderNumber: string;
+    recipientName: string;
+    planDate: string;
+    podStatus: OnlineDeliveryPodStatus;
+    statusLabel: string;
+    driverName: string;
+    photoDrafts: PhotoDraftState;
+    basePod: OnlineDeliveryPodRecord;
+    updatedPlanRows: OnlineOrderRawRow[];
+    status: 'syncing' | 'error';
+    errorMessage?: string;
+  }
+  const [bgSyncJobs, setBgSyncJobs] = useState<BackgroundPodSyncJob[]>([]);
+  const bgSyncJobsRef = useRef<BackgroundPodSyncJob[]>([]);
+  const commitBgSyncJobs = useCallback(
+    (updater: (prev: BackgroundPodSyncJob[]) => BackgroundPodSyncJob[]) => {
+      const next = updater(bgSyncJobsRef.current);
+      bgSyncJobsRef.current = next;
+      setBgSyncJobs(next);
+    },
+    []
+  );
 
   // Photo lightbox modal & catalog products from Total_DB_Main -> Products
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -531,7 +565,40 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
             : Promise.resolve([]),
         ]);
 
-        setAllPlanRows(planRows);
+        // Protect optimistic rows for orders currently syncing in background from being reverted by 12s auto-poll
+        const activeSyncByOrder = new Map<string, BackgroundPodSyncJob>();
+        for (const job of bgSyncJobsRef.current) {
+          activeSyncByOrder.set(job.orderKey, job);
+        }
+        if (activeSyncByOrder.size === 0) {
+          setAllPlanRows(planRows);
+        } else {
+          setAllPlanRows(
+            planRows.map((row) => {
+              const key = String(row.orderNumber || '').trim().toUpperCase();
+              const job = activeSyncByOrder.get(key);
+              if (!job || row.planDate !== job.planDate) return row;
+              const optimisticMatch = job.updatedPlanRows.find(
+                (ur) =>
+                  (row.sheetsRowIndex && ur.sheetsRowIndex === row.sheetsRowIndex) ||
+                  (ur.sku === row.sku &&
+                    ur.productName === row.productName &&
+                    ur.quantity === row.quantity)
+              );
+              if (optimisticMatch) return optimisticMatch;
+              return job.updatedPlanRows[0]
+                ? {
+                    ...row,
+                    planDate: job.updatedPlanRows[0].planDate,
+                    deliveryStatus: job.updatedPlanRows[0].deliveryStatus,
+                    assignedRoute: job.updatedPlanRows[0].assignedRoute,
+                    assignedDriver: job.updatedPlanRows[0].assignedDriver,
+                    sellerNote: job.updatedPlanRows[0].sellerNote,
+                  }
+                : row;
+            })
+          );
+        }
         if (Array.isArray(remoteProducts) && remoteProducts.length > 0) {
           setSheetProducts(remoteProducts);
         }
@@ -997,6 +1064,11 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         receipt: existingPod?.photoReceiptUrl || '',
         location: existingPod?.photoLocationUrl || '',
       });
+      setPhotoUploadState({
+        product: existingPod?.photoProductUrl ? 'done' : 'idle',
+        receipt: existingPod?.photoReceiptUrl ? 'done' : 'idle',
+        location: existingPod?.photoLocationUrl ? 'done' : 'idle',
+      });
       if (existingPod?.latitude !== undefined && existingPod?.longitude !== undefined) {
         setGpsCoords({ lat: existingPod.latitude, lng: existingPod.longitude });
         setGpsError('');
@@ -1008,17 +1080,6 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     },
     [getEffectiveStatus, onShowToast, podByOrderKey, captureCurrentGps]
   );
-
-  // Handle photo file selection & client-side compression preview
-  const handleSelectPhoto = async (slot: PhotoSlotKey, file?: File | null) => {
-    if (!file) return;
-    try {
-      const compressed = await compressImageFile(file, 1080, 1080, 0.72);
-      setPhotoDrafts((prev) => ({ ...prev, [slot]: compressed }));
-    } catch {
-      onShowToast?.('error', 'อ่านไฟล์รูปไม่สำเร็จ', 'กรุณาลองถ่ายรูปหรือเลือกรูปใหม่อีกครั้ง');
-    }
-  };
 
   // Resolve vehicle plate & phone for an order being submitted
   const resolveOrderDriverMeta = useCallback(
@@ -1041,7 +1102,147 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     [fleetVehicles, driverIdentity, currentUser.name]
   );
 
-  // Submit POD: Upload Photos (4A) -> Save OnlineDeliveryPOD (1A) -> Update OnlineDeliveryPlan (1A) -> Sync Completed_Jobs (1C)
+  // Handle photo file selection: fast mobile compression (960px, 0.68) + immediate background pre-upload to Google Drive!
+  const handleSelectPhoto = async (slot: PhotoSlotKey, file?: File | null) => {
+    if (!file) return;
+    const targetOrder = activeOrder;
+    try {
+      const compressed = await compressImageFile(file, 960, 960, 0.68);
+      setPhotoDrafts((prev) => ({ ...prev, [slot]: compressed }));
+
+      if (!targetOrder) {
+        setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
+        return;
+      }
+
+      const { driverName } = resolveOrderDriverMeta(targetOrder);
+      setPhotoUploadState((prev) => ({ ...prev, [slot]: 'uploading' }));
+
+      void preUploadOnlineDeliveryPhoto(compressed, {
+        orderNumber: targetOrder.orderNumber,
+        planDate: selectedDate,
+        slot,
+        driverName,
+        customFolderId: sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+      })
+        .then((res) => {
+          const uploadedUrl = res.webViewLink || res.thumbnailUrl;
+          if (uploadedUrl) {
+            setPhotoDrafts((prev) => (prev[slot] === compressed ? { ...prev, [slot]: uploadedUrl } : prev));
+            setPhotoUploadState((prev) => ({ ...prev, [slot]: 'done' }));
+          } else {
+            setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
+          }
+        })
+        .catch(() => {
+          // Non-fatal: will retry cleanly when driver taps confirm
+          setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
+        });
+    } catch {
+      onShowToast?.('error', 'อ่านไฟล์รูปไม่สำเร็จ', 'กรุณาลองถ่ายรูปหรือเลือกรูปใหม่อีกครั้ง');
+    }
+  };
+
+  // Background parallel sync worker: resolves photos in parallel -> writes Plan + POD + Completed_Jobs in parallel!
+  const executeBackgroundPodSync = useCallback(
+    async (job: BackgroundPodSyncJob) => {
+      commitBgSyncJobs((prev) => [
+        ...prev.filter((j) => j.orderKey !== job.orderKey),
+        { ...job, status: 'syncing', errorMessage: undefined },
+      ]);
+
+      try {
+        // 1. Resolve all captured photos IN PARALLEL (0ms if pre-upload already finished!)
+        const slotKeys: PhotoSlotKey[] = ['product', 'receipt', 'location'];
+        const resolvedList = await Promise.all(
+          slotKeys.map(async (slot) => {
+            const val = job.photoDrafts[slot];
+            if (!val || !val.startsWith('data:')) return val || '';
+            return await resolveOnlineDeliveryPhotoUrl(val, {
+              orderNumber: job.orderNumber,
+              planDate: job.planDate,
+              slot,
+              driverName: job.driverName,
+              customFolderId: sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+            });
+          })
+        );
+
+        const finalPodPayload: OnlineDeliveryPodRecord = {
+          ...job.basePod,
+          photoProductUrl: resolvedList[0],
+          photoReceiptUrl: resolvedList[1],
+          photoLocationUrl: resolvedList[2],
+        };
+
+        // 2. Write OnlineDeliveryPlan + OnlineDeliveryPOD (fastPath) + Completed_Jobs ALL IN PARALLEL!
+        const [savedPod, cjRes] = await Promise.all([
+          onlineOpsSpreadsheetId
+            ? upsertOnlineDeliveryPodToSheet(
+                onlineOpsSpreadsheetId,
+                {
+                  ...finalPodPayload,
+                  syncedCompletedJobs: job.podStatus === 'completed',
+                },
+                { fastPath: true }
+              )
+            : Promise.resolve(finalPodPayload),
+          job.podStatus === 'completed'
+            ? syncDriverPodToCompletedJobsSheet(finalPodPayload, {
+                spreadsheetId: sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID,
+                gasUrl: sheetsConfig?.gasUrl,
+              })
+            : Promise.resolve<{ success: boolean; error?: string }>({ success: true }),
+          onlineOpsSpreadsheetId && job.updatedPlanRows.length > 0
+            ? updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, job.updatedPlanRows)
+            : Promise.resolve(0),
+        ]);
+
+        const finalSyncedPod: OnlineDeliveryPodRecord = {
+          ...savedPod,
+          syncedCompletedJobs: job.podStatus === 'completed' ? Boolean(cjRes?.success) : false,
+        };
+
+        setPodRecords((prev) => {
+          const next = mergeOnlineDeliveryPods([finalSyncedPod], prev);
+          saveLocalOnlineDeliveryPods(next);
+          return next;
+        });
+
+        commitBgSyncJobs((prev) => prev.filter((j) => j.orderKey !== job.orderKey));
+
+        if (job.podStatus === 'completed' && cjRes && !cjRes.success) {
+          onShowToast?.(
+            'info',
+            `บันทึก ${job.statusLabel} แล้ว (รอซิงก์ Completed_Jobs)`,
+            `ออเดอร์ #${job.orderNumber} บันทึกลง OnlineDeliveryPOD แล้ว แต่ซิงก์ Completed_Jobs ไม่สำเร็จ: ${cjRes.error || ''}`
+          );
+        }
+      } catch (err: any) {
+        const msg = err?.message || 'เชื่อมต่ออินเทอร์เน็ตไม่สำเร็จ';
+        commitBgSyncJobs((prev) =>
+          prev.map((j) =>
+            j.orderKey === job.orderKey ? { ...j, status: 'error', errorMessage: msg } : j
+          )
+        );
+        onShowToast?.(
+          'error',
+          `ซิงก์ออเดอร์ #${job.orderNumber} ไม่สำเร็จ`,
+          `${msg} — กดปุ่ม "ส่งซ้ำ" ที่แถบด้านบนเพื่อส่งขึ้นระบบอีกครั้ง`
+        );
+      }
+    },
+    [
+      commitBgSyncJobs,
+      onlineOpsSpreadsheetId,
+      sheetsConfig?.onlinePhotoFolderId,
+      sheetsConfig?.onlineSpreadsheetId,
+      sheetsConfig?.gasUrl,
+      onShowToast,
+    ]
+  );
+
+  // Instant-Save POD Submit: Optimistic UI (<100ms) + Parallel Background Cloud Sync
   const handleSubmitPod = async () => {
     if (!activeOrder) return;
     if (!canSubmitPod) {
@@ -1067,229 +1268,174 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       return;
     }
 
-    setIsSubmitting(true);
-    const { vehiclePlate, driverName, driverPhone } = resolveOrderDriverMeta(activeOrder);
+    const orderSnapshot = activeOrder;
+    const photoDraftsSnapshot: PhotoDraftState = { ...photoDrafts };
+    const statusSnapshot = podStatus;
+    const noteSnapshot = driverNote.trim();
+    const { vehiclePlate, driverName, driverPhone } = resolveOrderDriverMeta(orderSnapshot);
 
-    try {
-      // 1. Upload newly captured dataURL photos to Google Drive
-      const uploadedUrls: PhotoDraftState = { ...photoDrafts };
-      const slots: Array<{ key: PhotoSlotKey; label: string }> = [
-        { key: 'product', label: 'รูปสินค้า' },
-        { key: 'receipt', label: 'รูปใบส่งของ' },
-        { key: 'location', label: 'รูปหน้างาน' },
-      ];
+    const nowMeta = getBangkokDateTimeDisplays(new Date());
+    const waterBreakdown = computeWaterSizeBreakdown(orderSnapshot);
+    const existingPod = podByOrderKey.get(orderSnapshot.orderNumber.trim().toUpperCase());
+    const matchedTax = taxInvoiceMap.get(normalizeShopeeOrderNumber(orderSnapshot.orderNumber));
+    const needsTax = Boolean(matchedTax || orderSnapshot.noteFlags?.needsTaxInvoice);
 
-      for (const s of slots) {
-        const val = photoDrafts[s.key];
-        if (val && val.startsWith('data:')) {
-          setSubmitStepLabel(`กำลังอัปโหลด${s.label}ขึ้น Google Drive...`);
-          const uploadRes = await uploadOnlineDeliveryPhotoToDrive(val, {
-            orderNumber: activeOrder.orderNumber,
-            planDate: selectedDate,
-            slot: s.key,
-            driverName,
-            customFolderId: sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
-          });
-          uploadedUrls[s.key] = uploadRes.webViewLink || uploadRes.thumbnailUrl;
-        }
-      }
+    const statusLabel =
+      statusSnapshot === 'completed'
+        ? 'จัดส่งสำเร็จ'
+        : statusSnapshot === 'cancelled'
+        ? 'ยกเลิก'
+        : 'เลื่อนส่ง';
 
-      // 2. Build POD record
-      const nowMeta = getBangkokDateTimeDisplays(new Date());
-      const waterBreakdown = computeWaterSizeBreakdown(activeOrder);
-      const existingPod = podByOrderKey.get(activeOrder.orderNumber.trim().toUpperCase());
-      const matchedTax = taxInvoiceMap.get(normalizeShopeeOrderNumber(activeOrder.orderNumber));
-      const needsTax = Boolean(matchedTax || activeOrder.noteFlags?.needsTaxInvoice);
+    const locationText = gpsCoords
+      ? `${gpsCoords.lat}, ${gpsCoords.lng}`
+      : existingPod?.locationText || '';
 
-      const statusLabel =
-        podStatus === 'completed'
-          ? 'จัดส่งสำเร็จ'
-          : podStatus === 'cancelled'
-          ? 'ยกเลิก'
-          : 'เลื่อนส่ง';
+    const customerNoteParts = [
+      orderSnapshot.buyerNote,
+      orderSnapshot.sellerNote ? `[ร้าน] ${orderSnapshot.sellerNote}` : '',
+      needsTax ? '[ขอใบกำกับภาษี]' : '',
+    ].filter(Boolean);
 
-      const locationText = gpsCoords ? `${gpsCoords.lat}, ${gpsCoords.lng}` : existingPod?.locationText || '';
+    const optimisticPod: OnlineDeliveryPodRecord = {
+      id: existingPod?.id || `POD-${selectedDate.replace(/-/g, '')}-${orderSnapshot.orderNumber}`,
+      planDate: selectedDate,
+      orderNumber: orderSnapshot.orderNumber,
+      orderGroupKey: orderSnapshot.orderGroupKey,
+      platform: orderSnapshot.platform || 'ออนไลน์',
+      recipientName: orderSnapshot.recipientName,
+      phone: orderSnapshot.phone,
+      address: orderSnapshot.address,
+      district: orderSnapshot.city || orderSnapshot.postalCode,
+      postalCode: orderSnapshot.postalCode,
+      skuSummary: waterBreakdown.skuSummary,
+      qty350ml: waterBreakdown.qty350ml,
+      qty600ml: waterBreakdown.qty600ml,
+      qty1500ml: waterBreakdown.qty1500ml,
+      totalPacks: waterBreakdown.totalPacks,
+      itemsSummary: waterBreakdown.itemsSummary,
+      customerNote: customerNoteParts.join(' | '),
+      needsTaxInvoice: needsTax,
+      driverId: currentUser.id,
+      driverUsername: currentUser.username || '',
+      driverName,
+      driverPhone,
+      vehiclePlate,
+      assignedRoute: orderSnapshot.assignedRoute || '',
+      status: statusSnapshot,
+      statusLabel,
+      driverNote: noteSnapshot,
+      photoProductUrl: photoDraftsSnapshot.product,
+      photoReceiptUrl: photoDraftsSnapshot.receipt,
+      photoLocationUrl: photoDraftsSnapshot.location,
+      latitude: gpsCoords?.lat ?? existingPod?.latitude,
+      longitude: gpsCoords?.lng ?? existingPod?.longitude,
+      locationText,
+      deliveredAt: nowMeta.iso,
+      deliveredDateDisplay: nowMeta.dateDisplay,
+      deliveredTimeDisplay: nowMeta.timeDisplay,
+      syncedCompletedJobs: false,
+      updatedAt: nowMeta.iso,
+      sheetsRowIndex: existingPod?.sheetsRowIndex,
+    };
 
-      const customerNoteParts = [
-        activeOrder.buyerNote,
-        activeOrder.sellerNote ? `[ร้าน] ${activeOrder.sellerNote}` : '',
-        needsTax ? '[ขอใบกำกับภาษี]' : '',
-      ].filter(Boolean);
+    const targetKey = orderSnapshot.orderNumber.trim().toUpperCase();
+    const nextWorkingDate = getNextWorkingDayMonSat(selectedDate);
+    const nowDisplayStr = new Date().toLocaleString('th-TH');
+    const nextDeferRound = Math.max(1, (orderSnapshot.carryoverMeta?.round || 0) + 1);
 
-      let newPod: OnlineDeliveryPodRecord = {
-        id: existingPod?.id || `POD-${selectedDate.replace(/-/g, '')}-${activeOrder.orderNumber}`,
-        planDate: selectedDate,
-        orderNumber: activeOrder.orderNumber,
-        orderGroupKey: activeOrder.orderGroupKey,
-        platform: activeOrder.platform || 'ออนไลน์',
-        recipientName: activeOrder.recipientName,
-        phone: activeOrder.phone,
-        address: activeOrder.address,
-        district: activeOrder.city || activeOrder.postalCode,
-        postalCode: activeOrder.postalCode,
-        skuSummary: waterBreakdown.skuSummary,
-        qty350ml: waterBreakdown.qty350ml,
-        qty600ml: waterBreakdown.qty600ml,
-        qty1500ml: waterBreakdown.qty1500ml,
-        totalPacks: waterBreakdown.totalPacks,
-        itemsSummary: waterBreakdown.itemsSummary,
-        customerNote: customerNoteParts.join(' | '),
-        needsTaxInvoice: needsTax,
-        driverId: currentUser.id,
-        driverUsername: currentUser.username || '',
-        driverName,
-        driverPhone,
-        vehiclePlate,
-        assignedRoute: activeOrder.assignedRoute || '',
-        status: podStatus,
-        statusLabel,
-        driverNote: driverNote.trim(),
-        photoProductUrl: uploadedUrls.product,
-        photoReceiptUrl: uploadedUrls.receipt,
-        photoLocationUrl: uploadedUrls.location,
-        latitude: gpsCoords?.lat ?? existingPod?.latitude,
-        longitude: gpsCoords?.lng ?? existingPod?.longitude,
-        locationText,
-        deliveredAt: nowMeta.iso,
-        deliveredDateDisplay: nowMeta.dateDisplay,
-        deliveredTimeDisplay: nowMeta.timeDisplay,
-        syncedCompletedJobs: false,
-        updatedAt: nowMeta.iso,
-        sheetsRowIndex: existingPod?.sheetsRowIndex,
-      };
-
-      // 3. If completed, sync directly into Completed_Jobs (1C) first so we can record sync status accurately
-      let completedJobsSyncWarning = '';
-      if (podStatus === 'completed') {
-        setSubmitStepLabel('กำลังส่งข้อมูลเข้าเมนู ข้อมูลการจัดส่ง (Completed_Jobs)...');
-        const cjRes = await syncDriverPodToCompletedJobsSheet(newPod, {
-          spreadsheetId: sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID,
-          gasUrl: sheetsConfig?.gasUrl,
-        });
-        if (cjRes.success) {
-          newPod = { ...newPod, syncedCompletedJobs: true };
-        } else {
-          completedJobsSyncWarning = cjRes.error || 'ซิงก์ Completed_Jobs ไม่สำเร็จ';
-        }
-      }
-
-      // 4. Save complete POD audit record into OnlineDeliveryPOD (1A)
-      if (onlineOpsSpreadsheetId) {
-        setSubmitStepLabel('กำลังบันทึกหลักฐานลงฐานข้อมูล OnlineDeliveryPOD...');
-        newPod = await upsertOnlineDeliveryPodToSheet(onlineOpsSpreadsheetId, newPod);
-      }
-
-      // 5. Update matching OnlineDeliveryPlan row status:
-      //    If driver marked "เลื่อนส่ง" (deferred), move order directly back to next Mon-Sat working day's
-      //    "รอจัดแผน" (unassigned) queue, clear truck/driver, and increment cumulative defer round in sellerNote.
-      const targetKey = activeOrder.orderNumber.trim().toUpperCase();
-      const nextWorkingDate = getNextWorkingDayMonSat(selectedDate);
-      const nowDisplayStr = new Date().toLocaleString('th-TH');
-      const nextDeferRound = Math.max(1, (activeOrder.carryoverMeta?.round || 0) + 1);
-
-      const applyPlanUpdate = (r: OnlineOrderRawRow): OnlineOrderRawRow => {
-        if (podStatus === 'deferred') {
-          return {
-            ...r,
-            planDate: nextWorkingDate,
-            deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
-            assignedRoute: '',
-            assignedDriver: '',
-            sellerNote: stampCarryoverSellerNote(r.sellerNote, {
-              fromDateIso: r.planDate || selectedDate,
-              fromRoute: r.assignedRoute,
-              fromDriver: r.assignedDriver,
-              reason: driverNote.trim() || 'เลื่อนส่ง',
-              deliveryStatus: 'deferred',
-            }),
-            updatedAt: nowDisplayStr,
-          };
-        }
+    const applyPlanUpdate = (r: OnlineOrderRawRow): OnlineOrderRawRow => {
+      if (statusSnapshot === 'deferred') {
         return {
           ...r,
-          deliveryStatus: podStatus as OnlineDeliveryStatus,
+          planDate: nextWorkingDate,
+          deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
+          assignedRoute: '',
+          assignedDriver: '',
+          sellerNote: stampCarryoverSellerNote(r.sellerNote, {
+            fromDateIso: r.planDate || selectedDate,
+            fromRoute: r.assignedRoute,
+            fromDriver: r.assignedDriver,
+            reason: noteSnapshot || 'เลื่อนส่ง',
+            deliveryStatus: 'deferred',
+          }),
           updatedAt: nowDisplayStr,
         };
+      }
+      return {
+        ...r,
+        deliveryStatus: statusSnapshot as OnlineDeliveryStatus,
+        updatedAt: nowDisplayStr,
       };
+    };
 
-      const matchingPlanRows = allPlanRows
-        .filter(
-          (r) =>
-            r.planDate === selectedDate &&
-            String(r.orderNumber || '').trim().toUpperCase() === targetKey
-        )
-        .map(applyPlanUpdate);
-
-      if (onlineOpsSpreadsheetId && matchingPlanRows.length > 0) {
-        setSubmitStepLabel(
-          podStatus === 'deferred'
-            ? 'กำลังส่งออเดอร์กลับเข้าแถบ "รอจัดแผน" วันทำการถัดไป...'
-            : 'กำลังอัปเดตสถานะในแผนงานจัดส่งออนไลน์...'
-        );
-        await updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows);
-      }
-
-      // 6. Keep in-memory Sales Motocycle OrderList / Dashboard immediately synced (Total_DB_Online is the single source of truth)
-      if (isSalesMotocycleRow(activeOrder)) {
-        const mappedSalesStatus = mapOnlineStatusToSalesStatus(podStatus);
-        onSalesOrderStatusSynced?.(activeOrder.orderNumber, mappedSalesStatus);
-      }
-
-      // Update local React + localStorage state immediately
-      setAllPlanRows((prev) =>
-        prev.map((r) =>
+    const matchingPlanRows = allPlanRows
+      .filter(
+        (r) =>
           r.planDate === selectedDate &&
           String(r.orderNumber || '').trim().toUpperCase() === targetKey
-            ? applyPlanUpdate(r)
-            : r
-        )
-      );
+      )
+      .map(applyPlanUpdate);
 
-      setPodRecords((prev) => {
-        const next = mergeOnlineDeliveryPods([newPod], prev);
-        saveLocalOnlineDeliveryPods(next);
-        return next;
-      });
+    // 1. Instant Optimistic UI update (<50ms) so driver can immediately move to the next stop!
+    setAllPlanRows((prev) =>
+      prev.map((r) =>
+        r.planDate === selectedDate &&
+        String(r.orderNumber || '').trim().toUpperCase() === targetKey
+          ? applyPlanUpdate(r)
+          : r
+      )
+    );
 
-      setActiveOrder(null);
+    setPodRecords((prev) => {
+      const next = mergeOnlineDeliveryPods([optimisticPod], prev);
+      saveLocalOnlineDeliveryPods(next);
+      return next;
+    });
 
-      if (completedJobsSyncWarning) {
-        onShowToast?.(
-          'info',
-          `บันทึก ${statusLabel} ลงระบบแล้ว (รอซิงก์ Completed_Jobs)`,
-          `บันทึกหลักฐานลง OnlineDeliveryPOD สำเร็จแล้ว แต่ซิงก์ Completed_Jobs ไม่สำเร็จ: ${completedJobsSyncWarning}`
-        );
-      } else if (podStatus === 'completed') {
-        onShowToast?.(
-          'success',
-          'บันทึกจัดส่งสำเร็จเรียบร้อย',
-          `อัปเดตแผนจัดส่ง บันทึกรูปหลักฐาน และส่งเข้าหน้า "ข้อมูลการจัดส่ง" เรียบร้อยแล้ว`
-        );
-      } else if (podStatus === 'deferred') {
-        onShowToast?.(
-          'success',
-          `เลื่อนส่งรอบที่ ${nextDeferRound} · ส่งกลับ "รอจัดแผน" แล้ว`,
-          `ย้ายออเดอร์ #${activeOrder.orderNumber} ไปคิว "รอจัดแผน" วันที่ ${formatThaiShortDate(
-            nextWorkingDate
-          )} พร้อมบันทึกเหตุผลให้แอดมินแล้ว`
-        );
-      } else {
-        onShowToast?.(
-          'success',
-          `บันทึกสถานะ "${statusLabel}" เรียบร้อย`,
-          `บันทึกหลักฐานและหมายเหตุลงระบบเพื่อให้แอดมินติดตามต่อแล้ว`
-        );
-      }
-    } catch (err: any) {
-      onShowToast?.(
-        'error',
-        'บันทึกผลการจัดส่งไม่สำเร็จ',
-        err?.message || 'กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง'
-      );
-    } finally {
-      setIsSubmitting(false);
-      setSubmitStepLabel('');
+    if (isSalesMotocycleRow(orderSnapshot)) {
+      const mappedSalesStatus = mapOnlineStatusToSalesStatus(statusSnapshot);
+      onSalesOrderStatusSynced?.(orderSnapshot.orderNumber, mappedSalesStatus);
     }
+
+    setActiveOrder(null);
+
+    if (statusSnapshot === 'completed') {
+      onShowToast?.(
+        'success',
+        'บันทึกจัดส่งสำเร็จแล้ว',
+        `#${orderSnapshot.orderNumber} กำลังซิงก์รูปและข้อมูลขึ้นคลาวด์เบื้องหลัง (ออกเดินทางต่อได้ทันที)`
+      );
+    } else if (statusSnapshot === 'deferred') {
+      onShowToast?.(
+        'success',
+        `เลื่อนส่งรอบที่ ${nextDeferRound} · ส่งกลับ "รอจัดแผน" แล้ว`,
+        `ย้ายออเดอร์ #${orderSnapshot.orderNumber} ไปคิวรอจัดแผนวันที่ ${formatThaiShortDate(
+          nextWorkingDate
+        )}`
+      );
+    } else {
+      onShowToast?.(
+        'success',
+        `บันทึกสถานะ "${statusLabel}" แล้ว`,
+        `กำลังซิงก์ข้อมูลออเดอร์ #${orderSnapshot.orderNumber} ขึ้นระบบเบื้องหลัง`
+      );
+    }
+
+    // 2. Fire parallel background cloud sync (Drive + Plan + POD + Completed_Jobs)
+    void executeBackgroundPodSync({
+      orderKey: targetKey,
+      orderNumber: orderSnapshot.orderNumber,
+      recipientName: orderSnapshot.recipientName,
+      planDate: selectedDate,
+      podStatus: statusSnapshot,
+      statusLabel,
+      driverName,
+      photoDrafts: photoDraftsSnapshot,
+      basePod: optimisticPod,
+      updatedPlanRows: matchingPlanRows,
+      status: 'syncing',
+    });
   };
 
   // 1C: End-of-Shift Bulk Defer for all remaining pending stops on selectedDate
@@ -1791,6 +1937,57 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
           )}
         </div>
       </div>
+
+      {/* Background Sync Failed Recovery Bar (only appears when a background upload/save fails on weak mobile signal) */}
+      {bgSyncJobs.some((j) => j.status === 'error') && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-rose-800">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>
+                มีงานซิงก์ขึ้นคลาวด์ไม่สำเร็จ ({bgSyncJobs.filter((j) => j.status === 'error').length}{' '}
+                รายการ)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                bgSyncJobs
+                  .filter((j) => j.status === 'error')
+                  .forEach((j) => void executeBackgroundPodSync(j));
+              }}
+              className="min-h-[34px] px-3 py-1 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              ส่งซ้ำทั้งหมด
+            </button>
+          </div>
+          <div className="space-y-1">
+            {bgSyncJobs
+              .filter((j) => j.status === 'error')
+              .map((job) => (
+                <div
+                  key={job.orderKey}
+                  className="flex items-center justify-between gap-2 text-[11px] bg-white border border-rose-100 rounded-xl px-3 py-1.5"
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono font-bold text-slate-900">#{job.orderNumber}</span>{' '}
+                    <span className="text-slate-600 truncate">{job.recipientName}</span>
+                    {job.errorMessage && (
+                      <p className="text-rose-600 truncate">{job.errorMessage}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void executeBackgroundPodSync(job)}
+                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    ส่งซ้ำ
+                  </button>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
 
       {/* Error Banner */}
       {loadError && (
@@ -2351,9 +2548,10 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                           {currentVal && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setPhotoDrafts((prev) => ({ ...prev, [slot.key]: '' }))
-                              }
+                              onClick={() => {
+                                setPhotoDrafts((prev) => ({ ...prev, [slot.key]: '' }));
+                                setPhotoUploadState((prev) => ({ ...prev, [slot.key]: 'idle' }));
+                              }}
                               aria-label={`ลบ${slot.title}`}
                               className="w-8 h-8 rounded-lg flex items-center justify-center text-rose-500 hover:bg-rose-50 cursor-pointer"
                             >
@@ -2373,8 +2571,25 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                               alt={slot.title}
                               className="w-full h-full object-cover"
                             />
-                            <span className="absolute bottom-1 right-1 px-2 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-semibold">
-                              {currentVal.startsWith('data:') ? 'พร้อมอัปโหลด' : 'บันทึกแล้ว'}
+                            <span
+                              className={`absolute bottom-1 right-1 px-2 py-0.5 rounded-md text-white text-[10px] font-semibold inline-flex items-center gap-1 ${
+                                photoUploadState[slot.key] === 'uploading'
+                                  ? 'bg-blue-600/90'
+                                  : !currentVal.startsWith('data:') || photoUploadState[slot.key] === 'done'
+                                  ? 'bg-emerald-600/90'
+                                  : 'bg-slate-900/75'
+                              }`}
+                            >
+                              {photoUploadState[slot.key] === 'uploading' ? (
+                                <>
+                                  <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                  กำลังอัปโหลด
+                                </>
+                              ) : !currentVal.startsWith('data:') || photoUploadState[slot.key] === 'done' ? (
+                                'อัปโหลดแล้ว'
+                              ) : (
+                                'พร้อมส่ง'
+                              )}
                             </span>
                           </button>
                         ) : (

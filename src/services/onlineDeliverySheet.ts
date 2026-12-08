@@ -1990,6 +1990,16 @@ function formatSheetsSafeText(val: string): string {
   return s;
 }
 
+interface CompletedJobsSessionCacheEntry {
+  fetchedAt: number;
+  headerRow: any[];
+  rowCount: number;
+  byOrderKey: Map<string, { rowIndex: number; rowValues: any[] }>;
+}
+
+const completedJobsSessionCache = new Map<string, CompletedJobsSessionCacheEntry>();
+const COMPLETED_JOBS_CACHE_TTL_MS = 10 * 60 * 1000;
+
 export async function syncDriverPodToCompletedJobsSheet(
   pod: OnlineDeliveryPodRecord,
   options?: {
@@ -2002,14 +2012,47 @@ export async function syncDriverPodToCompletedJobsSheet(
   const targetGasUrl = resolveGasUrl(options?.gasUrl);
 
   try {
-    // 1. Read Completed_Jobs headers & existing rows so we align dynamically with actual sheet columns
-    const tabRes = await fetchSingleOnlineTab(spreadsheetId, 'Completed_Jobs', targetGasUrl);
-    const values = tabRes.notFound ? [] : tabRes.values;
+    // 1. Reuse 10-min session index of Completed_Jobs headers & existing Job IDs to avoid downloading thousands of rows on every stop
+    const nowMs = Date.now();
+    let cacheEntry = completedJobsSessionCache.get(spreadsheetId);
+    if (!cacheEntry || nowMs - cacheEntry.fetchedAt > COMPLETED_JOBS_CACHE_TTL_MS) {
+      const tabRes = await fetchSingleOnlineTab(spreadsheetId, 'Completed_Jobs', targetGasUrl);
+      const values = tabRes.notFound ? [] : tabRes.values;
+      const headerRow =
+        values.length > 0 && Array.isArray(values[0]) && values[0].length > 0
+          ? values[0]
+          : DEFAULT_COMPLETED_JOBS_HEADERS;
+      const tempNormHeaders = headerRow.map(normalizeHeaderKey);
+      const tempColJobId = findColumnIndex(tempNormHeaders, [
+        'job id',
+        'jobid',
+        'order id',
+        'เลขออเดอร์',
+      ]);
+      const byOrderKey = new Map<string, { rowIndex: number; rowValues: any[] }>();
+      if (tempColJobId >= 0) {
+        for (let i = 1; i < values.length; i++) {
+          const row = values[i];
+          if (!Array.isArray(row)) continue;
+          const cellJobId = String(row[tempColJobId] ?? '')
+            .replace(/^'+/, '')
+            .trim()
+            .toUpperCase();
+          if (cellJobId && !byOrderKey.has(cellJobId)) {
+            byOrderKey.set(cellJobId, { rowIndex: i + 1, rowValues: [...row] });
+          }
+        }
+      }
+      cacheEntry = {
+        fetchedAt: nowMs,
+        headerRow,
+        rowCount: Math.max(values.length, 1),
+        byOrderKey,
+      };
+      completedJobsSessionCache.set(spreadsheetId, cacheEntry);
+    }
 
-    const headerRow =
-      values.length > 0 && Array.isArray(values[0]) && values[0].length > 0
-        ? values[0]
-        : DEFAULT_COMPLETED_JOBS_HEADERS;
+    const headerRow = cacheEntry.headerRow;
     const normalizedHeaders = headerRow.map(normalizeHeaderKey);
 
     const colJobId = findColumnIndex(normalizedHeaders, ['job id', 'jobid', 'order id', 'เลขออเดอร์']);
@@ -2037,20 +2080,9 @@ export async function syncDriverPodToCompletedJobsSheet(
 
     // Check if this Job ID already exists in Completed_Jobs (update in-place to avoid duplicate rows)
     const targetOrderKey = String(pod.orderNumber || '').replace(/^'+/, '').trim().toUpperCase();
-    let existingRowIndex = -1;
-    let existingRowValues: any[] = [];
-    if (colJobId >= 0 && targetOrderKey) {
-      for (let i = 1; i < values.length; i++) {
-        const row = values[i];
-        if (!Array.isArray(row)) continue;
-        const cellJobId = String(row[colJobId] ?? '').replace(/^'+/, '').trim().toUpperCase();
-        if (cellJobId === targetOrderKey) {
-          existingRowIndex = i + 1; // 1-based Google Sheets row index
-          existingRowValues = [...row];
-          break;
-        }
-      }
-    }
+    const existingHit = targetOrderKey ? cacheEntry.byOrderKey.get(targetOrderKey) : undefined;
+    const existingRowIndex = existingHit ? existingHit.rowIndex : -1;
+    const existingRowValues = existingHit ? existingHit.rowValues : [];
 
     const rowData: any[] = new Array(headerRow.length).fill('');
     if (existingRowValues.length > 0) {
@@ -2134,6 +2166,14 @@ export async function syncDriverPodToCompletedJobsSheet(
       return { success: false, error: String(json.error) };
     }
 
+    const finalRowIndex = existingRowIndex >= 2 ? existingRowIndex : cacheEntry.rowCount + 1;
+    if (existingRowIndex === -1) {
+      cacheEntry.rowCount = finalRowIndex;
+    }
+    if (targetOrderKey) {
+      cacheEntry.byOrderKey.set(targetOrderKey, { rowIndex: finalRowIndex, rowValues: [...rowData] });
+    }
+
     // Invalidate OnlineDelivery cache so "ข้อมูลการจัดส่ง" immediately reflects the new record
     memoryCache.delete(spreadsheetId);
     try {
@@ -2145,7 +2185,7 @@ export async function syncDriverPodToCompletedJobsSheet(
     return {
       success: true,
       action: existingRowIndex >= 2 ? 'updated' : 'appended',
-      rowIndex: existingRowIndex >= 2 ? existingRowIndex : values.length + 1,
+      rowIndex: finalRowIndex,
     };
   } catch (err: any) {
     return {

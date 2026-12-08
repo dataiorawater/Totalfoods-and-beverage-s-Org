@@ -558,8 +558,8 @@ export async function uploadOnlineDeliveryPhotoToDrive(
     customFolderId?: string;
   }
 ): Promise<DriveUploadResult> {
-  // Compress to ~80-120KB for fast mobile uploads on 4G/5G while preserving legibility
-  const compressedDataUrl = await compressImageFile(fileOrDataUrl, 1080, 1080, 0.72);
+  // Compress to ~55-95KB for fast mobile uploads on 4G/5G while preserving legibility
+  const compressedDataUrl = await compressImageFile(fileOrDataUrl, 960, 960, 0.68);
   const { gasUrl, spreadsheetId, storePhotoFolderId } = getConfiguredSheetsSettings();
 
   const cleanPlanDate = /^\d{4}-\d{2}-\d{2}$/.test(options.planDate)
@@ -984,4 +984,65 @@ export async function resolveCheckInPhotoUrl(
   const uploaded = await preUploadCheckInPhoto(urlOrDataUrl, options);
   return uploaded.webViewLink;
 }
+
+export function preUploadOnlineDeliveryPhoto(
+  dataUrl: string,
+  options: {
+    orderNumber: string;
+    planDate: string;
+    slot: 'product' | 'receipt' | 'location';
+    driverName?: string;
+    customFolderId?: string;
+  }
+): Promise<DriveUploadResult> {
+  const key = getDataUrlFingerprint(dataUrl);
+  const resolvedUrl = preUploadResolvedMap.get(key);
+  if (resolvedUrl) {
+    return Promise.resolve({
+      fileId: extractDriveFileId(resolvedUrl) || '',
+      fileName: `${options.planDate}_${options.orderNumber}_${options.slot}.jpg`,
+      webViewLink: resolvedUrl,
+      thumbnailUrl: getDriveImageDisplayUrl(resolvedUrl, 1200),
+    });
+  }
+
+  const existing = preUploadInFlightMap.get(key);
+  if (existing) return existing;
+
+  prunePreUploadCaches();
+  const promise = uploadOnlineDeliveryPhotoToDrive(dataUrl, options)
+    .then((result) => {
+      const url = result.webViewLink || result.thumbnailUrl;
+      if (url) {
+        preUploadResolvedMap.set(key, url);
+      }
+      preUploadInFlightMap.delete(key);
+      return result;
+    })
+    .catch((err) => {
+      preUploadInFlightMap.delete(key);
+      throw err;
+    });
+
+  preUploadInFlightMap.set(key, promise);
+  return promise;
+}
+
+export async function resolveOnlineDeliveryPhotoUrl(
+  urlOrDataUrl: string,
+  options: {
+    orderNumber: string;
+    planDate: string;
+    slot: 'product' | 'receipt' | 'location';
+    driverName?: string;
+    customFolderId?: string;
+  }
+): Promise<string> {
+  if (!urlOrDataUrl || !urlOrDataUrl.startsWith('data:')) {
+    return urlOrDataUrl;
+  }
+  const uploaded = await preUploadOnlineDeliveryPhoto(urlOrDataUrl, options);
+  return uploaded.webViewLink || uploaded.thumbnailUrl;
+}
+
 
