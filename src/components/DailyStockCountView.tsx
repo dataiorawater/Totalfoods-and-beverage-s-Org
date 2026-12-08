@@ -945,7 +945,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
   const isToday = selectedDate === todayIso;
 
   return (
-    <div className="space-y-3 sm:space-y-4 pb-24 sm:pb-20">
+    <div className="space-y-3 sm:space-y-4 pb-44 lg:pb-24">
       {/* =====================================================================
           HEADER & SUB-TAB SWITCHER (Mobile-First Compact Bar)
          ===================================================================== */}
@@ -1419,10 +1419,10 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
             </div>
           )}
 
-          {/* Sticky Mobile Bottom Save Bar */}
+          {/* Sticky Bottom Save Bar (elevated cleanly above mobile bottom navbar on <lg) */}
           {canEdit && groupedProducts.length > 0 && (
-            <div className="fixed bottom-0 left-0 right-0 lg:left-[260px] z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-4px_20px_rgba(15,23,42,0.08)] px-4 py-3">
-              <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+            <div className="fixed bottom-[76px] left-3 right-3 lg:bottom-0 lg:left-[260px] lg:right-0 z-30 bg-white/95 backdrop-blur-md border border-slate-200 lg:border-0 lg:border-t rounded-2xl lg:rounded-none shadow-[0_8px_28px_rgba(15,23,42,0.14)] lg:shadow-[0_-4px_20px_rgba(15,23,42,0.08)] px-3.5 py-2.5 sm:px-4 sm:py-3">
+              <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5 sm:gap-3">
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-slate-900 tabular-nums">
                     นับแล้ว {summaryStats.countedCount}/{summaryStats.totalProducts} รายการ
@@ -1436,7 +1436,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
                   type="button"
                   onClick={handleSaveButtonClick}
                   disabled={isSaving || summaryStats.countedCount === 0}
-                  className="h-11 px-5 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 active:scale-[0.99] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  className="h-10 sm:h-11 px-4 sm:px-5 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 active:scale-[0.99] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 sm:gap-2 shadow-sm cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   {isSaving ? (
                     <>
