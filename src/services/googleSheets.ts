@@ -15,9 +15,12 @@ import {
   buildSalesOrdersFromOnlineDeliveryPlanRows,
   findDuplicateOnlinePlanRows,
   getOnlineStatusLabelThai,
+  hasMcPulledTag,
+  isPendingMcInboxRow,
   isSalesMotocycleOrderNumber,
   mapSalesStatusToOnlineStatus,
   parseOnlineStatusFromThai,
+  stampMcPulledTag,
 } from '../utils/onlineOrderCsv';
 import {
   isPriorDateWithinWindow,
@@ -3375,12 +3378,13 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
   const hasExplicitDispatchAssignment = Boolean(
     String(order.deliveryVehicle || '').trim() || String(order.deliveryDriverName || '').trim()
   );
-  const existingStatus = matchingExisting[0]?.deliveryStatus;
+  const existingIsInMcInbox = matchingExisting.length > 0 && isPendingMcInboxRow(matchingExisting[0]);
+  const existingWasPulled = matchingExisting.some((r) => hasMcPulledTag(r.sellerNote));
   const shouldHoldInMcInbox =
     (isNewOrder &&
       !hasExplicitDispatchAssignment &&
       (order.status === 'pending' || order.status === 'confirmed' || !order.status)) ||
-    (!isNewOrder && existingStatus === 'mc_inbox');
+    (!isNewOrder && existingIsInMcInbox);
 
   // Auto-resolve route/driver from OnlinePostalRoutes only once order is in active plan (not while held in mc_inbox)
   const matchedPostalRule =
@@ -3413,6 +3417,10 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
       {
         ...row,
         deliveryStatus: preservedStatus,
+        sellerNote:
+          !shouldHoldInMcInbox && existingWasPulled
+            ? stampMcPulledTag(row.sellerNote)
+            : row.sellerNote,
       },
       preservedRoute,
       preservedDriver,

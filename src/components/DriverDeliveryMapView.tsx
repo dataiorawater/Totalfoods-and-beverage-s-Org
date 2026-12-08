@@ -56,6 +56,7 @@ import {
   OnlineGroupedOrder,
   OnlineOrderRawRow,
   groupOnlineOrdersByPostalCode,
+  isPendingMcInboxRow,
   isSalesMotocycleOrderNumber,
   loadSkuPackRules,
 } from '../utils/onlineOrderCsv';
@@ -678,7 +679,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
 
   // Scoped rows & driver switcher options
   const dateRows = useMemo(
-    () => allPlanRows.filter((r) => r.planDate === selectedDate && r.deliveryStatus !== 'mc_inbox'),
+    () => allPlanRows.filter((r) => r.planDate === selectedDate && !isPendingMcInboxRow(r)),
     [allPlanRows, selectedDate]
   );
 

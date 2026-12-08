@@ -40,6 +40,7 @@ import {
   OnlineGroupedOrder,
   OnlineOrderRawRow,
   groupOnlineOrdersByPostalCode,
+  isPendingMcInboxRow,
   loadSkuPackRules,
 } from '../utils/onlineOrderCsv';
 import {
@@ -301,7 +302,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
   }, [allPlanRows, canViewAllDrivers, matchesCurrentDriver]);
 
   const dateRows = useMemo(
-    () => allPlanRows.filter((r) => r.planDate === selectedDate && r.deliveryStatus !== 'mc_inbox'),
+    () => allPlanRows.filter((r) => r.planDate === selectedDate && !isPendingMcInboxRow(r)),
     [allPlanRows, selectedDate]
   );
 

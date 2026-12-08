@@ -63,6 +63,7 @@ import {
   OnlineOrderRawRow,
   extractCashOnDeliveryLabel,
   groupOnlineOrdersByPostalCode,
+  isPendingMcInboxRow,
   isSalesMotocycleRow,
   loadSkuPackRules,
   mapOnlineStatusToSalesStatus,
@@ -621,7 +622,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
 
   // Rows for selected date
   const dateRows = useMemo(
-    () => allPlanRows.filter((r) => r.planDate === selectedDate && r.deliveryStatus !== 'mc_inbox'),
+    () => allPlanRows.filter((r) => r.planDate === selectedDate && !isPendingMcInboxRow(r)),
     [allPlanRows, selectedDate]
   );
 

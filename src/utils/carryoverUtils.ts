@@ -27,12 +27,14 @@ const CARRYOVER_TAG_REGEX = /\[ยกยอด#(\d+)([^\]]*)\]/g;
 const DEFERRED_TAG_REGEX = /\[เลื่อนส่ง:\s*([^\]]+)\]/g;
 const SALES_PRICE_TAG_REGEX = /\[ราคา@[^\]]+\]/g;
 const SALES_DISCOUNT_TAG_REGEX = /\[ส่วนลด@[^\]]+\]/g;
+const MC_PULLED_TAG_REGEX = /\[ดึงเข้าแผนแล้ว\]/g;
 
 function extractSalesPricingTags(raw?: string): string[] {
   const str = String(raw || '');
   const priceTags = str.match(SALES_PRICE_TAG_REGEX) || [];
   const discountTags = str.match(SALES_DISCOUNT_TAG_REGEX) || [];
-  return [...priceTags, ...discountTags];
+  const mcPulledTags = str.match(MC_PULLED_TAG_REGEX) || [];
+  return [...priceTags, ...discountTags, ...mcPulledTags];
 }
 
 function formatCompactDayMonth(isoDate?: string): string {
@@ -116,6 +118,7 @@ export function parseCarryoverMeta(
       .replace(DEFERRED_TAG_REGEX, '')
       .replace(SALES_PRICE_TAG_REGEX, '')
       .replace(SALES_DISCOUNT_TAG_REGEX, '')
+      .replace(MC_PULLED_TAG_REGEX, '')
   )
     .replace(/\s{2,}/g, ' ')
     .trim();

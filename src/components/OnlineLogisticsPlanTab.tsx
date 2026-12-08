@@ -94,11 +94,14 @@ import {
   getNextWorkingDayMonSat,
   getOnlineStatusLabelThai,
   groupOnlineOrdersByPostalCode,
+  isPendingMcInboxRow,
   isSalesMotocycleRow,
   loadSkuPackRules,
   mergeSavedAndUploadedOnlineRows,
   parseOnlineOrdersFromFileBuffer,
   saveSkuPackRules,
+  stampMcPulledTag,
+  stripMcPulledTag,
 } from '../utils/onlineOrderCsv';
 import {
   cleanupDuplicateOnlinePlanRowsInSheet,
@@ -326,7 +329,7 @@ function formatCompactOrderTime(raw?: string): string {
 }
 
 function cleanSellerNoteForDisplay(raw?: string): string {
-  return stripUrgentCancelTag(raw)
+  return stripMcPulledTag(stripUrgentCancelTag(raw))
     .replace(/\[ยกยอด[^\]]*\]/g, '')
     .replace(/\[เลื่อนส่ง[^\]]*\]/g, '')
     .replace(/(?:^|[·/|]\s*)(?:สายรถ|สาย)\s*[^·/|\n]+(?:\s*·\s*คันที่\s*\d+)?/g, '')
@@ -1072,6 +1075,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (!r.planDate) continue;
       if (!isPriorDateWithinWindow(r.planDate, selectedPlanDate, 7)) continue;
       if (!isUnfinishedOnlineStatus(r.deliveryStatus)) continue;
+      if (isPendingMcInboxRow(r)) continue;
       const ck = buildCrossDateOrderSkuKey(
         r.orderNumber,
         r.sku,
@@ -1695,7 +1699,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const mcInboxOrdersAllDates = useMemo(() => {
     const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
     const mcRows = sourceRows
-      .filter((r) => r.deliveryStatus === 'mc_inbox')
+      .filter((r) => isPendingMcInboxRow(r))
       .map((r) => enrichOnlineOrderRow(r, skuRules));
     if (mcRows.length === 0) return [] as Array<{ order: OnlineGroupedOrder; planDate: string }>;
 
@@ -2064,17 +2068,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     prevUnackedCancelKeysRef.current = currentUnacked;
   }, [urgentCancelledSummary, onShowToast]);
 
-  // Smart Auto-Sync (12s interval + visibilitychange) while waiting for driver ack on urgent cancels
+  // Smart Auto-Sync (12s when waiting for urgent cancel ack, 30s idle for incoming Motorcycle Sales orders + visibilitychange)
   useEffect(() => {
-    if (!canUseSheets || urgentCancelledSummary.unackedCount === 0) return;
+    if (!canUseSheets) return;
+    const intervalMs = urgentCancelledSummary.unackedCount > 0 ? 12000 : 30000;
 
     const triggerPoll = () => {
       if (document.visibilityState !== 'visible') return;
-      if (isSyncingInline || isSavingToSheets || isSubmittingUrgentCancel) return;
+      if (isSyncingInline || isSavingToSheets || isSubmittingUrgentCancel || isPullingMcOrders) return;
       void loadFromGoogleSheets(true, 'plan_only');
     };
 
-    const timer = window.setInterval(triggerPoll, 12000);
+    const timer = window.setInterval(triggerPoll, intervalMs);
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         triggerPoll();
@@ -2091,6 +2096,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     isSyncingInline,
     isSavingToSheets,
     isSubmittingUrgentCancel,
+    isPullingMcOrders,
     loadFromGoogleSheets,
   ]);
 
@@ -2656,10 +2662,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return changed ? { ...prev, orders: nextOrders } : prev;
     });
 
-    const targetPlanDate =
-      order.deliveryStatus === 'mc_inbox'
-        ? order.rows?.[0]?.planDate || selectedPlanDate
-        : selectedPlanDate;
+    const isOrderInMcInbox = isPendingMcInboxRow(order);
+    const matchedMcEntry = isOrderInMcInbox
+      ? mcInboxOrdersAllDates.find((e) => e.order.orderGroupKey === order.orderGroupKey)
+      : undefined;
+    const targetPlanDate = matchedMcEntry?.planDate || selectedPlanDate;
 
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map((r) =>
@@ -2677,7 +2684,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
 
     const affectedSavedRows = (
-      order.deliveryStatus === 'mc_inbox'
+      isOrderInMcInbox
         ? sheetAllRows.filter((r) => r.planDate === targetPlanDate)
         : savedRowsForSelectedDate
     )
@@ -2904,7 +2911,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     const totalPacks = orders.reduce((s, o) => s + o.totalPacks, 0);
     const applyRowPull = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
-      if (row.deliveryStatus !== 'mc_inbox') return row;
+      if (!isPendingMcInboxRow(row)) return row;
       const normNum = String(row.orderNumber || '').trim().toUpperCase();
       const assign = targetAssignByNum.get(normNum);
       if (!assign) return row;
@@ -2914,6 +2921,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         deliveryStatus: 'pending' as OnlineDeliveryStatus,
         assignedRoute: assign.route,
         assignedDriver: assign.driver,
+        sellerNote: stampMcPulledTag(row.sellerNote),
         updatedAt: new Date().toLocaleString('th-TH'),
       };
     };
@@ -2945,7 +2953,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const affectedRows = sheetAllRows
       .filter(
         (r) =>
-          r.deliveryStatus === 'mc_inbox' &&
+          isPendingMcInboxRow(r) &&
           targetAssignByNum.has(String(r.orderNumber || '').trim().toUpperCase())
       )
       .map(applyRowPull);
@@ -3002,6 +3010,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         deliveryStatus: 'mc_inbox' as OnlineDeliveryStatus,
         assignedRoute: '',
         assignedDriver: '',
+        sellerNote: stripMcPulledTag(row.sellerNote),
         updatedAt: new Date().toLocaleString('th-TH'),
       };
     };
@@ -5084,7 +5093,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 <button
                   id="tab-logistics-mc-inbox"
                   type="button"
-                  onClick={() => setViewMode('mc_inbox')}
+                  onClick={() => {
+                    setViewMode('mc_inbox');
+                    if (canUseSheets && !isPullingMcOrders) {
+                      void loadFromGoogleSheets(true, 'plan_only');
+                    }
+                  }}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                     viewMode === 'mc_inbox'
                       ? 'bg-white text-cyan-700 shadow-2xs'

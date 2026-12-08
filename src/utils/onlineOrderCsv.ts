@@ -6,6 +6,8 @@ import { parseUrgentCancelMeta } from './urgentCancelUtils';
 
 export const SALES_MOTOCYCLE_PLATFORM = 'Sales Motocycle';
 export const SALES_MOTOCYCLE_ORDER_PREFIX = 'MC-';
+export const MC_PULLED_TAG = '[ดึงเข้าแผนแล้ว]';
+const MC_PULLED_TAG_REGEX = /\[ดึงเข้าแผนแล้ว\]/g;
 
 export function isSalesMotocyclePlatform(platform?: string): boolean {
   const norm = String(platform || '').trim().toLowerCase();
@@ -19,6 +21,50 @@ export function isSalesMotocycleOrderNumber(orderNumber?: string): boolean {
 export function isSalesMotocycleRow(row?: { platform?: string; orderNumber?: string } | null): boolean {
   if (!row) return false;
   return isSalesMotocyclePlatform(row.platform) || isSalesMotocycleOrderNumber(row.orderNumber);
+}
+
+export function hasMcPulledTag(sellerNote?: string): boolean {
+  return String(sellerNote || '').includes(MC_PULLED_TAG);
+}
+
+export function stripMcPulledTag(sellerNote?: string): string {
+  return String(sellerNote || '')
+    .replace(MC_PULLED_TAG_REGEX, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function stampMcPulledTag(sellerNote?: string): string {
+  const base = stripMcPulledTag(sellerNote);
+  return base ? `${base} ${MC_PULLED_TAG}` : MC_PULLED_TAG;
+}
+
+/**
+ * Returns true if an OnlineDeliveryPlan row/order should sit in the "งานเซลล์มอเตอร์ไซค์" inbox tab
+ * waiting for a dispatcher to pull it into the truck delivery plan.
+ * Covers both:
+ * 1) Explicit `mc_inbox` status (written by updated clients)
+ * 2) Un-pulled Motorcycle Sales orders written by older/cached clients (status='pending', no driver,
+ *    no specific truck trip "คันที่", and not yet stamped with [ดึงเข้าแผนแล้ว]).
+ */
+export function isPendingMcInboxRow(
+  row?: {
+    platform?: string;
+    orderNumber?: string;
+    deliveryStatus?: OnlineDeliveryStatus;
+    assignedRoute?: string;
+    assignedDriver?: string;
+    sellerNote?: string;
+  } | null
+): boolean {
+  if (!row) return false;
+  if (row.deliveryStatus === 'mc_inbox') return true;
+  if (!isSalesMotocycleRow(row)) return false;
+  if (row.deliveryStatus !== 'pending') return false;
+  if (hasMcPulledTag(row.sellerNote)) return false;
+  if (String(row.assignedDriver || '').trim()) return false;
+  if (String(row.assignedRoute || '').includes('คันที่')) return false;
+  return true;
 }
 
 export function extractThaiPostalCodeFromText(text?: string): string {
@@ -1491,7 +1537,7 @@ export function groupOnlineOrdersByPostalCode(
 
   const nonWaterOrders = allGroupedOrders.filter((o) => o.isNonWaterOnly);
   const mcInboxOrders = allGroupedOrders.filter(
-    (o) => !o.isNonWaterOnly && o.deliveryStatus === 'mc_inbox'
+    (o) => !o.isNonWaterOnly && isPendingMcInboxRow(o)
   );
   const deferredOrders = allGroupedOrders.filter(
     (o) => !o.isNonWaterOnly && o.deliveryStatus === 'deferred'
@@ -1505,7 +1551,7 @@ export function groupOnlineOrdersByPostalCode(
       (!o.isMasked || isSalesMotocycleRow(o)) &&
       o.deliveryStatus !== 'deferred' &&
       o.deliveryStatus !== 'cancelled' &&
-      o.deliveryStatus !== 'mc_inbox'
+      !isPendingMcInboxRow(o)
   );
   const maskedOrders = allGroupedOrders.filter(
     (o) =>
@@ -1514,7 +1560,7 @@ export function groupOnlineOrdersByPostalCode(
       !isSalesMotocycleRow(o) &&
       o.deliveryStatus !== 'deferred' &&
       o.deliveryStatus !== 'cancelled' &&
-      o.deliveryStatus !== 'mc_inbox'
+      !isPendingMcInboxRow(o)
   );
 
   // 2. Group active water orders (plus masked water orders) by Postal Code (excluding deferred, cancelled, and mc_inbox)
@@ -1524,7 +1570,7 @@ export function groupOnlineOrdersByPostalCode(
       ord.isNonWaterOnly ||
       ord.deliveryStatus === 'deferred' ||
       ord.deliveryStatus === 'cancelled' ||
-      ord.deliveryStatus === 'mc_inbox'
+      isPendingMcInboxRow(ord)
     ) {
       continue;
     }
