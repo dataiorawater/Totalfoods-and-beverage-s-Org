@@ -272,7 +272,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
       {
         id: 'store_daily_stock',
         label: 'นับสต๊อครายวัน',
-        description: 'เข้าดูเมนูตรวจนับสต๊อครายวัน (เว้นว่างรอเชื่อมต่อข้อมูล)',
+        description: 'ตรวจนับสต๊อคประจำวัน บันทึกแยกประวัติ และดูประวัติย้อนหลัง',
         viewKey: 'store_daily_stock:view',
         actions: [{ key: 'store_daily_stock:view', label: 'เข้าดูเมนูนับสต๊อครายวัน', shortLabel: 'เข้าดู' }],
       },

@@ -200,6 +200,7 @@ const OnlineCustomerCasesView = lazyWithRetry(() => import('./components/OnlineC
 const DriverOnlineDeliveryView = lazyWithRetry(() => import('./components/DriverOnlineDeliveryView').then((m) => ({ default: m.DriverOnlineDeliveryView })), 'DriverOnlineDeliveryView');
 const DriverDeliveryMapView = lazyWithRetry(() => import('./components/DriverDeliveryMapView').then((m) => ({ default: m.DriverDeliveryMapView })), 'DriverDeliveryMapView');
 const DriverDeliverySummaryView = lazyWithRetry(() => import('./components/DriverDeliverySummaryView').then((m) => ({ default: m.DriverDeliverySummaryView })), 'DriverDeliverySummaryView');
+const DailyStockCountView = lazyWithRetry(() => import('./components/DailyStockCountView').then((m) => ({ default: m.DailyStockCountView })), 'DailyStockCountView');
 import { PublicTrackingView } from './components/PublicTrackingView';
 
 import {
@@ -213,7 +214,6 @@ import {
   Loader2,
   RefreshCw,
   Menu,
-  Warehouse,
 } from 'lucide-react';
 
 // Re-export shared date utilities for backwards compatibility with any child modules
@@ -4362,18 +4362,19 @@ export default function App() {
               onShowToast={showToast}
             />
           ) : activeTab === 'store_daily_stock' ? (
-            <section
-              aria-label="นับสต๊อครายวัน"
-              className="bg-white rounded-3xl border border-slate-200/80 shadow-xs p-6 sm:p-10 min-h-[360px] flex flex-col items-center justify-center text-center"
-            >
-              <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mb-3">
-                <Warehouse className="w-6 h-6" />
-              </div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">นับสต๊อครายวัน</h2>
-              <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-md">
-                เมนูสโตร์ — พื้นที่นี้เว้นว่างไว้สำหรับการเพิ่มฟังก์ชันตรวจนับสต๊อคในขั้นตอนถัดไป
-              </p>
-            </section>
+            <DailyStockCountView
+              products={products}
+              currentUser={currentUser}
+              coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
+              onRefreshProducts={async () => {
+                const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
+                if (coreSpreadsheetId) {
+                  const freshProducts = await fetchProductsFromSheet(coreSpreadsheetId);
+                  if (freshProducts.length > 0) setProducts(freshProducts);
+                }
+              }}
+              onShowToast={showToast}
+            />
           ) : activeTab === 'settings' ? (
             <SettingsModal
               isOpen={true}

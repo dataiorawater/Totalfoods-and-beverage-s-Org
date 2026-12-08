@@ -794,5 +794,23 @@ export interface OnlineDeliveryPodRecord {
   sheetsRowIndex?: number;
 }
 
+export interface DailyStockCountRecord {
+  id: string; // `${countDate}::${productId || sku}`
+  countDate: string; // YYYY-MM-DD (1 round per day)
+  productId: string;
+  sku: string;
+  productName: string;
+  category: string;
+  unit: string;
+  systemStock: number;
+  countedQty: number;
+  diffQty: number;
+  breakdownText: string; // e.g. "3 พาเลท × 40 + 15 เศษ"
+  note: string;
+  countedBy: string;
+  countedAt: string; // ISO timestamp
+  sheetsRowIndex?: number;
+}
+
 
 

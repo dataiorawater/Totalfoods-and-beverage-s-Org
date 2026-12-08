@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
   normalizeCustomerNameKey,
@@ -68,6 +68,7 @@ export const ONLINE_ADDRESS_PINS_TAB_NAME = 'OnlineAddressPins';
 export const ONLINE_TAX_INVOICES_TAB_NAME = 'OnlineTaxInvoices';
 export const DAILY_ROUTE_SCHEDULES_TAB_NAME = 'DailyRouteSchedules';
 export const ROUTE_SCHEDULE_HISTORY_TAB_NAME = 'RouteScheduleHistory';
+export const DAILY_STOCK_COUNTS_TAB_NAME = 'DailyStockCounts';
 
 // --- Multi-Workbook Domain Sheet Router ---
 export type SheetDatabaseDomain = 'core' | 'sales' | 'logistics' | 'onlineOps';
@@ -77,6 +78,7 @@ export const DOMAIN_SHEET_TABS: Record<SheetDatabaseDomain, readonly string[]> =
     USERS_TAB_NAME,
     ROLES_TAB_NAME,
     PRODUCTS_TAB_NAME,
+    DAILY_STOCK_COUNTS_TAB_NAME,
     ROUTES_TAB_NAME,
     SYSTEM_CONFIG_TAB_NAME,
   ],
@@ -6110,6 +6112,285 @@ export const upsertOnlineDeliveryPodToSheet = async (
 
   await gasRequest(spreadsheetId, 'appendRow', ONLINE_DELIVERY_POD_TAB_NAME, undefined, serialized);
   return { ...pod, sheetsRowIndex: existingRows.length + 1 };
+};
+
+// ============================================================================
+// DAILY STOCK COUNTS (นับสต๊อครายวัน — เก็บเป็นประวัติแยกต่างหากในแท็บ DailyStockCounts)
+// ============================================================================
+
+const DAILY_STOCK_COUNTS_HEADERS = [
+  'รหัสบันทึก',
+  'วันที่ตรวจนับ',
+  'รหัสสินค้า',
+  'SKU',
+  'ชื่อสินค้า',
+  'หมวดหมู่',
+  'หน่วย',
+  'ยอดในระบบ (Products)',
+  'ยอดนับจริง',
+  'ผลต่าง',
+  'รายละเอียดการนับ (พาเลท/กอง)',
+  'หมายเหตุ',
+  'ผู้ตรวจนับ',
+  'เวลาบันทึก',
+];
+
+const LOCAL_DAILY_STOCK_COUNTS_KEY = 'iora_daily_stock_counts_v1';
+
+export function buildDailyStockRecordKey(countDate: string, productId: string, sku: string): string {
+  const datePart = normalizeSheetsPlanDate(countDate) || String(countDate || '').trim();
+  const itemPart = String(productId || sku || '').trim().toUpperCase();
+  return `${datePart}::${itemPart}`;
+}
+
+export function loadLocalDailyStockCounts(): DailyStockCountRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_DAILY_STOCK_COUNTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalDailyStockCounts(records: DailyStockCountRecord[]): void {
+  try {
+    localStorage.setItem(LOCAL_DAILY_STOCK_COUNTS_KEY, JSON.stringify(records));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function mergeDailyStockCountRecords(
+  localRecords: DailyStockCountRecord[],
+  remoteRecords: DailyStockCountRecord[]
+): DailyStockCountRecord[] {
+  const byKey = new Map<string, DailyStockCountRecord>();
+  for (const rec of localRecords) {
+    if (!rec?.countDate || (!rec.productId && !rec.sku)) continue;
+    const key = buildDailyStockRecordKey(rec.countDate, rec.productId, rec.sku);
+    byKey.set(key, rec);
+  }
+  for (const rec of remoteRecords) {
+    if (!rec?.countDate || (!rec.productId && !rec.sku)) continue;
+    const key = buildDailyStockRecordKey(rec.countDate, rec.productId, rec.sku);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, rec);
+    } else {
+      const existingTs = existing.countedAt || '';
+      const remoteTs = rec.countedAt || '';
+      byKey.set(
+        key,
+        remoteTs >= existingTs
+          ? rec
+          : { ...rec, ...existing, sheetsRowIndex: rec.sheetsRowIndex }
+      );
+    }
+  }
+  return Array.from(byKey.values()).sort((a, b) => {
+    const dateDiff = (b.countDate || '').localeCompare(a.countDate || '');
+    if (dateDiff !== 0) return dateDiff;
+    return (a.productName || '').localeCompare(b.productName || '', 'th');
+  });
+}
+
+function parseDailyStockCountRows(values: any[][]): DailyStockCountRecord[] {
+  if (!Array.isArray(values) || values.length <= 1) return [];
+  const clean = (v: unknown) => String(v ?? '').replace(/^'+/, '').trim();
+  const toNum = (v: unknown): number => {
+    const n = Number(String(v ?? '').replace(/,/g, '').trim());
+    return Number.isFinite(n) ? n : 0;
+  };
+
+  const result: DailyStockCountRecord[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i];
+    if (!Array.isArray(r)) continue;
+    const countDate = normalizeSheetsPlanDate(r[1]);
+    const productId = clean(r[2]);
+    const sku = clean(r[3]);
+    const productName = clean(r[4]);
+    if (!countDate || (!productId && !sku && !productName)) continue;
+
+    const systemStock = toNum(r[7]);
+    const countedQty = toNum(r[8]);
+    const diffQty =
+      r[9] !== undefined && String(r[9]).trim() !== ''
+        ? toNum(r[9])
+        : countedQty - systemStock;
+
+    result.push({
+      id: clean(r[0]) || buildDailyStockRecordKey(countDate, productId, sku),
+      countDate,
+      productId,
+      sku,
+      productName,
+      category: clean(r[5]),
+      unit: clean(r[6]),
+      systemStock,
+      countedQty,
+      diffQty,
+      breakdownText: clean(r[10]),
+      note: clean(r[11]),
+      countedBy: clean(r[12]),
+      countedAt: clean(r[13]),
+      sheetsRowIndex: i + 1,
+    });
+  }
+  return result.sort((a, b) => {
+    const dateDiff = (b.countDate || '').localeCompare(a.countDate || '');
+    if (dateDiff !== 0) return dateDiff;
+    return (a.productName || '').localeCompare(b.productName || '', 'th');
+  });
+}
+
+function serializeDailyStockCountRow(rec: DailyStockCountRecord): any[] {
+  const cleanDate = normalizeSheetsPlanDate(rec.countDate) || String(rec.countDate || '').trim();
+  const cleanId = rec.id || buildDailyStockRecordKey(cleanDate, rec.productId, rec.sku);
+  return [
+    formatSheetsTextCell(cleanId),
+    formatSheetsTextCell(cleanDate),
+    formatSheetsTextCell(rec.productId),
+    formatSheetsTextCell(rec.sku),
+    rec.productName || '',
+    rec.category || '',
+    rec.unit || '',
+    Number(rec.systemStock) || 0,
+    Number(rec.countedQty) || 0,
+    Number(rec.diffQty) || 0,
+    rec.breakdownText || '',
+    rec.note || '',
+    rec.countedBy || '',
+    rec.countedAt || new Date().toISOString(),
+  ];
+}
+
+async function ensureDailyStockCountsTabReady(spreadsheetId: string): Promise<any[][]> {
+  let existingRows: any[][] = [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', DAILY_STOCK_COUNTS_TAB_NAME);
+    existingRows = Array.isArray(res?.values) ? res.values : [];
+  } catch {
+    existingRows = [];
+  }
+
+  if (existingRows.length === 0) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'createSheet',
+        DAILY_STOCK_COUNTS_TAB_NAME,
+        undefined,
+        DAILY_STOCK_COUNTS_HEADERS
+      );
+    } catch {
+      try {
+        await gasRequest(spreadsheetId, 'addSheet', DAILY_STOCK_COUNTS_TAB_NAME);
+      } catch {
+        // Ignore if sheet already exists
+      }
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        DAILY_STOCK_COUNTS_TAB_NAME,
+        undefined,
+        DAILY_STOCK_COUNTS_HEADERS
+      );
+    }
+    return [DAILY_STOCK_COUNTS_HEADERS];
+  }
+  return existingRows;
+}
+
+export const fetchDailyStockCountsFromSheet = async (
+  spreadsheetId: string
+): Promise<DailyStockCountRecord[]> => {
+  if (!spreadsheetId) return [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', DAILY_STOCK_COUNTS_TAB_NAME);
+    const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+    return parseDailyStockCountRows(values);
+  } catch {
+    return [];
+  }
+};
+
+export const saveDailyStockCountsBatchToSheet = async (
+  spreadsheetId: string,
+  records: DailyStockCountRecord[]
+): Promise<{ updatedCount: number; appendedCount: number }> => {
+  if (!spreadsheetId || records.length === 0) {
+    return { updatedCount: 0, appendedCount: 0 };
+  }
+
+  const existingRows = await ensureDailyStockCountsTabReady(spreadsheetId);
+  const existingIndexByKey = new Map<string, number>();
+  const existingIndexByDateSku = new Map<string, number>();
+  const existingIndexByDateName = new Map<string, number>();
+  const normName = (v: unknown) =>
+    String(v ?? '')
+      .replace(/^'+/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (!Array.isArray(row)) continue;
+    const rowDate = normalizeSheetsPlanDate(row[1]);
+    const rowProdId = String(row[2] ?? '').replace(/^'+/, '').trim();
+    const rowSku = String(row[3] ?? '').replace(/^'+/, '').trim();
+    const rowName = normName(row[4]);
+    if (!rowDate) continue;
+    if (rowProdId) {
+      existingIndexByKey.set(buildDailyStockRecordKey(rowDate, rowProdId, rowSku), i + 1);
+    }
+    if (rowSku) {
+      existingIndexByDateSku.set(`${rowDate}::SKU::${rowSku.toUpperCase()}`, i + 1);
+    }
+    if (rowName) {
+      existingIndexByDateName.set(`${rowDate}::NAME::${rowName}`, i + 1);
+    }
+  }
+
+  const updates = new Map<number, any[]>();
+  const rowsToAppend: any[][] = [];
+
+  for (const rec of records) {
+    const cleanDate = normalizeSheetsPlanDate(rec.countDate) || String(rec.countDate || '').trim();
+    const key = buildDailyStockRecordKey(cleanDate, rec.productId, rec.sku);
+    const skuKey = rec.sku ? `${cleanDate}::SKU::${rec.sku.trim().toUpperCase()}` : '';
+    const nameKey = rec.productName ? `${cleanDate}::NAME::${normName(rec.productName)}` : '';
+    const matchedRowIndex =
+      existingIndexByKey.get(key) ??
+      (nameKey ? existingIndexByDateName.get(nameKey) : undefined) ??
+      (skuKey ? existingIndexByDateSku.get(skuKey) : undefined);
+
+    const serialized = serializeDailyStockCountRow(rec);
+    if (matchedRowIndex && matchedRowIndex >= 2) {
+      updates.set(matchedRowIndex, serialized);
+    } else {
+      rowsToAppend.push(serialized);
+    }
+  }
+
+  let updatedCount = 0;
+  if (updates.size > 0) {
+    const res = await applyRowMutationsDescending(
+      spreadsheetId,
+      DAILY_STOCK_COUNTS_TAB_NAME,
+      updates
+    );
+    updatedCount = res.updatedCount;
+  }
+
+  if (rowsToAppend.length > 0) {
+    await appendRowsChunked(spreadsheetId, DAILY_STOCK_COUNTS_TAB_NAME, rowsToAppend);
+  }
+
+  return { updatedCount, appendedCount: rowsToAppend.length };
 };
 
 
