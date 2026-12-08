@@ -41,6 +41,7 @@ export interface OnlineDispatchLandscapePrintParams {
   subtitle: string;
   vehiclePlate?: string;
   driverName?: string;
+  preparerName?: string;
   stopCount: number;
   maxStops?: number;
   totalPacks: number;
@@ -239,7 +240,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       .col-packs { font-size: 8px; }
       .check-box { width: 10px; height: 10px; font-size: 7.5px; }
       .check-box-xs { width: 8px; height: 8px; }
-      .doc-footer { margin-top: 4px; padding-top: 6px; font-size: 7.5px; }
+      .doc-footer { margin-top: 6px; padding-top: 8px; font-size: 7.4px; }
     `
       : density === 'compact'
       ? `
@@ -256,7 +257,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       .col-packs { font-size: 8.5px; }
       .check-box { width: 11px; height: 11px; font-size: 8px; }
       .check-box-xs { width: 9px; height: 9px; }
-      .doc-footer { margin-top: 5px; padding-top: 8px; font-size: 8px; }
+      .doc-footer { margin-top: 8px; padding-top: 10px; font-size: 8px; }
     `
       : `
       @page { size: A4 landscape; margin: 5.5mm 6.5mm; }
@@ -272,12 +273,14 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       .col-packs { font-size: 9px; }
       .check-box { width: 12px; height: 12px; font-size: 8.5px; }
       .check-box-xs { width: 9.5px; height: 9.5px; }
-      .doc-footer { margin-top: 7px; padding-top: 10px; font-size: 8.5px; }
+      .doc-footer { margin-top: 10px; padding-top: 12px; font-size: 8.5px; }
     `;
 
   const vehicleInfoParts: string[] = [];
   if (params.vehiclePlate) vehicleInfoParts.push(`รถ: ${params.vehiclePlate}`);
   if (params.driverName) vehicleInfoParts.push(`คนขับ: ${params.driverName}`);
+  const cleanPreparerName = String(params.preparerName || '').trim();
+  const cleanDriverName = String(params.driverName || '').trim();
 
   return `<!DOCTYPE html>
 <html lang="th">
@@ -302,55 +305,55 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       print-color-adjust: exact;
     }
 
-    /* Compact 1-row Document Header */
+    /* Compact 2-Row Document Header (Title + Details/Metrics left, Date top-right) */
     .doc-header {
       display: flex;
-      align-items: baseline;
+      align-items: flex-start;
       justify-content: space-between;
-      gap: 10px;
+      gap: 12px;
       border-bottom: 1.4px solid #0F172A;
     }
 
     .doc-left {
       display: flex;
-      align-items: baseline;
-      flex-wrap: wrap;
-      gap: 0 7px;
+      flex-direction: column;
+      gap: 2px;
       min-width: 0;
     }
 
     .doc-title {
       font-weight: 700;
       color: #0F172A;
-      white-space: nowrap;
+      line-height: 1.2;
     }
 
     .doc-meta-line {
       color: #334155;
       font-weight: 500;
-    }
-
-    .doc-metrics {
-      display: flex;
-      align-items: baseline;
-      gap: 8px;
-      white-space: nowrap;
       font-variant-numeric: tabular-nums;
-      color: #334155;
-      flex-shrink: 0;
+      line-height: 1.25;
     }
 
-    .doc-metrics strong {
+    .doc-meta-line strong {
       color: #0F172A;
     }
 
-    .doc-metrics .accent {
+    .doc-meta-line .accent {
       color: #1D4ED8;
     }
 
-    .doc-metrics .tax-alert {
+    .doc-meta-line .tax-alert {
       color: #1D4ED8;
       font-weight: 700;
+    }
+
+    .doc-date-right {
+      white-space: nowrap;
+      font-weight: 700;
+      color: #0F172A;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+      text-align: right;
     }
 
     /* Compact Inline Pick-List Strip */
@@ -607,31 +610,47 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       flex-shrink: 0;
     }
 
-    /* Ultra-Slim 1-Row Signature Footer */
+    /* 3-Column Formal Signature Footer */
     .doc-footer {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 12px;
       color: #334155;
       break-inside: avoid;
       page-break-inside: avoid;
+    }
+
+    .sig-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      align-items: start;
+    }
+
+    .sig-box {
+      text-align: center;
+      line-height: 1.45;
+    }
+
+    .sig-line {
+      color: #475569;
       white-space: nowrap;
     }
 
-    .sig-inline {
-      font-weight: 600;
+    .sig-role {
+      font-weight: 700;
+      color: #0F172A;
+      margin-top: 2px;
     }
 
-    .sig-dots {
-      font-weight: 400;
-      color: #64748B;
+    .sig-sub {
+      color: #475569;
+      font-weight: 500;
     }
 
-    .print-stamp {
+    .print-stamp-row {
+      margin-top: 4px;
+      text-align: right;
       color: #94A3B8;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 0.92em;
+      font-size: 0.88em;
     }
 
     ${densityCss}
@@ -640,22 +659,20 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
 <body>
   <div class="doc-header">
     <div class="doc-left">
-      <span class="doc-title">${escapeHtml(params.title)}</span>
-      <span class="doc-meta-line">วันที่ ${escapeHtml(params.planDateLabel)} · ${escapeHtml(params.subtitle)}${
-        vehicleInfoParts.length > 0 ? ` · ${escapeHtml(vehicleInfoParts.join(' · '))}` : ''
-      }</span>
+      <div class="doc-title">${escapeHtml(params.title)}</div>
+      <div class="doc-meta-line">
+        ${escapeHtml(params.subtitle)}${
+          vehicleInfoParts.length > 0 ? ` · ${escapeHtml(vehicleInfoParts.join(' · '))}` : ''
+        } · จุดส่ง <strong>${params.stopCount}${params.maxStops ? `/${params.maxStops}` : ''}</strong> · แพคจริง <strong class="accent">${params.totalPacks.toLocaleString()}${
+          params.maxPacks ? `/${params.maxPacks.toLocaleString()}` : ''
+        }</strong>${
+          params.taxInvoiceCount > 0
+            ? ` · <span class="tax-alert">ใบกำกับ ${params.taxInvoiceCount} ชุด</span>`
+            : ''
+        }
+      </div>
     </div>
-    <div class="doc-metrics">
-      <span>จุดส่ง <strong>${params.stopCount}${params.maxStops ? `/${params.maxStops}` : ''}</strong></span>
-      <span>แพคจริง <strong class="accent">${params.totalPacks.toLocaleString()}${
-        params.maxPacks ? `/${params.maxPacks.toLocaleString()}` : ''
-      }</strong></span>
-      ${
-        params.taxInvoiceCount > 0
-          ? `<span class="tax-alert">ใบกำกับ ${params.taxInvoiceCount} ชุด</span>`
-          : ''
-      }
-    </div>
+    <div class="doc-date-right doc-meta-line">วันที่ ${escapeHtml(params.planDateLabel)}</div>
   </div>
 
   <div class="sku-strip">
@@ -683,10 +700,24 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
   </table>
 
   <div class="doc-footer">
-    <span class="sig-inline">ผู้เบิก/คนขับ: <span class="sig-dots">........................</span></span>
-    <span class="sig-inline">ผู้จ่ายสินค้า(คลัง): <span class="sig-dots">........................</span></span>
-    <span class="sig-inline">ผู้ปล่อยรถ: <span class="sig-dots">........................</span></span>
-    <span class="print-stamp">พิมพ์ ${escapeHtml(printedAt)} · A4 แนวนอน</span>
+    <div class="sig-grid">
+      <div class="sig-box">
+        <div class="sig-line">ลงชื่อ ..................................................</div>
+        <div class="sig-role">ผู้จัดทำเอกสาร</div>
+        <div class="sig-sub">(${escapeHtml(cleanPreparerName || '........................................')})</div>
+      </div>
+      <div class="sig-box">
+        <div class="sig-line">ลงชื่อ ..................................................</div>
+        <div class="sig-role">ผู้จ่ายสินค้า/ผู้ตรวจสอบ</div>
+        <div class="sig-sub">(วันที่ ....... / ....... / .......)</div>
+      </div>
+      <div class="sig-box">
+        <div class="sig-line">ลงชื่อ ..................................................</div>
+        <div class="sig-role">ผู้เบิก/พนักงานขนส่ง</div>
+        <div class="sig-sub">(${escapeHtml(cleanDriverName || '........................................')})</div>
+      </div>
+    </div>
+    <div class="print-stamp-row">พิมพ์ ${escapeHtml(printedAt)} · A4 แนวนอน</div>
   </div>
 </body>
 </html>`;

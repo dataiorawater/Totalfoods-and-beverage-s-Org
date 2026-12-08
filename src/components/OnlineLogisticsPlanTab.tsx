@@ -3213,6 +3213,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         subtitle: printSheet.subtitle,
         vehiclePlate: printSheet.vehiclePlate,
         driverName: printSheet.driverName,
+        preparerName: currentUser?.name?.trim() || undefined,
         stopCount: printSheet.stopCount,
         maxStops: printSheet.maxStops,
         totalPacks: printSheet.totalPacks,
@@ -3283,6 +3284,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   }, [
     printSheet,
     selectedPlanDate,
+    currentUser?.name,
     aggregateSummaryByProductName,
     aggregateOrderItemsByProductName,
     getOrderTaxStatus,
@@ -6805,36 +6807,42 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             </div>
 
             <div className="p-4 overflow-y-auto space-y-2.5">
-              {/* Compact 1-Row Document Header */}
-              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-900 pb-1.5">
-                <div className="flex flex-wrap items-baseline gap-x-2 min-w-0">
-                  <span className="text-sm font-extrabold text-slate-900">{printSheet.title}</span>
-                  <span className="text-[11px] text-slate-600">
-                    วันที่ {formatThaiShortDate(selectedPlanDate)} · {printSheet.subtitle}
-                    {printSheet.vehiclePlate ? ` · รถ: ${printSheet.vehiclePlate}` : ''}
-                    {printSheet.driverName ? ` · คนขับ: ${printSheet.driverName}` : ''}
-                  </span>
-                </div>
-                <div className="flex items-baseline gap-3 text-[11px] text-slate-700 font-mono tabular-nums shrink-0">
-                  <span>
-                    จุดส่ง{' '}
-                    <strong className="text-slate-900">
-                      {printSheet.stopCount}
-                      {printSheet.maxStops ? `/${printSheet.maxStops}` : ''}
-                    </strong>
-                  </span>
-                  <span>
-                    แพคจริง{' '}
-                    <strong className="text-[#1D4ED8]">
-                      {printSheet.totalPacks.toLocaleString()}
-                      {printSheet.maxPacks ? `/${printSheet.maxPacks.toLocaleString()}` : ''}
-                    </strong>
-                  </span>
-                  {printSheet.taxInvoiceCount > 0 && (
-                    <span className="font-sans font-bold text-[#1D4ED8]">
-                      ใบกำกับ {printSheet.taxInvoiceCount} ชุด
+              {/* Compact 2-Row Document Header (Title + Details/Metrics left, Date top-right) */}
+              <div className="flex items-start justify-between gap-3 border-b border-slate-900 pb-1.5">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-extrabold text-slate-900 leading-snug">
+                    {printSheet.title}
+                  </div>
+                  <div className="text-[11px] text-slate-600 tabular-nums leading-snug">
+                    <span>{printSheet.subtitle}</span>
+                    {printSheet.vehiclePlate ? <span> · รถ: {printSheet.vehiclePlate}</span> : null}
+                    {printSheet.driverName ? <span> · คนขับ: {printSheet.driverName}</span> : null}
+                    <span>
+                      {' '}
+                      · จุดส่ง{' '}
+                      <strong className="font-mono text-slate-900">
+                        {printSheet.stopCount}
+                        {printSheet.maxStops ? `/${printSheet.maxStops}` : ''}
+                      </strong>
                     </span>
-                  )}
+                    <span>
+                      {' '}
+                      · แพคจริง{' '}
+                      <strong className="font-mono text-[#1D4ED8]">
+                        {printSheet.totalPacks.toLocaleString()}
+                        {printSheet.maxPacks ? `/${printSheet.maxPacks.toLocaleString()}` : ''}
+                      </strong>
+                    </span>
+                    {printSheet.taxInvoiceCount > 0 && (
+                      <span className="font-bold text-[#1D4ED8]">
+                        {' '}
+                        · ใบกำกับ {printSheet.taxInvoiceCount} ชุด
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="text-xs font-bold text-slate-900 whitespace-nowrap shrink-0 tabular-nums">
+                  วันที่ {formatThaiShortDate(selectedPlanDate)}
                 </div>
               </div>
 
@@ -7062,23 +7070,38 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 </table>
               </div>
 
-              {/* Compact 1-Row Signature Footer */}
-              <div className="pt-2 flex flex-wrap items-baseline justify-between gap-3 text-[10.5px] text-slate-700">
-                <span>
-                  <strong>ผู้เบิก/คนขับ:</strong>{' '}
-                  <span className="text-slate-400">........................</span>
-                </span>
-                <span>
-                  <strong>ผู้จ่ายสินค้า(คลัง):</strong>{' '}
-                  <span className="text-slate-400">........................</span>
-                </span>
-                <span>
-                  <strong>ผู้ปล่อยรถ:</strong>{' '}
-                  <span className="text-slate-400">........................</span>
-                </span>
-                <span className="font-mono text-[10px] text-slate-400">
+              {/* 3-Column Formal Signature Footer */}
+              <div className="pt-4 space-y-2 text-[10.5px] text-slate-700">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-center">
+                  <div className="space-y-0.5">
+                    <div className="text-slate-400">
+                      ลงชื่อ ..................................................
+                    </div>
+                    <div className="font-bold text-slate-900">ผู้จัดทำเอกสาร</div>
+                    <div className="text-slate-600">
+                      ({currentUser?.name?.trim() || '........................................'})
+                    </div>
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="text-slate-400">
+                      ลงชื่อ ..................................................
+                    </div>
+                    <div className="font-bold text-slate-900">ผู้จ่ายสินค้า/ผู้ตรวจสอบ</div>
+                    <div className="text-slate-600">(วันที่ ....... / ....... / .......)</div>
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="text-slate-400">
+                      ลงชื่อ ..................................................
+                    </div>
+                    <div className="font-bold text-slate-900">ผู้เบิก/พนักงานขนส่ง</div>
+                    <div className="text-slate-600">
+                      ({printSheet.driverName?.trim() || '........................................'})
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right font-mono text-[10px] text-slate-400">
                   A4 แนวนอน · สูงสุด 35 ออเดอร์/แผ่น
-                </span>
+                </div>
               </div>
             </div>
           </div>
