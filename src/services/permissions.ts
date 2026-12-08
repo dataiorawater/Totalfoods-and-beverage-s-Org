@@ -262,6 +262,13 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
         viewKey: 'driver_summary:view',
         actions: [{ key: 'driver_summary:view', label: 'เข้าดูสรุปผลการจัดส่ง', shortLabel: 'ดูสรุปผล' }],
       },
+      {
+        id: 'driver_expenses',
+        label: 'บันทึกค่าใช้จ่าย',
+        description: 'บันทึกและตรวจสอบค่าใช้จ่ายสำหรับพนักงานขับรถ',
+        viewKey: 'driver_expenses:view',
+        actions: [{ key: 'driver_expenses:view', label: 'เข้าใช้งานเมนูบันทึกค่าใช้จ่าย', shortLabel: 'บันทึกค่าใช้จ่าย' }],
+      },
     ],
   },
   {
@@ -473,6 +480,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_jobs:view_all',
       'driver_map:view',
       'driver_summary:view',
+      'driver_expenses:view',
       'store_daily_stock:view',
       'store_daily_stock:edit',
       'users:manage',
@@ -530,13 +538,14 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_jobs:view_all',
       'driver_map:view',
       'driver_summary:view',
+      'driver_expenses:view',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
   {
     id: 'driver',
     name: 'พนักงานขับรถ (Driver)',
-    description: 'ล็อกอินดูงานจัดส่งของฉันในสายตนเอง แผนที่ลูกค้า และสรุปผลการจัดส่ง พร้อมถ่ายรูปยืนยันการจัดส่ง (POD)',
+    description: 'ล็อกอินดูงานจัดส่งของฉันในสายตนเอง แผนที่ลูกค้า สรุปผลการจัดส่ง และบันทึกค่าใช้จ่าย พร้อมถ่ายรูปยืนยันการจัดส่ง (POD)',
     color: 'amber',
     isSystem: true,
     baseTeam: 'delivery',
@@ -545,6 +554,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_jobs:submit',
       'driver_map:view',
       'driver_summary:view',
+      'driver_expenses:view',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
@@ -567,6 +577,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_jobs:view_all',
       'driver_map:view',
       'driver_summary:view',
+      'driver_expenses:view',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'own' },
@@ -636,6 +647,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'online_customer_cases:view',
       'driver_map:view',
       'driver_summary:view',
+      'driver_expenses:view',
       'store_daily_stock:view',
       'export:run',
     ],
@@ -800,6 +812,7 @@ export function normalizeUserOverridesAgainstRole(
 const LEGACY_PERMISSION_MIGRATION_CUTOFF = '2026-12-03T02:00:00.000Z';
 const DRIVER_STORE_MIGRATION_CUTOFF = '2026-12-07T03:00:00.000Z';
 const STORE_STOCK_EDIT_MIGRATION_CUTOFF = '2026-12-08T12:00:00.000Z';
+const DRIVER_EXPENSES_MIGRATION_CUTOFF = '2026-12-09T00:00:00.000Z';
 
 export function getDefaultRoleTemplate(roleId: string): RoleDefinition | undefined {
   const cleanId = String(roleId || '').trim().toLowerCase();
@@ -879,6 +892,14 @@ function migrateLegacyRolePermissions(
       next.add('store_daily_stock:edit');
     } else if (cleanRoleId === 'accounting' || cleanRoleId === 'viewer') {
       next.add('store_daily_stock:view');
+    }
+  }
+
+  // Roles saved before driver_expenses:view was introduced inherit it cleanly for driver-enabled roles
+  const hasExplicitDriverExpenses = permissions.includes('driver_expenses:view');
+  if (!hasExplicitDriverExpenses && (!updatedAt || updatedAt < DRIVER_EXPENSES_MIGRATION_CUTOFF)) {
+    if (next.has('driver_jobs:view') || next.has('driver_summary:view')) {
+      next.add('driver_expenses:view');
     }
   }
 
@@ -1119,6 +1140,7 @@ export type AppNavTabId =
   | 'driver_jobs'
   | 'driver_map'
   | 'driver_summary'
+  | 'driver_expenses'
   | 'store_daily_stock'
   | 'deposits'
   | 'hired_vehicles'
@@ -1143,6 +1165,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   driver_jobs: 'driver_jobs:view',
   driver_map: 'driver_map:view',
   driver_summary: 'driver_summary:view',
+  driver_expenses: 'driver_expenses:view',
   store_daily_stock: 'store_daily_stock:view',
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
@@ -1163,6 +1186,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'driver_jobs',
   'driver_map',
   'driver_summary',
+  'driver_expenses',
   'store_daily_stock',
   'orders',
   'logistics',

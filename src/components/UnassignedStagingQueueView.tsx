@@ -1,0 +1,1730 @@
+import React, { useMemo, useState, useEffect } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Cloud,
+  ExternalLink,
+  Inbox,
+  Layers,
+  List,
+  Loader2,
+  MapPin,
+  Package,
+  Truck,
+  Upload,
+  Wand2,
+  X,
+} from 'lucide-react';
+import { FleetVehicle } from '../types';
+import {
+  DEFAULT_VEHICLE_MAX_PACKS,
+  DEFAULT_VEHICLE_MAX_STOPS,
+  OnlineGroupedOrder,
+  PlannedTruckTrip,
+  SlaPriorityLevel,
+  compareZoneNumberFirst,
+} from '../utils/onlineOrderCsv';
+import { compactThaiAddress } from '../services/onlineDispatchPrint';
+
+export interface BigSellerUploadSummary {
+  fileName: string;
+  formatLabel: string;
+  addedCount: number;
+  updatedUnmaskedCount: number;
+  autoCarriedFromPriorCount: number;
+  skippedDuplicateCount: number;
+  skippedAlreadyCompletedCount: number;
+  skippedMaskedCount: number;
+  skippedNonWaterCount: number;
+  syncedToSheets: boolean;
+}
+
+export interface PriorDayUnassignedEntry {
+  order: OnlineGroupedOrder;
+  planDate: string;
+}
+
+interface UnassignedStagingQueueViewProps {
+  selectedPlanDate: string;
+  formatThaiShortDate: (isoDate: string) => string;
+  unassignedOrders: OnlineGroupedOrder[];
+  totalUnassignedCount: number;
+  priorDayUnassignedEntries: PriorDayUnassignedEntry[];
+  plannedTrips: PlannedTruckTrip[];
+  fleetVehicles: FleetVehicle[];
+  todayUnavailableVehicleIds: string[];
+  availableRouteOptions: string[];
+  getZoneForPostal: (postalCode: string) => string;
+  isMatching: boolean;
+  canUseSheets: boolean;
+  lastUploadSummary: BigSellerUploadSummary | null;
+  onDismissUploadSummary: () => void;
+  onTriggerBigSellerUpload: () => void;
+  onSwitchToTruckTab: () => void;
+  onSwitchToHeldExcludedTab: () => void;
+  onMatchOrdersToTrucks: (
+    orders: OnlineGroupedOrder[],
+    options?: { overrideTargetRoute?: string; overrideVehicleId?: string; label?: string }
+  ) => Promise<void>;
+  onPullPriorDayUnassigned: (
+    entries: PriorDayUnassignedEntry[],
+    mode: 'to_staging' | 'match_trucks'
+  ) => Promise<void>;
+  resolveProductDisplay: (ord: OnlineGroupedOrder) => { inlineLabel: string; tooltip: string };
+  renderOrderTaxBadge: (ord: OnlineGroupedOrder) => React.ReactNode;
+}
+
+interface StagingZoneGroup {
+  zoneName: string;
+  isUnmappedPostal: boolean;
+  postalCodes: string[];
+  districts: string[];
+  orders: OnlineGroupedOrder[];
+  totalPacks: number;
+  overdueCount: number;
+  nearOverdueCriticalCount: number;
+  criticalCount: number;
+  dueSoonCount: number;
+  maxBusinessDaysElapsed: number;
+  deferredCarryoverCount: number;
+  repeatedDeferCount: number;
+  maxDeferRound: number;
+  availableTruckCount: number;
+  existingAssignedStops: number;
+  existingAssignedPacks: number;
+  zoneCapacityStops: number;
+  zoneCapacityPacks: number;
+  assignedTruckLabels: string[];
+  regularAvailableVehicles: FleetVehicle[];
+  regularUnavailableVehicles: FleetVehicle[];
+  defaultVehicleId: string;
+}
+
+function getSlaTextClasses(priority: SlaPriorityLevel): string {
+  switch (priority) {
+    case 'critical':
+      return 'text-[#DC2626] font-bold';
+    case 'due_soon':
+      return 'text-[#D97706] font-bold';
+    case 'normal':
+      return 'text-[#16A34A] font-semibold';
+    default:
+      return 'text-slate-400 font-medium';
+  }
+}
+
+function normalizeZoneKey(name: string): string {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProps> = ({
+  selectedPlanDate,
+  formatThaiShortDate,
+  unassignedOrders,
+  totalUnassignedCount,
+  priorDayUnassignedEntries,
+  plannedTrips,
+  fleetVehicles,
+  todayUnavailableVehicleIds,
+  availableRouteOptions,
+  getZoneForPostal,
+  isMatching,
+  canUseSheets,
+  lastUploadSummary,
+  onDismissUploadSummary,
+  onTriggerBigSellerUpload,
+  onSwitchToTruckTab,
+  onSwitchToHeldExcludedTab,
+  onMatchOrdersToTrucks,
+  onPullPriorDayUnassigned,
+  resolveProductDisplay,
+  renderOrderTaxBadge,
+}) => {
+  const [displayLayout, setDisplayLayout] = useState<'zone' | 'flat'>('zone');
+  const [zoneFilter, setZoneFilter] = useState<string>('ALL');
+  const [selectedOrderKeys, setSelectedOrderKeys] = useState<Set<string>>(() => new Set());
+  const [zoneVehicleOverrides, setZoneVehicleOverrides] = useState<Record<string, string>>({});
+  const [bulkVehicleOverride, setBulkVehicleOverride] = useState<string | null>(null);
+  const [expandedZones, setExpandedZones] = useState<Record<string, boolean>>({});
+
+  // Prune selection when orders are matched/removed
+  useEffect(() => {
+    const validKeys = new Set(unassignedOrders.map((o) => o.orderGroupKey));
+    setSelectedOrderKeys((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((k) => {
+        if (validKeys.has(k)) next.add(k);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [unassignedOrders]);
+
+  useEffect(() => {
+    if (selectedOrderKeys.size === 0 && bulkVehicleOverride !== null) {
+      setBulkVehicleOverride(null);
+    }
+  }, [selectedOrderKeys.size, bulkVehicleOverride]);
+
+  const unavailableSet = useMemo(
+    () => new Set(todayUnavailableVehicleIds),
+    [todayUnavailableVehicleIds]
+  );
+
+  const availableTodayVehicles = useMemo(
+    () => fleetVehicles.filter((v) => v.status === 'active' && !unavailableSet.has(v.id)),
+    [fleetVehicles, unavailableSet]
+  );
+
+  const unavailableOrInactiveVehicles = useMemo(
+    () => fleetVehicles.filter((v) => v.status !== 'active' || unavailableSet.has(v.id)),
+    [fleetVehicles, unavailableSet]
+  );
+
+  const fleetVehicleById = useMemo(() => {
+    const map = new Map<string, FleetVehicle>();
+    for (const v of fleetVehicles) {
+      map.set(v.id, v);
+    }
+    return map;
+  }, [fleetVehicles]);
+
+  // Live assigned stop/pack load already scheduled onto each vehicle today
+  const vehicleLoadMap = useMemo(() => {
+    const map = new Map<string, { stops: number; packs: number; tripCount: number }>();
+    for (const t of plannedTrips) {
+      if (!t.vehicleId) continue;
+      const prev = map.get(t.vehicleId) || { stops: 0, packs: 0, tripCount: 0 };
+      map.set(t.vehicleId, {
+        stops: prev.stops + t.stopCount,
+        packs: prev.packs + t.totalPacks,
+        tripCount: prev.tripCount + 1,
+      });
+    }
+    return map;
+  }, [plannedTrips]);
+
+  // Build zone-grouped staging queues with today's truck capacity preview & SLA urgency
+  const zoneGroups: StagingZoneGroup[] = useMemo(() => {
+    const map = new Map<string, OnlineGroupedOrder[]>();
+    for (const ord of unassignedOrders) {
+      const zone = getZoneForPostal(ord.postalCode);
+      const list = map.get(zone) || [];
+      list.push(ord);
+      map.set(zone, list);
+    }
+
+    const matchesZone = (v: FleetVehicle, postalSet: Set<string>, normZone: string) => {
+      const hasPostal = (v.assignedPostalCodes || []).some((z) => postalSet.has(z));
+      const hasRoute = (v.assignedRoutes || []).some((rt) => {
+        const normRt = normalizeZoneKey(rt);
+        return normRt === normZone || normRt.includes(normZone) || normZone.includes(normRt);
+      });
+      return { matches: hasPostal || hasRoute, hasPostal, hasRoute };
+    };
+
+    const groups: StagingZoneGroup[] = Array.from(map.entries()).map(([zoneName, orders]) => {
+      const normZone = normalizeZoneKey(zoneName);
+      const postalSet = new Set<string>();
+      const districtSet = new Set<string>();
+      let totalPacks = 0;
+      let overdueCount = 0;
+      let nearOverdueCriticalCount = 0;
+      let criticalCount = 0;
+      let dueSoonCount = 0;
+      let maxBusinessDaysElapsed = 0;
+      let deferredCarryoverCount = 0;
+      let repeatedDeferCount = 0;
+      let maxDeferRound = 0;
+
+      for (const ord of orders) {
+        if (ord.postalCode && ord.postalCode !== 'MASKED') postalSet.add(ord.postalCode);
+        if (ord.city && !/^\*+$/.test(ord.city)) {
+          const clean = ord.city.split('/')[0].trim();
+          if (clean) districtSet.add(clean);
+        }
+        totalPacks += ord.totalPacks;
+        if (
+          typeof ord.sla.businessDaysElapsed === 'number' &&
+          ord.sla.businessDaysElapsed > maxBusinessDaysElapsed
+        ) {
+          maxBusinessDaysElapsed = ord.sla.businessDaysElapsed;
+        }
+        if (ord.carryoverMeta.isCarryover) {
+          deferredCarryoverCount++;
+          const r = Math.max(1, ord.carryoverMeta.round);
+          if (r > maxDeferRound) maxDeferRound = r;
+          if (ord.carryoverMeta.isRepeated || r >= 2) {
+            repeatedDeferCount++;
+          }
+        }
+        if (ord.sla.isOverdue) {
+          overdueCount++;
+          criticalCount++;
+        } else if (ord.sla.priority === 'critical') {
+          nearOverdueCriticalCount++;
+          criticalCount++;
+        } else if (ord.sla.priority === 'due_soon') {
+          dueSoonCount++;
+        }
+      }
+
+      // Prioritize repeated/deferred carryover orders & overdue SLA orders at the top of each zone
+      const sortedOrders = [...orders].sort((a, b) => {
+        const aRound = a.carryoverMeta.isCarryover ? Math.max(1, a.carryoverMeta.round) : 0;
+        const bRound = b.carryoverMeta.isCarryover ? Math.max(1, b.carryoverMeta.round) : 0;
+        if (aRound !== bRound) return bRound - aRound;
+        if (a.sla.isOverdue !== b.sla.isOverdue) return a.sla.isOverdue ? -1 : 1;
+        if (a.sla.priorityRank !== b.sla.priorityRank) {
+          return a.sla.priorityRank - b.sla.priorityRank;
+        }
+        const aDays = a.sla.businessDaysElapsed ?? -1;
+        const bDays = b.sla.businessDaysElapsed ?? -1;
+        if (aDays !== bDays) return bDays - aDays;
+        return a.orderNumber.localeCompare(b.orderNumber);
+      });
+
+      const postalCodes = Array.from(postalSet).sort();
+
+      // Match available regular vehicles for this zone or its postal codes (prioritize dedicated postal & primary trucks)
+      const regularAvailableEntries = availableTodayVehicles
+        .map((v) => ({ v, ...matchesZone(v, postalSet, normZone) }))
+        .filter((x) => x.matches);
+
+      regularAvailableEntries.sort((a, b) => {
+        // 1. Dedicated postal code match first
+        if (a.hasPostal !== b.hasPostal) return a.hasPostal ? -1 : 1;
+        // 2. Primary route vehicle before backup
+        const aIsBackup = a.v.routeRole === 'backup' ? 1 : 0;
+        const bIsBackup = b.v.routeRole === 'backup' ? 1 : 0;
+        if (aIsBackup !== bIsBackup) return aIsBackup - bIsBackup;
+        // 3. Fewer stops already assigned today
+        const aLoad = vehicleLoadMap.get(a.v.id)?.stops || 0;
+        const bLoad = vehicleLoadMap.get(b.v.id)?.stops || 0;
+        if (aLoad !== bLoad) return aLoad - bLoad;
+        return a.v.plateNumber.localeCompare(b.v.plateNumber, 'th');
+      });
+
+      const regularAvailableVehicles = regularAvailableEntries.map((x) => x.v);
+
+      const regularUnavailableVehicles = unavailableOrInactiveVehicles
+        .filter((v) => matchesZone(v, postalSet, normZone).matches)
+        .sort((a, b) => a.plateNumber.localeCompare(b.plateNumber, 'th'));
+
+      // Count already-assigned stops/packs in plannedTrips for this zone
+      const matchingTrips = plannedTrips.filter((t) => {
+        const normBase = normalizeZoneKey(t.baseZone);
+        return normBase === normZone || normalizeZoneKey(t.tripId).startsWith(normZone);
+      });
+
+      const existingAssignedStops = matchingTrips.reduce((s, t) => s + t.stopCount, 0);
+      const existingAssignedPacks = matchingTrips.reduce((s, t) => s + t.totalPacks, 0);
+
+      const zoneCapacityStops =
+        regularAvailableVehicles.length > 0
+          ? regularAvailableVehicles.reduce(
+              (s, v) => s + (v.maxStopsPerDay ?? DEFAULT_VEHICLE_MAX_STOPS),
+              0
+            )
+          : matchingTrips.length > 0
+          ? matchingTrips.reduce((s, t) => s + t.maxStops, 0)
+          : DEFAULT_VEHICLE_MAX_STOPS;
+
+      const zoneCapacityPacks =
+        regularAvailableVehicles.length > 0
+          ? regularAvailableVehicles.reduce(
+              (s, v) => s + (v.maxPacksPerDay ?? DEFAULT_VEHICLE_MAX_PACKS),
+              0
+            )
+          : matchingTrips.length > 0
+          ? matchingTrips.reduce((s, t) => s + t.maxPacks, 0)
+          : DEFAULT_VEHICLE_MAX_PACKS;
+
+      const assignedTruckLabels = regularAvailableVehicles.map(
+        (v) => `${v.plateNumber}${v.driverName ? ` (${v.driverName})` : ''}`
+      );
+
+      const defaultVehicleId = regularAvailableVehicles[0]?.id || '';
+
+      return {
+        zoneName,
+        isUnmappedPostal: zoneName.startsWith('สายรหัส '),
+        postalCodes,
+        districts: Array.from(districtSet),
+        orders: sortedOrders,
+        totalPacks,
+        overdueCount,
+        nearOverdueCriticalCount,
+        criticalCount,
+        dueSoonCount,
+        maxBusinessDaysElapsed,
+        deferredCarryoverCount,
+        repeatedDeferCount,
+        maxDeferRound,
+        availableTruckCount: regularAvailableVehicles.length,
+        existingAssignedStops,
+        existingAssignedPacks,
+        zoneCapacityStops,
+        zoneCapacityPacks,
+        assignedTruckLabels,
+        regularAvailableVehicles,
+        regularUnavailableVehicles,
+        defaultVehicleId,
+      };
+    });
+
+    groups.sort((a, b) => {
+      if (a.isUnmappedPostal !== b.isUnmappedPostal) return a.isUnmappedPostal ? 1 : -1;
+      return compareZoneNumberFirst(a.zoneName, b.zoneName);
+    });
+
+    return groups;
+  }, [
+    unassignedOrders,
+    getZoneForPostal,
+    availableTodayVehicles,
+    unavailableOrInactiveVehicles,
+    plannedTrips,
+    vehicleLoadMap,
+  ]);
+
+  const visibleZoneGroups = useMemo(() => {
+    if (zoneFilter === 'ALL') return zoneGroups;
+    return zoneGroups.filter((g) => g.zoneName === zoneFilter);
+  }, [zoneGroups, zoneFilter]);
+
+  const visibleOrders = useMemo(
+    () => visibleZoneGroups.flatMap((g) => g.orders),
+    [visibleZoneGroups]
+  );
+
+  const totalVisiblePacks = useMemo(
+    () => visibleOrders.reduce((s, o) => s + o.totalPacks, 0),
+    [visibleOrders]
+  );
+
+  const totalVisibleUrgentCount = useMemo(
+    () => visibleZoneGroups.reduce((s, g) => s + g.criticalCount, 0),
+    [visibleZoneGroups]
+  );
+
+  const totalVisibleDeferredCount = useMemo(
+    () => visibleZoneGroups.reduce((s, g) => s + g.deferredCarryoverCount, 0),
+    [visibleZoneGroups]
+  );
+
+  const selectedOrders = useMemo(
+    () => unassignedOrders.filter((o) => selectedOrderKeys.has(o.orderGroupKey)),
+    [unassignedOrders, selectedOrderKeys]
+  );
+
+  const selectedTotalPacks = useMemo(
+    () => selectedOrders.reduce((s, o) => s + o.totalPacks, 0),
+    [selectedOrders]
+  );
+
+  const allVisibleSelected =
+    visibleOrders.length > 0 && visibleOrders.every((o) => selectedOrderKeys.has(o.orderGroupKey));
+
+  const toggleSelectOrder = (key: string) => {
+    setSelectedOrderKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleSelectZone = (orders: OnlineGroupedOrder[]) => {
+    const allInZoneSelected = orders.every((o) => selectedOrderKeys.has(o.orderGroupKey));
+    setSelectedOrderKeys((prev) => {
+      const next = new Set(prev);
+      if (allInZoneSelected) {
+        orders.forEach((o) => next.delete(o.orderGroupKey));
+      } else {
+        orders.forEach((o) => next.add(o.orderGroupKey));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedOrderKeys((prev) => {
+        const next = new Set(prev);
+        visibleOrders.forEach((o) => next.delete(o.orderGroupKey));
+        return next;
+      });
+    } else {
+      setSelectedOrderKeys((prev) => {
+        const next = new Set(prev);
+        visibleOrders.forEach((o) => next.add(o.orderGroupKey));
+        return next;
+      });
+    }
+  };
+
+  // Group prior-day unassigned entries by date for the alert banner
+  const priorDaySummary = useMemo(() => {
+    if (priorDayUnassignedEntries.length === 0) return null;
+    const dates = Array.from(
+      new Set<string>(priorDayUnassignedEntries.map((e) => e.planDate))
+    ).sort((a, b) => b.localeCompare(a));
+    const totalPacks = priorDayUnassignedEntries.reduce((s, e) => s + e.order.totalPacks, 0);
+    return {
+      count: priorDayUnassignedEntries.length,
+      totalPacks,
+      dates,
+    };
+  }, [priorDayUnassignedEntries]);
+
+  // Build vehicle options for the multi-select sticky bar based on selected zones/orders
+  const bulkVehicleSelection = useMemo(() => {
+    const zoneSet = new Set<string>();
+    const normZoneSet = new Set<string>();
+    const postalSet = new Set<string>();
+
+    for (const ord of selectedOrders) {
+      const z = getZoneForPostal(ord.postalCode);
+      zoneSet.add(z);
+      normZoneSet.add(normalizeZoneKey(z));
+      if (ord.postalCode && ord.postalCode !== 'MASKED') {
+        postalSet.add(ord.postalCode);
+      }
+    }
+
+    const scoreVehicleForSelection = (v: FleetVehicle) => {
+      let postalHits = 0;
+      for (const p of v.assignedPostalCodes || []) {
+        if (postalSet.has(p)) postalHits++;
+      }
+      let routeHits = 0;
+      for (const rt of v.assignedRoutes || []) {
+        const normRt = normalizeZoneKey(rt);
+        for (const nz of normZoneSet) {
+          if (normRt === nz || normRt.includes(nz) || nz.includes(normRt)) {
+            routeHits++;
+            break;
+          }
+        }
+      }
+      return {
+        matches: postalHits > 0 || routeHits > 0,
+        postalHits,
+        routeHits,
+      };
+    };
+
+    const regularAvailEntries = availableTodayVehicles
+      .map((v) => ({ v, ...scoreVehicleForSelection(v) }))
+      .filter((x) => x.matches)
+      .sort((a, b) => {
+        if (a.postalHits !== b.postalHits) return b.postalHits - a.postalHits;
+        if (a.routeHits !== b.routeHits) return b.routeHits - a.routeHits;
+        const aIsBackup = a.v.routeRole === 'backup' ? 1 : 0;
+        const bIsBackup = b.v.routeRole === 'backup' ? 1 : 0;
+        if (aIsBackup !== bIsBackup) return aIsBackup - bIsBackup;
+        const aLoad = vehicleLoadMap.get(a.v.id)?.stops || 0;
+        const bLoad = vehicleLoadMap.get(b.v.id)?.stops || 0;
+        if (aLoad !== bLoad) return aLoad - bLoad;
+        return a.v.plateNumber.localeCompare(b.v.plateNumber, 'th');
+      });
+
+    const regularAvailableVehicles = regularAvailEntries.map((x) => x.v);
+    const regularAvailIds = new Set(regularAvailableVehicles.map((v) => v.id));
+
+    const otherAvailableVehicles = availableTodayVehicles
+      .filter((v) => !regularAvailIds.has(v.id))
+      .sort((a, b) => {
+        const aLoad = vehicleLoadMap.get(a.id)?.stops || 0;
+        const bLoad = vehicleLoadMap.get(b.id)?.stops || 0;
+        if (aLoad !== bLoad) return aLoad - bLoad;
+        return a.plateNumber.localeCompare(b.plateNumber, 'th');
+      });
+
+    const regularUnavailableVehicles = unavailableOrInactiveVehicles
+      .filter((v) => scoreVehicleForSelection(v).matches)
+      .sort((a, b) => a.plateNumber.localeCompare(b.plateNumber, 'th'));
+    const regularUnavailIds = new Set(regularUnavailableVehicles.map((v) => v.id));
+
+    const otherUnavailableVehicles = unavailableOrInactiveVehicles
+      .filter((v) => !regularUnavailIds.has(v.id))
+      .sort((a, b) => a.plateNumber.localeCompare(b.plateNumber, 'th'));
+
+    const selectedZoneNames = Array.from(zoneSet);
+    const singleZoneName = selectedZoneNames.length === 1 ? selectedZoneNames[0] : null;
+    const defaultVehicleId =
+      singleZoneName && zoneVehicleOverrides[singleZoneName] !== undefined
+        ? zoneVehicleOverrides[singleZoneName]
+        : singleZoneName && regularAvailableVehicles.length > 0
+        ? regularAvailableVehicles[0].id
+        : '__AUTO__';
+
+    return {
+      selectedZoneNames,
+      regularAvailableVehicles,
+      otherAvailableVehicles,
+      regularUnavailableVehicles,
+      otherUnavailableVehicles,
+      defaultVehicleId,
+    };
+  }, [
+    selectedOrders,
+    getZoneForPostal,
+    availableTodayVehicles,
+    unavailableOrInactiveVehicles,
+    vehicleLoadMap,
+    zoneVehicleOverrides,
+  ]);
+
+  const effectiveBulkVehicleValue =
+    bulkVehicleOverride !== null ? bulkVehicleOverride : bulkVehicleSelection.defaultVehicleId;
+
+  const handleConfirmBulkMatch = async () => {
+    if (selectedOrders.length === 0) return;
+    const chosenVehicleId =
+      effectiveBulkVehicleValue === '__AUTO__' ? undefined : effectiveBulkVehicleValue;
+    await onMatchOrdersToTrucks(selectedOrders, {
+      overrideVehicleId: chosenVehicleId,
+      label: `รายการที่เลือก ${selectedOrders.length} ออเดอร์`,
+    });
+    setSelectedOrderKeys(new Set());
+    setBulkVehicleOverride(null);
+  };
+
+  const formatVehicleOptionLabel = (
+    v: FleetVehicle,
+    roleSuffix?: string,
+    includeRoutesHint?: boolean
+  ) => {
+    const load = vehicleLoadMap.get(v.id);
+    const maxStops = v.maxStopsPerDay ?? DEFAULT_VEHICLE_MAX_STOPS;
+    const maxPacks = v.maxPacksPerDay ?? DEFAULT_VEHICLE_MAX_PACKS;
+    const driverPart = v.driverName ? ` · ${v.driverName}` : '';
+    const rolePart = roleSuffix ? ` [${roleSuffix}]` : '';
+    const routeHint =
+      includeRoutesHint && v.assignedRoutes && v.assignedRoutes.length > 0
+        ? ` · ${v.assignedRoutes[0]}${v.assignedRoutes.length > 1 ? ` +${v.assignedRoutes.length - 1}` : ''}`
+        : '';
+    const loadPart = load
+      ? ` (${load.stops}/${maxStops} จุด · ${load.packs}/${maxPacks} แพค)`
+      : ` (ว่าง · ลิมิต ${maxStops} จุด)`;
+    return `${v.plateNumber}${driverPart}${rolePart}${routeHint}${loadPart}`;
+  };
+
+  const renderZoneVehicleOptions = (zone: StagingZoneGroup) => {
+    const regularAvailIds = new Set(zone.regularAvailableVehicles.map((v) => v.id));
+    const regularUnavailIds = new Set(zone.regularUnavailableVehicles.map((v) => v.id));
+
+    const otherAvailableVehicles = availableTodayVehicles
+      .filter((v) => !regularAvailIds.has(v.id))
+      .sort((a, b) => {
+        const aLoad = vehicleLoadMap.get(a.id)?.stops || 0;
+        const bLoad = vehicleLoadMap.get(b.id)?.stops || 0;
+        if (aLoad !== bLoad) return aLoad - bLoad;
+        return a.plateNumber.localeCompare(b.plateNumber, 'th');
+      });
+
+    const otherUnavailableVehicles = unavailableOrInactiveVehicles
+      .filter((v) => !regularUnavailIds.has(v.id))
+      .sort((a, b) => a.plateNumber.localeCompare(b.plateNumber, 'th'));
+
+    const statusTag = (v: FleetVehicle) => {
+      if (v.status === 'maintenance') return 'ซ่อมบำรุง';
+      if (v.status === 'inactive') return 'งดใช้งาน';
+      return 'หยุดวิ่งวันนี้';
+    };
+
+    return (
+      <>
+        {zone.regularAvailableVehicles.length === 0 && (
+          <option value="__AUTO__">จัดรถอัตโนมัติตามระบบ (ยังไม่พบรถประจำสายพร้อมวิ่ง)</option>
+        )}
+        {zone.regularAvailableVehicles.length > 0 && (
+          <optgroup label="รถประจำสายนี้ (พร้อมวิ่งวันนี้)">
+            {zone.regularAvailableVehicles.map((v) => (
+              <option key={`reg::${v.id}`} value={v.id}>
+                {formatVehicleOptionLabel(
+                  v,
+                  v.routeRole === 'backup' ? 'รถเสริมประจำสาย' : 'รถประจำสาย'
+                )}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {otherAvailableVehicles.length > 0 && (
+          <optgroup label="รถพร้อมวิ่งคันอื่นวันนี้">
+            {otherAvailableVehicles.map((v) => (
+              <option key={`oth::${v.id}`} value={v.id}>
+                {formatVehicleOptionLabel(v, undefined, true)}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {(zone.regularUnavailableVehicles.length > 0 || otherUnavailableVehicles.length > 0) && (
+          <optgroup label="รถหยุดวิ่งวันนี้ / ซ่อม">
+            {zone.regularUnavailableVehicles.map((v) => (
+              <option key={`reg-unavail::${v.id}`} value={v.id}>
+                {formatVehicleOptionLabel(v, `ประจำสาย · ${statusTag(v)}`)}
+              </option>
+            ))}
+            {otherUnavailableVehicles.map((v) => (
+              <option key={`oth-unavail::${v.id}`} value={v.id}>
+                {formatVehicleOptionLabel(v, statusTag(v))}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {zone.regularAvailableVehicles.length > 0 && (
+          <option value="__AUTO__">จัดรถอัตโนมัติตามระบบ</option>
+        )}
+      </>
+    );
+  };
+
+  const renderBulkVehicleOptions = () => {
+    const {
+      regularAvailableVehicles,
+      otherAvailableVehicles,
+      regularUnavailableVehicles,
+      otherUnavailableVehicles,
+      selectedZoneNames,
+    } = bulkVehicleSelection;
+
+    const statusTag = (v: FleetVehicle) => {
+      if (v.status === 'maintenance') return 'ซ่อมบำรุง';
+      if (v.status === 'inactive') return 'งดใช้งาน';
+      return 'หยุดวิ่งวันนี้';
+    };
+
+    const autoLabel =
+      selectedZoneNames.length > 1
+        ? 'จับคู่รถประจำสายอัตโนมัติ (แยกตามแต่ละโซน)'
+        : 'จับคู่รถอัตโนมัติตามระบบ';
+
+    return (
+      <>
+        {selectedZoneNames.length > 1 && <option value="__AUTO__">{autoLabel}</option>}
+        {regularAvailableVehicles.length > 0 && (
+          <optgroup
+            label={
+              selectedZoneNames.length > 1
+                ? 'รถประจำสายของโซนที่เลือก (รวมลงคันเดียว)'
+                : 'รถประจำสายนี้ (พร้อมวิ่งวันนี้)'
+            }
+          >
+            {regularAvailableVehicles.map((v) => (
+              <option key={`bulk-reg::${v.id}`} value={v.id}>
+                {formatVehicleOptionLabel(
+                  v,
+                  v.routeRole === 'backup' ? 'รถเสริมประจำสาย' : 'รถประจำสาย'
+                )}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {otherAvailableVehicles.length > 0 && (
+          <optgroup label="รถพร้อมวิ่งคันอื่นวันนี้">
+            {otherAvailableVehicles.map((v) => (
+              <option key={`bulk-oth::${v.id}`} value={v.id}>
+                {formatVehicleOptionLabel(v, undefined, true)}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {(regularUnavailableVehicles.length > 0 || otherUnavailableVehicles.length > 0) && (
+          <optgroup label="รถหยุดวิ่งวันนี้ / ซ่อม">
+            {regularUnavailableVehicles.map((v) => (
+              <option key={`bulk-reg-unavail::${v.id}`} value={v.id}>
+                {formatVehicleOptionLabel(v, `ประจำสาย · ${statusTag(v)}`)}
+              </option>
+            ))}
+            {otherUnavailableVehicles.map((v) => (
+              <option key={`bulk-oth-unavail::${v.id}`} value={v.id}>
+                {formatVehicleOptionLabel(v, statusTag(v))}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {selectedZoneNames.length <= 1 && <option value="__AUTO__">{autoLabel}</option>}
+      </>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* 1. Latest BigSeller Upload Confirmation Banner */}
+      {lastUploadSummary && (
+        <div className="bg-white rounded-2xl border border-emerald-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center shrink-0 mt-0.5">
+              <Cloud className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 text-xs space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-bold text-slate-900">
+                  นำเข้าไฟล์ BigSeller เข้าคิว &ldquo;รอจัดแผน&rdquo; เรียบร้อย
+                </span>
+                <span className="font-mono text-[11px] text-slate-500 truncate max-w-xs">
+                  {lastUploadSummary.fileName} · {lastUploadSummary.formatLabel}
+                </span>
+                {lastUploadSummary.syncedToSheets && (
+                  <span className="text-[11px] font-semibold text-emerald-700">
+                    · บันทึกลง Google Sheets ทันทีแล้ว
+                  </span>
+                )}
+              </div>
+              <div className="text-slate-600 flex items-center gap-x-2.5 gap-y-0.5 flex-wrap tabular-nums">
+                <span>
+                  เพิ่มใหม่{' '}
+                  <strong className="font-mono text-slate-900">{lastUploadSummary.addedCount}</strong>{' '}
+                  แถว
+                </span>
+                {lastUploadSummary.updatedUnmaskedCount > 0 && (
+                  <span>
+                    · ปลดที่อยู่ (***){' '}
+                    <strong className="font-mono text-emerald-700">
+                      {lastUploadSummary.updatedUnmaskedCount}
+                    </strong>
+                  </span>
+                )}
+                {lastUploadSummary.autoCarriedFromPriorCount > 0 && (
+                  <span>
+                    · ดึงจากวันก่อน{' '}
+                    <strong className="font-mono text-indigo-700">
+                      {lastUploadSummary.autoCarriedFromPriorCount}
+                    </strong>
+                  </span>
+                )}
+                {lastUploadSummary.skippedDuplicateCount > 0 && (
+                  <span>
+                    · ข้ามซ้ำ{' '}
+                    <strong className="font-mono text-slate-700">
+                      {lastUploadSummary.skippedDuplicateCount}
+                    </strong>
+                  </span>
+                )}
+                {lastUploadSummary.skippedAlreadyCompletedCount > 0 && (
+                  <span>
+                    · ข้ามส่งสำเร็จแล้ว{' '}
+                    <strong className="font-mono text-slate-700">
+                      {lastUploadSummary.skippedAlreadyCompletedCount}
+                    </strong>
+                  </span>
+                )}
+                {(lastUploadSummary.skippedMaskedCount > 0 ||
+                  lastUploadSummary.skippedNonWaterCount > 0) && (
+                  <button
+                    type="button"
+                    onClick={onSwitchToHeldExcludedTab}
+                    className="text-amber-700 font-semibold hover:underline cursor-pointer"
+                  >
+                    · คัดแยกไปข้อมูลอื่น{' '}
+                    {lastUploadSummary.skippedMaskedCount + lastUploadSummary.skippedNonWaterCount}{' '}
+                    แถว (ดูรายละเอียด)
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onDismissUploadSummary}
+            aria-label="ปิดแถบสรุปการอัปโหลด"
+            className="self-start sm:self-center p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* 2. Prior-Day Unassigned Staging Orders Alert Banner */}
+      {priorDaySummary && (
+        <div className="bg-amber-50/70 rounded-2xl border border-amber-200 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 mt-0.5">
+              <Clock className="w-4 h-4" />
+            </div>
+            <div className="text-xs space-y-0.5 min-w-0">
+              <div className="font-bold text-amber-950 tabular-nums">
+                พบออเดอร์สถานะ &ldquo;รอจัดแผน&rdquo; ค้างจากวันก่อน {priorDaySummary.count} ออเดอร์ (
+                {priorDaySummary.totalPacks.toLocaleString()} แพค)
+              </div>
+              <div className="text-amber-800">
+                จากวันที่:{' '}
+                {priorDaySummary.dates.map((d) => formatThaiShortDate(d)).join(', ')} —
+                สามารถดึงมารวมในคิวรอจัดแผนวันนี้ หรือจับคู่ลงรถวันนี้ได้ทันที
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isMatching}
+              onClick={() => void onPullPriorDayUnassigned(priorDayUnassignedEntries, 'to_staging')}
+              className="h-8 px-3 rounded-xl bg-white hover:bg-amber-100/70 text-amber-900 border border-amber-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              ดึงเข้าคิวรอจัดแผนวันนี้
+            </button>
+            <button
+              type="button"
+              disabled={isMatching}
+              onClick={() => void onPullPriorDayUnassigned(priorDayUnassignedEntries, 'match_trucks')}
+              className="h-8 px-3 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap inline-flex items-center gap-1.5"
+            >
+              {isMatching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+              <span>จับคู่ลงรถวันนี้ทันที</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 3. Main Staging Queue Controls Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+              <Inbox className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="font-bold text-slate-900">
+                คิวรอจัดแผน (BigSeller) · วันที่ {formatThaiShortDate(selectedPlanDate)}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                ออเดอร์ในหน้านี้ถูกบันทึกพักไว้แล้ว ยังไม่ถูกส่งไปหน้าพนักงานขับรถจนกว่าจะกดจับคู่ลงรถ
+              </div>
+            </div>
+          </div>
+
+          <div className="hidden xl:block h-6 w-px bg-slate-200" />
+
+          <div className="flex items-center gap-x-3 gap-y-1 flex-wrap">
+            <span>
+              รอจัดแผน{' '}
+              <strong className="font-mono text-sm font-bold text-amber-700">
+                {visibleOrders.length}
+              </strong>{' '}
+              ออเดอร์
+            </span>
+            <span className="text-slate-300">·</span>
+            <span>
+              รวม{' '}
+              <strong className="font-mono text-sm font-bold text-[#1D4ED8]">
+                {totalVisiblePacks.toLocaleString()}
+              </strong>{' '}
+              แพค
+            </span>
+            <span className="text-slate-300">·</span>
+            <span>
+              <strong className="font-mono text-sm font-bold text-slate-900">
+                {visibleZoneGroups.length}
+              </strong>{' '}
+              โซนแนะนำ
+            </span>
+            {totalVisibleUrgentCount > 0 && (
+              <>
+                <span className="text-slate-300">·</span>
+                <span className="inline-flex items-center gap-1 text-[#DC2626] font-bold">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  เร่งด่วน/เกินกำหนด{' '}
+                  <strong className="font-mono text-sm">{totalVisibleUrgentCount}</strong> ออเดอร์
+                </span>
+              </>
+            )}
+            {totalVisibleDeferredCount > 0 && (
+              <>
+                <span className="text-slate-300">·</span>
+                <span className="inline-flex items-center gap-1 text-[#D97706] font-bold">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  เลื่อนส่งมา{' '}
+                  <strong className="font-mono text-sm">{totalVisibleDeferredCount}</strong> ออเดอร์
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {zoneGroups.length > 1 && (
+            <select
+              value={zoneFilter}
+              onChange={(e) => setZoneFilter(e.target.value)}
+              aria-label="กรองตามโซนแนะนำ"
+              className="h-8 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 max-w-[210px] cursor-pointer"
+            >
+              <option value="ALL">ทุกโซนแนะนำ ({zoneGroups.length})</option>
+              {zoneGroups.map((g) => (
+                <option key={g.zoneName} value={g.zoneName}>
+                  {g.zoneName} ({g.orders.length})
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* View Switcher: Zone Grouped vs Flat List */}
+          <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl border border-slate-200/80">
+            <button
+              type="button"
+              onClick={() => setDisplayLayout('zone')}
+              className={`h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                displayLayout === 'zone'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>แยกตามโซน</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDisplayLayout('flat')}
+              className={`h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                displayLayout === 'flat'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span>รายการทั้งหมด</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 4. Sticky Multi-Select Bulk Matching Bar */}
+      {selectedOrders.length > 0 && (
+        <div className="sticky top-2 z-20 bg-slate-900 text-white rounded-2xl px-4 py-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5 shadow-md">
+          <div className="flex items-center gap-2.5 text-xs tabular-nums">
+            <CheckSquare className="w-4 h-4 text-blue-400 shrink-0" />
+            <span>
+              เลือกแล้ว{' '}
+              <strong className="font-mono text-sm font-bold text-white">
+                {selectedOrders.length}
+              </strong>{' '}
+              ออเดอร์ ·{' '}
+              <strong className="font-mono text-sm font-bold text-blue-300">
+                {selectedTotalPacks.toLocaleString()}
+              </strong>{' '}
+              แพค
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={effectiveBulkVehicleValue}
+              onChange={(e) => setBulkVehicleOverride(e.target.value)}
+              aria-label="เลือกรถที่จะจับคู่สำหรับรายการที่เลือก"
+              title="เลือกรถที่จะจับคู่กับรายการที่เลือก"
+              className="h-8 px-2.5 text-xs font-medium bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-blue-400 max-w-[300px] cursor-pointer"
+            >
+              {renderBulkVehicleOptions()}
+            </select>
+
+            <button
+              type="button"
+              disabled={isMatching}
+              onClick={() => void handleConfirmBulkMatch()}
+              className="h-8 px-3.5 rounded-xl bg-[#1D4ED8] hover:bg-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap tabular-nums"
+            >
+              {isMatching ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Truck className="w-3.5 h-3.5" />
+              )}
+              <span>จับคู่รถ ({selectedOrders.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelectedOrderKeys(new Set())}
+              className="h-8 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              ล้างการเลือก
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 5. Empty State */}
+      {totalUnassignedCount === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
+          <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto">
+            <Check className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-sm font-bold text-slate-900">
+              ไม่มีออเดอร์ BigSeller ค้างในคิวรอจัดแผน
+            </h3>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              ออเดอร์ที่อัปโหลดเข้ามารอบวันที่ {formatThaiShortDate(selectedPlanDate)}{' '}
+              ถูกจับคู่ลงรถเรียบร้อยแล้ว หรือยังไม่ได้อัปโหลดไฟล์รอบใหม่
+              {!canUseSheets ? ' (โหมดออฟไลน์)' : ''}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onTriggerBigSellerUpload}
+              className="h-9 px-4 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>อัปโหลดไฟล์ BigSeller</span>
+            </button>
+            <button
+              type="button"
+              onClick={onSwitchToTruckTab}
+              className="h-9 px-4 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>ดูแถบจัดลงรถแล้ว ({plannedTrips.length} คัน)</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : visibleOrders.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2">
+          <div className="text-sm font-bold text-slate-800">
+            ไม่พบออเดอร์รอจัดแผนตามคำค้นหาหรือโซนที่เลือก
+          </div>
+          {zoneFilter !== 'ALL' && (
+            <button
+              type="button"
+              onClick={() => setZoneFilter('ALL')}
+              className="text-xs font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
+            >
+              แสดงทุกโซนแนะนำ
+            </button>
+          )}
+        </div>
+      ) : displayLayout === 'zone' ? (
+        /* 6A. ZONE-GROUPED VIEW */
+        <div className="space-y-3">
+          {visibleZoneGroups.map((zone) => {
+            const isExpanded = Boolean(expandedZones[zone.zoneName]);
+            const selectedVehicleValue =
+              zoneVehicleOverrides[zone.zoneName] !== undefined
+                ? zoneVehicleOverrides[zone.zoneName]
+                : zone.defaultVehicleId || '__AUTO__';
+            const selectedVehicleId =
+              selectedVehicleValue === '__AUTO__' ? '' : selectedVehicleValue;
+            const selectedVehicle = selectedVehicleId
+              ? fleetVehicleById.get(selectedVehicleId)
+              : undefined;
+            const isSelectedRegular = selectedVehicle
+              ? zone.regularAvailableVehicles.some((v) => v.id === selectedVehicle.id)
+              : false;
+            const isSelectedUnavailable = selectedVehicle
+              ? selectedVehicle.status !== 'active' || unavailableSet.has(selectedVehicle.id)
+              : false;
+
+            const allInZoneChecked = zone.orders.every((o) =>
+              selectedOrderKeys.has(o.orderGroupKey)
+            );
+            const someInZoneChecked =
+              !allInZoneChecked &&
+              zone.orders.some((o) => selectedOrderKeys.has(o.orderGroupKey));
+
+            const selectedVehLoad = selectedVehicle
+              ? vehicleLoadMap.get(selectedVehicle.id) || { stops: 0, packs: 0, tripCount: 0 }
+              : null;
+            const selectedVehMaxStops =
+              selectedVehicle?.maxStopsPerDay ?? DEFAULT_VEHICLE_MAX_STOPS;
+            const selectedVehMaxPacks =
+              selectedVehicle?.maxPacksPerDay ?? DEFAULT_VEHICLE_MAX_PACKS;
+            const selectedProjectedStops = selectedVehLoad
+              ? selectedVehLoad.stops + zone.orders.length
+              : zone.existingAssignedStops + zone.orders.length;
+            const selectedProjectedPacks = selectedVehLoad
+              ? selectedVehLoad.packs + zone.totalPacks
+              : zone.existingAssignedPacks + zone.totalPacks;
+            const isProjectedOver = selectedVehicle
+              ? selectedProjectedStops > selectedVehMaxStops ||
+                selectedProjectedPacks > selectedVehMaxPacks
+              : selectedProjectedStops > zone.zoneCapacityStops ||
+                selectedProjectedPacks > zone.zoneCapacityPacks;
+
+            const hasUrgentAlert =
+              zone.overdueCount > 0 ||
+              zone.nearOverdueCriticalCount > 0 ||
+              zone.repeatedDeferCount > 0;
+            const hasAmberAlert =
+              !hasUrgentAlert && (zone.deferredCarryoverCount > 0 || zone.dueSoonCount > 0);
+
+            const cardBorderClass = hasUrgentAlert
+              ? 'border-rose-300'
+              : hasAmberAlert
+              ? 'border-amber-300'
+              : 'border-slate-200';
+
+            const urgentParts: string[] = [];
+            if (zone.overdueCount > 0) {
+              urgentParts.push(`เกินกำหนดส่งแล้ว ${zone.overdueCount} ออเดอร์ (>7 วันทำการ)`);
+            }
+            if (zone.nearOverdueCriticalCount > 0) {
+              urgentParts.push(
+                `ใกล้เกินกำหนดส่ง ${zone.nearOverdueCriticalCount} ออเดอร์ (สูงสุด ${zone.maxBusinessDaysElapsed}/7 วันทำการ)`
+              );
+            }
+            if (zone.repeatedDeferCount > 0) {
+              urgentParts.push(
+                `เลื่อนส่งซ้ำ ${zone.repeatedDeferCount} ออเดอร์ (สูงสุดรอบที่ ${zone.maxDeferRound})`
+              );
+            } else if (zone.deferredCarryoverCount > 0) {
+              urgentParts.push(`เลื่อนส่งมาแล้ว ${zone.deferredCarryoverCount} ออเดอร์ (รอบที่ ${zone.maxDeferRound})`);
+            }
+
+            const amberParts: string[] = [];
+            if (zone.deferredCarryoverCount > 0) {
+              amberParts.push(
+                `มีออเดอร์เลื่อนส่งมา ${zone.deferredCarryoverCount} ออเดอร์ (รอบที่ ${zone.maxDeferRound})`
+              );
+            }
+            if (zone.dueSoonCount > 0) {
+              amberParts.push(`ควรออกจัดส่งวันนี้ ${zone.dueSoonCount} ออเดอร์ (3–4 วันทำการ)`);
+            }
+
+            return (
+              <div
+                key={zone.zoneName}
+                className={`bg-white rounded-2xl border ${cardBorderClass} overflow-hidden`}
+              >
+                {/* Urgent / Near-Overdue SLA / Repeated Defer Alert Strip on Zone Card */}
+                {hasUrgentAlert && (
+                  <div className="px-4 py-2 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                    <div className="flex items-center gap-2 text-rose-900 min-w-0 flex-wrap">
+                      <AlertTriangle className="w-4 h-4 text-[#DC2626] shrink-0" />
+                      <span className="font-bold text-[#DC2626]">
+                        แจ้งเตือนเร่งด่วน: {urgentParts.join(' · ')}
+                      </span>
+                      {zone.dueSoonCount > 0 && (
+                        <span className="text-rose-700 font-medium">
+                          · ควรออกวันนี้เพิ่มอีก {zone.dueSoonCount} ออเดอร์
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span className="text-[11px] font-semibold text-rose-700 hidden sm:inline">
+                        ควรจับคู่ลงรถและจัดส่งก่อน
+                      </span>
+                      {!isExpanded && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedZones((prev) => ({
+                              ...prev,
+                              [zone.zoneName]: true,
+                            }))
+                          }
+                          className="text-[11px] font-bold text-[#DC2626] hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          ดูรายการด่วน
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {hasAmberAlert && (
+                  <div className="px-4 py-2 bg-amber-50/80 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                    <div className="flex items-center gap-2 text-amber-950 min-w-0 flex-wrap">
+                      <Clock className="w-4 h-4 text-[#D97706] shrink-0" />
+                      <span className="font-bold text-amber-900">
+                        {amberParts.join(' · ')}
+                      </span>
+                    </div>
+                    {!isExpanded && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedZones((prev) => ({
+                            ...prev,
+                            [zone.zoneName]: true,
+                          }))
+                        }
+                        className="text-[11px] font-bold text-amber-800 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        ดูรายการ
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Zone Header */}
+                <div
+                  className={`px-4 py-3 bg-slate-50/70 flex flex-col xl:flex-row xl:items-center justify-between gap-3 ${
+                    isExpanded ? 'border-b border-slate-200' : ''
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={allInZoneChecked}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someInZoneChecked;
+                      }}
+                      onChange={() => toggleSelectZone(zone.orders)}
+                      aria-label={`เลือกทั้งหมดในโซน ${zone.zoneName}`}
+                      className="mt-1 w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-blue-500 cursor-pointer shrink-0"
+                    />
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() =>
+                        setExpandedZones((prev) => ({
+                          ...prev,
+                          [zone.zoneName]: !prev[zone.zoneName],
+                        }))
+                      }
+                      className="min-w-0 text-left flex-1 cursor-pointer group"
+                    >
+                      <div className="flex items-center gap-2 flex-wrap tabular-nums">
+                        <h3 className="text-sm font-bold text-slate-900 group-hover:text-[#1D4ED8] transition-colors">
+                          {zone.zoneName}
+                        </h3>
+                        <span className="text-xs font-mono font-bold text-amber-700">
+                          {zone.orders.length} จุด · {zone.totalPacks.toLocaleString()} แพค
+                        </span>
+                        {zone.deferredCarryoverCount > 0 && (
+                          <span
+                            className={`text-xs font-bold ${
+                              zone.maxDeferRound >= 2 ? 'text-[#DC2626]' : 'text-[#D97706]'
+                            }`}
+                          >
+                            · เลื่อนส่งมา {zone.deferredCarryoverCount} (สูงสุดรอบ {zone.maxDeferRound})
+                          </span>
+                        )}
+                        {zone.overdueCount > 0 && (
+                          <span className="text-xs font-bold text-[#DC2626]">
+                            · เกินกำหนด {zone.overdueCount}
+                          </span>
+                        )}
+                        {zone.nearOverdueCriticalCount > 0 && (
+                          <span className="text-xs font-bold text-[#DC2626]">
+                            · ด่วนวิกฤต {zone.nearOverdueCriticalCount}
+                          </span>
+                        )}
+                        {zone.dueSoonCount > 0 && (
+                          <span className="text-xs font-bold text-[#D97706]">
+                            · ควรออกวันนี้ {zone.dueSoonCount}
+                          </span>
+                        )}
+                        {zone.isUnmappedPostal && (
+                          <span className="text-[11px] font-semibold text-amber-700">
+                            · ยังไม่ผูกสายประจำ
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-0.5 text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                        <span>
+                          ปณ.:{' '}
+                          <strong className="font-mono text-slate-700">
+                            {zone.postalCodes.join(', ') || '-'}
+                          </strong>
+                        </span>
+                        {zone.districts.length > 0 && (
+                          <span>· {zone.districts.slice(0, 4).join(', ')}</span>
+                        )}
+                        <span>·</span>
+                        {selectedVehicle ? (
+                          <span
+                            className={
+                              isSelectedUnavailable
+                                ? 'text-[#DC2626] font-semibold'
+                                : isProjectedOver
+                                ? 'text-[#D97706] font-semibold'
+                                : 'text-emerald-700 font-medium'
+                            }
+                          >
+                            {isSelectedRegular
+                              ? selectedVehicle.routeRole === 'backup'
+                                ? 'รถเสริมประจำสาย'
+                                : 'รถประจำสาย'
+                              : 'รถที่เลือก'}
+                            : {selectedVehicle.plateNumber}
+                            {selectedVehicle.driverName ? ` (${selectedVehicle.driverName})` : ''}
+                            {isSelectedUnavailable ? ' [หยุดวิ่ง/ซ่อม]' : ''}
+                            {' · '}รวมหลังจับคู่ {selectedProjectedStops}/{selectedVehMaxStops} จุด,{' '}
+                            {selectedProjectedPacks.toLocaleString()}/
+                            {selectedVehMaxPacks.toLocaleString()} แพค
+                            {isProjectedOver ? ' (เกินลิมิตต่อวัน)' : ''}
+                          </span>
+                        ) : zone.availableTruckCount > 0 ? (
+                          <span
+                            className={
+                              isProjectedOver
+                                ? 'text-[#D97706] font-semibold'
+                                : 'text-emerald-700 font-medium'
+                            }
+                          >
+                            จัดรถอัตโนมัติ · รถประจำสายพร้อมวิ่ง {zone.availableTruckCount} คัน
+                            {zone.assignedTruckLabels.length > 0
+                              ? ` (${zone.assignedTruckLabels.slice(0, 2).join(', ')}${
+                                  zone.assignedTruckLabels.length > 2 ? '…' : ''
+                                })`
+                              : ''}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">
+                            ยังไม่มีรถประจำสายพร้อมวิ่งวันนี้ (เลือกรถด้านขวา หรือให้ระบบจัดรถว่างให้อัตโนมัติ)
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  </div>
+
+                  {/* Per-Zone Vehicle Selector + Match Zone Button */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <select
+                      value={selectedVehicleValue}
+                      onChange={(e) =>
+                        setZoneVehicleOverrides((prev) => ({
+                          ...prev,
+                          [zone.zoneName]: e.target.value,
+                        }))
+                      }
+                      aria-label={`เลือกรถที่จะจับคู่สำหรับ ${zone.zoneName}`}
+                      title="เลือกรถที่จะจับคู่กับงานในสายนี้ (ค่าเริ่มต้นเป็นรถประจำสาย)"
+                      className={`h-8 px-2.5 text-xs font-medium bg-white border rounded-xl focus:outline-none focus:border-blue-500 max-w-[290px] cursor-pointer ${
+                        isSelectedUnavailable
+                          ? 'border-rose-300 text-rose-800'
+                          : isSelectedRegular
+                          ? 'border-emerald-300 text-slate-800'
+                          : 'border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {renderZoneVehicleOptions(zone)}
+                    </select>
+
+                    <button
+                      type="button"
+                      disabled={isMatching}
+                      onClick={() =>
+                        void onMatchOrdersToTrucks(zone.orders, {
+                          overrideVehicleId: selectedVehicleId || undefined,
+                          label: zone.zoneName,
+                        })
+                      }
+                      className="h-8 px-3 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap tabular-nums"
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                      <span>จับคู่โซนนี้ ({zone.orders.length})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() =>
+                        setExpandedZones((prev) => ({
+                          ...prev,
+                          [zone.zoneName]: !prev[zone.zoneName],
+                        }))
+                      }
+                      className="h-8 px-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <span>{isExpanded ? 'ซ่อนรายละเอียด' : 'ดูรายละเอียด'}</span>
+                      {isExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Zone Orders Compact Table */}
+                {isExpanded && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-white border-b border-slate-100 text-[11px] font-semibold text-slate-500">
+                          <th className="py-2 pl-4 pr-2 w-8" />
+                          <th className="py-2 px-2">เลขออเดอร์ / แพลตฟอร์ม</th>
+                          <th className="py-2 px-2">ผู้รับ / ปณ. / ที่อยู่</th>
+                          <th className="py-2 px-2">สินค้า</th>
+                          <th className="py-2 px-2 text-right">แพค</th>
+                          <th className="py-2 px-2">SLA</th>
+                          <th className="py-2 pl-2 pr-4 text-right">จัดลงรถ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {zone.orders.map((ord) => {
+                          const isChecked = selectedOrderKeys.has(ord.orderGroupKey);
+                          const isUrgentRow = ord.sla.isOverdue || ord.sla.priority === 'critical';
+                          const isCarryoverRow = ord.carryoverMeta.isCarryover;
+                          const deferRound = isCarryoverRow ? Math.max(1, ord.carryoverMeta.round) : 0;
+                          const deferReasonText =
+                            ord.carryoverMeta.reason || ord.carryoverMeta.deferredReason || '';
+                          const { inlineLabel, tooltip } = resolveProductDisplay(ord);
+                          const compactAddr = compactThaiAddress(
+                            ord.address,
+                            ord.city,
+                            ord.postalCode
+                          );
+                          const mapsQuery =
+                            !ord.isMasked && (ord.address || ord.postalCode)
+                              ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                                  [ord.address, ord.city, ord.postalCode].filter(Boolean).join(' ')
+                                )}`
+                              : '';
+
+                          return (
+                            <tr
+                              key={ord.orderGroupKey}
+                              className={`transition-colors ${
+                                isChecked
+                                  ? 'bg-blue-50/50'
+                                  : isUrgentRow || ord.carryoverMeta.isRepeated
+                                  ? 'bg-rose-50/40 hover:bg-rose-50/70'
+                                  : isCarryoverRow
+                                  ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                                  : 'hover:bg-slate-50/80'
+                              }`}
+                            >
+                              <td className="py-2 pl-4 pr-2 align-middle">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => toggleSelectOrder(ord.orderGroupKey)}
+                                  aria-label={`เลือกออเดอร์ ${ord.orderNumber}`}
+                                  className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-blue-500 cursor-pointer"
+                                />
+                              </td>
+                              <td className="py-2 px-2 whitespace-nowrap">
+                                <div className="font-mono font-bold text-slate-900 tabular-nums">
+                                  {ord.orderNumber}
+                                </div>
+                                <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                                  <span>{ord.platform || '-'}</span>
+                                  {renderOrderTaxBadge(ord)}
+                                </div>
+                                {isCarryoverRow && (
+                                  <div
+                                    className={`text-[11px] font-bold tabular-nums mt-0.5 max-w-[230px] truncate ${
+                                      deferRound >= 2 ? 'text-[#DC2626]' : 'text-[#D97706]'
+                                    }`}
+                                    title={ord.carryoverMeta.detailLabel}
+                                  >
+                                    เลื่อนส่งรอบที่ {deferRound}
+                                    {ord.carryoverMeta.fromDateLabel
+                                      ? ` · จาก ${ord.carryoverMeta.fromDateLabel}`
+                                      : ''}
+                                    {deferReasonText ? ` · ${deferReasonText}` : ''}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2 px-2 min-w-[200px] max-w-[320px]">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="font-semibold text-slate-800 truncate">
+                                    {ord.recipientName || '-'}
+                                  </span>
+                                  <span className="font-mono text-[11px] font-bold text-[#1D4ED8] shrink-0 tabular-nums">
+                                    {ord.postalCode}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-slate-500 flex items-center gap-1 min-w-0">
+                                  <span className="truncate" title={ord.address}>
+                                    {compactAddr || '-'}
+                                  </span>
+                                  {mapsQuery && (
+                                    <a
+                                      href={mapsQuery}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-blue-600 hover:text-blue-800 shrink-0"
+                                      title="เปิดที่อยู่ใน Google Maps"
+                                    >
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-2 px-2 min-w-[140px] max-w-[220px]">
+                                <div className="text-slate-700 font-medium truncate" title={tooltip}>
+                                  {inlineLabel}
+                                </div>
+                              </td>
+                              <td className="py-2 px-2 text-right font-mono font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                                {ord.totalPacks}
+                              </td>
+                              <td className="py-2 px-2 whitespace-nowrap tabular-nums">
+                                <span
+                                  className={`text-[11px] ${getSlaTextClasses(ord.sla.priority)}`}
+                                  title={ord.sla.detailLabel}
+                                >
+                                  {ord.sla.shortLabel || '-'}
+                                </span>
+                              </td>
+                              <td className="py-2 pl-2 pr-4 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={isMatching}
+                                  onClick={() =>
+                                    void onMatchOrdersToTrucks([ord], {
+                                      overrideVehicleId: selectedVehicleId || undefined,
+                                      label: `ออเดอร์ ${ord.orderNumber}`,
+                                    })
+                                  }
+                                  className="h-7 px-2.5 rounded-lg bg-white hover:bg-blue-50 text-[#1D4ED8] border border-slate-200 hover:border-blue-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                >
+                                  จับคู่ลงรถ
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* 6B. FLAT LIST VIEW */
+        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                  <th className="py-2.5 pl-4 pr-2 w-8">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAllVisible}
+                      aria-label="เลือกทุกรายการ"
+                      className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-blue-500 cursor-pointer"
+                    />
+                  </th>
+                  <th className="py-2.5 px-2">เลขออเดอร์</th>
+                  <th className="py-2.5 px-2">โซน / สายแนะนำ</th>
+                  <th className="py-2.5 px-2">ผู้รับ / ที่อยู่</th>
+                  <th className="py-2.5 px-2">สินค้า</th>
+                  <th className="py-2.5 px-2 text-right">แพค</th>
+                  <th className="py-2.5 px-2">SLA</th>
+                  <th className="py-2.5 pl-2 pr-4 text-right">จัดลงรถ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {visibleOrders.map((ord) => {
+                  const isChecked = selectedOrderKeys.has(ord.orderGroupKey);
+                  const isUrgentRow = ord.sla.isOverdue || ord.sla.priority === 'critical';
+                  const isCarryoverRow = ord.carryoverMeta.isCarryover;
+                  const deferRound = isCarryoverRow ? Math.max(1, ord.carryoverMeta.round) : 0;
+                  const deferReasonText =
+                    ord.carryoverMeta.reason || ord.carryoverMeta.deferredReason || '';
+                  const suggestedZone = getZoneForPostal(ord.postalCode);
+                  const { inlineLabel, tooltip } = resolveProductDisplay(ord);
+                  const compactAddr = compactThaiAddress(ord.address, ord.city, ord.postalCode);
+
+                  return (
+                    <tr
+                      key={ord.orderGroupKey}
+                      className={`transition-colors ${
+                        isChecked
+                          ? 'bg-blue-50/50'
+                          : isUrgentRow || ord.carryoverMeta.isRepeated
+                          ? 'bg-rose-50/40 hover:bg-rose-50/70'
+                          : isCarryoverRow
+                          ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                          : 'hover:bg-slate-50/80'
+                      }`}
+                    >
+                      <td className="py-2 pl-4 pr-2 align-middle">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectOrder(ord.orderGroupKey)}
+                          aria-label={`เลือกออเดอร์ ${ord.orderNumber}`}
+                          className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-blue-500 cursor-pointer"
+                        />
+                      </td>
+                      <td className="py-2 px-2 whitespace-nowrap">
+                        <div className="font-mono font-bold text-slate-900 tabular-nums">
+                          {ord.orderNumber}
+                        </div>
+                        <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                          <span>{ord.platform || '-'}</span>
+                          {renderOrderTaxBadge(ord)}
+                        </div>
+                        {isCarryoverRow && (
+                          <div
+                            className={`text-[11px] font-bold tabular-nums mt-0.5 max-w-[230px] truncate ${
+                              deferRound >= 2 ? 'text-[#DC2626]' : 'text-[#D97706]'
+                            }`}
+                            title={ord.carryoverMeta.detailLabel}
+                          >
+                            เลื่อนส่งรอบที่ {deferRound}
+                            {ord.carryoverMeta.fromDateLabel
+                              ? ` · จาก ${ord.carryoverMeta.fromDateLabel}`
+                              : ''}
+                            {deferReasonText ? ` · ${deferReasonText}` : ''}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2 px-2 min-w-[150px] max-w-[220px]">
+                        <div className="font-semibold text-slate-800 truncate">{suggestedZone}</div>
+                        <div className="text-[11px] font-mono text-[#1D4ED8] tabular-nums inline-flex items-center gap-1">
+                          <MapPin className="w-3 h-3" />
+                          <span>{ord.postalCode}</span>
+                        </div>
+                      </td>
+                      <td className="py-2 px-2 min-w-[180px] max-w-[280px]">
+                        <div className="font-semibold text-slate-800 truncate">
+                          {ord.recipientName || '-'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate" title={ord.address}>
+                          {compactAddr || '-'}
+                        </div>
+                      </td>
+                      <td className="py-2 px-2 min-w-[130px] max-w-[200px]">
+                        <div className="text-slate-700 font-medium truncate" title={tooltip}>
+                          {inlineLabel}
+                        </div>
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1">
+                          <Package className="w-3 h-3 text-slate-400" />
+                          {ord.totalPacks}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2 whitespace-nowrap tabular-nums">
+                        <span className={`text-[11px] ${getSlaTextClasses(ord.sla.priority)}`}>
+                          {ord.sla.shortLabel || '-'}
+                        </span>
+                      </td>
+                      <td className="py-2 pl-2 pr-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={isMatching}
+                          onClick={() =>
+                            void onMatchOrdersToTrucks([ord], {
+                              label: `ออเดอร์ ${ord.orderNumber}`,
+                            })
+                          }
+                          className="h-7 px-2.5 rounded-lg bg-white hover:bg-blue-50 text-[#1D4ED8] border border-slate-200 hover:border-blue-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          จับคู่ลงรถ
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -41,6 +41,7 @@ import {
   OnlineOrderRawRow,
   groupOnlineOrdersByPostalCode,
   isPendingMcInboxRow,
+  isUnassignedStagingRow,
   loadSkuPackRules,
 } from '../utils/onlineOrderCsv';
 import {
@@ -287,9 +288,12 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
   }, [loadData]);
 
   const availablePlanDates = useMemo(() => {
+    const dispatchedRows = allPlanRows.filter(
+      (r) => !isPendingMcInboxRow(r) && !isUnassignedStagingRow(r)
+    );
     const scoped = canViewAllDrivers
-      ? allPlanRows
-      : allPlanRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
+      ? dispatchedRows
+      : dispatchedRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
     const dateCounts = new Map<string, number>();
     for (const r of scoped) {
       if (!r.planDate) continue;
@@ -302,7 +306,11 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
   }, [allPlanRows, canViewAllDrivers, matchesCurrentDriver]);
 
   const dateRows = useMemo(
-    () => allPlanRows.filter((r) => r.planDate === selectedDate && !isPendingMcInboxRow(r)),
+    () =>
+      allPlanRows.filter(
+        (r) =>
+          r.planDate === selectedDate && !isPendingMcInboxRow(r) && !isUnassignedStagingRow(r)
+      ),
     [allPlanRows, selectedDate]
   );
 
@@ -439,6 +447,89 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
       platformMap.set(platName, platEntry);
     }
 
+    // Also include deferred PODs recorded on selectedDate whose plan rows have already been auto-moved
+    // to next working day's "รอจัดแผน" queue, so today's driver summary & LINE report remain 100% accurate.
+    const seenOrderNums = new Set(
+      groupedStops.map((o) => String(o.orderNumber || '').trim().toUpperCase())
+    );
+    for (const pod of podRecords) {
+      if (pod.planDate !== selectedDate || pod.status !== 'deferred') continue;
+      const normNum = String(pod.orderNumber || '').trim().toUpperCase();
+      if (!normNum || seenOrderNums.has(normNum)) continue;
+
+      // Respect driver filter scope
+      if (!canViewAllDrivers) {
+        if (!matchesCurrentDriver(pod.driverName)) continue;
+      } else if (adminDriverFilter !== '__all__') {
+        if (String(pod.driverName || '').trim() !== adminDriverFilter) continue;
+      }
+
+      seenOrderNums.add(normNum);
+      totalStops += 1;
+      deferred += 1;
+      totalPacks += pod.totalPacks || 0;
+      waterTotals.ml350.total += pod.qty350ml || 0;
+      waterTotals.ml600.total += pod.qty600ml || 0;
+      waterTotals.ml1500.total += pod.qty1500ml || 0;
+      if (pod.needsTaxInvoice) taxInvoiceTotal += 1;
+
+      const platName = pod.platform || 'ออนไลน์';
+      const platEntry = platformMap.get(platName) || { total: 0, done: 0, packs: 0 };
+      platEntry.total += 1;
+      platEntry.packs += pod.totalPacks || 0;
+      platformMap.set(platName, platEntry);
+
+      const syntheticOrder: OnlineGroupedOrder = {
+        orderGroupKey: pod.orderGroupKey || pod.orderNumber,
+        orderNumber: pod.orderNumber,
+        hasScientificOrderId: false,
+        platform: pod.platform || 'ออนไลน์',
+        orderTime: '',
+        recipientName: pod.recipientName || '-',
+        phone: pod.phone || '',
+        address: pod.address || '',
+        city: pod.district || '',
+        postalCode: pod.postalCode || '',
+        rawPostalCode: pod.postalCode || '',
+        buyerNote: '',
+        sellerNote: pod.driverNote || '',
+        assignedRoute: pod.assignedRoute || '',
+        assignedDriver: pod.driverName || '',
+        deliveryStatus: 'deferred',
+        items: [],
+        totalQuantity: pod.totalPacks || 0,
+        totalPacks: pod.totalPacks || 0,
+        isMasked: false,
+        isNonWaterOnly: false,
+        missingFromLatestUpload: false,
+        sheetsRowIndices: [],
+        isSavedToSheets: true,
+        sla: {
+          orderDateIso: null,
+          businessDaysElapsed: null,
+          priority: 'unknown',
+          priorityRank: 3,
+          shortLabel: '-',
+          detailLabel: '',
+          isOverdue: false,
+        },
+        noteFlags: {
+          needsTaxInvoice: Boolean(pod.needsTaxInvoice),
+          weekdayOfficeHoursOnly: false,
+          callBeforeDelivery: false,
+        },
+        carryoverMeta: {
+          round: 0,
+          isCarryover: false,
+          isRepeated: false,
+          cleanSellerNote: '',
+          shortBadgeLabel: '',
+          detailLabel: '',
+        },
+      };
+      issueList.push({ order: syntheticOrder, pod, status: 'deferred' });
+    }
+
     // Sort completed list by deliveredAt descending (latest first)
     completedList.sort((a, b) =>
       String(b.pod?.deliveredAt || '').localeCompare(String(a.pod?.deliveredAt || ''))
@@ -468,7 +559,17 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
       issueList,
       completedList,
     };
-  }, [groupedStops, getEffectiveStatus, podByOrderKey, taxInvoiceMap]);
+  }, [
+    groupedStops,
+    getEffectiveStatus,
+    podByOrderKey,
+    taxInvoiceMap,
+    podRecords,
+    selectedDate,
+    canViewAllDrivers,
+    matchesCurrentDriver,
+    adminDriverFilter,
+  ]);
 
   const handleCopyDaySummaryForLine = async () => {
     const activeDriverTitle = canViewAllDrivers

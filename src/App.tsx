@@ -259,6 +259,7 @@ type AppTab =
   | 'driver_jobs'
   | 'driver_map'
   | 'driver_summary'
+  | 'driver_expenses'
   | 'store_daily_stock'
   | 'deposits'
   | 'hired_vehicles'
@@ -286,6 +287,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'driver_jobs',
   'driver_map',
   'driver_summary',
+  'driver_expenses',
   'store_daily_stock',
   'deposits',
   'hired_vehicles',
@@ -4297,6 +4299,7 @@ export default function App() {
               onUpdateVehicle={handleUpdateFleetVehicle}
               onDeleteVehicle={handleDeleteFleetVehicle}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
+              onlineOpsSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps')}
               onNavigateToMaintenance={() => handleSelectTab('maintenance')}
               onShowToast={showToast}
             />
@@ -4354,6 +4357,15 @@ export default function App() {
               onNavigateToDriverJobs={() => handleSelectTab('driver_jobs')}
               onNavigateToOnlineDelivery={() => handleSelectTab('online_delivery')}
             />
+          ) : activeTab === 'driver_expenses' ? (
+            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-8 sm:p-12 min-h-[360px] flex flex-col items-center justify-center text-center">
+              <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                บันทึกค่าใช้จ่าย (พนักงานขับรถ)
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 mt-1.5">
+                อยู่ระหว่างเตรียมเปิดใช้งาน
+              </p>
+            </div>
           ) : activeTab === 'online_customer_cases' ? (
             <OnlineCustomerCasesView
               sheetsConfig={sheetsConfig}

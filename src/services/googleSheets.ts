@@ -3084,19 +3084,30 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
   rows: OnlineOrderRawRow[],
   routeAssignments: Record<string, string>,
   driverAssignments: Record<string, string>,
-  options: { skipMasked?: boolean; skipNonWater?: boolean } = {}
+  options: {
+    skipMasked?: boolean;
+    skipNonWater?: boolean;
+    strictSkipExistingOrderNumbers?: boolean;
+  } = {}
 ): Promise<SaveOnlinePlanResult> => {
   // Read existing rows to:
-  // 1) prevent duplicates on the same delivery date & unmask-upgrade masked rows
+  // 1) prevent duplicates on the same delivery date (or across ALL dates when strictSkipExistingOrderNumbers is enabled)
   // 2) auto-carryover prior-day unfinished rows in-place instead of creating cross-date duplicates (2A)
   // 3) skip orders already completed in Sheets so stale BigSeller exports never duplicate delivered jobs
   const existingRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
   const existingKeySet = new Set<string>();
+  const existingOrderNumberSet = new Set<string>();
   const existingMaskedByOrderSku = new Map<string, OnlineOrderRawRow>();
   const alreadyCompletedCrossKeys = new Set<string>();
   const priorUnfinishedByCrossKey = new Map<string, OnlineOrderRawRow[]>();
+  const priorUnassignedByCrossKey = new Map<string, OnlineOrderRawRow[]>();
 
   for (const ex of existingRows) {
+    const normExOrderNum = String(ex.orderNumber || '').trim().toUpperCase();
+    if (normExOrderNum) {
+      existingOrderNumberSet.add(normExOrderNum);
+    }
+
     const crossKey = buildCrossDateOrderSkuKey(
       ex.orderNumber,
       ex.sku,
@@ -3120,25 +3131,35 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
     );
 
     if (ex.planDate === planDate && ex.isMasked && ex.sheetsRowIndex) {
-      const mKey = `${String(ex.orderNumber).trim().toUpperCase()}|${String(ex.sku).trim().toUpperCase()}`;
+      const mKey = `${normExOrderNum}|${String(ex.sku).trim().toUpperCase()}`;
       existingMaskedByOrderSku.set(mKey, ex);
     }
 
     if (
       ex.planDate &&
       isPriorDateWithinWindow(ex.planDate, planDate, 7) &&
-      isUnfinishedOnlineStatus(ex.deliveryStatus) &&
       typeof ex.sheetsRowIndex === 'number' &&
       ex.sheetsRowIndex >= 2
     ) {
-      const list = priorUnfinishedByCrossKey.get(crossKey) || [];
-      list.push(ex);
-      priorUnfinishedByCrossKey.set(crossKey, list);
+      if (isUnfinishedOnlineStatus(ex.deliveryStatus)) {
+        const list = priorUnfinishedByCrossKey.get(crossKey) || [];
+        list.push(ex);
+        priorUnfinishedByCrossKey.set(crossKey, list);
+      } else if (ex.deliveryStatus === 'unassigned') {
+        const list = priorUnassignedByCrossKey.get(crossKey) || [];
+        list.push(ex);
+        priorUnassignedByCrossKey.set(crossKey, list);
+      }
     }
   }
 
-  // Sort prior unfinished groups so the most recent date's row is kept & moved in-place
+  // Sort prior groups so the most recent date's row is kept & moved in-place
   for (const list of priorUnfinishedByCrossKey.values()) {
+    if (list.length > 1) {
+      list.sort((a, b) => (b.planDate || '').localeCompare(a.planDate || ''));
+    }
+  }
+  for (const list of priorUnassignedByCrossKey.values()) {
     if (list.length > 1) {
       list.sort((a, b) => (b.planDate || '').localeCompare(a.planDate || ''));
     }
@@ -3165,6 +3186,7 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
       continue;
     }
 
+    const normOrderNum = String(row.orderNumber || '').trim().toUpperCase();
     const crossKey = buildCrossDateOrderSkuKey(
       row.orderNumber,
       row.sku,
@@ -3186,26 +3208,65 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
       continue;
     }
 
-    const assignedRoute =
-      row.assignedRoute ||
-      routeAssignments[row.postalCode] ||
-      (row.isMasked ? 'รอตรวจสอบรหัสไปรษณีย์' : `สายรหัส ${row.postalCode}`);
-    const assignedDriver = row.assignedDriver || driverAssignments[row.postalCode] || '';
+    const isUnassigned = row.deliveryStatus === 'unassigned';
+    const assignedRoute = isUnassigned
+      ? ''
+      : row.assignedRoute ||
+        routeAssignments[row.postalCode] ||
+        (row.isMasked ? 'รอตรวจสอบรหัสไปรษณีย์' : `สายรหัส ${row.postalCode}`);
+    const assignedDriver = isUnassigned
+      ? ''
+      : row.assignedDriver || driverAssignments[row.postalCode] || '';
 
     // 1. If this order was previously stored as MASKED (****) on the same planDate and is now unmasked, update it in-place
     if (!row.isMasked) {
-      const mKey = `${String(row.orderNumber).trim().toUpperCase()}|${String(row.sku).trim().toUpperCase()}`;
+      const mKey = `${normOrderNum}|${String(row.sku).trim().toUpperCase()}`;
       const existingMasked = existingMaskedByOrderSku.get(mKey);
       if (existingMasked && existingMasked.sheetsRowIndex) {
+        const keepActiveStatus =
+          existingMasked.deliveryStatus &&
+          existingMasked.deliveryStatus !== 'unassigned' &&
+          isUnassigned;
+        const upgradedRow: OnlineOrderRawRow = {
+          ...row,
+          deliveryStatus: keepActiveStatus
+            ? existingMasked.deliveryStatus
+            : row.deliveryStatus || existingMasked.deliveryStatus || 'pending',
+          sellerNote: existingMasked.sellerNote || row.sellerNote,
+        };
+        const upgradedRoute = keepActiveStatus
+          ? existingMasked.assignedRoute ||
+            routeAssignments[row.postalCode] ||
+            `สายรหัส ${row.postalCode}`
+          : assignedRoute;
+        const upgradedDriver = keepActiveStatus
+          ? existingMasked.assignedDriver || driverAssignments[row.postalCode] || ''
+          : assignedDriver;
         toUpdateByRowIndex.set(
           existingMasked.sheetsRowIndex,
-          buildOnlineDeliveryPlanRowValues(planDate, row, assignedRoute, assignedDriver, nowStr)
+          buildOnlineDeliveryPlanRowValues(
+            planDate,
+            upgradedRow,
+            upgradedRoute,
+            upgradedDriver,
+            nowStr
+          )
         );
         updatedUnmaskedCount++;
         existingMaskedByOrderSku.delete(mKey);
         existingKeySet.add(dedupKey);
         continue;
       }
+    }
+
+    // 1B. Strict cross-date duplicate order number guard (prevents re-uploading any previously uploaded orderNumber)
+    if (
+      options.strictSkipExistingOrderNumbers &&
+      normOrderNum &&
+      existingOrderNumberSet.has(normOrderNum)
+    ) {
+      skippedDuplicateCount++;
+      continue;
     }
 
     // 2. Skip exact same-date duplicates
@@ -3232,13 +3293,21 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
           }
         );
 
+        const carryoverRoute =
+          assignedRoute ||
+          primaryPrior.assignedRoute ||
+          routeAssignments[row.postalCode] ||
+          (row.isMasked ? 'รอตรวจสอบรหัสไปรษณีย์' : `สายรหัส ${row.postalCode}`);
+        const carryoverDriver =
+          assignedDriver || primaryPrior.assignedDriver || driverAssignments[row.postalCode] || '';
+
         const mergedRow: OnlineOrderRawRow = {
           ...primaryPrior,
           ...row,
           planDate,
-          assignedRoute,
-          assignedDriver,
-          deliveryStatus: 'carryover',
+          assignedRoute: isUnassigned ? '' : carryoverRoute,
+          assignedDriver: isUnassigned ? '' : carryoverDriver,
+          deliveryStatus: isUnassigned ? 'unassigned' : 'carryover',
           sellerNote: stampedSellerNote,
           buyerNote: row.buyerNote || primaryPrior.buyerNote,
           phone: row.phone && !/^\*+$/.test(row.phone) ? row.phone : primaryPrior.phone,
@@ -3247,13 +3316,59 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
 
         toUpdateByRowIndex.set(
           primaryPrior.sheetsRowIndex,
-          buildOnlineDeliveryPlanRowValues(planDate, mergedRow, assignedRoute, assignedDriver, nowStr)
+          buildOnlineDeliveryPlanRowValues(
+            planDate,
+            mergedRow,
+            mergedRow.assignedRoute || '',
+            mergedRow.assignedDriver || '',
+            nowStr
+          )
         );
         autoCarriedFromPriorCount++;
         existingKeySet.add(dedupKey);
 
         // Clean up any extra duplicate prior unfinished rows for the same order+SKU
         for (const extraPrior of priorMatches.slice(1)) {
+          if (
+            typeof extraPrior.sheetsRowIndex === 'number' &&
+            extraPrior.sheetsRowIndex >= 2 &&
+            extraPrior.sheetsRowIndex !== primaryPrior.sheetsRowIndex
+          ) {
+            toDeleteIndices.push(extraPrior.sheetsRowIndex);
+          }
+        }
+        continue;
+      }
+    }
+
+    // 3B. If this order was already staged as 'unassigned' on a prior day (within 7 days),
+    //     move it in-place to today's planDate cleanly instead of creating a duplicate row.
+    const priorUnassignedMatches = priorUnassignedByCrossKey.get(crossKey);
+    if (priorUnassignedMatches && priorUnassignedMatches.length > 0) {
+      const primaryPrior = priorUnassignedMatches[0];
+      priorUnassignedByCrossKey.delete(crossKey);
+
+      if (typeof primaryPrior.sheetsRowIndex === 'number' && primaryPrior.sheetsRowIndex >= 2) {
+        const mergedRow: OnlineOrderRawRow = {
+          ...primaryPrior,
+          ...row,
+          planDate,
+          assignedRoute,
+          assignedDriver,
+          deliveryStatus: row.deliveryStatus || 'unassigned',
+          sellerNote: row.sellerNote || primaryPrior.sellerNote,
+          buyerNote: row.buyerNote || primaryPrior.buyerNote,
+          phone: row.phone && !/^\*+$/.test(row.phone) ? row.phone : primaryPrior.phone,
+          address: row.address && !/^\*+$/.test(row.address) ? row.address : primaryPrior.address,
+        };
+        toUpdateByRowIndex.set(
+          primaryPrior.sheetsRowIndex,
+          buildOnlineDeliveryPlanRowValues(planDate, mergedRow, assignedRoute, assignedDriver, nowStr)
+        );
+        autoCarriedFromPriorCount++;
+        existingKeySet.add(dedupKey);
+
+        for (const extraPrior of priorUnassignedMatches.slice(1)) {
           if (
             typeof extraPrior.sheetsRowIndex === 'number' &&
             extraPrior.sheetsRowIndex >= 2 &&
@@ -3723,7 +3838,7 @@ export const rolloverOnlineOrdersToDateInSheet = async (
       planDate: targetDate,
       assignedRoute: '',
       assignedDriver: '',
-      deliveryStatus: 'carryover',
+      deliveryStatus: 'unassigned',
       sellerNote: stampedSellerNote,
     };
 

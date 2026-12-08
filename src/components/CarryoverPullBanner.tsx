@@ -197,7 +197,7 @@ export const CarryoverPullBanner: React.FC<CarryoverPullBannerProps> = ({
               <ArrowDownToLine className="w-3.5 h-3.5" />
             )}
             <span>
-              ดึงทั้งหมดเข้าแผน {formatThaiShortDate(selectedPlanDate)} ({totals.stops})
+              ดึงทั้งหมดเข้า &ldquo;รอจัดแผน&rdquo; {formatThaiShortDate(selectedPlanDate)} ({totals.stops})
             </span>
           </button>
         </div>
@@ -220,10 +220,10 @@ export const CarryoverPullBanner: React.FC<CarryoverPullBannerProps> = ({
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                  ดึงงานค้างจากวันก่อนหน้าเข้าแผนวันที่ {formatThaiShortDate(selectedPlanDate)}
+                  ดึงงานค้างจากวันก่อนเข้า &ldquo;รอจัดแผน&rdquo; วันที่ {formatThaiShortDate(selectedPlanDate)}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  ระบบจะล้างสายรถเดิมเพื่อจัดลงรถใหม่อัตโนมัติ (สิทธิ์ขึ้นรถก่อนงานใหม่) พร้อมนับรอบยกยอดและบันทึกประวัติให้อัตโนมัติ
+                  ระบบจะล้างสายรถเดิมและส่งเข้าแถบ &ldquo;รอจัดแผน&rdquo; พร้อมนับรอบเลื่อนส่งและบันทึกเหตุผล เพื่อให้แอดมินจับคู่ลงรถรอบใหม่ได้ชัดเจน
                 </p>
               </div>
               <button
@@ -395,7 +395,7 @@ export const CarryoverPullBanner: React.FC<CarryoverPullBannerProps> = ({
                     <ArrowDownToLine className="w-3.5 h-3.5" />
                   )}
                   <span>
-                    ดึงเข้าแผนวันที่ {formatThaiShortDate(selectedPlanDate)} ({selectedSummary.count})
+                    ดึงเข้า &ldquo;รอจัดแผน&rdquo; ({selectedSummary.count})
                   </span>
                 </button>
               </div>

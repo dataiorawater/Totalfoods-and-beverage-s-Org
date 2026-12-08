@@ -67,6 +67,16 @@ export function isPendingMcInboxRow(
   return true;
 }
 
+/**
+ * Returns true if an OnlineDeliveryPlan row/order is staged in the "รอจัดแผน" queue
+ * (newly uploaded from BigSeller and not yet matched to a truck route).
+ */
+export function isUnassignedStagingRow(
+  row?: { deliveryStatus?: OnlineDeliveryStatus } | null
+): boolean {
+  return row?.deliveryStatus === 'unassigned';
+}
+
 export function extractThaiPostalCodeFromText(text?: string): string {
   if (!text) return '';
   const matches = String(text).match(/(?:^|\D)([1-9]\d{4})(?=\D|$)/g);
@@ -119,6 +129,7 @@ export function mapOnlineStatusToSalesStatus(status?: OnlineDeliveryStatus | str
     case 'deferred':
     case 'carryover':
     case 'mc_inbox':
+    case 'unassigned':
     case 'pending':
     default:
       return 'pending';
@@ -126,6 +137,7 @@ export function mapOnlineStatusToSalesStatus(status?: OnlineDeliveryStatus | str
 }
 
 export type OnlineDeliveryStatus =
+  | 'unassigned'
   | 'pending'
   | 'delivering'
   | 'completed'
@@ -144,6 +156,50 @@ export const DEFAULT_ONLINE_TRUCK_ROUTES: string[] = [
   'สายออนไลน์ D (โซนใต้-ฝั่งธน / ภาษีเจริญ-ราษฎร์บูรณะ)',
   'สายออนไลน์ E (สมุทรปราการ / บางพลี-เมือง-พระประแดง)',
 ];
+
+function normalizeRouteSortKey(raw?: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/([ก-๙a-zA-Z])(\d)/g, '$1 $2')
+    .replace(/(\d)([ก-๙a-zA-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ');
+}
+
+function extractZoneOrRouteNumber(raw?: string): number | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const labeled = s.match(/(?:โซน|zone|สาย|เส้นทาง|route|z)\s*#?\s*(\d{1,4})(?!\d)/i);
+  if (labeled?.[1]) return Number(labeled[1]);
+  const leading = s.match(/^\s*(\d{1,4})(?!\d)/);
+  if (leading?.[1]) return Number(leading[1]);
+  return null;
+}
+
+/**
+ * Natural alphabetical + numeric comparator for route names (e.g. โซน 1, โซน 2, โซน 10, สายออนไลน์ A..E).
+ */
+export function compareRouteNameNatural(a?: string, b?: string): number {
+  const normA = normalizeRouteSortKey(a);
+  const normB = normalizeRouteSortKey(b);
+  if (!normA && !normB) return 0;
+  if (!normA) return 1;
+  if (!normB) return -1;
+  return normA.localeCompare(normB, 'th', { numeric: true, sensitivity: 'base' });
+}
+
+/**
+ * Sorts zone cards by zone/route number ascending (1, 2, 3, ..., 10), then natural Thai route name.
+ */
+export function compareZoneNumberFirst(a?: string, b?: string): number {
+  const numA = extractZoneOrRouteNumber(a);
+  const numB = extractZoneOrRouteNumber(b);
+  if (numA !== null && numB !== null && numA !== numB) {
+    return numA - numB;
+  }
+  if (numA !== null && numB === null) return -1;
+  if (numA === null && numB !== null) return 1;
+  return compareRouteNameNatural(a, b);
+}
 
 /**
  * Extracts unique 5-digit Thai postal codes from a freeform string (e.g. "10240, 10250 10520").
@@ -445,6 +501,7 @@ const DELIVERY_STATUS_KEEPER_RANK: Record<OnlineDeliveryStatus, number> = {
   carryover: 2,
   deferred: 1,
   pending: 0,
+  unassigned: -1,
   mc_inbox: -1,
 };
 
@@ -549,32 +606,226 @@ export function findDuplicateOnlinePlanRows(
   return { keeperUpdates, duplicateRowsToDelete, duplicateGroupCount };
 }
 
-export function parseBigSellerOrderDateIso(orderTime?: string): string | null {
-  const s = String(orderTime || '').trim();
+const EN_MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+const TH_MONTH_MAP: Array<[string, number]> = [
+  ['มกราคม', 1],
+  ['ม.ค.', 1],
+  ['ม.ค', 1],
+  ['กุมภาพันธ์', 2],
+  ['ก.พ.', 2],
+  ['ก.พ', 2],
+  ['มีนาคม', 3],
+  ['มี.ค.', 3],
+  ['มี.ค', 3],
+  ['เมษายน', 4],
+  ['เม.ย.', 4],
+  ['เม.ย', 4],
+  ['พฤษภาคม', 5],
+  ['พ.ค.', 5],
+  ['พ.ค', 5],
+  ['มิถุนายน', 6],
+  ['มิ.ย.', 6],
+  ['มิ.ย', 6],
+  ['กรกฎาคม', 7],
+  ['ก.ค.', 7],
+  ['ก.ค', 7],
+  ['สิงหาคม', 8],
+  ['ส.ค.', 8],
+  ['ส.ค', 8],
+  ['กันยายน', 9],
+  ['ก.ย.', 9],
+  ['ก.ย', 9],
+  ['ตุลาคม', 10],
+  ['ต.ค.', 10],
+  ['ต.ค', 10],
+  ['พฤศจิกายน', 11],
+  ['พ.ย.', 11],
+  ['พ.ย', 11],
+  ['ธันวาคม', 12],
+  ['ธ.ค.', 12],
+  ['ธ.ค', 12],
+];
+
+function buildValidIsoDate(year: number, month: number, day: number): string | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() + 1 !== month ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function normalizeParsedYear(rawYear: number, allowThai2DigitBe = false): number {
+  let year = rawYear;
+  if (year < 100) {
+    // 2-digit Thai Buddhist Era year (e.g. 68 -> 2568 -> 2025, 69 -> 2569 -> 2026)
+    if (allowThai2DigitBe && year >= 55 && year <= 99) {
+      year = 2500 + year - 543;
+    } else {
+      year += 2000;
+    }
+  }
+  if (year > 2400) year -= 543;
+  return year;
+}
+
+function diffIsoDays(startIso: string, endIso: string): number | null {
+  const s = startIso.split('-').map(Number);
+  const e = endIso.split('-').map(Number);
+  if (s.length !== 3 || e.length !== 3) return null;
+  const st = Date.UTC(s[0], s[1] - 1, s[2]);
+  const et = Date.UTC(e[0], e[1] - 1, e[2]);
+  if (isNaN(st) || isNaN(et)) return null;
+  return Math.round((et - st) / (24 * 60 * 60 * 1000));
+}
+
+export function parseBigSellerOrderDateIso(
+  orderTime?: string,
+  referenceDateIso?: string
+): string | null {
+  const s = String(orderTime || '')
+    .trim()
+    .replace(/^['"`]+/, '')
+    .replace(/['"`]+$/, '')
+    .trim();
   if (!s) return null;
 
-  // Format 1: ISO YYYY-MM-DD (optional time)
-  const isoMatch = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-  if (isoMatch) {
-    let year = parseInt(isoMatch[1], 10);
-    if (year > 2400) year -= 543;
-    const month = parseInt(isoMatch[2], 10);
-    const day = parseInt(isoMatch[3], 10);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  // Format 0: Full ISO 8601 timestamp with UTC Z or explicit timezone offset (e.g. from Google Apps Script Date JSON)
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const parsed = new Date(s);
+    if (!isNaN(parsed.getTime())) {
+      // Shift to Thailand local time (UTC+7) so midnight local dates never drift back 1 day
+      const bkk = new Date(parsed.getTime() + 7 * 60 * 60 * 1000);
+      return buildValidIsoDate(bkk.getUTCFullYear(), bkk.getUTCMonth() + 1, bkk.getUTCDate());
     }
   }
 
-  // Format 2: BigSeller Thai/Export format DD/M/YYYY H:mm or DD-MM-YYYY
-  const dmyMatch = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/);
-  if (dmyMatch) {
-    const day = parseInt(dmyMatch[1], 10);
-    const month = parseInt(dmyMatch[2], 10);
-    let year = parseInt(dmyMatch[3], 10);
-    if (year < 100) year += 2000;
-    if (year > 2400) year -= 543;
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  // Format 1: ISO YYYY-MM-DD or YYYY/M/D (optional time, supports BE years > 2400)
+  const isoMatch = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (isoMatch) {
+    const year = normalizeParsedYear(parseInt(isoMatch[1], 10));
+    const month = parseInt(isoMatch[2], 10);
+    const day = parseInt(isoMatch[3], 10);
+    const iso = buildValidIsoDate(year, month, day);
+    if (iso) return iso;
+  }
+
+  // Format 2: Numeric D/M/Y or M/D/Y (BigSeller Thai DD/M/YYYY, Excel SheetJS US M/D/YY, BE years)
+  const numMatch = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/);
+  if (numMatch) {
+    const p1 = parseInt(numMatch[1], 10);
+    const p2 = parseInt(numMatch[2], 10);
+    const rawYearStr = numMatch[3];
+    const year = normalizeParsedYear(parseInt(rawYearStr, 10));
+
+    const dmyIso = buildValidIsoDate(year, p2, p1);
+    const mdyIso = buildValidIsoDate(year, p1, p2);
+
+    if (dmyIso && !mdyIso) return dmyIso;
+    if (mdyIso && !dmyIso) return mdyIso;
+    if (dmyIso && mdyIso) {
+      if (dmyIso === mdyIso) return dmyIso;
+
+      // Disambiguate DMY vs MDY (e.g. SheetJS "12/1/26" vs Thai "1/12/2026") using referenceDateIso
+      const refIso = referenceDateIso || new Date().toISOString().slice(0, 10);
+      const dmyAge = diffIsoDays(dmyIso, refIso);
+      const mdyAge = diffIsoDays(mdyIso, refIso);
+
+      const dmyRecent = dmyAge !== null && dmyAge >= 0 && dmyAge <= 60;
+      const mdyRecent = mdyAge !== null && mdyAge >= 0 && mdyAge <= 60;
+
+      if (dmyRecent && !mdyRecent) return dmyIso;
+      if (mdyRecent && !dmyRecent) return mdyIso;
+
+      // If one is in the future and the other is in the past, pick the non-future date
+      if (dmyAge !== null && mdyAge !== null) {
+        if (dmyAge < 0 && mdyAge >= 0) return mdyIso;
+        if (mdyAge < 0 && dmyAge >= 0) return dmyIso;
+        // 2-digit year without leading zero often comes from SheetJS default US M/D/YY format
+        if (rawYearStr.length === 2 && mdyAge >= 0 && mdyAge < dmyAge) {
+          return mdyIso;
+        }
+      }
+      return dmyIso;
+    }
+  }
+
+  // Format 3: English month formats (Lazada "01 Apr 2026 14:22", "Apr 01, 2026", or JS Date "Wed Apr 01 2026 ...")
+  const dMonYMatch = s.match(/^(\d{1,2})[\s,-]+([A-Za-z]{3,9})[\s,-]+(\d{2,4})/);
+  if (dMonYMatch) {
+    const day = parseInt(dMonYMatch[1], 10);
+    const month = EN_MONTH_MAP[dMonYMatch[2].toLowerCase()];
+    const year = normalizeParsedYear(parseInt(dMonYMatch[3], 10));
+    if (month) {
+      const iso = buildValidIsoDate(year, month, day);
+      if (iso) return iso;
+    }
+  }
+
+  const monDYMatch = s.match(/^(?:[A-Za-z]{3,9},?\s+)?([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{2,4})/);
+  if (monDYMatch) {
+    const month = EN_MONTH_MAP[monDYMatch[1].toLowerCase()];
+    const day = parseInt(monDYMatch[2], 10);
+    const year = normalizeParsedYear(parseInt(monDYMatch[3], 10));
+    if (month) {
+      const iso = buildValidIsoDate(year, month, day);
+      if (iso) return iso;
+    }
+  }
+
+  // Format 4: Thai month names ("1 เม.ย. 2569", "01 ธ.ค. 69 14:20", "1 ธันวาคม 2569")
+  for (const [thMonth, monthNum] of TH_MONTH_MAP) {
+    if (!s.includes(thMonth)) continue;
+    const escaped = thMonth.replace(/\./g, '\\.');
+    const thMatch = s.match(new RegExp(`(\\d{1,2})\\s*${escaped}\\s*(\\d{2,4})`));
+    if (thMatch) {
+      const day = parseInt(thMatch[1], 10);
+      const year = normalizeParsedYear(parseInt(thMatch[2], 10), true);
+      const iso = buildValidIsoDate(year, monthNum, day);
+      if (iso) return iso;
+    }
+  }
+
+  // Format 5: Raw Excel numeric serial date (e.g. 46113 or 46113.598)
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = parseFloat(s);
+    if (serial >= 35000 && serial <= 65000) {
+      // Excel epoch: 1899-12-30 UTC
+      const utcMs = Date.UTC(1899, 11, 30) + Math.floor(serial) * 24 * 60 * 60 * 1000;
+      const dt = new Date(utcMs);
+      const iso = buildValidIsoDate(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+      if (iso) return iso;
     }
   }
 
@@ -638,7 +889,7 @@ export function getNextWorkingDayMonSat(baseDateIso: string): string {
  * - Day 0-2: normal (ปกติ — ใช้เติมเต็มคัน)
  */
 export function evaluateOrderSla(orderTime: string, planDateIso: string): OrderSlaInfo {
-  const orderDateIso = parseBigSellerOrderDateIso(orderTime);
+  const orderDateIso = parseBigSellerOrderDateIso(orderTime, planDateIso);
   if (!orderDateIso || !planDateIso) {
     return {
       orderDateIso,
@@ -761,6 +1012,8 @@ export function getOnlineStatusLabelThai(status?: OnlineDeliveryStatus | string)
       return 'ยกยอดจากวันก่อน';
     case 'mc_inbox':
       return 'รอดึงเข้าแผน (มอเตอร์ไซค์)';
+    case 'unassigned':
+      return 'รอจัดแผน';
     case 'pending':
     default:
       return 'รอจัดส่ง';
@@ -776,6 +1029,9 @@ export function parseOnlineStatusFromThai(raw?: string): OnlineDeliveryStatus {
   if (s === 'carryover' || s.includes('ยกยอด')) return 'carryover';
   if (s === 'mc_inbox' || s.includes('รอดึงเข้าแผน') || s.includes('งานเซลล์มอเตอร์ไซค์')) {
     return 'mc_inbox';
+  }
+  if (s === 'unassigned' || s.includes('รอจัดแผน')) {
+    return 'unassigned';
   }
   return 'pending';
 }
@@ -1235,7 +1491,36 @@ export function parseOnlineOrdersFromMatrix(
   const colCity = findCol(['เมือง', 'เขต', 'อำเภอ', 'city', 'district'], 5);
   const colBuyerNote = findCol(['หมายเหตุผู้ซื้อ', 'buyer'], 6);
   const colSellerNote = findCol(['หมายเหตุผู้ขาย', 'seller'], 7);
-  const colOrderTime = findCol(['เวลาสั่งซื้อ', 'วันที่สั่งซื้อ', 'time', 'date'], 8);
+  const findOrderTimeCol = (): number => {
+    const primaryKeywords = [
+      'เวลาสั่งซื้อ',
+      'เวลาที่สั่งซื้อ',
+      'วันที่สั่งซื้อ',
+      'วันสั่งซื้อ',
+      'เวลาสร้างคำสั่งซื้อ',
+      'เวลาสร้างออเดอร์',
+      'order time',
+      'order date',
+      'create time',
+      'created time',
+      'order creation',
+    ];
+    const primaryIdx = headers.findIndex((h) => {
+      const lower = h.toLowerCase();
+      return primaryKeywords.some((kw) => lower.includes(kw));
+    });
+    if (primaryIdx !== -1) return primaryIdx;
+
+    const excludedKeywords = ['จัดส่ง', 'อัปเดต', 'พิมพ์', 'ship', 'deliver', 'update', 'print'];
+    const fallbackKeywords = ['เวลาชำระเงิน', 'เวลาสร้าง', 'paid time', 'time', 'date'];
+    const fallbackIdx = headers.findIndex((h) => {
+      const lower = h.toLowerCase();
+      if (excludedKeywords.some((ex) => lower.includes(ex))) return false;
+      return fallbackKeywords.some((kw) => lower.includes(kw));
+    });
+    return fallbackIdx !== -1 ? fallbackIdx : 8;
+  };
+  const colOrderTime = findOrderTimeCol();
   const colProduct = findCol(['ชื่อสินค้า', 'product', 'รายการสินค้า'], 9);
   const colSku = findCol(['sku', 'รหัสสินค้า'], 10);
   const colQty = findCol(['จำนวน', 'qty', 'quantity'], 11);
@@ -1353,6 +1638,7 @@ export async function parseOnlineOrdersFromFileBuffer(
         header: 1,
         raw: false,
         defval: '',
+        dateNF: 'yyyy-mm-dd hh:mm:ss',
       });
       if (matrix.length > 1) {
         bestMatrix = matrix;
@@ -1383,6 +1669,7 @@ export function groupOnlineOrdersByPostalCode(
 ): {
   groupedOrders: OnlineGroupedOrder[];
   waterOrders: OnlineGroupedOrder[];
+  unassignedOrders: OnlineGroupedOrder[];
   deferredOrders: OnlineGroupedOrder[];
   cancelledOrders: OnlineGroupedOrder[];
   mcInboxOrders: OnlineGroupedOrder[];
@@ -1510,6 +1797,10 @@ export function groupOnlineOrdersByPostalCode(
       }
       existing.noteFlags = extractOrderNoteFlags(existing.buyerNote, existing.sellerNote);
       existing.carryoverMeta = parseCarryoverMeta(existing.sellerNote, existing.deliveryStatus);
+      if (!existing.orderTime && row.orderTime) {
+        existing.orderTime = row.orderTime;
+        existing.sla = evaluateOrderSla(existing.orderTime, planDateIso);
+      }
       if (!existing.assignedRoute && row.assignedRoute) existing.assignedRoute = row.assignedRoute;
       if (!existing.assignedDriver && row.assignedDriver) existing.assignedDriver = row.assignedDriver;
     }
@@ -1539,6 +1830,13 @@ export function groupOnlineOrdersByPostalCode(
   const mcInboxOrders = allGroupedOrders.filter(
     (o) => !o.isNonWaterOnly && isPendingMcInboxRow(o)
   );
+  const unassignedOrders = allGroupedOrders.filter(
+    (o) =>
+      !o.isNonWaterOnly &&
+      !o.isMasked &&
+      !isPendingMcInboxRow(o) &&
+      o.deliveryStatus === 'unassigned'
+  );
   const deferredOrders = allGroupedOrders.filter(
     (o) => !o.isNonWaterOnly && o.deliveryStatus === 'deferred'
   );
@@ -1551,6 +1849,7 @@ export function groupOnlineOrdersByPostalCode(
       (!o.isMasked || isSalesMotocycleRow(o)) &&
       o.deliveryStatus !== 'deferred' &&
       o.deliveryStatus !== 'cancelled' &&
+      o.deliveryStatus !== 'unassigned' &&
       !isPendingMcInboxRow(o)
   );
   const maskedOrders = allGroupedOrders.filter(
@@ -1563,13 +1862,14 @@ export function groupOnlineOrdersByPostalCode(
       !isPendingMcInboxRow(o)
   );
 
-  // 2. Group active water orders (plus masked water orders) by Postal Code (excluding deferred, cancelled, and mc_inbox)
+  // 2. Group active water orders (plus masked water orders) by Postal Code (excluding deferred, cancelled, unassigned, and mc_inbox)
   const zipMap = new Map<string, OnlineGroupedOrder[]>();
   for (const ord of allGroupedOrders) {
     if (
       ord.isNonWaterOnly ||
       ord.deliveryStatus === 'deferred' ||
       ord.deliveryStatus === 'cancelled' ||
+      ord.deliveryStatus === 'unassigned' ||
       isPendingMcInboxRow(ord)
     ) {
       continue;
@@ -1655,6 +1955,7 @@ export function groupOnlineOrdersByPostalCode(
   return {
     groupedOrders: allGroupedOrders.filter((o) => !o.isNonWaterOnly),
     waterOrders,
+    unassignedOrders,
     deferredOrders,
     cancelledOrders,
     mcInboxOrders,

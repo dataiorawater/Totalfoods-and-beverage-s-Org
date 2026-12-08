@@ -27,7 +27,12 @@ import {
   Map as MapIcon,
   Cloud,
 } from 'lucide-react';
-import { PlannedTruckTrip, OnlineGroupedOrder, isPendingMcInboxRow } from '../utils/onlineOrderCsv';
+import {
+  PlannedTruckTrip,
+  OnlineGroupedOrder,
+  isPendingMcInboxRow,
+  isUnassignedStagingRow,
+} from '../utils/onlineOrderCsv';
 import { geocodeThaiAddressDirect, computeOsrmRouteDirect } from '../utils/freeMapsCore';
 import {
   fetchOnlineAddressPinsFromSheet,
@@ -289,6 +294,7 @@ function buildStopsForTrip(trip: PlannedTruckTrip): DeliveryStop[] {
     if (
       ord.deliveryStatus === 'cancelled' ||
       ord.deliveryStatus === 'deferred' ||
+      isUnassignedStagingRow(ord) ||
       isPendingMcInboxRow(ord)
     ) {
       continue;

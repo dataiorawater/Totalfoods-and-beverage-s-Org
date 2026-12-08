@@ -62,15 +62,18 @@ import {
   OnlineGroupedOrder,
   OnlineOrderRawRow,
   extractCashOnDeliveryLabel,
+  getNextWorkingDayMonSat,
   groupOnlineOrdersByPostalCode,
   isPendingMcInboxRow,
+  isUnassignedStagingRow,
   isSalesMotocycleRow,
   loadSkuPackRules,
   mapOnlineStatusToSalesStatus,
 } from '../utils/onlineOrderCsv';
 import {
   CARRYOVER_REASON_PRESETS,
-  stampDeferredReasonSellerNote,
+  parseCarryoverMeta,
+  stampCarryoverSellerNote,
 } from '../utils/carryoverUtils';
 import {
   ShopeeTaxInvoiceRecord,
@@ -606,9 +609,12 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
 
   // Distinct available dates for quick date picker
   const availablePlanDates = useMemo(() => {
+    const dispatchedRows = allPlanRows.filter(
+      (r) => !isPendingMcInboxRow(r) && !isUnassignedStagingRow(r)
+    );
     const scoped = canViewAllDrivers
-      ? allPlanRows
-      : allPlanRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
+      ? dispatchedRows
+      : dispatchedRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
     const dateCounts = new Map<string, number>();
     for (const r of scoped) {
       if (!r.planDate) continue;
@@ -622,7 +628,11 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
 
   // Rows for selected date
   const dateRows = useMemo(
-    () => allPlanRows.filter((r) => r.planDate === selectedDate && !isPendingMcInboxRow(r)),
+    () =>
+      allPlanRows.filter(
+        (r) =>
+          r.planDate === selectedDate && !isPendingMcInboxRow(r) && !isUnassignedStagingRow(r)
+      ),
     [allPlanRows, selectedDate]
   );
 
@@ -1151,16 +1161,38 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         newPod = await upsertOnlineDeliveryPodToSheet(onlineOpsSpreadsheetId, newPod);
       }
 
-      // 5. Update matching OnlineDeliveryPlan row status in-place (1A) + stamp defer reason into sellerNote (3A)
+      // 5. Update matching OnlineDeliveryPlan row status:
+      //    If driver marked "เลื่อนส่ง" (deferred), move order directly back to next Mon-Sat working day's
+      //    "รอจัดแผน" (unassigned) queue, clear truck/driver, and increment cumulative defer round in sellerNote.
       const targetKey = activeOrder.orderNumber.trim().toUpperCase();
-      const applyPlanUpdate = (r: OnlineOrderRawRow): OnlineOrderRawRow => ({
-        ...r,
-        deliveryStatus: podStatus as OnlineDeliveryStatus,
-        sellerNote:
-          podStatus === 'deferred' && driverNote.trim()
-            ? stampDeferredReasonSellerNote(r.sellerNote, driverNote.trim())
-            : r.sellerNote,
-      });
+      const nextWorkingDate = getNextWorkingDayMonSat(selectedDate);
+      const nowDisplayStr = new Date().toLocaleString('th-TH');
+      const nextDeferRound = Math.max(1, (activeOrder.carryoverMeta?.round || 0) + 1);
+
+      const applyPlanUpdate = (r: OnlineOrderRawRow): OnlineOrderRawRow => {
+        if (podStatus === 'deferred') {
+          return {
+            ...r,
+            planDate: nextWorkingDate,
+            deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
+            assignedRoute: '',
+            assignedDriver: '',
+            sellerNote: stampCarryoverSellerNote(r.sellerNote, {
+              fromDateIso: r.planDate || selectedDate,
+              fromRoute: r.assignedRoute,
+              fromDriver: r.assignedDriver,
+              reason: driverNote.trim() || 'เลื่อนส่ง',
+              deliveryStatus: 'deferred',
+            }),
+            updatedAt: nowDisplayStr,
+          };
+        }
+        return {
+          ...r,
+          deliveryStatus: podStatus as OnlineDeliveryStatus,
+          updatedAt: nowDisplayStr,
+        };
+      };
 
       const matchingPlanRows = allPlanRows
         .filter(
@@ -1171,7 +1203,11 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         .map(applyPlanUpdate);
 
       if (onlineOpsSpreadsheetId && matchingPlanRows.length > 0) {
-        setSubmitStepLabel('กำลังอัปเดตสถานะในแผนงานจัดส่งออนไลน์...');
+        setSubmitStepLabel(
+          podStatus === 'deferred'
+            ? 'กำลังส่งออเดอร์กลับเข้าแถบ "รอจัดแผน" วันทำการถัดไป...'
+            : 'กำลังอัปเดตสถานะในแผนงานจัดส่งออนไลน์...'
+        );
         await updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows);
       }
 
@@ -1210,6 +1246,14 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
           'success',
           'บันทึกจัดส่งสำเร็จเรียบร้อย',
           `อัปเดตแผนจัดส่ง บันทึกรูปหลักฐาน และส่งเข้าหน้า "ข้อมูลการจัดส่ง" เรียบร้อยแล้ว`
+        );
+      } else if (podStatus === 'deferred') {
+        onShowToast?.(
+          'success',
+          `เลื่อนส่งรอบที่ ${nextDeferRound} · ส่งกลับ "รอจัดแผน" แล้ว`,
+          `ย้ายออเดอร์ #${activeOrder.orderNumber} ไปคิว "รอจัดแผน" วันที่ ${formatThaiShortDate(
+            nextWorkingDate
+          )} พร้อมบันทึกเหตุผลให้แอดมินแล้ว`
         );
       } else {
         onShowToast?.(
@@ -1258,11 +1302,23 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       const targetOrderKeys = new Set(
         pendingStops.map((ord) => ord.orderNumber.trim().toUpperCase())
       );
+      const nextWorkingDate = getNextWorkingDayMonSat(selectedDate);
+      const nowDisplayStr = new Date().toLocaleString('th-TH');
 
       const applyDeferToPlanRow = (r: OnlineOrderRawRow): OnlineOrderRawRow => ({
         ...r,
-        deliveryStatus: 'deferred' as OnlineDeliveryStatus,
-        sellerNote: stampDeferredReasonSellerNote(r.sellerNote, effectiveReason),
+        planDate: nextWorkingDate,
+        deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
+        assignedRoute: '',
+        assignedDriver: '',
+        sellerNote: stampCarryoverSellerNote(r.sellerNote, {
+          fromDateIso: r.planDate || selectedDate,
+          fromRoute: r.assignedRoute,
+          fromDriver: r.assignedDriver,
+          reason: effectiveReason,
+          deliveryStatus: 'deferred',
+        }),
+        updatedAt: nowDisplayStr,
       });
 
       const matchingPlanRows = allPlanRows
@@ -1273,7 +1329,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         )
         .map(applyDeferToPlanRow);
 
-      // 1) Batch update OnlineDeliveryPlan in Google Sheets in a single call
+      // 1) Batch update OnlineDeliveryPlan in Google Sheets in a single call (moves remaining stops to next working day "รอจัดแผน")
       if (onlineOpsSpreadsheetId && matchingPlanRows.length > 0) {
         await updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows);
       }
@@ -1380,10 +1436,16 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
 
       setIsBulkDeferOpen(false);
       setBulkDeferCustomNote('');
+      const maxNextRound = pendingStops.reduce(
+        (m, ord) => Math.max(m, (parseCarryoverMeta(ord.sellerNote, ord.deliveryStatus).round || 0) + 1),
+        1
+      );
       onShowToast?.(
         'success',
-        `ปิดรอบวันสำเร็จ · เลื่อนส่ง ${pendingStops.length} จุด`,
-        `เหตุผล: ${effectiveReason} — แอดมินสามารถดึงไปจัดแผนวันถัดไปได้ทันที`
+        `ปิดรอบวันสำเร็จ · ส่งกลับ "รอจัดแผน" ${pendingStops.length} จุด`,
+        `ย้ายงานที่เหลือไปคิว "รอจัดแผน" วันที่ ${formatThaiShortDate(
+          nextWorkingDate
+        )} (สูงสุดรอบที่ ${maxNextRound} · เหตุผล: ${effectiveReason})`
       );
     } catch (err: any) {
       onShowToast?.(
@@ -2503,10 +2565,15 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
             <div className="px-4 py-3.5 border-b border-slate-100 flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                  ปิดรอบวัน · เลื่อนส่งงานที่เหลือ
+                  ปิดรอบวัน · ส่งงานที่เหลือกลับ &ldquo;รอจัดแผน&rdquo;
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  วันที่ {formatThaiShortDate(selectedDate)} · ระบบจะแจ้งเตือนแอดมินให้นำไปจัดแผนวันถัดไป
+                  วันที่ {formatThaiShortDate(selectedDate)} · งานที่ส่งไม่หมดจะถูกส่งกลับเข้าแถบ
+                  &ldquo;รอจัดแผน&rdquo; วันที่{' '}
+                  <strong className="text-slate-700">
+                    {formatThaiShortDate(getNextWorkingDayMonSat(selectedDate))}
+                  </strong>{' '}
+                  พร้อมบันทึกจำนวนรอบเลื่อนส่งให้อัตโนมัติ
                 </p>
               </div>
               <button
@@ -2522,7 +2589,9 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
             <div className="p-4 space-y-4 overflow-y-auto">
               <div className="rounded-xl bg-amber-50 border border-amber-200/80 p-3.5 tabular-nums">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-amber-900">งานรอส่งที่จะเปลี่ยนเป็นเลื่อนส่ง</span>
+                  <span className="text-xs font-semibold text-amber-900">
+                    งานรอส่งที่จะส่งกลับ &ldquo;รอจัดแผน&rdquo;
+                  </span>
                   <span className="text-sm font-extrabold text-amber-950">
                     {pendingStops.length} จุด · {pendingPacksTotal.toLocaleString()} แพค
                   </span>

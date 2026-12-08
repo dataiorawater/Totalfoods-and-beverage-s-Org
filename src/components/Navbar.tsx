@@ -49,6 +49,7 @@ export type NavTabId =
   | 'driver_jobs'
   | 'driver_map'
   | 'driver_summary'
+  | 'driver_expenses'
   | 'store_daily_stock'
   | 'deposits'
   | 'hired_vehicles'
@@ -336,6 +337,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         title: 'สรุปผลการจัดส่งรายวัน (สำหรับคนขับออนไลน์)',
         label: 'สรุปผลการจัดส่ง',
       },
+      {
+        key: 'driver_expenses',
+        sidebarId: 'sidebar-tab-driver-expenses',
+        tab: 'driver_expenses',
+        icon: Wallet,
+        title: 'บันทึกค่าใช้จ่าย (สำหรับพนักงานขับรถ)',
+        label: 'บันทึกค่าใช้จ่าย',
+      },
     ];
 
     const allOnlineItems: NavItemConfig[] = [
@@ -486,6 +495,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     driver_jobs: 'งานของฉัน',
     driver_map: 'แผนที่ลูกค้า',
     driver_summary: 'สรุปผล',
+    driver_expenses: 'ค่าใช้จ่าย',
     store_daily_stock: 'นับสต๊อค',
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',

@@ -243,6 +243,7 @@ export type PermissionKey =
   | 'driver_jobs:view_all'
   | 'driver_map:view'
   | 'driver_summary:view'
+  | 'driver_expenses:view'
   // 5. เมนูสโตร์ (Store)
   | 'store_daily_stock:view'
   | 'store_daily_stock:edit'

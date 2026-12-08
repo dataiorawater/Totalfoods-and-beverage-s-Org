@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { hasPermission } from '../services/permissions';
 import {
   FleetVehicle,
@@ -11,8 +11,11 @@ import {
 } from '../types';
 import {
   DEFAULT_ONLINE_TRUCK_ROUTES,
+  OnlinePostalRouteMapping,
+  compareRouteNameNatural,
   parsePostalCodesInput,
 } from '../utils/onlineOrderCsv';
+import { fetchOnlinePostalRoutesFromSheet } from '../services/googleSheets';
 import {
   evaluateExpiryStatus,
   getVehicleComplianceAlerts,
@@ -74,6 +77,7 @@ interface FleetManagementViewProps {
   onUpdateVehicle: (vehicle: FleetVehicle) => Promise<void> | void;
   onDeleteVehicle: (vehicleId: string) => Promise<void> | void;
   sheetsConnected: boolean;
+  onlineOpsSpreadsheetId?: string;
   onNavigateToMaintenance?: () => void;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
@@ -234,6 +238,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
   onUpdateVehicle,
   onDeleteVehicle,
   sheetsConnected,
+  onlineOpsSpreadsheetId,
   onNavigateToMaintenance,
   onShowToast,
 }) => {
@@ -383,13 +388,62 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
       .map((s) => ({ name: s.name, phone: s.phone || '' }));
   }, [staffList]);
 
-  // Combined regular route choices (canonical online routes + system routes + any custom routes on vehicles)
+  // Fetch regular routes from Total_DB_Online -> OnlinePostalRoutes sheet
+  const [onlinePostalRoutes, setOnlinePostalRoutes] = useState<OnlinePostalRouteMapping[]>([]);
+  const [isLoadingOnlineRoutes, setIsLoadingOnlineRoutes] = useState<boolean>(false);
+
+  const loadOnlinePostalRoutes = useCallback(async () => {
+    const targetSheetId = String(onlineOpsSpreadsheetId || '').trim();
+    if (!targetSheetId) return;
+    setIsLoadingOnlineRoutes(true);
+    try {
+      const mappings = await fetchOnlinePostalRoutesFromSheet(targetSheetId);
+      setOnlinePostalRoutes(mappings);
+    } catch {
+      // Keep last loaded list on transient network error
+    } finally {
+      setIsLoadingOnlineRoutes(false);
+    }
+  }, [onlineOpsSpreadsheetId]);
+
+  useEffect(() => {
+    void loadOnlinePostalRoutes();
+  }, [loadOnlinePostalRoutes]);
+
+  // Map routeName -> postal codes from OnlinePostalRoutes for helpful tooltips
+  const postalCodesByOnlineRoute = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const m of onlinePostalRoutes) {
+      const name = String(m.routeName || '').trim();
+      const zip = String(m.postalCode || '').trim();
+      if (!name) continue;
+      const list = map.get(name) || [];
+      if (zip && !list.includes(zip)) list.push(zip);
+      map.set(name, list);
+    }
+    return map;
+  }, [onlinePostalRoutes]);
+
+  // Regular route choices sourced from Total_DB_Online -> OnlinePostalRoutes (preserving any routes already selected on the form)
   const availableRouteOptions = useMemo(() => {
+    const onlineRouteNames = onlinePostalRoutes
+      .map((m) => String(m.routeName || '').trim())
+      .filter(Boolean);
+    const formRouteNames = (formData.assignedRoutes || [])
+      .map((r) => String(r || '').trim())
+      .filter(Boolean);
+
+    if (onlineRouteNames.length > 0) {
+      return Array.from(new Set([...onlineRouteNames, ...formRouteNames])).sort(
+        compareRouteNameNatural
+      );
+    }
+
+    // Fallback when OnlinePostalRoutes sheet is empty or offline
     const systemNames = routes
       .map((r) => r.name?.trim())
       .filter((name): name is string => Boolean(name));
     const vehicleRouteNames = vehicles.flatMap((v) => v.assignedRoutes || []);
-    const formRouteNames = formData.assignedRoutes || [];
     return Array.from(
       new Set([
         ...DEFAULT_ONLINE_TRUCK_ROUTES,
@@ -397,8 +451,8 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
         ...vehicleRouteNames,
         ...formRouteNames,
       ])
-    );
-  }, [routes, vehicles, formData.assignedRoutes]);
+    ).sort(compareRouteNameNatural);
+  }, [onlinePostalRoutes, routes, vehicles, formData.assignedRoutes]);
 
   const parsedFormPostalCodes = useMemo(
     () => parsePostalCodesInput(postalCodesText),
@@ -437,6 +491,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
     setCustomRouteInput('');
     setFormError('');
     setIsFormOpen(true);
+    void loadOnlinePostalRoutes();
   };
 
   // Open Edit Modal
@@ -457,6 +512,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
     setCustomRouteInput('');
     setFormError('');
     setIsFormOpen(true);
+    void loadOnlinePostalRoutes();
   };
 
   // Open Quick Renew Modal
@@ -1854,20 +1910,46 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                   </div>
 
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1.5">
-                      สายวิ่งประจำของรถคันนี้{' '}
-                      <span className="text-[11px] font-normal text-slate-500">
-                        (เลือกได้หลายสาย — เลือกแล้ว {(formData.assignedRoutes || []).length} สาย)
-                      </span>
-                    </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                      <label className="block font-bold text-slate-700">
+                        สายวิ่งประจำของรถคันนี้{' '}
+                        <span className="text-[11px] font-normal text-slate-500">
+                          (เลือกได้หลายสาย — เลือกแล้ว {(formData.assignedRoutes || []).length} สาย
+                          {onlinePostalRoutes.length > 0
+                            ? ` · จาก OnlinePostalRoutes ${postalCodesByOnlineRoute.size} สาย`
+                            : ''}
+                          )
+                        </span>
+                      </label>
+                      {onlineOpsSpreadsheetId && (
+                        <button
+                          type="button"
+                          disabled={isLoadingOnlineRoutes}
+                          onClick={() => void loadOnlinePostalRoutes()}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-slate-600 hover:text-[#1D4ED8] hover:bg-blue-50 transition-colors cursor-pointer disabled:opacity-50"
+                          title="โหลดรายชื่อสายล่าสุดจากฐานข้อมูล Total_DB_Online (ชีท OnlinePostalRoutes)"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${isLoadingOnlineRoutes ? 'animate-spin' : ''}`}
+                          />
+                          <span>{isLoadingOnlineRoutes ? 'กำลังโหลดสาย...' : 'อัปเดตสาย'}</span>
+                        </button>
+                      )}
+                    </div>
                     <div className="flex flex-wrap gap-1.5">
                       {availableRouteOptions.map((routeName) => {
                         const isSelected = (formData.assignedRoutes || []).includes(routeName);
+                        const zipsForRoute = postalCodesByOnlineRoute.get(routeName) || [];
                         return (
                           <button
                             key={routeName}
                             type="button"
                             onClick={() => toggleAssignedRoute(routeName)}
+                            title={
+                              zipsForRoute.length > 0
+                                ? `รหัส ปณ. ในสายนี้ (${zipsForRoute.length}): ${zipsForRoute.join(', ')}`
+                                : routeName
+                            }
                             className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer text-left ${
                               isSelected
                                 ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'

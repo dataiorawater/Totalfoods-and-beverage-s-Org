@@ -45,7 +45,12 @@ function formatCompactDayMonth(isoDate?: string): string {
 }
 
 export function isUnfinishedOnlineStatus(status?: OnlineDeliveryStatus): boolean {
-  return status !== 'completed' && status !== 'cancelled' && status !== 'mc_inbox';
+  return (
+    status !== 'completed' &&
+    status !== 'cancelled' &&
+    status !== 'mc_inbox' &&
+    status !== 'unassigned'
+  );
 }
 
 export function isPriorDateWithinWindow(
