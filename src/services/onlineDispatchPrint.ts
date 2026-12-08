@@ -149,32 +149,41 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
 
   const rowsHtml = params.orders
     .map((ord, idx) => {
-      // Single-line compact product summary (joins multiple products with " + ")
+      // Multi-SKU orders render each SKU on its own clearly separated line, aligned 1-to-1 with pack counts
       const multiProduct = ord.items.length > 1;
-      const itemsInlineHtml =
+      const itemsHtml =
         ord.items.length > 0
-          ? ord.items
-              .map((it) =>
-                multiProduct
-                  ? `<span class="prod-seg">${escapeHtml(it.displayName)} <b>(${it.totalPacks.toLocaleString()})</b></span>`
-                  : `<span class="prod-seg">${escapeHtml(it.displayName)}</span>`
-              )
-              .join('<span class="prod-plus"> + </span>')
+          ? multiProduct
+            ? `<div class="prod-stack">${ord.items
+                .map(
+                  (it) =>
+                    `<div class="prod-line" title="${escapeHtml(it.displayName)}"><span class="prod-bullet">•</span> ${escapeHtml(
+                      it.displayName
+                    )}</div>`
+                )
+                .join('')}</div>`
+            : `<div class="prod-line" title="${escapeHtml(ord.items[0].displayName)}">${escapeHtml(
+                ord.items[0].displayName
+              )}</div>`
           : '<span class="muted-dash">-</span>';
 
-      // Single-line flowing inline notes + tax invoice + carryover note (no route note)
+      const packsHtml =
+        multiProduct && ord.items.length > 0
+          ? `<div class="pack-stack">${ord.items
+              .map((it) => `<div class="pack-line">${it.totalPacks.toLocaleString()}</div>`)
+              .join('')}</div>`
+          : ord.totalPacks.toLocaleString();
+
+      // Single-line flowing inline notes + tax invoice + carryover count only (no route/reason details)
       const noteSpans: string[] = [];
       if (ord.taxInvoiceSummary) {
         noteSpans.push(`<span class="tag-tax">${escapeHtml(ord.taxInvoiceSummary)}</span>`);
       }
       if (ord.carryoverLabel) {
-        const carryText = ord.carryoverReason
-          ? `[${ord.carryoverLabel}: ${ord.carryoverReason}]`
-          : `[${ord.carryoverLabel}]`;
         noteSpans.push(
-          `<span class="${ord.carryoverRepeated ? 'flag-crit' : 'tag-carry'}">${escapeHtml(
-            carryText
-          )}</span>`
+          `<span class="${ord.carryoverRepeated ? 'flag-crit' : 'tag-carry'}">[${escapeHtml(
+            ord.carryoverLabel
+          )}]</span>`
         );
       }
       if (ord.weekdayOfficeHoursOnly) {
@@ -193,7 +202,7 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       const compactAddr = compactThaiAddress(ord.address, ord.districtLabel, ord.postalCode);
 
       return `
-      <tr>
+      <tr class="${multiProduct ? 'row-multi-sku' : ''}">
         <td class="col-idx">${idx + 1}</td>
         <td class="col-order">
           <span class="order-no">${escapeHtml(ord.orderNumber)}</span>${
@@ -203,8 +212,8 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
         <td class="col-recipient">${escapeHtml(ord.recipientName || '-')}</td>
         <td class="col-phone">${escapeHtml(ord.phone || '-')}</td>
         <td class="col-address" title="${escapeHtml(compactAddr)}">${escapeHtml(compactAddr)}</td>
-        <td class="col-items">${itemsInlineHtml}</td>
-        <td class="col-packs">${ord.totalPacks.toLocaleString()}</td>
+        <td class="col-items">${itemsHtml}</td>
+        <td class="col-packs">${packsHtml}</td>
         <td class="col-notes">${
           noteSpans.length > 0 ? noteSpans.join('<span class="sep"> · </span>') : '<span class="muted-dash">-</span>'
         }</td>
@@ -488,18 +497,36 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
 
     .col-items {
       width: 13.5%;
+      overflow: hidden;
+    }
+
+    .prod-stack,
+    .pack-stack {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .prod-line {
+      font-weight: 500;
+      color: #0F172A;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      line-height: 1.28;
     }
 
-    .prod-seg {
-      font-weight: 500;
-      color: #0F172A;
+    .prod-stack .prod-line {
+      padding: 1px 0;
     }
 
-    .prod-plus {
-      color: #94A3B8;
+    .prod-stack .prod-line + .prod-line {
+      border-top: 1px dashed #CBD5E1;
+      margin-top: 1px;
+      padding-top: 2px;
+    }
+
+    .prod-bullet {
+      color: #2563EB;
       font-weight: 700;
     }
 
@@ -510,6 +537,18 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
       font-weight: 700;
       color: #1D4ED8 !important;
       white-space: nowrap;
+    }
+
+    .pack-stack .pack-line {
+      font-size: 0.94em;
+      line-height: 1.28;
+      padding: 1px 0;
+    }
+
+    .pack-stack .pack-line + .pack-line {
+      border-top: 1px dashed #CBD5E1;
+      margin-top: 1px;
+      padding-top: 2px;
     }
 
     .col-notes {

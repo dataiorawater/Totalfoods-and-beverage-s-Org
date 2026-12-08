@@ -3251,11 +3251,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             slaPriority: ord.sla.priority,
             compactOrderTime: formatCompactOrderTime(ord.orderTime),
             carryoverLabel: ord.carryoverMeta.isCarryover
-              ? ord.carryoverMeta.shortBadgeLabel
+              ? `ยกยอดครั้งที่ ${Math.max(1, ord.carryoverMeta.round)}`
               : undefined,
             carryoverRepeated: ord.carryoverMeta.isRepeated,
-            carryoverReason:
-              ord.carryoverMeta.reason || ord.carryoverMeta.deferredReason || undefined,
             recipientName: ord.recipientName || '-',
             phone: ord.phone || '-',
             districtLabel,
@@ -6903,16 +6901,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                       const { matchedRecord, hasNoteRequest } = getOrderTaxStatus(ord);
                       const consolidatedProducts = aggregateOrderItemsByProductName(ord);
                       const hasMultipleProducts = consolidatedProducts.length > 1;
-                      const inlineProductLabel =
-                        consolidatedProducts.length > 0
-                          ? consolidatedProducts
-                              .map((prod) =>
-                                hasMultipleProducts
-                                  ? `${prod.displayName} (${prod.packs})`
-                                  : prod.displayName
-                              )
-                              .join(' + ')
-                          : '-';
                       const noteParts: React.ReactNode[] = [];
                       if (matchedRecord) {
                         noteParts.push(
@@ -6928,12 +6916,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           </span>
                         );
                       }
-                      if (ord.carryoverMeta.isCarryover && ord.carryoverMeta.shortBadgeLabel) {
-                        const carryReason =
-                          ord.carryoverMeta.reason || ord.carryoverMeta.deferredReason;
-                        const carryDisplay = carryReason
-                          ? `[${ord.carryoverMeta.shortBadgeLabel}: ${carryReason}]`
-                          : `[${ord.carryoverMeta.shortBadgeLabel}]`;
+                      if (ord.carryoverMeta.isCarryover) {
+                        const carryDisplay = `[ยกยอดครั้งที่ ${Math.max(1, ord.carryoverMeta.round)}]`;
                         noteParts.push(
                           <span
                             key="carryover"
@@ -7006,14 +6990,47 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             </div>
                           </td>
                           {/* 5. ชื่อสินค้า */}
-                          <td className="py-0.5 px-1.5 border-r border-slate-200 max-w-[180px]">
-                            <div className="text-slate-900 font-medium truncate">
-                              {inlineProductLabel}
-                            </div>
+                          <td className="py-0.5 px-1.5 border-r border-slate-200 max-w-[200px]">
+                            {consolidatedProducts.length === 0 ? (
+                              <span className="text-slate-300">-</span>
+                            ) : hasMultipleProducts ? (
+                              <div className="divide-y divide-dashed divide-slate-200">
+                                {consolidatedProducts.map((prod, pIdx) => (
+                                  <div
+                                    key={`${prod.displayName}-${pIdx}`}
+                                    className="py-0.5 first:pt-0 last:pb-0 text-slate-900 font-medium truncate leading-tight"
+                                    title={buildAggregatedProductTooltip(prod)}
+                                  >
+                                    <span className="text-[#2563EB] font-bold mr-1">•</span>
+                                    {prod.displayName}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div
+                                className="text-slate-900 font-medium truncate leading-tight"
+                                title={buildAggregatedProductTooltip(consolidatedProducts[0])}
+                              >
+                                {consolidatedProducts[0].displayName}
+                              </div>
+                            )}
                           </td>
                           {/* 6. จำนวนแพค */}
                           <td className="py-0.5 px-1.5 border-r border-slate-200 text-right font-mono font-bold text-[#1D4ED8] whitespace-nowrap">
-                            {ord.totalPacks.toLocaleString()}
+                            {hasMultipleProducts ? (
+                              <div className="divide-y divide-dashed divide-slate-200">
+                                {consolidatedProducts.map((prod, pIdx) => (
+                                  <div
+                                    key={`${prod.displayName}-packs-${pIdx}`}
+                                    className="py-0.5 first:pt-0 last:pb-0 leading-tight"
+                                  >
+                                    {prod.packs.toLocaleString()}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              ord.totalPacks.toLocaleString()
+                            )}
                           </td>
                           {/* 7. หมายเหตุ และใบกำกับภาษี */}
                           <td className="py-0.5 px-1.5 border-r border-slate-200 text-[10px] leading-tight">
