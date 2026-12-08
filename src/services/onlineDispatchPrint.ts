@@ -156,9 +156,9 @@ function computeFittedColumnWidths(
   density: 'comfort' | 'compact' | 'ultra'
 ) {
   const pagePx = 1075;
-  const monoCharPx = density === 'ultra' ? 4.4 : density === 'compact' ? 4.75 : 5.1;
-  const textCharPx = density === 'ultra' ? 4.35 : density === 'compact' ? 4.75 : 5.1;
-  const cellPadPx = density === 'ultra' ? 6 : density === 'compact' ? 7 : 9;
+  const monoCharPx = density === 'ultra' ? 5.25 : density === 'compact' ? 5.7 : 6.2;
+  const textCharPx = density === 'ultra' ? 5.25 : density === 'compact' ? 5.7 : 6.2;
+  const cellPadPx = density === 'ultra' ? 7 : density === 'compact' ? 8 : 10;
 
   let maxOrderChars = 9; // 'เลขออเดอร์'
   let maxPhoneChars = 8; // 'เบอร์โทร'
@@ -184,27 +184,27 @@ function computeFittedColumnWidths(
     if (totalPackLen > maxPackChars) maxPackChars = totalPackLen;
   }
 
-  const idxPct = 2.2;
+  const idxPct = 2.4;
   const orderPct = Number(
-    clampNum(((maxOrderChars * monoCharPx + cellPadPx + 6) / pagePx) * 100, 7.6, 16.5).toFixed(2)
+    clampNum(((maxOrderChars * monoCharPx + cellPadPx + 6) / pagePx) * 100, 8.2, 17.5).toFixed(2)
   );
   const phonePct = Number(
-    clampNum(((maxPhoneChars * monoCharPx + cellPadPx + 6) / pagePx) * 100, 5.4, 8.8).toFixed(2)
+    clampNum(((maxPhoneChars * monoCharPx + cellPadPx + 6) / pagePx) * 100, 6.0, 9.8).toFixed(2)
   );
   const itemsPct = Number(
-    clampNum(((maxItemChars * textCharPx + cellPadPx + 8) / pagePx) * 100, 7.5, 22.0).toFixed(2)
+    clampNum(((maxItemChars * textCharPx + cellPadPx + 8) / pagePx) * 100, 8.2, 23.5).toFixed(2)
   );
   const packsPct = Number(
-    clampNum(((Math.max(30, maxPackChars * monoCharPx + cellPadPx + 7)) / pagePx) * 100, 3.0, 4.6).toFixed(2)
+    clampNum(((Math.max(34, maxPackChars * monoCharPx + cellPadPx + 8)) / pagePx) * 100, 3.4, 5.0).toFixed(2)
   );
-  const donePct = 2.8;
-  const recipientPct = 9.8;
-  let notesPct = 13.0;
+  const donePct = 3.2;
+  const recipientPct = 10.2;
+  let notesPct = 12.5;
   let addressPct = Number(
     (100 - idxPct - orderPct - recipientPct - phonePct - itemsPct - packsPct - notesPct - donePct).toFixed(2)
   );
-  if (addressPct < 24.0) {
-    const deficit = 24.0 - addressPct;
+  if (addressPct < 22.0) {
+    const deficit = 22.0 - addressPct;
     notesPct = Math.max(9.5, Number((notesPct - deficit).toFixed(2)));
     addressPct = Number(
       (100 - idxPct - orderPct - recipientPct - phonePct - itemsPct - packsPct - notesPct - donePct).toFixed(2)
@@ -323,60 +323,66 @@ function buildOnlineDispatchLandscapeHtml(params: OnlineDispatchLandscapePrintPa
     })
     .join('');
 
-  // Dynamic density tokens calibrated for 35 orders on 1 single A4 landscape page (297x210mm)
+  // Dynamic density tokens calibrated for high legibility while fitting up to 35 orders on 1 A4 landscape page (297x210mm)
   const densityCss =
     density === 'ultra'
       ? `
-      @page { size: A4 landscape; margin: 4.5mm 5.5mm; }
-      html, body { font-size: 7.4px; line-height: 1.1; }
-      .doc-header { padding-bottom: 3px; margin-bottom: 3.5px; }
-      .doc-logo { width: 24px; height: 24px; }
-      .doc-title { font-size: 11px; }
-      .doc-meta-line { font-size: 8px; }
-      .sku-strip { padding: 3px 5px; margin-top: 3.5px; gap: 2px 6px; }
-      .sku-chip { font-size: 7.5px; }
-      table.dispatch-table th { font-size: 7.4px; padding: 2px 2.5px; }
-      table.dispatch-table td { font-size: 7.4px; padding: 1.4px 2.5px; line-height: 1.1; }
-      .order-no, .col-phone { font-size: 7.2px; }
-      .col-packs { font-size: 8px; }
-      .check-box { width: 10px; height: 10px; font-size: 7.5px; }
-      .check-box-xs { width: 8px; height: 8px; }
-      .doc-footer { margin-top: 6px; padding-top: 8px; font-size: 7.4px; }
+      @page { size: A4 landscape; margin: 4.5mm 5mm; }
+      html, body { font-size: 8.7px; line-height: 1.13; }
+      .doc-header { padding-bottom: 4px; margin-bottom: 4px; }
+      .doc-logo { width: 31px; height: 31px; }
+      .doc-title { font-size: 14px; }
+      .doc-meta-line { font-size: 9.8px; }
+      .doc-date-right { font-size: 10.8px; }
+      .sku-strip { padding: 3.5px 6px; margin-top: 4.5px; gap: 2.5px 7px; }
+      .sku-strip-label, .sku-chip { font-size: 9px; }
+      table.dispatch-table th { font-size: 8.6px; padding: 2.3px 3px; }
+      table.dispatch-table td { font-size: 8.7px; padding: 1.6px 3px; line-height: 1.13; }
+      .order-no, .col-phone { font-size: 8.5px; }
+      .col-packs { font-size: 9.4px; }
+      .check-box { width: 11px; height: 11px; font-size: 8.5px; }
+      .check-box-xs { width: 9.5px; height: 9.5px; }
+      .doc-footer { margin-top: 8px; padding-top: 10px; font-size: 9.8px; }
+      .sig-role { font-size: 10.5px; }
     `
       : density === 'compact'
       ? `
-      @page { size: A4 landscape; margin: 5mm 6mm; }
-      html, body { font-size: 8px; line-height: 1.15; }
-      .doc-header { padding-bottom: 3.5px; margin-bottom: 4px; }
-      .doc-logo { width: 27px; height: 27px; }
-      .doc-title { font-size: 11.5px; }
-      .doc-meta-line { font-size: 8.5px; }
-      .sku-strip { padding: 3.5px 6px; margin-top: 4px; gap: 3px 7px; }
-      .sku-chip { font-size: 8px; }
-      table.dispatch-table th { font-size: 8px; padding: 2.5px 3px; }
-      table.dispatch-table td { font-size: 8px; padding: 2px 3px; line-height: 1.15; }
-      .order-no, .col-phone { font-size: 7.8px; }
-      .col-packs { font-size: 8.5px; }
-      .check-box { width: 11px; height: 11px; font-size: 8px; }
-      .check-box-xs { width: 9px; height: 9px; }
-      .doc-footer { margin-top: 8px; padding-top: 10px; font-size: 8px; }
+      @page { size: A4 landscape; margin: 5mm 5.5mm; }
+      html, body { font-size: 9.5px; line-height: 1.16; }
+      .doc-header { padding-bottom: 4.5px; margin-bottom: 5px; }
+      .doc-logo { width: 34px; height: 34px; }
+      .doc-title { font-size: 15px; }
+      .doc-meta-line { font-size: 10.5px; }
+      .doc-date-right { font-size: 11.5px; }
+      .sku-strip { padding: 4px 7px; margin-top: 5px; gap: 3px 8px; }
+      .sku-strip-label, .sku-chip { font-size: 9.8px; }
+      table.dispatch-table th { font-size: 9.3px; padding: 2.8px 3.5px; }
+      table.dispatch-table td { font-size: 9.4px; padding: 2.2px 3.5px; line-height: 1.16; }
+      .order-no, .col-phone { font-size: 9.2px; }
+      .col-packs { font-size: 10.2px; }
+      .check-box { width: 12px; height: 12px; font-size: 9px; }
+      .check-box-xs { width: 10px; height: 10px; }
+      .doc-footer { margin-top: 10px; padding-top: 12px; font-size: 10.6px; }
+      .sig-role { font-size: 11.4px; }
     `
       : `
-      @page { size: A4 landscape; margin: 5.5mm 6.5mm; }
-      html, body { font-size: 8.6px; line-height: 1.2; }
-      .doc-header { padding-bottom: 4px; margin-bottom: 5px; }
-      .doc-logo { width: 30px; height: 30px; }
-      .doc-title { font-size: 12px; }
-      .doc-meta-line { font-size: 9px; }
-      .sku-strip { padding: 4px 7px; margin-top: 5px; gap: 3px 8px; }
-      .sku-chip { font-size: 8.5px; }
-      table.dispatch-table th { font-size: 8.4px; padding: 3px 4px; }
-      table.dispatch-table td { font-size: 8.5px; padding: 2.5px 4px; line-height: 1.2; }
-      .order-no, .col-phone { font-size: 8.3px; }
-      .col-packs { font-size: 9px; }
-      .check-box { width: 12px; height: 12px; font-size: 8.5px; }
-      .check-box-xs { width: 9.5px; height: 9.5px; }
-      .doc-footer { margin-top: 10px; padding-top: 12px; font-size: 8.5px; }
+      @page { size: A4 landscape; margin: 5.5mm 6mm; }
+      html, body { font-size: 10.4px; line-height: 1.22; }
+      .doc-header { padding-bottom: 5px; margin-bottom: 6px; }
+      .doc-logo { width: 38px; height: 38px; }
+      .doc-title { font-size: 16.5px; }
+      .doc-meta-line { font-size: 11.5px; }
+      .doc-date-right { font-size: 12.5px; }
+      .sku-strip { padding: 5px 8px; margin-top: 6px; gap: 4px 10px; }
+      .sku-strip-label, .sku-chip { font-size: 10.6px; }
+      table.dispatch-table th { font-size: 10px; padding: 3.5px 4px; }
+      table.dispatch-table td { font-size: 10.2px; padding: 2.8px 4px; line-height: 1.22; }
+      .order-no, .col-phone { font-size: 10px; }
+      .col-packs { font-size: 11px; }
+      .check-box { width: 13px; height: 13px; font-size: 9.5px; }
+      .check-box-xs { width: 11px; height: 11px; }
+      .doc-footer { margin-top: 12px; padding-top: 14px; font-size: 11.6px; }
+      .sig-role { font-size: 12.5px; }
     `;
 
   const vehicleInfoParts: string[] = [];
