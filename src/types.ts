@@ -848,6 +848,42 @@ export interface WarehouseSaleRecord {
   sheetsRowIndex?: number;
 }
 
+export interface DriverDailyDeliveryRow {
+  rowNo: number; // 1..7
+  startMileage: string;
+  endMileage: string;
+  docNo: string;
+  customerRoute: string;
+  qty350ml: number;
+  qty600ml: number;
+  qty1500ml: number;
+}
 
-
-
+export interface DriverDailyExpenseLogRecord {
+  logId: string; // e.g. DDL-2026-12-09-username
+  logDate: string; // YYYY-MM-DD
+  vehiclePlate: string;
+  driverName: string;
+  driverUsername: string;
+  helperName: string;
+  assignedRoutesSummary: string;
+  startMileage: string;
+  endMileage: string;
+  totalDistanceKm: number;
+  total350ml: number;
+  total600ml: number;
+  total1500ml: number;
+  cashAdvance: number; // เบิกเงินไป
+  fuelCost: number; // เติมน้ำมัน
+  fuelMileage: string; // เลขไมล์เติม
+  tollFee: number; // ค่าทางด่วน
+  parkingFee: number; // ค่าที่จอดรถ
+  allowanceFee: number; // เบี้ยเลี้ยง
+  extraAdvance: number; // เบิกเพิ่ม
+  otherExpense: number; // อื่นๆ
+  totalExpenseAmount: number; // fuelCost + tollFee + parkingFee + allowanceFee + otherExpense
+  deliveryRows: DriverDailyDeliveryRow[];
+  updatedAt: string;
+  updatedBy: string;
+  sheetsRowIndex?: number;
+}

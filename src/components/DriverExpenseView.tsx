@@ -1,0 +1,1976 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  ClipboardList,
+  Eye,
+  FileText,
+  History,
+  Loader2,
+  Lock,
+  Plus,
+  Printer,
+  RefreshCw,
+  Save,
+  Search,
+  Trash2,
+  Truck,
+  UserCheck,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  DriverDailyDeliveryRow,
+  DriverDailyExpenseLogRecord,
+  FleetVehicle,
+  OnlineDeliveryPodRecord,
+  RoleDefinition,
+  SheetsConfig,
+  StaffUser,
+} from '../types';
+import {
+  deleteDriverDailyExpenseLogFromSheet,
+  fetchDriverDailyExpenseLogsFromSheet,
+  fetchOnlineDeliveryPlanFromSheet,
+  fetchOnlineDeliveryPodsFromSheet,
+  loadLocalDriverDailyExpenseLogs,
+  loadLocalOnlineDeliveryPods,
+  mergeDriverDailyExpenseLogs,
+  mergeOnlineDeliveryPods,
+  resolveDomainSpreadsheetId,
+  saveDriverDailyExpenseLogToSheet,
+  saveLocalDriverDailyExpenseLogs,
+  saveLocalOnlineDeliveryPods,
+} from '../services/googleSheets';
+import {
+  buildDriverDailyExpensePrintHtml,
+  printDriverDailyExpenseForm,
+} from '../services/driverDailyExpensePrint';
+import { hasPermission } from '../services/permissions';
+import {
+  OnlineGroupedOrder,
+  OnlineOrderRawRow,
+  groupOnlineOrdersByPostalCode,
+  isSavedTruckPlanRow,
+  loadSkuPackRules,
+} from '../utils/onlineOrderCsv';
+
+interface DriverExpenseViewProps {
+  currentUser: StaffUser;
+  roleList: RoleDefinition[];
+  fleetVehicles: FleetVehicle[];
+  staffList: StaffUser[];
+  sheetsConfig: SheetsConfig;
+  sheetsConnected: boolean;
+  onShowToast?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
+}
+
+const MAX_DELIVERY_ROWS = 7;
+
+function getTodayBangkokIso(): string {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  const bkk = new Date(utc + 7 * 3600000);
+  const y = bkk.getFullYear();
+  const m = String(bkk.getMonth() + 1).padStart(2, '0');
+  const d = String(bkk.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function formatThaiShortDate(isoDate?: string): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate || '-';
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+  return `${d} ${months[(m - 1) % 12]} ${y + 543}`;
+}
+
+function normalizeMatchToken(raw?: string | null): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function slugifyLogKey(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9ก-๙_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || 'driver';
+}
+
+function buildLogId(logDate: string, driverKey: string): string {
+  return `DDL-${logDate}-${slugifyLogKey(driverKey)}`;
+}
+
+function createEmptyDeliveryRow(rowNo: number): DriverDailyDeliveryRow {
+  return {
+    rowNo,
+    startMileage: '',
+    endMileage: '',
+    docNo: '',
+    customerRoute: '',
+    qty350ml: 0,
+    qty600ml: 0,
+    qty1500ml: 0,
+  };
+}
+
+function parseNumericInput(raw: string): number {
+  const cleaned = String(raw || '').replace(/,/g, '').trim();
+  if (!cleaned) return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+function computeOrderWaterBreakdown(order: OnlineGroupedOrder): {
+  qty350ml: number;
+  qty600ml: number;
+  qty1500ml: number;
+} {
+  let qty350ml = 0;
+  let qty600ml = 0;
+  let qty1500ml = 0;
+
+  for (const it of order.items) {
+    if (it.isNonWater || it.totalPacks <= 0) continue;
+    const skuUpper = String(it.sku || '').trim().toUpperCase();
+    const nameLower = String(it.productName || '').trim().toLowerCase();
+
+    if (
+      skuUpper.startsWith('IORA013') ||
+      nameLower.includes('คละ 3') ||
+      nameLower.includes('3 ไซส์') ||
+      nameLower.includes('คละขนาด')
+    ) {
+      const third = Math.floor(it.totalPacks / 3);
+      const rem = it.totalPacks - third * 3;
+      qty350ml += third;
+      qty600ml += third + rem;
+      qty1500ml += third;
+    } else if (skuUpper.startsWith('IORA001') || nameLower.includes('350')) {
+      qty350ml += it.totalPacks;
+    } else if (skuUpper.startsWith('IORA009') || nameLower.includes('1500') || nameLower.includes('1.5')) {
+      qty1500ml += it.totalPacks;
+    } else if (skuUpper.startsWith('IORA005') || nameLower.includes('600')) {
+      qty600ml += it.totalPacks;
+    } else {
+      qty600ml += it.totalPacks;
+    }
+  }
+
+  return { qty350ml, qty600ml, qty1500ml };
+}
+
+interface DriverOptionItem {
+  key: string;
+  driverName: string;
+  driverUsername: string;
+  vehiclePlate: string;
+  matchTokens: string[];
+}
+
+interface ExpenseFormState {
+  logId: string;
+  logDate: string;
+  vehiclePlate: string;
+  driverName: string;
+  driverUsername: string;
+  helperName: string;
+  deliveryRows: DriverDailyDeliveryRow[];
+  cashAdvance: string;
+  fuelCost: string;
+  fuelMileage: string;
+  tollFee: string;
+  parkingFee: string;
+  allowanceFee: string;
+  extraAdvance: string;
+  otherExpense: string;
+}
+
+export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
+  currentUser,
+  roleList,
+  fleetVehicles,
+  staffList,
+  sheetsConfig,
+  sheetsConnected,
+  onShowToast,
+}) => {
+  const canViewAllDrivers = useMemo(
+    () => hasPermission(currentUser, 'driver_jobs:view_all', roleList),
+    [currentUser, roleList]
+  );
+
+  const onlineOpsSpreadsheetId = useMemo(
+    () => resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps'),
+    [sheetsConfig]
+  );
+
+  const [activeSubTab, setActiveSubTab] = useState<'form' | 'history'>('form');
+  // Strictly locked to today's date (Bangkok timezone) — non-editable per requirement
+  const selectedDate = getTodayBangkokIso();
+  const [allPlanRows, setAllPlanRows] = useState<OnlineOrderRawRow[]>([]);
+  const [podRecords, setPodRecords] = useState<OnlineDeliveryPodRecord[]>(() =>
+    loadLocalOnlineDeliveryPods()
+  );
+  const [savedLogs, setSavedLogs] = useState<DriverDailyExpenseLogRecord[]>(() =>
+    loadLocalDriverDailyExpenseLogs()
+  );
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [deletingLogId, setDeletingLogId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // History filters
+  const [historySearch, setHistorySearch] = useState<string>('');
+  const [historyDriverFilter, setHistoryDriverFilter] = useState<string>('__all__');
+  const [historyDateFilter, setHistoryDateFilter] = useState<string>('');
+
+  // Print preview modal
+  const [previewRecord, setPreviewRecord] = useState<DriverDailyExpenseLogRecord | null>(null);
+
+  // Build driver options list (always includes currentUser + matched fleet vehicles + drivers from plan/logs)
+  const driverOptions = useMemo<DriverOptionItem[]>(() => {
+    const byKey = new Map<string, DriverOptionItem>();
+
+    const registerDriver = (params: {
+      driverName: string;
+      driverUsername?: string;
+      vehiclePlate?: string;
+    }) => {
+      const name = String(params.driverName || '').trim();
+      const username = String(params.driverUsername || '').trim();
+      const plate = String(params.vehiclePlate || '').trim();
+      if (!name && !username) return;
+
+      const nameTok = normalizeMatchToken(name);
+      const userTok = normalizeMatchToken(username);
+
+      // Find existing entry if same driver/username
+      let existingKey: string | null = null;
+      for (const [k, item] of byKey.entries()) {
+        if (
+          (userTok && normalizeMatchToken(item.driverUsername) === userTok) ||
+          (nameTok && normalizeMatchToken(item.driverName) === nameTok)
+        ) {
+          existingKey = k;
+          break;
+        }
+      }
+
+      if (existingKey) {
+        const cur = byKey.get(existingKey)!;
+        const tokens = new Set(cur.matchTokens);
+        if (nameTok) tokens.add(nameTok);
+        if (userTok) tokens.add(userTok);
+        if (plate) tokens.add(normalizeMatchToken(plate));
+        byKey.set(existingKey, {
+          ...cur,
+          driverName: cur.driverName || name,
+          driverUsername: cur.driverUsername || username,
+          vehiclePlate: cur.vehiclePlate || plate,
+          matchTokens: Array.from(tokens).filter(Boolean),
+        });
+        return;
+      }
+
+      // Try to enrich plate from fleetVehicles
+      let resolvedPlate = plate;
+      const tokens = new Set<string>();
+      if (nameTok) tokens.add(nameTok);
+      if (userTok) tokens.add(userTok);
+      if (plate) tokens.add(normalizeMatchToken(plate));
+
+      for (const v of fleetVehicles) {
+        const vDrv = normalizeMatchToken(v.driverName);
+        if (!vDrv) continue;
+        if (
+          (nameTok && (vDrv === nameTok || vDrv.includes(nameTok) || nameTok.includes(vDrv))) ||
+          (userTok && (vDrv === userTok || vDrv.includes(userTok)))
+        ) {
+          if (!resolvedPlate && v.plateNumber) resolvedPlate = v.plateNumber.trim();
+          if (v.plateNumber) tokens.add(normalizeMatchToken(v.plateNumber));
+          tokens.add(vDrv);
+        }
+      }
+
+      const key = username || name;
+      byKey.set(key, {
+        key,
+        driverName: name || username,
+        driverUsername: username || name,
+        vehiclePlate: resolvedPlate,
+        matchTokens: Array.from(tokens).filter(Boolean),
+      });
+    };
+
+    // 1. Current user first
+    registerDriver({
+      driverName: currentUser.name || currentUser.fullName || currentUser.username,
+      driverUsername: currentUser.username,
+    });
+
+    // 2. Fleet vehicles with driverName
+    for (const v of fleetVehicles) {
+      if (!v.driverName?.trim()) continue;
+      const matchedStaff = staffList.find((s) => {
+        const sName = normalizeMatchToken(s.name || s.fullName);
+        const vName = normalizeMatchToken(v.driverName);
+        return sName && (sName === vName || sName.includes(vName) || vName.includes(sName));
+      });
+      registerDriver({
+        driverName: matchedStaff?.name || v.driverName.trim(),
+        driverUsername: matchedStaff?.username || '',
+        vehiclePlate: v.plateNumber,
+      });
+    }
+
+    // 3. Drivers present in saved truck plans & saved expense logs
+    for (const r of allPlanRows) {
+      if (!isSavedTruckPlanRow(r)) continue;
+      const drv = String(r.assignedDriver || '').trim();
+      if (drv) registerDriver({ driverName: drv });
+    }
+    for (const l of savedLogs) {
+      if (l.driverName || l.driverUsername) {
+        registerDriver({
+          driverName: l.driverName,
+          driverUsername: l.driverUsername,
+          vehiclePlate: l.vehiclePlate,
+        });
+      }
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => a.driverName.localeCompare(b.driverName, 'th'));
+  }, [currentUser, fleetVehicles, staffList, allPlanRows, savedLogs]);
+
+  const currentUserDriverKey = useMemo(() => {
+    const userTok = normalizeMatchToken(currentUser.username);
+    const nameTok = normalizeMatchToken(currentUser.name || currentUser.fullName);
+    const hit = driverOptions.find(
+      (d) =>
+        (userTok && normalizeMatchToken(d.driverUsername) === userTok) ||
+        (nameTok && normalizeMatchToken(d.driverName) === nameTok)
+    );
+    return hit?.key || currentUser.username || currentUser.name;
+  }, [currentUser, driverOptions]);
+
+  // Strictly locked to the logged-in user who prepares the document
+  const lockedDriverName = useMemo(
+    () => String(currentUser.name || currentUser.fullName || currentUser.username || '').trim(),
+    [currentUser.name, currentUser.fullName, currentUser.username]
+  );
+  const lockedDriverUsername = useMemo(
+    () => String(currentUser.username || '').trim(),
+    [currentUser.username]
+  );
+
+  const activeDriver = useMemo<DriverOptionItem>(() => {
+    const matched = driverOptions.find((d) => d.key === currentUserDriverKey);
+    const tokens = new Set<string>(matched?.matchTokens || []);
+    if (lockedDriverName) tokens.add(normalizeMatchToken(lockedDriverName));
+    if (lockedDriverUsername) tokens.add(normalizeMatchToken(lockedDriverUsername));
+    if (matched?.vehiclePlate) tokens.add(normalizeMatchToken(matched.vehiclePlate));
+
+    return {
+      key: currentUserDriverKey,
+      driverName: lockedDriverName,
+      driverUsername: lockedDriverUsername,
+      vehiclePlate: matched?.vehiclePlate || '',
+      matchTokens: Array.from(tokens).filter(Boolean),
+    };
+  }, [driverOptions, currentUserDriverKey, lockedDriverName, lockedDriverUsername]);
+
+  const matchesDriverToken = useCallback(
+    (candidateRaw?: string | null, driverItem: DriverOptionItem = activeDriver): boolean => {
+      const candidate = normalizeMatchToken(candidateRaw);
+      if (!candidate) return false;
+      for (const tok of driverItem.matchTokens) {
+        if (!tok) continue;
+        if (candidate === tok) return true;
+        if (tok.length >= 3 && candidate.length >= 3 && (candidate.includes(tok) || tok.includes(candidate))) {
+          return true;
+        }
+      }
+      return false;
+    },
+    [activeDriver]
+  );
+
+  // Fetch OnlineDeliveryPlan + OnlineDeliveryPOD + DriverDailyExpenseLog from Total_DB_Online
+  const loadData = useCallback(
+    async (silent = false) => {
+      if (!onlineOpsSpreadsheetId) {
+        setLoadError('ยังไม่ได้เชื่อมต่อฐานข้อมูลจัดส่งออนไลน์ (Total_DB_Online)');
+        return;
+      }
+      if (!silent) setIsLoading(true);
+      setLoadError(null);
+      try {
+        const [planRows, remotePods, remoteLogs] = await Promise.all([
+          fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId).catch(() => []),
+          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId, { throwOnError: true }).catch(
+            () => null
+          ),
+          fetchDriverDailyExpenseLogsFromSheet(onlineOpsSpreadsheetId, { throwOnError: true }).catch(
+            () => null
+          ),
+        ]);
+
+        setAllPlanRows(planRows);
+
+        const mergedPods = mergeOnlineDeliveryPods(
+          remotePods ?? [],
+          loadLocalOnlineDeliveryPods(),
+          { remoteAuthoritative: remotePods !== null }
+        );
+        setPodRecords(mergedPods);
+        saveLocalOnlineDeliveryPods(mergedPods);
+
+        const mergedLogs = mergeDriverDailyExpenseLogs(
+          remoteLogs ?? [],
+          loadLocalDriverDailyExpenseLogs(),
+          { remoteAuthoritative: remoteLogs !== null }
+        );
+        setSavedLogs(mergedLogs);
+        saveLocalDriverDailyExpenseLogs(mergedLogs);
+      } catch (err: any) {
+        setLoadError(err?.message || 'โหลดข้อมูลค่าใช้จ่ายพนักงานขับรถไม่สำเร็จ');
+      } finally {
+        if (!silent) setIsLoading(false);
+      }
+    },
+    [onlineOpsSpreadsheetId]
+  );
+
+  useEffect(() => {
+    void loadData(false);
+  }, [loadData]);
+
+  // Compute auto-populated delivery rows (assigned routes + ACTUAL delivered 350/600/1500 ml packs)
+  // for the currently selected date + active driver
+  const autoDeliveryStats = useMemo(() => {
+    const skuRules = loadSkuPackRules();
+    const savedDateRows = allPlanRows.filter(
+      (r) =>
+        r.planDate === selectedDate &&
+        isSavedTruckPlanRow(r) &&
+        matchesDriverToken(r.assignedDriver, activeDriver)
+    );
+
+    const { groupedOrders } = groupOnlineOrdersByPostalCode(savedDateRows, {
+      planDateIso: selectedDate,
+      skuRules,
+    });
+
+    const podsForDate = podRecords.filter((p) => {
+      if (p.planDate && p.planDate !== selectedDate) return false;
+      return true;
+    });
+
+    const podByOrderKey = new Map<string, OnlineDeliveryPodRecord>();
+    for (const p of podsForDate) {
+      const k = String(p.orderNumber || '').trim().toUpperCase();
+      if (k && !podByOrderKey.has(k)) podByOrderKey.set(k, p);
+    }
+
+    // Aggregate per route (assignedRoute)
+    const routeBuckets = new Map<
+      string,
+      {
+        routeLabel: string;
+        qty350ml: number;
+        qty600ml: number;
+        qty1500ml: number;
+        completedCount: number;
+        totalPlannedCount: number;
+      }
+    >();
+
+    let resolvedPlateFromData = activeDriver.vehiclePlate || '';
+    const seenOrderNumbers = new Set<string>();
+
+    for (const ord of groupedOrders) {
+      const orderKey = String(ord.orderNumber || '').trim().toUpperCase();
+      if (orderKey) seenOrderNumbers.add(orderKey);
+
+      const pod = podByOrderKey.get(orderKey);
+      if (!resolvedPlateFromData && pod?.vehiclePlate) {
+        resolvedPlateFromData = pod.vehiclePlate.trim();
+      }
+
+      const routeRaw = String(ord.assignedRoute || pod?.assignedRoute || '').trim();
+      const routeLabel = routeRaw
+        ? routeRaw.startsWith('ออนไลน์')
+          ? routeRaw
+          : `ออนไลน์ (${routeRaw})`
+        : 'ออนไลน์';
+
+      if (!routeBuckets.has(routeLabel)) {
+        routeBuckets.set(routeLabel, {
+          routeLabel,
+          qty350ml: 0,
+          qty600ml: 0,
+          qty1500ml: 0,
+          completedCount: 0,
+          totalPlannedCount: 0,
+        });
+      }
+      const bucket = routeBuckets.get(routeLabel)!;
+      if (ord.deliveryStatus !== 'cancelled') {
+        bucket.totalPlannedCount += 1;
+      }
+
+      const isDelivered = pod?.status === 'completed' || ord.deliveryStatus === 'completed';
+      if (isDelivered) {
+        bucket.completedCount += 1;
+        const hasPodBreakdown =
+          pod &&
+          (Number(pod.qty350ml || 0) > 0 ||
+            Number(pod.qty600ml || 0) > 0 ||
+            Number(pod.qty1500ml || 0) > 0);
+        if (hasPodBreakdown && pod) {
+          bucket.qty350ml += Number(pod.qty350ml || 0);
+          bucket.qty600ml += Number(pod.qty600ml || 0);
+          bucket.qty1500ml += Number(pod.qty1500ml || 0);
+        } else {
+          const breakdown = computeOrderWaterBreakdown(ord);
+          bucket.qty350ml += breakdown.qty350ml;
+          bucket.qty600ml += breakdown.qty600ml;
+          bucket.qty1500ml += breakdown.qty1500ml;
+        }
+      }
+    }
+
+    // Also include completed POD records for this driver & date that might not be in current planRows
+    for (const pod of podsForDate) {
+      if (pod.status !== 'completed') continue;
+      const orderKey = String(pod.orderNumber || '').trim().toUpperCase();
+      if (orderKey && seenOrderNumbers.has(orderKey)) continue;
+      if (
+        !matchesDriverToken(pod.driverName, activeDriver) &&
+        !matchesDriverToken(pod.vehiclePlate, activeDriver)
+      ) {
+        continue;
+      }
+      if (!resolvedPlateFromData && pod.vehiclePlate) {
+        resolvedPlateFromData = pod.vehiclePlate.trim();
+      }
+      const routeRaw = String(pod.assignedRoute || '').trim();
+      const routeLabel = routeRaw
+        ? routeRaw.startsWith('ออนไลน์')
+          ? routeRaw
+          : `ออนไลน์ (${routeRaw})`
+        : 'ออนไลน์';
+      if (!routeBuckets.has(routeLabel)) {
+        routeBuckets.set(routeLabel, {
+          routeLabel,
+          qty350ml: 0,
+          qty600ml: 0,
+          qty1500ml: 0,
+          completedCount: 0,
+          totalPlannedCount: 0,
+        });
+      }
+      const bucket = routeBuckets.get(routeLabel)!;
+      bucket.completedCount += 1;
+      bucket.totalPlannedCount += 1;
+      bucket.qty350ml += Number(pod.qty350ml || 0);
+      bucket.qty600ml += Number(pod.qty600ml || 0);
+      bucket.qty1500ml += Number(pod.qty1500ml || 0);
+    }
+
+    const bucketList = Array.from(routeBuckets.values()).slice(0, MAX_DELIVERY_ROWS);
+    const autoRows: DriverDailyDeliveryRow[] =
+      bucketList.length > 0
+        ? bucketList.map((b, idx) => ({
+            rowNo: idx + 1,
+            startMileage: '',
+            endMileage: '',
+            docNo: '',
+            customerRoute: b.routeLabel,
+            qty350ml: b.qty350ml,
+            qty600ml: b.qty600ml,
+            qty1500ml: b.qty1500ml,
+          }))
+        : [createEmptyDeliveryRow(1)];
+
+    const totalCompletedOrders = bucketList.reduce((s, b) => s + b.completedCount, 0);
+    const totalPlannedOrders = bucketList.reduce((s, b) => s + b.totalPlannedCount, 0);
+
+    return {
+      rows: autoRows,
+      hasAssignedRoutes: bucketList.length > 0,
+      resolvedPlate: resolvedPlateFromData,
+      totalCompletedOrders,
+      totalPlannedOrders,
+    };
+  }, [allPlanRows, podRecords, selectedDate, activeDriver, matchesDriverToken]);
+
+  // Existing saved log for (selectedDate, activeDriver)
+  const existingSavedLog = useMemo(() => {
+    const targetLogId = buildLogId(selectedDate, activeDriver.driverUsername || activeDriver.driverName);
+    return (
+      savedLogs.find((l) => l.logId.toUpperCase() === targetLogId.toUpperCase()) ||
+      savedLogs.find(
+        (l) =>
+          l.logDate === selectedDate &&
+          (matchesDriverToken(l.driverUsername, activeDriver) ||
+            matchesDriverToken(l.driverName, activeDriver))
+      ) ||
+      null
+    );
+  }, [savedLogs, selectedDate, activeDriver, matchesDriverToken]);
+
+  const buildInitialFormState = useCallback((): ExpenseFormState => {
+    const targetLogId =
+      existingSavedLog?.logId ||
+      buildLogId(selectedDate, activeDriver.driverUsername || activeDriver.driverName);
+
+    if (existingSavedLog) {
+      const rows =
+        existingSavedLog.deliveryRows && existingSavedLog.deliveryRows.length > 0
+          ? existingSavedLog.deliveryRows.slice(0, MAX_DELIVERY_ROWS).map((r, i) => ({
+              ...r,
+              rowNo: i + 1,
+            }))
+          : autoDeliveryStats.rows;
+
+      return {
+        logId: targetLogId,
+        logDate: selectedDate,
+        vehiclePlate: existingSavedLog.vehiclePlate || autoDeliveryStats.resolvedPlate || activeDriver.vehiclePlate || '',
+        driverName: lockedDriverName,
+        driverUsername: lockedDriverUsername,
+        helperName: existingSavedLog.helperName || '',
+        deliveryRows: rows,
+        cashAdvance: existingSavedLog.cashAdvance ? String(existingSavedLog.cashAdvance) : '',
+        fuelCost: existingSavedLog.fuelCost ? String(existingSavedLog.fuelCost) : '',
+        fuelMileage: existingSavedLog.fuelMileage || '',
+        tollFee: existingSavedLog.tollFee ? String(existingSavedLog.tollFee) : '',
+        parkingFee: existingSavedLog.parkingFee ? String(existingSavedLog.parkingFee) : '',
+        allowanceFee: existingSavedLog.allowanceFee ? String(existingSavedLog.allowanceFee) : '',
+        extraAdvance: existingSavedLog.extraAdvance ? String(existingSavedLog.extraAdvance) : '',
+        otherExpense: existingSavedLog.otherExpense ? String(existingSavedLog.otherExpense) : '',
+      };
+    }
+
+    return {
+      logId: targetLogId,
+      logDate: selectedDate,
+      vehiclePlate: autoDeliveryStats.resolvedPlate || activeDriver.vehiclePlate || '',
+      driverName: lockedDriverName,
+      driverUsername: lockedDriverUsername,
+      helperName: '',
+      deliveryRows: autoDeliveryStats.rows,
+      cashAdvance: '',
+      fuelCost: '',
+      fuelMileage: '',
+      tollFee: '',
+      parkingFee: '',
+      allowanceFee: '',
+      extraAdvance: '',
+      otherExpense: '',
+    };
+  }, [existingSavedLog, selectedDate, activeDriver, autoDeliveryStats, lockedDriverName, lockedDriverUsername]);
+
+  const [formState, setFormState] = useState<ExpenseFormState>(() => buildInitialFormState());
+  const [hasUnsavedEdits, setHasUnsavedEdits] = useState<boolean>(false);
+
+  // Sync form state whenever selectedDate, activeDriver, or loaded remote data changes
+  // (only if user hasn't started typing unsaved edits on the exact same scope)
+  const formScopeSignature = `${selectedDate}::${activeDriver.key}::${existingSavedLog?.updatedAt || 'new'}::${
+    existingSavedLog ? 'saved' : `${autoDeliveryStats.totalCompletedOrders}-${autoDeliveryStats.rows.length}-${autoDeliveryStats.resolvedPlate}`
+  }`;
+
+  const [appliedScopeSig, setAppliedScopeSig] = useState<string>('');
+  useEffect(() => {
+    const scopePrefix = `${selectedDate}::${activeDriver.key}::`;
+    const isSameDriverDate = appliedScopeSig.startsWith(scopePrefix);
+    if (isSameDriverDate && hasUnsavedEdits) return;
+    if (appliedScopeSig === formScopeSignature) return;
+    setFormState(buildInitialFormState());
+    setAppliedScopeSig(formScopeSignature);
+    setHasUnsavedEdits(false);
+  }, [formScopeSignature, appliedScopeSig, selectedDate, activeDriver.key, hasUnsavedEdits, buildInitialFormState]);
+
+  const handleSyncLatestDeliveryData = () => {
+    setFormState((prev) => {
+      // Preserve user-entered mileages & docNos on matching row index while refreshing route + delivered pack counts
+      const mergedRows = autoDeliveryStats.rows.map((autoRow, idx) => {
+        const existing = prev.deliveryRows[idx];
+        return {
+          ...autoRow,
+          rowNo: idx + 1,
+          startMileage: existing?.startMileage || '',
+          endMileage: existing?.endMileage || '',
+          docNo: existing?.docNo || '',
+        };
+      });
+      // Keep any extra manual rows beyond auto rows (up to 7)
+      const extraRows = prev.deliveryRows
+        .slice(mergedRows.length)
+        .filter((r) => r.customerRoute.trim() || r.startMileage.trim() || r.endMileage.trim() || r.qty350ml > 0 || r.qty600ml > 0 || r.qty1500ml > 0);
+      const combined = [...mergedRows, ...extraRows]
+        .slice(0, MAX_DELIVERY_ROWS)
+        .map((r, i) => ({ ...r, rowNo: i + 1 }));
+
+      return {
+        ...prev,
+        vehiclePlate: prev.vehiclePlate || autoDeliveryStats.resolvedPlate || activeDriver.vehiclePlate || '',
+        deliveryRows: combined.length > 0 ? combined : [createEmptyDeliveryRow(1)],
+      };
+    });
+    setHasUnsavedEdits(true);
+    onShowToast?.(
+      'success',
+      'อัปเดตสายวิ่งและยอดแพ็คส่งจริงแล้ว',
+      `ดึงข้อมูลส่งสำเร็จ ${autoDeliveryStats.totalCompletedOrders} ออเดอร์ ของวันที่ ${formatThaiShortDate(selectedDate)}`
+    );
+  };
+
+  const updateFormField = <K extends keyof ExpenseFormState>(key: K, value: ExpenseFormState[K]) => {
+    setFormState((prev) => ({ ...prev, [key]: value }));
+    setHasUnsavedEdits(true);
+  };
+
+  const updateDeliveryRow = (
+    idx: number,
+    field: keyof DriverDailyDeliveryRow,
+    value: string | number
+  ) => {
+    setFormState((prev) => {
+      const nextRows = prev.deliveryRows.map((row, i) =>
+        i === idx ? { ...row, [field]: value } : row
+      );
+      return { ...prev, deliveryRows: nextRows };
+    });
+    setHasUnsavedEdits(true);
+  };
+
+  const handleAddDeliveryRow = () => {
+    setFormState((prev) => {
+      if (prev.deliveryRows.length >= MAX_DELIVERY_ROWS) return prev;
+      return {
+        ...prev,
+        deliveryRows: [...prev.deliveryRows, createEmptyDeliveryRow(prev.deliveryRows.length + 1)],
+      };
+    });
+    setHasUnsavedEdits(true);
+  };
+
+  const handleRemoveDeliveryRow = (idx: number) => {
+    setFormState((prev) => {
+      if (prev.deliveryRows.length <= 1) {
+        return { ...prev, deliveryRows: [createEmptyDeliveryRow(1)] };
+      }
+      const next = prev.deliveryRows
+        .filter((_, i) => i !== idx)
+        .map((r, i) => ({ ...r, rowNo: i + 1 }));
+      return { ...prev, deliveryRows: next };
+    });
+    setHasUnsavedEdits(true);
+  };
+
+  // Live computed totals & record builder
+  const computedSummary = useMemo(() => {
+    let total350 = 0;
+    let total600 = 0;
+    let total1500 = 0;
+    let firstStartMileage = '';
+    let lastEndMileage = '';
+    const routeNames: string[] = [];
+
+    for (const r of formState.deliveryRows) {
+      total350 += Math.max(0, Math.round(Number(r.qty350ml || 0)));
+      total600 += Math.max(0, Math.round(Number(r.qty600ml || 0)));
+      total1500 += Math.max(0, Math.round(Number(r.qty1500ml || 0)));
+      if (!firstStartMileage && r.startMileage.trim()) firstStartMileage = r.startMileage.trim();
+      if (r.endMileage.trim()) lastEndMileage = r.endMileage.trim();
+      if (r.customerRoute.trim() && !routeNames.includes(r.customerRoute.trim())) {
+        routeNames.push(r.customerRoute.trim());
+      }
+    }
+
+    const startNum = parseNumericInput(firstStartMileage);
+    const endNum = parseNumericInput(lastEndMileage);
+    const totalDistanceKm = startNum > 0 && endNum >= startNum ? Math.round(endNum - startNum) : 0;
+
+    const cashAdvance = parseNumericInput(formState.cashAdvance);
+    const fuelCost = parseNumericInput(formState.fuelCost);
+    const tollFee = parseNumericInput(formState.tollFee);
+    const parkingFee = parseNumericInput(formState.parkingFee);
+    const allowanceFee = parseNumericInput(formState.allowanceFee);
+    const extraAdvance = parseNumericInput(formState.extraAdvance);
+    const otherExpense = parseNumericInput(formState.otherExpense);
+
+    const totalExpenseAmount = fuelCost + tollFee + parkingFee + allowanceFee + otherExpense;
+    const netBalance = cashAdvance + extraAdvance - totalExpenseAmount;
+
+    return {
+      total350,
+      total600,
+      total1500,
+      totalPacks: total350 + total600 + total1500,
+      firstStartMileage,
+      lastEndMileage,
+      totalDistanceKm,
+      assignedRoutesSummary: routeNames.join(', '),
+      cashAdvance,
+      fuelCost,
+      tollFee,
+      parkingFee,
+      allowanceFee,
+      extraAdvance,
+      otherExpense,
+      totalExpenseAmount,
+      netBalance,
+    };
+  }, [formState]);
+
+  const buildRecordFromForm = useCallback((): DriverDailyExpenseLogRecord => {
+    const cleanRows = formState.deliveryRows
+      .slice(0, MAX_DELIVERY_ROWS)
+      .map((r, i) => ({
+        rowNo: i + 1,
+        startMileage: String(r.startMileage || '').trim(),
+        endMileage: String(r.endMileage || '').trim(),
+        docNo: String(r.docNo || '').trim(),
+        customerRoute: String(r.customerRoute || '').trim(),
+        qty350ml: Math.max(0, Math.round(Number(r.qty350ml || 0))),
+        qty600ml: Math.max(0, Math.round(Number(r.qty600ml || 0))),
+        qty1500ml: Math.max(0, Math.round(Number(r.qty1500ml || 0))),
+      }));
+
+    const lockedTodayIso = getTodayBangkokIso();
+    return {
+      logId: buildLogId(lockedTodayIso, lockedDriverUsername || lockedDriverName),
+      logDate: lockedTodayIso,
+      vehiclePlate: formState.vehiclePlate.trim(),
+      driverName: lockedDriverName,
+      driverUsername: lockedDriverUsername,
+      helperName: formState.helperName.trim(),
+      assignedRoutesSummary: computedSummary.assignedRoutesSummary,
+      startMileage: computedSummary.firstStartMileage,
+      endMileage: computedSummary.lastEndMileage,
+      totalDistanceKm: computedSummary.totalDistanceKm,
+      total350ml: computedSummary.total350,
+      total600ml: computedSummary.total600,
+      total1500ml: computedSummary.total1500,
+      cashAdvance: computedSummary.cashAdvance,
+      fuelCost: computedSummary.fuelCost,
+      fuelMileage: formState.fuelMileage.trim(),
+      tollFee: computedSummary.tollFee,
+      parkingFee: computedSummary.parkingFee,
+      allowanceFee: computedSummary.allowanceFee,
+      extraAdvance: computedSummary.extraAdvance,
+      otherExpense: computedSummary.otherExpense,
+      totalExpenseAmount: computedSummary.totalExpenseAmount,
+      deliveryRows: cleanRows,
+      updatedAt: new Date().toISOString(),
+      updatedBy: lockedDriverName,
+      sheetsRowIndex: existingSavedLog?.sheetsRowIndex,
+    };
+  }, [formState, computedSummary, lockedDriverName, lockedDriverUsername, existingSavedLog?.sheetsRowIndex]);
+
+  const handleSaveRecord = async (): Promise<DriverDailyExpenseLogRecord | null> => {
+    if (!formState.driverName.trim()) {
+      onShowToast?.('error', 'กรุณาระบุชื่อพนักงานขับรถ');
+      return null;
+    }
+
+    const record = buildRecordFromForm();
+    setIsSaving(true);
+    try {
+      // Save locally first so data is never lost
+      const nextLocal = mergeDriverDailyExpenseLogs([record], savedLogs);
+      setSavedLogs(nextLocal);
+      saveLocalDriverDailyExpenseLogs(nextLocal);
+
+      if (onlineOpsSpreadsheetId) {
+        const res = await saveDriverDailyExpenseLogToSheet(onlineOpsSpreadsheetId, record);
+        setHasUnsavedEdits(false);
+        onShowToast?.(
+          'success',
+          res.mode === 'updated' ? 'อัปเดตใบตรวจสอบและค่าใช้จ่ายแล้ว' : 'บันทึกใบตรวจสอบและค่าใช้จ่ายเรียบร้อย',
+          `บันทึกลง Total_DB_Online (DriverDailyExpenseLog) วันที่ ${formatThaiShortDate(record.logDate)}`
+        );
+        void loadData(true);
+      } else {
+        setHasUnsavedEdits(false);
+        onShowToast?.(
+          'info',
+          'บันทึกในเครื่องแล้ว (ยังไม่ได้เชื่อมฐานข้อมูลออนไลน์)',
+          'กรุณาตรวจสอบการเชื่อมต่อ Total_DB_Online ในหน้าตั้งค่าระบบ'
+        );
+      }
+      return record;
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'บันทึกขึ้นฐานข้อมูลไม่สำเร็จ (สำรองไว้ในเครื่องแล้ว)',
+        err?.message || 'กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองบันทึกอีกครั้ง'
+      );
+      return record;
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handlePrintRecord = async (recordToPrint: DriverDailyExpenseLogRecord) => {
+    try {
+      await printDriverDailyExpenseForm(recordToPrint);
+    } catch (err: any) {
+      onShowToast?.('error', 'สั่งพิมพ์ไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+    }
+  };
+
+  const handleDeleteLog = async (rec: DriverDailyExpenseLogRecord) => {
+    setDeletingLogId(rec.logId);
+    try {
+      if (onlineOpsSpreadsheetId) {
+        await deleteDriverDailyExpenseLogFromSheet(onlineOpsSpreadsheetId, rec.logId);
+      }
+      const next = savedLogs.filter((item) => item.logId !== rec.logId);
+      setSavedLogs(next);
+      saveLocalDriverDailyExpenseLogs(next);
+      onShowToast?.('success', 'ลบรายการเรียบร้อย', `ลบใบตรวจสอบวันที่ ${formatThaiShortDate(rec.logDate)} แล้ว`);
+    } catch (err: any) {
+      onShowToast?.('error', 'ลบรายการไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+    } finally {
+      setDeletingLogId(null);
+    }
+  };
+
+  const isOwnTodayRecord = useCallback(
+    (rec: DriverDailyExpenseLogRecord): boolean => {
+      if (rec.logDate !== selectedDate) return false;
+      return (
+        (lockedDriverUsername !== '' &&
+          normalizeMatchToken(rec.driverUsername) === normalizeMatchToken(lockedDriverUsername)) ||
+        (lockedDriverName !== '' &&
+          normalizeMatchToken(rec.driverName) === normalizeMatchToken(lockedDriverName))
+      );
+    },
+    [selectedDate, lockedDriverUsername, lockedDriverName]
+  );
+
+  const handleOpenHistoryForEdit = (rec: DriverDailyExpenseLogRecord) => {
+    if (!isOwnTodayRecord(rec)) {
+      setPreviewRecord(rec);
+      return;
+    }
+    setHasUnsavedEdits(false);
+    setActiveSubTab('form');
+  };
+
+  // History list scoped by permission
+  const visibleHistoryLogs = useMemo(() => {
+    const searchLower = historySearch.trim().toLowerCase();
+    return savedLogs.filter((rec) => {
+      if (!canViewAllDrivers) {
+        const ownDriver = driverOptions.find((d) => d.key === currentUserDriverKey);
+        const matchesOwn =
+          (ownDriver &&
+            (matchesDriverToken(rec.driverUsername, ownDriver) ||
+              matchesDriverToken(rec.driverName, ownDriver))) ||
+          normalizeMatchToken(rec.driverUsername) === normalizeMatchToken(currentUser.username) ||
+          normalizeMatchToken(rec.driverName) === normalizeMatchToken(currentUser.name);
+        if (!matchesOwn) return false;
+      } else if (historyDriverFilter !== '__all__') {
+        const target = driverOptions.find((d) => d.key === historyDriverFilter);
+        if (
+          target &&
+          !matchesDriverToken(rec.driverUsername, target) &&
+          !matchesDriverToken(rec.driverName, target)
+        ) {
+          return false;
+        }
+      }
+
+      if (historyDateFilter && rec.logDate !== historyDateFilter) return false;
+
+      if (searchLower) {
+        const hay = `${rec.vehiclePlate} ${rec.driverName} ${rec.helperName} ${rec.assignedRoutesSummary} ${rec.logDate}`.toLowerCase();
+        if (!hay.includes(searchLower)) return false;
+      }
+      return true;
+    });
+  }, [
+    savedLogs,
+    canViewAllDrivers,
+    driverOptions,
+    currentUserDriverKey,
+    matchesDriverToken,
+    currentUser.username,
+    currentUser.name,
+    historyDriverFilter,
+    historyDateFilter,
+    historySearch,
+  ]);
+
+  const previewHtml = useMemo(
+    () => (previewRecord ? buildDriverDailyExpensePrintHtml(previewRecord) : ''),
+    [previewRecord]
+  );
+
+  return (
+    <div className="w-full max-w-[1440px] mx-auto space-y-4 pb-8">
+      {/* Operational Header Bar */}
+      <div className="bg-white rounded-xl border border-slate-200 px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+            <Wallet className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight truncate">
+              บันทึกค่าใช้จ่ายและใบตรวจสอบรับ-ส่งสินค้าประจำวัน
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5 truncate">
+              ฐานข้อมูล Total_DB_Online · ชีท DriverDailyExpenseLog
+              {existingSavedLog ? ` · บันทึกล่าสุด ${existingSavedLog.updatedBy || '-'}` : ' · ยังไม่บันทึกวันนี้'}
+            </p>
+          </div>
+        </div>
+
+        {/* Controls: Sub-tabs + Refresh */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div
+            role="tablist"
+            aria-label="มุมมองเมนูบันทึกค่าใช้จ่าย"
+            className="inline-flex items-center bg-slate-100 p-1 rounded-lg gap-1"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === 'form'}
+              onClick={() => setActiveSubTab('form')}
+              className={`h-9 px-3.5 rounded-md text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                activeSubTab === 'form'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              <span>ฟอร์มบันทึกประจำวัน</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === 'history'}
+              onClick={() => setActiveSubTab('history')}
+              className={`h-9 px-3.5 rounded-md text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer tabular-nums ${
+                activeSubTab === 'history'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>ประวัติย้อนหลัง ({visibleHistoryLogs.length})</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => loadData(false)}
+            disabled={isLoading}
+            className="h-10 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            <span>รีเฟรช</span>
+          </button>
+        </div>
+      </div>
+
+      {loadError && (
+        <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 flex items-center gap-2.5 text-xs sm:text-sm text-rose-800">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      {!sheetsConnected && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex items-center gap-2.5 text-xs sm:text-sm text-amber-900">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>ยังไม่ได้ตั้งค่าการเชื่อมต่อ Google Sheets ระบบจะสำรองข้อมูลไว้ในอุปกรณ์ชั่วคราว</span>
+        </div>
+      )}
+
+      {activeSubTab === 'form' ? (
+        <div className="space-y-4">
+          {/* Locked Today Date & Logged-In Driver Strip + Live Summary Strip */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-4 border-b border-slate-100">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:items-end gap-3 flex-1">
+                <div>
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 mb-1.5">
+                    <Lock className="w-3.5 h-3.5 text-slate-400" />
+                    <span>วันที่บันทึก / วิ่งงาน (ล็อควันที่ปัจจุบัน)</span>
+                  </label>
+                  <div className="relative">
+                    <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      readOnly
+                      disabled
+                      value={formatThaiShortDate(selectedDate)}
+                      aria-label="วันที่บันทึก (ล็อควันที่ปัจจุบัน)"
+                      className="w-full sm:w-52 h-11 pl-9 pr-3 rounded-lg border border-slate-200 bg-slate-100 text-sm font-bold text-slate-700 cursor-not-allowed select-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="min-w-[220px]">
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 mb-1.5">
+                    <Lock className="w-3.5 h-3.5 text-slate-400" />
+                    <span>ผู้ทำเอกสาร / พนักงานขับรถ</span>
+                  </label>
+                  <div className="relative">
+                    <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      readOnly
+                      disabled
+                      value={lockedDriverName}
+                      aria-label="ชื่อพนักงานขับรถผู้ทำเอกสาร"
+                      className="w-full h-11 pl-9 pr-3 rounded-lg border border-slate-200 bg-slate-100 text-sm font-bold text-slate-700 cursor-not-allowed select-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSyncLatestDeliveryData}
+                    className="h-11 px-3.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>ดึงสายวิ่งและยอดส่งจริงล่าสุด</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="text-xs text-slate-500 flex items-center gap-2 shrink-0">
+                {existingSavedLog ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="font-semibold text-emerald-700">บันทึกแล้ว</span>
+                  </>
+                ) : (
+                  <span>ฉบับร่างใหม่ · วันที่ {formatThaiShortDate(selectedDate)}</span>
+                )}
+              </div>
+            </div>
+
+            {/* 4-Column Quantitative KPI Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+                <div className="text-[11px] font-semibold text-slate-500">ยอดส่งจริงรวม (3 ขนาด)</div>
+                <div className="text-lg font-extrabold text-slate-900 tabular-nums mt-0.5">
+                  {computedSummary.totalPacks.toLocaleString('th-TH')} แพ็ค
+                </div>
+                <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                  350ml: {computedSummary.total350} · 600ml: {computedSummary.total600} · 1500ml: {computedSummary.total1500}
+                </div>
+              </div>
+
+              <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+                <div className="text-[11px] font-semibold text-slate-500">ระยะทางวิ่งรวม</div>
+                <div className="text-lg font-extrabold text-slate-900 tabular-nums mt-0.5">
+                  {computedSummary.totalDistanceKm > 0
+                    ? `${computedSummary.totalDistanceKm.toLocaleString('th-TH')} กม.`
+                    : '-'}
+                </div>
+                <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                  ไป {computedSummary.firstStartMileage || '-'} → กลับ {computedSummary.lastEndMileage || '-'}
+                </div>
+              </div>
+
+              <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+                <div className="text-[11px] font-semibold text-slate-500">ค่าใช้จ่ายขนส่งรวม</div>
+                <div className="text-lg font-extrabold text-slate-900 tabular-nums mt-0.5">
+                  {computedSummary.totalExpenseAmount.toLocaleString('th-TH', { maximumFractionDigits: 2 })} บาท
+                </div>
+                <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                  น้ำมัน + ทางด่วน + จอดรถ + เบี้ยเลี้ยง + อื่นๆ
+                </div>
+              </div>
+
+              <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
+                <div className="text-[11px] font-semibold text-slate-500">
+                  {computedSummary.netBalance >= 0 ? 'เงินทอนคืนบริษัท' : 'ยอดเบิกเพิ่มสุทธิ'}
+                </div>
+                <div
+                  className={`text-lg font-extrabold tabular-nums mt-0.5 ${
+                    computedSummary.netBalance >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {Math.abs(computedSummary.netBalance).toLocaleString('th-TH', { maximumFractionDigits: 2 })} บาท
+                </div>
+                <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                  เบิกไป {(computedSummary.cashAdvance + computedSummary.extraAdvance).toLocaleString('th-TH')} บาท
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Section 1: Header Info (Vehicle Plate, Driver, Helper, Date) */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                  1. ข้อมูลรถและผู้ปฏิบัติงาน
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  ดึงหมายเลขทะเบียนรถและชื่อพนักงานขับรถจากฐานข้อมูลอัตโนมัติ กรอกชื่อเด็กติดรถเพิ่มเติมได้
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  หมายเลขทะเบียนรถ
+                </label>
+                <div className="relative">
+                  <Truck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={formState.vehiclePlate}
+                    onChange={(e) => updateFormField('vehiclePlate', e.target.value)}
+                    placeholder="เช่น 2 ฒฮ 731"
+                    className="w-full h-11 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mb-1.5">
+                  <Lock className="w-3.5 h-3.5 text-slate-400" />
+                  <span>พนักงานขับรถ (ล็อคตามบัญชีที่เข้าใช้)</span>
+                </label>
+                <input
+                  type="text"
+                  readOnly
+                  disabled
+                  value={lockedDriverName}
+                  className="w-full h-11 px-3 rounded-lg border border-slate-200 bg-slate-100 text-sm font-bold text-slate-700 cursor-not-allowed select-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  เด็กติดรถ (กรอกเพิ่มเติม)
+                </label>
+                <input
+                  type="text"
+                  value={formState.helperName}
+                  onChange={(e) => updateFormField('helperName', e.target.value)}
+                  placeholder="ระบุชื่อเด็กติดรถ (ถ้ามี)"
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 mb-1.5">
+                  <Lock className="w-3.5 h-3.5 text-slate-400" />
+                  <span>วันที่บนเอกสาร (ล็อควันที่ปัจจุบัน)</span>
+                </label>
+                <input
+                  type="text"
+                  readOnly
+                  disabled
+                  value={formatThaiShortDate(selectedDate)}
+                  className="w-full h-11 px-3 rounded-lg border border-slate-200 bg-slate-100 text-sm font-bold text-slate-700 cursor-not-allowed select-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Section 2: Delivery Rows (Auto-populated routes & 3-size delivered packs, up to 7 rows) */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                  2. รายการรับ-ส่งสินค้าประจำวัน ({formState.deliveryRows.length}/{MAX_DELIVERY_ROWS} แถว)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  ดึงสายวิ่งงานและจำนวนแพ็คส่งสำเร็จจริงแยก 3 ขนาดอัตโนมัติ · กรอกเลขไมล์ไป-กลับ และเพิ่มแถวเองได้สูงสุด 7 แถว
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddDeliveryRow}
+                disabled={formState.deliveryRows.length >= MAX_DELIVERY_ROWS}
+                className="h-10 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>เพิ่มแถวรายการ</span>
+              </button>
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden lg:block overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-700">
+                    <th className="py-2.5 px-2.5 text-center w-12">ลำดับ</th>
+                    <th className="py-2.5 px-2.5 w-28">เลขไมล์ไป</th>
+                    <th className="py-2.5 px-2.5 w-28">เลขไมล์กลับ</th>
+                    <th className="py-2.5 px-2.5 w-32">เลขที่เอกสาร</th>
+                    <th className="py-2.5 px-2.5 min-w-[210px]">ชื่อลูกค้า (สายวิ่งงาน)</th>
+                    <th className="py-2.5 px-2.5 text-right w-24">IORA 350 ML</th>
+                    <th className="py-2.5 px-2.5 text-right w-24">IORA 600 ML</th>
+                    <th className="py-2.5 px-2.5 text-right w-24">IORA 1500 ML</th>
+                    <th className="py-2.5 px-2 text-center w-12">ลบ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-sm">
+                  {formState.deliveryRows.map((row, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50/70">
+                      <td className="py-2 px-2.5 text-center font-bold text-slate-600 tabular-nums">
+                        {idx + 1}
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={row.startMileage}
+                          onChange={(e) => updateDeliveryRow(idx, 'startMileage', e.target.value)}
+                          placeholder="ไมล์ไป"
+                          className="w-full h-9 px-2.5 rounded-md border border-slate-300 text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={row.endMileage}
+                          onChange={(e) => updateDeliveryRow(idx, 'endMileage', e.target.value)}
+                          placeholder="ไมล์กลับ"
+                          className="w-full h-9 px-2.5 rounded-md border border-slate-300 text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          value={row.docNo}
+                          onChange={(e) => updateDeliveryRow(idx, 'docNo', e.target.value)}
+                          placeholder="ถ้ามี"
+                          className="w-full h-9 px-2.5 rounded-md border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="text"
+                          value={row.customerRoute}
+                          onChange={(e) => updateDeliveryRow(idx, 'customerRoute', e.target.value)}
+                          placeholder="เช่น ออนไลน์ (บางพลี)"
+                          className="w-full h-9 px-2.5 rounded-md border border-slate-300 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="number"
+                          min={0}
+                          value={row.qty350ml || ''}
+                          onChange={(e) =>
+                            updateDeliveryRow(idx, 'qty350ml', parseNumericInput(e.target.value))
+                          }
+                          placeholder="0"
+                          className="w-full h-9 px-2 rounded-md border border-slate-300 text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="number"
+                          min={0}
+                          value={row.qty600ml || ''}
+                          onChange={(e) =>
+                            updateDeliveryRow(idx, 'qty600ml', parseNumericInput(e.target.value))
+                          }
+                          placeholder="0"
+                          className="w-full h-9 px-2 rounded-md border border-slate-300 text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="number"
+                          min={0}
+                          value={row.qty1500ml || ''}
+                          onChange={(e) =>
+                            updateDeliveryRow(idx, 'qty1500ml', parseNumericInput(e.target.value))
+                          }
+                          placeholder="0"
+                          className="w-full h-9 px-2 rounded-md border border-slate-300 text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                        />
+                      </td>
+                      <td className="py-2 px-2 text-center">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDeliveryRow(idx)}
+                          title="ลบแถวนี้"
+                          aria-label={`ลบแถวที่ ${idx + 1}`}
+                          className="w-8 h-8 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 inline-flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-50 border-t border-slate-200 font-bold text-xs text-slate-800">
+                    <td colSpan={5} className="py-2.5 px-3 text-right">
+                      รวมยอดส่งจริงทั้งหมด
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-nums text-sm">
+                      {computedSummary.total350.toLocaleString('th-TH')}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-nums text-sm">
+                      {computedSummary.total600.toLocaleString('th-TH')}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-nums text-sm">
+                      {computedSummary.total1500.toLocaleString('th-TH')}
+                    </td>
+                    <td />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+
+            {/* Mobile Stacked Cards (Touch-Friendly >= 44px targets) */}
+            <div className="lg:hidden space-y-3">
+              {formState.deliveryRows.map((row, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-700">ลำดับที่ {idx + 1}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveDeliveryRow(idx)}
+                      className="h-8 px-2.5 rounded-md text-xs font-semibold text-rose-600 hover:bg-rose-50 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>ลบแถว</span>
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      ชื่อลูกค้า / สายวิ่งงาน
+                    </label>
+                    <input
+                      type="text"
+                      value={row.customerRoute}
+                      onChange={(e) => updateDeliveryRow(idx, 'customerRoute', e.target.value)}
+                      placeholder="เช่น ออนไลน์ (บางพลี)"
+                      className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        เลขไมล์ไป
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={row.startMileage}
+                        onChange={(e) => updateDeliveryRow(idx, 'startMileage', e.target.value)}
+                        placeholder="เลขไมล์ไป"
+                        className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        เลขไมล์กลับ
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={row.endMileage}
+                        onChange={(e) => updateDeliveryRow(idx, 'endMileage', e.target.value)}
+                        placeholder="เลขไมล์กลับ"
+                        className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      เลขที่เอกสาร (ถ้ามี)
+                    </label>
+                    <input
+                      type="text"
+                      value={row.docNo}
+                      onChange={(e) => updateDeliveryRow(idx, 'docNo', e.target.value)}
+                      placeholder="เลขที่เอกสาร"
+                      className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        IORA 350 ML
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={row.qty350ml || ''}
+                        onChange={(e) =>
+                          updateDeliveryRow(idx, 'qty350ml', parseNumericInput(e.target.value))
+                        }
+                        placeholder="0"
+                        className="w-full h-11 px-2.5 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        IORA 600 ML
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={row.qty600ml || ''}
+                        onChange={(e) =>
+                          updateDeliveryRow(idx, 'qty600ml', parseNumericInput(e.target.value))
+                        }
+                        placeholder="0"
+                        className="w-full h-11 px-2.5 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        IORA 1500 ML
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={row.qty1500ml || ''}
+                        onChange={(e) =>
+                          updateDeliveryRow(idx, 'qty1500ml', parseNumericInput(e.target.value))
+                        }
+                        placeholder="0"
+                        className="w-full h-11 px-2.5 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Section 3: Transport Expenses (Exact 8 Fields from Paper Form) */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                3. คิดค่าใช้จ่ายขนส่ง (8 หัวข้อตามแบบฟอร์ม)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                กรอกเฉพาะรายการที่มีค่าใช้จ่าย ช่องที่ว่างจะเว้นว่างไว้บนเอกสารสั่งพิมพ์
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  เบิกเงินไป (บาท)
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  value={formState.cashAdvance}
+                  onChange={(e) => updateFormField('cashAdvance', e.target.value)}
+                  placeholder="0"
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  เติมน้ำมัน (บาท)
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  value={formState.fuelCost}
+                  onChange={(e) => updateFormField('fuelCost', e.target.value)}
+                  placeholder="0"
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  เลขไมล์เติม
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={formState.fuelMileage}
+                  onChange={(e) => updateFormField('fuelMileage', e.target.value)}
+                  placeholder="เลขไมล์ขณะเติม"
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  ค่าทางด่วน (บาท)
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  value={formState.tollFee}
+                  onChange={(e) => updateFormField('tollFee', e.target.value)}
+                  placeholder="0"
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  ค่าที่จอดรถ (บาท)
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  value={formState.parkingFee}
+                  onChange={(e) => updateFormField('parkingFee', e.target.value)}
+                  placeholder="0"
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  เบี้ยเลี้ยง (บาท)
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  value={formState.allowanceFee}
+                  onChange={(e) => updateFormField('allowanceFee', e.target.value)}
+                  placeholder="0"
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  เบิกเพิ่ม (บาท)
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  value={formState.extraAdvance}
+                  onChange={(e) => updateFormField('extraAdvance', e.target.value)}
+                  placeholder="0"
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  อื่นๆ (บาท)
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  value={formState.otherExpense}
+                  onChange={(e) => updateFormField('otherExpense', e.target.value)}
+                  placeholder="0"
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-right text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+            </div>
+
+            {/* Action Footer */}
+            <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+              <div className="text-xs text-slate-500">
+                ขนาดเอกสารพิมพ์: <strong className="text-slate-700">A4 แนวตั้ง (ครึ่งบนของหน้ากระดาษ)</strong>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPreviewRecord(buildRecordFromForm())}
+                  className="h-11 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>ดูตัวอย่างใบพิมพ์</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const saved = await handleSaveRecord();
+                    if (saved) await handlePrintRecord(saved);
+                  }}
+                  disabled={isSaving}
+                  className="h-11 px-4 rounded-lg border border-slate-900 bg-white hover:bg-slate-100 text-slate-900 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>บันทึกและสั่งพิมพ์</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSaveRecord()}
+                  disabled={isSaving}
+                  className="h-11 px-5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer"
+                >
+                  {isSaving ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Save className="w-4 h-4" />
+                  )}
+                  <span>บันทึกข้อมูล</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Tab 2: History Table */
+        <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="ค้นหาทะเบียนรถ, ชื่อคนขับ, เด็กติดรถ, สายวิ่ง..."
+                className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={historyDateFilter}
+                onChange={(e) => setHistoryDateFilter(e.target.value)}
+                aria-label="กรองตามวันที่"
+                className="h-10 px-3 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800"
+              />
+              {historyDateFilter && (
+                <button
+                  type="button"
+                  onClick={() => setHistoryDateFilter('')}
+                  className="h-10 px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  ทุกวัน
+                </button>
+              )}
+
+              {canViewAllDrivers && (
+                <select
+                  value={historyDriverFilter}
+                  onChange={(e) => setHistoryDriverFilter(e.target.value)}
+                  aria-label="กรองตามพนักงานขับรถ"
+                  className="h-10 px-3 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 bg-white"
+                >
+                  <option value="__all__">พนักงานขับรถทุกคน</option>
+                  {driverOptions.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.driverName}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </div>
+
+          {visibleHistoryLogs.length === 0 ? (
+            <div className="py-14 text-center space-y-2 border border-dashed border-slate-200 rounded-xl">
+              <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+              <div className="text-sm font-bold text-slate-700">ยังไม่มีประวัติการบันทึก</div>
+              <p className="text-xs text-slate-500">
+                เมื่อบันทึกใบตรวจสอบการรับ-ส่งสินค้าประจำวัน รายการจะแสดงที่นี่เพื่อให้ดูย้อนหลังหรือสั่งพิมพ์ซ้ำได้
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('form')}
+                className="mt-2 h-10 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                ไปหน้าบันทึกข้อมูลวันนี้
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-700">
+                    <th className="py-2.5 px-3 whitespace-nowrap">วันที่</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">ทะเบียนรถ</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">พนักงานขับรถ / เด็กติดรถ</th>
+                    <th className="py-2.5 px-3">สายวิ่งงาน</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">350 / 600 / 1500</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">เลขไมล์ (กม.)</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">ค่าใช้จ่ายรวม</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">จัดการ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-xs sm:text-sm">
+                  {visibleHistoryLogs.map((rec) => (
+                    <tr key={rec.logId} className="hover:bg-slate-50/80">
+                      <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                        {formatThaiShortDate(rec.logDate)}
+                      </td>
+                      <td className="py-2.5 px-3 font-bold text-slate-800 whitespace-nowrap">
+                        {rec.vehiclePlate || '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-800">
+                        <div className="font-semibold">{rec.driverName || '-'}</div>
+                        {rec.helperName && (
+                          <div className="text-[11px] text-slate-500">เด็กติดรถ: {rec.helperName}</div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-700 max-w-[240px] truncate">
+                        {rec.assignedRoutesSummary || '-'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-semibold tabular-nums whitespace-nowrap text-slate-800">
+                        {rec.total350ml} / {rec.total600ml} / {rec.total1500ml}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap text-slate-700">
+                        {rec.startMileage || rec.endMileage ? (
+                          <div>
+                            <span className="font-semibold">
+                              {rec.startMileage || '-'} → {rec.endMileage || '-'}
+                            </span>
+                            {rec.totalDistanceKm > 0 && (
+                              <div className="text-[11px] text-slate-500">
+                                ({rec.totalDistanceKm.toLocaleString('th-TH')} กม.)
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          '-'
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-bold tabular-nums whitespace-nowrap text-slate-900">
+                        {rec.totalExpenseAmount.toLocaleString('th-TH', { maximumFractionDigits: 2 })} บาท
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {isOwnTodayRecord(rec) && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenHistoryForEdit(rec)}
+                              className="h-8 px-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                            >
+                              แก้ไข
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setPreviewRecord(rec)}
+                            className="h-8 px-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>ดู</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handlePrintRecord(rec)}
+                            className="h-8 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>พิมพ์</span>
+                          </button>
+                          {canViewAllDrivers && (
+                            <button
+                              type="button"
+                              disabled={deletingLogId === rec.logId}
+                              onClick={() => void handleDeleteLog(rec)}
+                              title="ลบรายการ"
+                              aria-label="ลบรายการ"
+                              className="w-8 h-8 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+                            >
+                              {deletingLogId === rec.logId ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Print Preview Modal */}
+      {previewRecord && (
+        <div
+          className="fixed inset-0 z-[1300] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="ตัวอย่างใบตรวจสอบการรับ-ส่งสินค้าประจำวัน"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                  ตัวอย่างเอกสารสั่งพิมพ์ (A4 แนวตั้ง · ครึ่งบนของหน้ากระดาษ)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  ทะเบียนรถ {previewRecord.vehiclePlate || '-'} · {previewRecord.driverName || '-'} · วันที่{' '}
+                  {formatThaiShortDate(previewRecord.logDate)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handlePrintRecord(previewRecord)}
+                  className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>สั่งพิมพ์</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewRecord(null)}
+                  aria-label="ปิดหน้าต่างตัวอย่าง"
+                  className="w-9 h-9 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 bg-slate-100 p-3 overflow-auto">
+              <iframe
+                title="ตัวอย่างใบตรวจสอบการรับ-ส่งสินค้าประจำวัน"
+                srcDoc={previewHtml}
+                className="w-full min-h-[560px] h-[66vh] rounded-lg border border-slate-300 bg-white"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

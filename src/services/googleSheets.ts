@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem, DriverDailyDeliveryRow, DriverDailyExpenseLogRecord } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
   normalizeCustomerNameKey,
@@ -76,6 +76,7 @@ export const DAILY_ROUTE_SCHEDULES_TAB_NAME = 'DailyRouteSchedules';
 export const ROUTE_SCHEDULE_HISTORY_TAB_NAME = 'RouteScheduleHistory';
 export const DAILY_STOCK_COUNTS_TAB_NAME = 'DailyStockCounts';
 export const WAREHOUSE_SALES_TAB_NAME = 'WarehouseSales';
+export const DRIVER_DAILY_EXPENSE_LOG_TAB_NAME = 'DriverDailyExpenseLog';
 
 // --- Multi-Workbook Domain Sheet Router ---
 export type SheetDatabaseDomain = 'core' | 'sales' | 'logistics' | 'onlineOps';
@@ -116,6 +117,7 @@ export const DOMAIN_SHEET_TABS: Record<SheetDatabaseDomain, readonly string[]> =
     ONLINE_ADDRESS_PINS_TAB_NAME,
     ONLINE_TAX_INVOICES_TAB_NAME,
     ONLINE_CUSTOMER_CASES_TAB_NAME,
+    DRIVER_DAILY_EXPENSE_LOG_TAB_NAME,
   ],
 };
 
@@ -7131,11 +7133,328 @@ export const deleteWarehouseSaleFromSheet = async (
   return await deleteRowsDescending(spreadsheetId, WAREHOUSE_SALES_TAB_NAME, deleteIndices);
 };
 
+// ============================================================================
+// Driver Daily Delivery & Expense Log (Total_DB_Online -> DriverDailyExpenseLog)
+// ============================================================================
 
+export const DRIVER_DAILY_EXPENSE_LOG_HEADERS: string[] = [
+  'logId',
+  'logDate',
+  'vehiclePlate',
+  'driverName',
+  'driverUsername',
+  'helperName',
+  'assignedRoutesSummary',
+  'startMileage',
+  'endMileage',
+  'totalDistanceKm',
+  'total350ml',
+  'total600ml',
+  'total1500ml',
+  'cashAdvance',
+  'fuelCost',
+  'fuelMileage',
+  'tollFee',
+  'parkingFee',
+  'allowanceFee',
+  'extraAdvance',
+  'otherExpense',
+  'totalExpenseAmount',
+  'deliveryRowsJson',
+  'updatedAt',
+  'updatedBy',
+];
 
+const LOCAL_DRIVER_DAILY_EXPENSE_LOGS_KEY = 'iora_driver_daily_expense_logs_v1';
 
+export function loadLocalDriverDailyExpenseLogs(): DriverDailyExpenseLogRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_DRIVER_DAILY_EXPENSE_LOGS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
+export function saveLocalDriverDailyExpenseLogs(records: DriverDailyExpenseLogRecord[]): void {
+  try {
+    localStorage.setItem(LOCAL_DRIVER_DAILY_EXPENSE_LOGS_KEY, JSON.stringify(records));
+  } catch {
+    // ignore quota errors
+  }
+}
 
+export function mergeDriverDailyExpenseLogs(
+  remoteRecords: DriverDailyExpenseLogRecord[],
+  localRecords: DriverDailyExpenseLogRecord[],
+  options?: { remoteAuthoritative?: boolean }
+): DriverDailyExpenseLogRecord[] {
+  const byId = new Map<string, DriverDailyExpenseLogRecord>();
+  const pickNewer = (
+    a: DriverDailyExpenseLogRecord,
+    b: DriverDailyExpenseLogRecord
+  ): DriverDailyExpenseLogRecord => {
+    const tA = Date.parse(a.updatedAt || '') || 0;
+    const tB = Date.parse(b.updatedAt || '') || 0;
+    return tB > tA ? b : a;
+  };
 
+  if (options?.remoteAuthoritative) {
+    for (const r of remoteRecords) {
+      if (!r?.logId) continue;
+      byId.set(r.logId, r);
+    }
+    for (const l of localRecords) {
+      if (!l?.logId) continue;
+      const existing = byId.get(l.logId);
+      if (!existing) {
+        // Keep unsynced local-only records that haven't been assigned a sheetsRowIndex yet
+        if (!l.sheetsRowIndex) byId.set(l.logId, l);
+      } else {
+        byId.set(l.logId, pickNewer(existing, l));
+      }
+    }
+  } else {
+    for (const l of localRecords) {
+      if (l?.logId) byId.set(l.logId, l);
+    }
+    for (const r of remoteRecords) {
+      if (!r?.logId) continue;
+      const existing = byId.get(r.logId);
+      byId.set(r.logId, existing ? pickNewer(existing, r) : r);
+    }
+  }
 
+  return Array.from(byId.values()).sort((a, b) => {
+    const dateCmp = String(b.logDate || '').localeCompare(String(a.logDate || ''));
+    if (dateCmp !== 0) return dateCmp;
+    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+  });
+}
+
+function parseDriverDailyExpenseLogRows(values: any[][]): DriverDailyExpenseLogRecord[] {
+  if (!Array.isArray(values) || values.length <= 1) return [];
+  const results: DriverDailyExpenseLogRecord[] = [];
+  const toNum = (v: any): number => {
+    const cleaned = String(v ?? '').replace(/^'+/, '').replace(/,/g, '').trim();
+    if (!cleaned) return 0;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const toStr = (v: any): string => String(v ?? '').replace(/^'+/, '').trim();
+
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    if (!Array.isArray(row) || row.every((c) => c === '' || c === null || c === undefined)) continue;
+    const logId = toStr(row[0]);
+    const rawDate = toStr(row[1]);
+    if (!logId && !rawDate) continue;
+
+    let deliveryRows: DriverDailyDeliveryRow[] = [];
+    const rawJson = toStr(row[22]);
+    if (rawJson) {
+      try {
+        const parsed = JSON.parse(rawJson);
+        if (Array.isArray(parsed)) {
+          deliveryRows = parsed.map((item: any, idx: number) => ({
+            rowNo: Number(item?.rowNo) || idx + 1,
+            startMileage: String(item?.startMileage ?? '').trim(),
+            endMileage: String(item?.endMileage ?? '').trim(),
+            docNo: String(item?.docNo ?? '').trim(),
+            customerRoute: String(item?.customerRoute ?? '').trim(),
+            qty350ml: toNum(item?.qty350ml),
+            qty600ml: toNum(item?.qty600ml),
+            qty1500ml: toNum(item?.qty1500ml),
+          }));
+        }
+      } catch {
+        deliveryRows = [];
+      }
+    }
+
+    results.push({
+      logId: logId || `DDL-${rawDate}-${i}`,
+      logDate: rawDate.slice(0, 10),
+      vehiclePlate: toStr(row[2]),
+      driverName: toStr(row[3]),
+      driverUsername: toStr(row[4]),
+      helperName: toStr(row[5]),
+      assignedRoutesSummary: toStr(row[6]),
+      startMileage: toStr(row[7]),
+      endMileage: toStr(row[8]),
+      totalDistanceKm: toNum(row[9]),
+      total350ml: toNum(row[10]),
+      total600ml: toNum(row[11]),
+      total1500ml: toNum(row[12]),
+      cashAdvance: toNum(row[13]),
+      fuelCost: toNum(row[14]),
+      fuelMileage: toStr(row[15]),
+      tollFee: toNum(row[16]),
+      parkingFee: toNum(row[17]),
+      allowanceFee: toNum(row[18]),
+      extraAdvance: toNum(row[19]),
+      otherExpense: toNum(row[20]),
+      totalExpenseAmount: toNum(row[21]),
+      deliveryRows,
+      updatedAt: toStr(row[23]),
+      updatedBy: toStr(row[24]),
+      sheetsRowIndex: i + 1,
+    });
+  }
+
+  return results.sort((a, b) => {
+    const dateCmp = String(b.logDate || '').localeCompare(String(a.logDate || ''));
+    if (dateCmp !== 0) return dateCmp;
+    return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+  });
+}
+
+function serializeDriverDailyExpenseLogRow(rec: DriverDailyExpenseLogRecord): any[] {
+  const safeText = (v?: string | null) => {
+    const s = String(v ?? '').trim();
+    return s ? `'${s}` : '';
+  };
+  const safeNum = (v?: number | null) => {
+    const n = Number(v || 0);
+    return Number.isFinite(n) ? n : 0;
+  };
+  return [
+    safeText(rec.logId),
+    safeText(rec.logDate),
+    safeText(rec.vehiclePlate),
+    safeText(rec.driverName),
+    safeText(rec.driverUsername),
+    safeText(rec.helperName),
+    safeText(rec.assignedRoutesSummary),
+    safeText(rec.startMileage),
+    safeText(rec.endMileage),
+    safeNum(rec.totalDistanceKm),
+    safeNum(rec.total350ml),
+    safeNum(rec.total600ml),
+    safeNum(rec.total1500ml),
+    safeNum(rec.cashAdvance),
+    safeNum(rec.fuelCost),
+    safeText(rec.fuelMileage),
+    safeNum(rec.tollFee),
+    safeNum(rec.parkingFee),
+    safeNum(rec.allowanceFee),
+    safeNum(rec.extraAdvance),
+    safeNum(rec.otherExpense),
+    safeNum(rec.totalExpenseAmount),
+    JSON.stringify(Array.isArray(rec.deliveryRows) ? rec.deliveryRows : []),
+    safeText(rec.updatedAt || new Date().toISOString()),
+    safeText(rec.updatedBy),
+  ];
+}
+
+async function ensureDriverDailyExpenseLogTabReady(spreadsheetId: string): Promise<any[][]> {
+  let existingRows: any[][] = [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', DRIVER_DAILY_EXPENSE_LOG_TAB_NAME);
+    existingRows = Array.isArray(res?.values) ? res.values : [];
+  } catch {
+    existingRows = [];
+  }
+
+  if (existingRows.length === 0) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'createSheet',
+        DRIVER_DAILY_EXPENSE_LOG_TAB_NAME,
+        undefined,
+        DRIVER_DAILY_EXPENSE_LOG_HEADERS
+      );
+    } catch {
+      try {
+        await gasRequest(spreadsheetId, 'addSheet', DRIVER_DAILY_EXPENSE_LOG_TAB_NAME);
+      } catch {
+        // Ignore if tab already exists
+      }
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        DRIVER_DAILY_EXPENSE_LOG_TAB_NAME,
+        undefined,
+        DRIVER_DAILY_EXPENSE_LOG_HEADERS
+      );
+    }
+    return [DRIVER_DAILY_EXPENSE_LOG_HEADERS];
+  }
+  return existingRows;
+}
+
+export const fetchDriverDailyExpenseLogsFromSheet = async (
+  spreadsheetId: string,
+  options?: { throwOnError?: boolean }
+): Promise<DriverDailyExpenseLogRecord[]> => {
+  if (!spreadsheetId) return [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', DRIVER_DAILY_EXPENSE_LOG_TAB_NAME);
+    const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+    return parseDriverDailyExpenseLogRows(values);
+  } catch (err) {
+    if (options?.throwOnError) throw err;
+    return [];
+  }
+};
+
+export const saveDriverDailyExpenseLogToSheet = async (
+  spreadsheetId: string,
+  record: DriverDailyExpenseLogRecord
+): Promise<{ mode: 'updated' | 'appended' }> => {
+  if (!spreadsheetId || !record?.logId) {
+    throw new Error('Missing spreadsheetId or logId');
+  }
+  const existingRows = await ensureDriverDailyExpenseLogTabReady(spreadsheetId);
+  const targetId = String(record.logId).trim().toUpperCase();
+  let matchedRowIndex = -1;
+
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (!Array.isArray(row)) continue;
+    const rowId = String(row[0] ?? '').replace(/^'+/, '').trim().toUpperCase();
+    if (targetId && rowId === targetId) {
+      matchedRowIndex = i + 1;
+      break;
+    }
+  }
+
+  const serialized = serializeDriverDailyExpenseLogRow(record);
+  if (matchedRowIndex >= 2) {
+    await applyRowMutationsDescending(
+      spreadsheetId,
+      DRIVER_DAILY_EXPENSE_LOG_TAB_NAME,
+      new Map<number, any[]>([[matchedRowIndex, serialized]])
+    );
+    return { mode: 'updated' };
+  }
+
+  await appendRowsChunked(spreadsheetId, DRIVER_DAILY_EXPENSE_LOG_TAB_NAME, [serialized]);
+  return { mode: 'appended' };
+};
+
+export const deleteDriverDailyExpenseLogFromSheet = async (
+  spreadsheetId: string,
+  logId: string
+): Promise<number> => {
+  if (!spreadsheetId || !logId) return 0;
+  const existingRows = await ensureDriverDailyExpenseLogTabReady(spreadsheetId);
+  const target = String(logId).trim().toUpperCase();
+  const deleteIndices: number[] = [];
+
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (!Array.isArray(row)) continue;
+    const rowId = String(row[0] ?? '').replace(/^'+/, '').trim().toUpperCase();
+    if (rowId === target) {
+      deleteIndices.push(i + 1);
+    }
+  }
+
+  if (deleteIndices.length === 0) return 0;
+  return await deleteRowsDescending(spreadsheetId, DRIVER_DAILY_EXPENSE_LOG_TAB_NAME, deleteIndices);
+};
 

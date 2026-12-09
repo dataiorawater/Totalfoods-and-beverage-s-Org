@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertOctagon,
   BellRing,
@@ -66,9 +67,9 @@ export const DriverUrgentCancelAlertModal: React.FC<DriverUrgentCancelAlertModal
 
   if (unacknowledgedOrders.length === 0) return null;
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-4"
+      className="fixed inset-0 z-[99999] flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-4 isolate"
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="urgent-cancel-modal-title"
@@ -224,6 +225,11 @@ export const DriverUrgentCancelAlertModal: React.FC<DriverUrgentCancelAlertModal
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };
 
 interface DriverReturnToWarehouseBannerProps {

@@ -201,6 +201,7 @@ const OnlineCustomerCasesView = lazyWithRetry(() => import('./components/OnlineC
 const DriverOnlineDeliveryView = lazyWithRetry(() => import('./components/DriverOnlineDeliveryView').then((m) => ({ default: m.DriverOnlineDeliveryView })), 'DriverOnlineDeliveryView');
 const DriverDeliveryMapView = lazyWithRetry(() => import('./components/DriverDeliveryMapView').then((m) => ({ default: m.DriverDeliveryMapView })), 'DriverDeliveryMapView');
 const DriverDeliverySummaryView = lazyWithRetry(() => import('./components/DriverDeliverySummaryView').then((m) => ({ default: m.DriverDeliverySummaryView })), 'DriverDeliverySummaryView');
+const DriverExpenseView = lazyWithRetry(() => import('./components/DriverExpenseView').then((m) => ({ default: m.DriverExpenseView })), 'DriverExpenseView');
 const DailyStockCountView = lazyWithRetry(() => import('./components/DailyStockCountView').then((m) => ({ default: m.DailyStockCountView })), 'DailyStockCountView');
 const WarehouseCounterSalesView = lazyWithRetry(() => import('./components/WarehouseCounterSalesView').then((m) => ({ default: m.WarehouseCounterSalesView })), 'WarehouseCounterSalesView');
 import { PublicTrackingView } from './components/PublicTrackingView';
@@ -4411,14 +4412,15 @@ export default function App() {
               onNavigateToOnlineDelivery={() => handleSelectTab('online_delivery')}
             />
           ) : activeTab === 'driver_expenses' ? (
-            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-8 sm:p-12 min-h-[360px] flex flex-col items-center justify-center text-center">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                บันทึกค่าใช้จ่าย (พนักงานขับรถ)
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-500 mt-1.5">
-                อยู่ระหว่างเตรียมเปิดใช้งาน
-              </p>
-            </div>
+            <DriverExpenseView
+              currentUser={currentUser}
+              roleList={roleList}
+              fleetVehicles={fleetVehicles}
+              staffList={staffList}
+              sheetsConfig={sheetsConfig}
+              sheetsConnected={!!sheetsConfig?.spreadsheetId}
+              onShowToast={showToast}
+            />
           ) : activeTab === 'online_customer_cases' ? (
             <OnlineCustomerCasesView
               sheetsConfig={sheetsConfig}

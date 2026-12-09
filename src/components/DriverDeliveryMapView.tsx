@@ -1130,75 +1130,147 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     };
   }, [sheetsPinsLoaded, decoratedStops, geocodeCache, queueSyncPinToSheet]);
 
+  const manualOrderScopesRef = useRef<Set<string>>(new Set());
+  const autoOptimizedKeyRef = useRef<string>('');
+  const isOptimizingRef = useRef<boolean>(false);
+
   // Nearest-first route optimization (3A) using Driver GPS (or Depot) + OSRM/2-opt
-  const handleOptimizeRoute = async () => {
-    const pendingPinned = decoratedStops.filter(
-      (s) => s.status !== 'completed' && s.status !== 'cancelled' && Boolean(s.geo)
-    );
-    if (pendingPinned.length < 2) {
-      onShowToast?.(
-        'info',
-        'ต้องมีจุดรอส่งที่มีพิกัดอย่างน้อย 2 จุด',
-        'รอระบบปักหมุดสักครู่แล้วกดจัดลำดับอีกครั้ง'
+  const optimizeRoute = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      const pendingPinned = decoratedStops.filter(
+        (s) => s.status !== 'completed' && s.status !== 'cancelled' && Boolean(s.geo)
       );
-      return;
-    }
-
-    setIsOptimizing(true);
-    try {
-      const origin = driverGps
-        ? { lat: driverGps.lat, lng: driverGps.lng }
-        : { lat: depot.lat, lng: depot.lng };
-      const intermediates = pendingPinned.map((s) => ({ lat: s.geo!.lat, lng: s.geo!.lng }));
-
-      const routeRes = await computeOsrmRouteDirect(
-        origin,
-        { lat: depot.lat, lng: depot.lng },
-        intermediates,
-        true,
-        { isServer: false }
-      );
-
-      if (
-        Array.isArray(routeRes.optimizedIntermediateWaypointIndex) &&
-        routeRes.optimizedIntermediateWaypointIndex.length === pendingPinned.length
-      ) {
-        const reorderedPendingKeys = routeRes.optimizedIntermediateWaypointIndex.map(
-          (origIdx) => pendingPinned[origIdx].order.orderGroupKey
-        );
-        const remainingKeys = decoratedStops
-          .map((s) => s.order.orderGroupKey)
-          .filter((k) => !reorderedPendingKeys.includes(k));
-        const finalSeq = [...reorderedPendingKeys, ...remainingKeys];
-
-        setSavedSequences((prev) => {
-          const next = { ...prev, [seqScopeKey]: finalSeq };
-          saveSequences(next);
-          return next;
-        });
-        setActiveOrderKey(reorderedPendingKeys[0] || null);
+      if (pendingPinned.length < 2) {
+        if (!silent) {
+          onShowToast?.(
+            'info',
+            'ต้องมีจุดรอส่งที่มีพิกัดอย่างน้อย 2 จุด',
+            'รอระบบปักหมุดสักครู่แล้วกดจัดลำดับอีกครั้ง'
+          );
+        }
+        return;
       }
 
-      setRoutePolyline(routeRes.coordinates || []);
-      setRouteMeta({
-        distanceMeters: routeRes.distanceMeters,
-        durationSeconds: routeRes.durationSeconds,
-        isFallback: routeRes.isFallbackStraightLine,
-      });
+      if (isOptimizingRef.current) return;
+      isOptimizingRef.current = true;
+      setIsOptimizing(true);
+      try {
+        const origin = driverGps
+          ? { lat: driverGps.lat, lng: driverGps.lng }
+          : { lat: depot.lat, lng: depot.lng };
+        const intermediates = pendingPinned.map((s) => ({ lat: s.geo!.lat, lng: s.geo!.lng }));
 
-      onShowToast?.(
-        'success',
-        'จัดลำดับเส้นทางใกล้สุดเรียบร้อย',
-        `${driverGps ? 'เริ่มจากตำแหน่งปัจจุบันของคุณ' : 'เริ่มจากคลังสินค้า'} · ระยะทางรวมประมาณ ${formatDistanceKm(
-          routeRes.distanceMeters
-        )} (${formatDurationThai(routeRes.durationSeconds)})`
-      );
-    } catch {
-      onShowToast?.('error', 'จัดลำดับเส้นทางไม่สำเร็จ', 'กรุณาลองใหม่อีกครั้ง');
-    } finally {
-      setIsOptimizing(false);
-    }
-  };
+        const routeRes = await computeOsrmRouteDirect(
+          origin,
+          { lat: depot.lat, lng: depot.lng },
+          intermediates,
+          true,
+          { isServer: false }
+        );
+
+        if (!isMountedRef.current) return;
+
+        if (
+          Array.isArray(routeRes.optimizedIntermediateWaypointIndex) &&
+          routeRes.optimizedIntermediateWaypointIndex.length === pendingPinned.length
+        ) {
+          const reorderedPendingKeys = routeRes.optimizedIntermediateWaypointIndex.map(
+            (origIdx) => pendingPinned[origIdx].order.orderGroupKey
+          );
+          const remainingKeys = decoratedStops
+            .map((s) => s.order.orderGroupKey)
+            .filter((k) => !reorderedPendingKeys.includes(k));
+          const finalSeq = [...reorderedPendingKeys, ...remainingKeys];
+
+          setSavedSequences((prev) => {
+            const next = { ...prev, [seqScopeKey]: finalSeq };
+            saveSequences(next);
+            return next;
+          });
+          setActiveOrderKey(reorderedPendingKeys[0] || null);
+        }
+
+        setRoutePolyline(routeRes.coordinates || []);
+        setRouteMeta({
+          distanceMeters: routeRes.distanceMeters,
+          durationSeconds: routeRes.durationSeconds,
+          isFallback: routeRes.isFallbackStraightLine,
+        });
+
+        if (!silent) {
+          onShowToast?.(
+            'success',
+            'จัดลำดับเส้นทางใกล้สุดเรียบร้อย',
+            `${driverGps ? 'เริ่มจากตำแหน่งปัจจุบันของคุณ' : 'เริ่มจากคลังสินค้า'} · ระยะทางรวมประมาณ ${formatDistanceKm(
+              routeRes.distanceMeters
+            )} (${formatDurationThai(routeRes.durationSeconds)})`
+          );
+        }
+      } catch {
+        if (!silent) {
+          onShowToast?.('error', 'จัดลำดับเส้นทางไม่สำเร็จ', 'กรุณาลองใหม่อีกครั้ง');
+        }
+      } finally {
+        isOptimizingRef.current = false;
+        if (isMountedRef.current) {
+          setIsOptimizing(false);
+        }
+      }
+    },
+    [decoratedStops, driverGps, depot.lat, depot.lng, seqScopeKey, onShowToast]
+  );
+
+  const handleOptimizeRoute = useCallback(() => {
+    manualOrderScopesRef.current.delete(seqScopeKey);
+    void optimizeRoute({ silent: false });
+  }, [optimizeRoute, seqScopeKey]);
+
+  // Automatically sort nearest-first whenever driver opens the map (or changes date/driver scope)
+  // and pins are ready. Respects manual up/down reordering once the driver customizes the sequence.
+  const pendingPinnedFingerprint = useMemo(
+    () =>
+      decoratedStops
+        .filter((s) => s.status !== 'completed' && s.status !== 'cancelled' && Boolean(s.geo))
+        .map((s) => s.order.orderGroupKey)
+        .sort()
+        .join('|'),
+    [decoratedStops]
+  );
+
+  useEffect(() => {
+    if (!sheetsPinsLoaded || isLoading || geocodingProgress.active) return;
+    if (manualOrderScopesRef.current.has(seqScopeKey)) return;
+    if (!pendingPinnedFingerprint) return;
+
+    const pendingPinnedCount = pendingPinnedFingerprint.split('|').filter(Boolean).length;
+    if (pendingPinnedCount < 2) return;
+
+    const originTag = driverGps ? 'gps' : 'depot';
+    const runKey = `${seqScopeKey}::${originTag}::${pendingPinnedFingerprint}`;
+    if (autoOptimizedKeyRef.current === runKey) return;
+
+    // Wait briefly when GPS is actively locating so we sort from real driver location on first open
+    const delayMs = isLocatingGps && !driverGps ? 1200 : 120;
+    const timer = window.setTimeout(() => {
+      if (!isMountedRef.current) return;
+      if (manualOrderScopesRef.current.has(seqScopeKey)) return;
+      if (autoOptimizedKeyRef.current === runKey) return;
+      autoOptimizedKeyRef.current = runKey;
+      void optimizeRoute({ silent: true });
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    sheetsPinsLoaded,
+    isLoading,
+    geocodingProgress.active,
+    seqScopeKey,
+    pendingPinnedFingerprint,
+    driverGps,
+    isLocatingGps,
+    optimizeRoute,
+  ]);
 
   // Manual reorder up/down inside sequence drawer/rail
   const handleMoveStop = (orderGroupKey: string, direction: 'up' | 'down') => {
@@ -1209,6 +1281,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     if (swapIdx < 0 || swapIdx >= currentKeys.length) return;
     const nextKeys = [...currentKeys];
     [nextKeys[idx], nextKeys[swapIdx]] = [nextKeys[swapIdx], nextKeys[idx]];
+    manualOrderScopesRef.current.add(seqScopeKey);
     setSavedSequences((prev) => {
       const next = { ...prev, [seqScopeKey]: nextKeys };
       saveSequences(next);
