@@ -1859,7 +1859,7 @@ export function groupOnlineOrdersByPostalCode(
   const unassignedOrders = allGroupedOrders.filter(
     (o) =>
       !o.isNonWaterOnly &&
-      !o.isMasked &&
+      (!o.isMasked || isPiggybackSalesRow(o)) &&
       !isPendingMcInboxRow(o) &&
       o.deliveryStatus === 'unassigned'
   );
@@ -2667,11 +2667,31 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
   const effectivePlatform = options?.platformOverride || SALES_MOTOCYCLE_PLATFORM;
   const fallbackSkuPrefix =
     effectivePlatform === SALES_PREORDER_PLATFORM ? 'PO' : 'MC';
-  const dateMatch = String(order.requestedDeliveryDate || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
-  const planDate = dateMatch ? dateMatch[1] : getLocalIsoDateToday();
-  const timeSlotPart = String(order.requestedDeliveryDate || '')
-    .replace(/^\d{4}-\d{2}-\d{2}/, '')
-    .trim();
+  const rawDeliveryDate = String(order.requestedDeliveryDate || '').trim();
+  let parsedPlanDate = '';
+  let timeSlotPart = '';
+  const isoMatch = rawDeliveryDate.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+  const dmyMatch = rawDeliveryDate.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\b/);
+  if (isoMatch) {
+    let y = parseInt(isoMatch[1], 10);
+    if (y > 2400) y -= 543;
+    const m = String(parseInt(isoMatch[2], 10)).padStart(2, '0');
+    const d = String(parseInt(isoMatch[3], 10)).padStart(2, '0');
+    parsedPlanDate = `${y}-${m}-${d}`;
+    timeSlotPart = rawDeliveryDate.replace(isoMatch[0], '').trim();
+  } else if (dmyMatch) {
+    const d = String(parseInt(dmyMatch[1], 10)).padStart(2, '0');
+    const m = String(parseInt(dmyMatch[2], 10)).padStart(2, '0');
+    let y = parseInt(dmyMatch[3], 10);
+    if (y > 2400) y -= 543;
+    parsedPlanDate = `${y}-${m}-${d}`;
+    timeSlotPart = rawDeliveryDate.replace(dmyMatch[0], '').trim();
+  } else {
+    const createdIsoMatch = String(order.createdAt || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
+    parsedPlanDate = createdIsoMatch ? createdIsoMatch[1] : getLocalIsoDateToday();
+    timeSlotPart = rawDeliveryDate;
+  }
+  const planDate = parsedPlanDate || getLocalIsoDateToday();
 
   const rawAddress = String(order.location?.address || '').trim();
   const postalCode =
@@ -2802,6 +2822,38 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
       })
     );
   });
+
+  // Never silently drop a sales order whose item cell in Sheets was blank, "-", or unparseable
+  if (rows.length === 0) {
+    const fallbackSku = makeUniqueSku('', `${fallbackSkuPrefix}-ITEM-1`, false);
+    rows.push(
+      enrichOnlineOrderRow({
+        rowIndex: 1,
+        planDate,
+        orderNumber: order.orderNumber,
+        platform: effectivePlatform,
+        recipientName: order.customerName || 'ลูกค้า',
+        phone: cleanPhone,
+        rawPhone: order.customerPhone || '',
+        address: fullAddress,
+        city,
+        postalCode: isMasked ? 'UNKNOWN' : postalCode,
+        rawPostalCode: postalCode,
+        isMasked,
+        productName: cleanOrderNoteWithoutPaymentPrefix || 'รายการสินค้า (ตรวจสอบในบิล)',
+        sku: fallbackSku,
+        quantity: 1,
+        buyerNote,
+        sellerNote: baseSellerNote,
+        orderTime,
+        assignedRoute: order.deliveryVehicle || '',
+        assignedDriver: order.deliveryDriverName || '',
+        deliveryStatus,
+        updatedAt: order.updatedAt || new Date().toISOString(),
+        source: 'sheets',
+      })
+    );
+  }
 
   const cleanAddrForPin = fullAddress.replace(/\*+/g, '').replace(/\s+/g, ' ').trim();
   const pinParts: string[] = [];

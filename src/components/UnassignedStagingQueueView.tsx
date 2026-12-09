@@ -28,6 +28,7 @@ import {
   PlannedTruckTrip,
   SlaPriorityLevel,
   compareZoneNumberFirst,
+  isPiggybackSalesRow,
 } from '../utils/onlineOrderCsv';
 import { compactThaiAddress } from '../services/onlineDispatchPrint';
 
@@ -1462,9 +1463,18 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                             ord.postalCode
                           );
                           const mapsQuery =
-                            !ord.isMasked && (ord.address || ord.postalCode)
+                            (!ord.isMasked || isPiggybackSalesRow(ord)) &&
+                            (ord.address || (ord.postalCode && ord.postalCode !== 'UNKNOWN' && ord.postalCode !== 'MASKED'))
                               ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                                  [ord.address, ord.city, ord.postalCode].filter(Boolean).join(' ')
+                                  [
+                                    ord.address,
+                                    ord.city,
+                                    ord.postalCode !== 'UNKNOWN' && ord.postalCode !== 'MASKED'
+                                      ? ord.postalCode
+                                      : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' ')
                                 )}`
                               : '';
 

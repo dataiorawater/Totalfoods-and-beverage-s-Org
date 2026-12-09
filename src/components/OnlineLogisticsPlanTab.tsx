@@ -85,6 +85,7 @@ import {
   PlannedTruckTrip,
   PostalCodeRouteGroup,
   SAMPLE_ONLINE_CSV_PATH,
+  SALES_MOTOCYCLE_PLATFORM,
   SALES_PREORDER_PLATFORM,
   SkuPackRule,
   SlaPriorityLevel,
@@ -94,6 +95,7 @@ import {
   buildExportOnlinePlanCsv,
   buildOnlineDeliveryPlanRowsFromSalesOrder,
   buildOnlineRowDedupKey,
+  buildOrderGroupKey,
   compareRouteNameNatural,
   enrichOnlineOrderRow,
   evaluateOrderSla,
@@ -121,6 +123,7 @@ import {
   fetchOnlineDeliveryPodsFromSheet,
   fetchOnlinePostalRoutesFromSheet,
   fetchOnlineTaxInvoicesFromSheet,
+  fetchOrdersFromSheet,
   fetchProductsFromSheet,
   fetchSharedSystemConfig,
   rolloverOnlineOrdersToDateInSheet,
@@ -664,12 +667,32 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   currentUser,
   spreadsheetId,
   coreSpreadsheetId,
+  salesSpreadsheetId,
   onSalesOrderStatusSynced,
   sheetsConnected,
   onShowToast,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const shopeeTaxFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Fresh Sales Preorder orders pulled directly from Total_DB_Sales so งานพ่วง stays 100% up-to-date on load & manual refresh
+  const [freshSalesOrders, setFreshSalesOrders] = useState<Order[] | null>(null);
+  const effectiveSalesOrders = useMemo(() => {
+    const mergedByKey = new Map<string, Order>();
+    const propList = Array.isArray(salesOrders) ? salesOrders : [];
+    const freshList = Array.isArray(freshSalesOrders) ? freshSalesOrders : [];
+
+    // Seed with App-level orders first, then let fresh Total_DB_Sales orders override/add latest rows
+    for (const o of propList) {
+      const key = String(o?.orderNumber || o?.id || '').trim().toUpperCase();
+      if (key) mergedByKey.set(key, o);
+    }
+    for (const o of freshList) {
+      const key = String(o?.orderNumber || o?.id || '').trim().toUpperCase();
+      if (key) mergedByKey.set(key, o);
+    }
+    return Array.from(mergedByKey.values());
+  }, [salesOrders, freshSalesOrders]);
 
   // Catalog products synced from Google Sheets "Products" tab for concise SKU -> product name display
   const [sheetProducts, setSheetProducts] = useState<Product[]>(products);
@@ -751,6 +774,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const [isSyncingInline, setIsSyncingInline] = useState<boolean>(false);
   const [savingTripId, setSavingTripId] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
+  const activeMutationCountRef = useRef<number>(0);
+  const mutationEpochRef = useRef<number>(0);
 
   // Pending uploaded BigSeller file rows (staged preview before saving to Sheets)
   const [pendingRows, setPendingRows] = useState<OnlineOrderRawRow[]>([]);
@@ -1121,7 +1146,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
       if (excludedCrossKeys.has(ck)) continue;
       const enriched = enrichOnlineOrderRow(r, skuRules);
-      if (enriched.isNonWater || enriched.isMasked) continue;
+      if (enriched.isNonWater || (enriched.isMasked && !isPiggybackSalesRow(enriched))) continue;
       const list = byDate.get(r.planDate) || [];
       list.push(enriched);
       byDate.set(r.planDate, list);
@@ -1414,21 +1439,45 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   // Load OnlineDeliveryPlan (and optionally mappings/tax/products) from Google Sheets
   // Supports 'plan_only' mode for 12s auto-poll & post-mutation refreshes (-75% Sheets API reads)
   const loadFromGoogleSheets = useCallback(
-    async (silent = false, mode: 'full' | 'plan_only' = 'full') => {
+    async (
+      silent = false,
+      mode: 'full' | 'plan_only' = 'full',
+      options?: { bypassMutationGuard?: boolean }
+    ) => {
       if (!spreadsheetId) return;
-      if (isLoadingSheetsRef.current && silent) return;
+      if (isLoadingSheetsRef.current && silent && !options?.bypassMutationGuard) return;
+      const startEpoch = mutationEpochRef.current;
       isLoadingSheetsRef.current = true;
       if (!silent) {
         setIsLoadingSheets(true);
         setUploadError(null);
       }
       try {
+        const salesTargetId = salesSpreadsheetId || coreSpreadsheetId || '';
+        const shouldRefreshSalesOrders = Boolean(salesTargetId) && (mode === 'full' || !silent);
+
         if (mode === 'plan_only') {
-          const planRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
+          const [planRows, fetchedSalesOrders] = await Promise.all([
+            fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
+            shouldRefreshSalesOrders
+              ? fetchOrdersFromSheet({ spreadsheetId: salesTargetId }).catch(() => null)
+              : Promise.resolve<Order[] | null>(null),
+          ]);
+          // Guard against stale background poll overwriting an in-flight or newer optimistic mutation
+          if (
+            silent &&
+            !options?.bypassMutationGuard &&
+            (activeMutationCountRef.current > 0 || mutationEpochRef.current !== startEpoch)
+          ) {
+            return;
+          }
           setSheetAllRows(planRows);
+          if (Array.isArray(fetchedSalesOrders)) {
+            setFreshSalesOrders(fetchedSalesOrders);
+          }
         } else {
           const configSheetId = coreSpreadsheetId || spreadsheetId;
-          const [planRows, mappings, sheetTaxInvoices, fetchedProducts, sharedConfig] =
+          const [planRows, mappings, sheetTaxInvoices, fetchedProducts, sharedConfig, fetchedSalesOrders] =
             await Promise.all([
               fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
               fetchOnlinePostalRoutesFromSheet(spreadsheetId),
@@ -1437,9 +1486,22 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 ? fetchProductsFromSheet(configSheetId).catch(() => [])
                 : Promise.resolve<Product[]>([]),
               fetchSharedSystemConfig(configSheetId).catch(() => null),
+              shouldRefreshSalesOrders
+                ? fetchOrdersFromSheet({ spreadsheetId: salesTargetId }).catch(() => null)
+                : Promise.resolve<Order[] | null>(null),
             ]);
+          if (
+            silent &&
+            !options?.bypassMutationGuard &&
+            (activeMutationCountRef.current > 0 || mutationEpochRef.current !== startEpoch)
+          ) {
+            return;
+          }
           setSheetAllRows(planRows);
           setPostalMappings(mappings);
+          if (Array.isArray(fetchedSalesOrders)) {
+            setFreshSalesOrders(fetchedSalesOrders);
+          }
           if (fetchedProducts.length > 0) {
             setSheetProducts(fetchedProducts);
           }
@@ -1497,7 +1559,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         }
       }
     },
-    [spreadsheetId, coreSpreadsheetId, products.length, onShowToast]
+    [spreadsheetId, coreSpreadsheetId, salesSpreadsheetId, products.length, onShowToast]
   );
 
   useEffect(() => {
@@ -1612,17 +1674,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     setSelectedPostalCode('ALL');
     setSelectedTripId('ALL');
 
-    // Helper to scan uploaded rows against ALL previously uploaded order numbers in the database
+    // Helper to scan uploaded rows against ALL previously uploaded orders in the database (collision-safe for E+17 scientific IDs)
     const partitionAgainstExistingDb = (existingDbRows: OnlineOrderRawRow[]) => {
-      const existingByOrderNum = new Map<string, OnlineOrderRawRow>();
+      const existingByGroupKey = new Map<string, OnlineOrderRawRow>();
       const existingMaskedSameDateOrderSku = new Set<string>();
 
       for (const ex of existingDbRows) {
         const normNum = String(ex.orderNumber || '').trim().toUpperCase();
-        if (!normNum) continue;
-        const prev = existingByOrderNum.get(normNum);
+        const gk = buildOrderGroupKey(ex.orderNumber, ex.recipientName, ex.postalCode);
+        if (!gk) continue;
+        const prev = existingByGroupKey.get(gk);
         if (!prev || String(ex.planDate || '') >= String(prev.planDate || '')) {
-          existingByOrderNum.set(normNum, ex);
+          existingByGroupKey.set(gk, ex);
         }
         if (ex.planDate === selectedPlanDate && ex.isMasked) {
           existingMaskedSameDateOrderSku.add(
@@ -1642,7 +1705,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         }
       >();
       const rowsToSave: OnlineOrderRawRow[] = [];
-      const newOrderNumSet = new Set<string>();
+      const newOrderKeySet = new Set<string>();
       const seenUploadLineKeys = new Set<string>();
       let skippedDuplicateRowCount = 0;
       let skippedMaskedCount = 0;
@@ -1659,16 +1722,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         }
 
         const normNum = String(r.orderNumber || '').trim().toUpperCase();
+        const gk = buildOrderGroupKey(r.orderNumber, r.recipientName, r.postalCode);
         const osKey = `${normNum}|${String(r.sku || '').trim().toUpperCase()}`;
-        const existingMatch = normNum ? existingByOrderNum.get(normNum) : undefined;
+        const existingMatch = gk ? existingByGroupKey.get(gk) : undefined;
         const isUnmaskUpgrade = Boolean(
           !r.isMasked && existingMaskedSameDateOrderSku.has(osKey)
         );
 
         if (existingMatch && !isUnmaskUpgrade) {
           skippedDuplicateRowCount++;
-          if (!duplicateOrderMap.has(normNum)) {
-            duplicateOrderMap.set(normNum, {
+          if (gk && !duplicateOrderMap.has(gk)) {
+            duplicateOrderMap.set(gk, {
               orderNumber: r.orderNumber || existingMatch.orderNumber,
               recipientName:
                 (!r.isMasked && r.recipientName) || existingMatch.recipientName || '-',
@@ -1694,8 +1758,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           continue;
         }
         seenUploadLineKeys.add(lineKey);
-        if (normNum && !isUnmaskUpgrade) {
-          newOrderNumSet.add(normNum);
+        if (gk && !isUnmaskUpgrade) {
+          newOrderKeySet.add(gk);
         }
         rowsToSave.push(r);
       }
@@ -1707,7 +1771,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return {
         rowsToSave,
         duplicateOrders,
-        newOrderCount: newOrderNumSet.size,
+        newOrderCount: newOrderKeySet.size,
         skippedDuplicateRowCount,
         skippedMaskedCount,
         skippedNonWaterCount,
@@ -2037,10 +2101,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return map;
   }, [fullGroupedDataset.groupedOrders]);
 
-  // Virtual un-synced Sales Preorder rows from Total_DB_Sales (for historical/existing Preorder orders not yet in OnlineDeliveryPlan)
+  // Virtual un-synced Sales Preorder rows from Total_DB_Sales (all pending/confirmed Direct/Preorder orders not yet in OnlineDeliveryPlan)
   const virtualPreorderInboxRowsByOrderNum = useMemo(() => {
     const map = new Map<string, OnlineOrderRawRow[]>();
-    if (!Array.isArray(salesOrders) || salesOrders.length === 0) return map;
+    if (!Array.isArray(effectiveSalesOrders) || effectiveSalesOrders.length === 0) return map;
 
     const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
     const existingOnlineOrderNums = new Set<string>();
@@ -2049,19 +2113,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (key) existingOnlineOrderNums.add(key);
     }
 
-    const preorderStaffIds = new Set<string>();
-    const preorderStaffEmails = new Set<string>();
-    const preorderStaffNames = new Set<string>();
+    const mcStaffIds = new Set<string>();
+    const mcStaffEmails = new Set<string>();
+    const mcStaffNames = new Set<string>();
     for (const u of staffList || []) {
       const role = String(u.role || '').trim().toLowerCase();
-      if (role === 'sales_preorder' || role === 'sales') {
-        if (u.id) preorderStaffIds.add(String(u.id).trim().toLowerCase());
-        if (u.email) preorderStaffEmails.add(String(u.email).trim().toLowerCase());
-        if (u.name) preorderStaffNames.add(String(u.name).trim().toLowerCase());
+      if (role === 'sales_motorcycle') {
+        if (u.id) mcStaffIds.add(String(u.id).trim().toLowerCase());
+        if (u.email) mcStaffEmails.add(String(u.email).trim().toLowerCase());
+        if (u.name) mcStaffNames.add(String(u.name).trim().toLowerCase());
       }
     }
 
-    for (const ord of salesOrders) {
+    for (const ord of effectiveSalesOrders) {
       const orderNoKey = String(ord?.orderNumber || '').trim().toUpperCase();
       if (!orderNoKey) continue;
       if (isSalesMotocycleOrderNumber(orderNoKey) || String(ord.id || '').startsWith('online-')) {
@@ -2073,14 +2137,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       const spId = String(ord.salespersonId || '').trim().toLowerCase();
       const spEmail = String(ord.salespersonEmail || '').trim().toLowerCase();
       const spName = String(ord.salespersonName || '').trim().toLowerCase();
-      const isPreorderStaff =
-        (spId && preorderStaffIds.has(spId)) ||
-        (spEmail && preorderStaffEmails.has(spEmail)) ||
-        (spName && preorderStaffNames.has(spName));
-      if (!isPreorderStaff) continue;
+      const isMotorcycleStaff =
+        (spId && mcStaffIds.has(spId)) ||
+        (spEmail && mcStaffEmails.has(spEmail)) ||
+        (spName && mcStaffNames.has(spName));
 
       const built = buildOnlineDeliveryPlanRowsFromSalesOrder(ord, effectiveProducts, {
-        platformOverride: SALES_PREORDER_PLATFORM,
+        platformOverride: isMotorcycleStaff ? SALES_MOTOCYCLE_PLATFORM : SALES_PREORDER_PLATFORM,
       });
       if (built.rows.length === 0) continue;
       const inboxRows = built.rows.map((r) =>
@@ -2098,7 +2161,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
 
     return map;
-  }, [salesOrders, staffList, sheetAllRows, localCarryoverRows, canUseSheets, effectiveProducts, skuRules]);
+  }, [effectiveSalesOrders, staffList, sheetAllRows, localCarryoverRows, canUseSheets, effectiveProducts, skuRules]);
 
   // Piggyback Sales Inbox Queue (งานพ่วง: Sales Motocycle + Sales Preorder) across ALL dates
   const mcInboxOrdersAllDates = useMemo(() => {
@@ -2277,7 +2340,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
       if (excludedCrossKeys.has(ck)) continue;
       const enriched = enrichOnlineOrderRow(r, skuRules);
-      if (enriched.isNonWater || enriched.isMasked) continue;
+      if (enriched.isNonWater || (enriched.isMasked && !isPiggybackSalesRow(enriched))) continue;
       const list = byDate.get(r.planDate) || [];
       list.push(enriched);
       byDate.set(r.planDate, list);
@@ -2443,7 +2506,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     const savedByOrderKey = new Map<string, OnlineOrderRawRow[]>();
     for (const row of savedRowsForSelectedDate) {
-      if (row.isMasked || row.isNonWater) continue;
+      if ((row.isMasked && !isPiggybackSalesRow(row)) || row.isNonWater) continue;
       const gk = row.orderGroupKey || row.orderNumber;
       const list = savedByOrderKey.get(gk) || [];
       list.push(row);
@@ -2452,7 +2515,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     const pendingByOrderKey = new Map<string, OnlineOrderRawRow[]>();
     for (const row of enrichedPendingRows) {
-      if (row.isMasked || row.isNonWater) continue;
+      if ((row.isMasked && !isPiggybackSalesRow(row)) || row.isNonWater) continue;
       const gk = row.orderGroupKey || row.orderNumber;
       const list = pendingByOrderKey.get(gk) || [];
       list.push(row);
@@ -2636,7 +2699,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     const triggerPoll = () => {
       if (document.visibilityState !== 'visible') return;
-      if (isSyncingInline || isSavingToSheets || isSubmittingUrgentCancel || isPullingMcOrders) return;
+      if (
+        activeMutationCountRef.current > 0 ||
+        isSyncingInline ||
+        isSavingToSheets ||
+        isSubmittingUrgentCancel ||
+        isPullingMcOrders ||
+        isMatchingUnassigned ||
+        isRollingOver ||
+        isCleaningDuplicates ||
+        isSavingCustomNote
+      ) {
+        return;
+      }
       void loadFromGoogleSheets(true, 'plan_only');
     };
 
@@ -2658,6 +2733,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     isSavingToSheets,
     isSubmittingUrgentCancel,
     isPullingMcOrders,
+    isMatchingUnassigned,
+    isRollingOver,
+    isCleaningDuplicates,
+    isSavingCustomNote,
     loadFromGoogleSheets,
   ]);
 
@@ -2831,7 +2910,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     // 1. Any staged (pending upload) rows assigned to this truck
     const tripPendingRows = enrichedPendingRows.filter(
-      (row) => !row.isMasked && !row.isNonWater && tripOrderGroupKeys.has(row.orderGroupKey || row.orderNumber)
+      (row) =>
+        (!row.isMasked || isPiggybackSalesRow(row)) &&
+        !row.isNonWater &&
+        tripOrderGroupKeys.has(row.orderGroupKey || row.orderNumber)
     );
 
     // 2. Any already-saved rows in Google Sheets assigned to this truck whose route/driver changed
@@ -2839,7 +2921,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const tripSavedRowsToUpdate: OnlineOrderRawRow[] = [];
     let transitionedToDeliveringCount = 0;
     for (const row of savedRowsForSelectedDate) {
-      if (row.isMasked || row.isNonWater) continue;
+      if ((row.isMasked && !isPiggybackSalesRow(row)) || row.isNonWater) continue;
       if (!tripOrderGroupKeys.has(row.orderGroupKey || row.orderNumber)) continue;
       const nextDriver = trip.driverName || trip.vehiclePlate || row.assignedDriver || '';
       const needsDispatchStatus =
@@ -2872,6 +2954,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     setSavingTripId(trip.tripId);
     setIsSyncingInline(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       let savedNewRows = 0;
 
@@ -2897,7 +2981,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           preparedPending,
           routeAssignments,
           driverAssignments,
-          { skipMasked: true, skipNonWater: true }
+          { skipMasked: false, skipNonWater: true }
         );
         savedNewRows =
           batchRes.addedCount + batchRes.updatedUnmaskedCount + batchRes.autoCarriedFromPriorCount;
@@ -2922,7 +3006,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         onSalesOrderStatusSynced?.(mcOrd.orderNumber, 'delivering');
       }
 
-      await loadFromGoogleSheets(true, 'plan_only');
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
 
       const summaryParts: string[] = [];
       if (savedNewRows > 0) summaryParts.push(`เพิ่มใหม่ ${savedNewRows} แถว`);
@@ -2939,6 +3023,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     } catch (err: any) {
       onShowToast?.('error', `บันทึกแผนรถ ${trip.tripId} ไม่สำเร็จ`, err?.message || 'กรุณาลองใหม่อีกครั้ง');
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setSavingTripId(null);
       setIsSyncingInline(false);
     }
@@ -2958,6 +3043,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     setIsSavingToSheets(true);
     setUploadError(null);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       // Attach planned trip route & vehicle driver to each water row before saving (and promote waiting rows on trucks to 'delivering')
       const rowsPrepared = enrichedPendingRows.map((row) => {
@@ -2991,7 +3078,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       // Also persist newly auto-routed truck & driver assignments (and promote pending/carryover -> delivering) for existing saved rows on selectedPlanDate
       const existingRowsToRouteUpdate: OnlineOrderRawRow[] = [];
       for (const row of savedRowsForSelectedDate) {
-        if (row.isMasked || row.isNonWater || row.deliveryStatus === 'deferred') continue;
+        if ((row.isMasked && !isPiggybackSalesRow(row)) || row.isNonWater || row.deliveryStatus === 'deferred') continue;
         const trip = orderToTripMap.get(row.orderGroupKey || row.orderNumber);
         if (!trip) continue;
         const nextRoute = trip.tripId;
@@ -3054,7 +3141,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       setPendingRows([]);
       setPendingFileName('');
       setOrderTripOverrides({});
-      await loadFromGoogleSheets(true);
+      await loadFromGoogleSheets(true, 'full', { bypassMutationGuard: true });
 
       const parts: string[] = [];
       if (result.addedCount > 0) parts.push(`เพิ่มใหม่ ${result.addedCount} แถว`);
@@ -3087,6 +3174,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       setUploadError(msg);
       onShowToast?.('error', 'บันทึกไม่สำเร็จ', msg);
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsSavingToSheets(false);
     }
   };
@@ -3117,6 +3205,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     );
 
     setIsSyncingInline(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       await Promise.all([
         updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows),
@@ -3134,6 +3224,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         const freshMappings = await fetchOnlinePostalRoutesFromSheet(spreadsheetId);
         setPostalMappings(freshMappings);
       }
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       onShowToast?.(
         'success',
         'อัปเดตสายจัดส่งแล้ว',
@@ -3141,7 +3232,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
     } catch (err: any) {
       onShowToast?.('error', 'ซิงค์สายจัดส่งไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsSyncingInline(false);
     }
   };
@@ -3172,6 +3265,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     );
 
     setIsSyncingInline(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       await Promise.all([
         updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows),
@@ -3189,6 +3284,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         const freshMappings = await fetchOnlinePostalRoutesFromSheet(spreadsheetId);
         setPostalMappings(freshMappings);
       }
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       onShowToast?.(
         'success',
         'อัปเดตคนขับประจำรหัสแล้ว',
@@ -3196,7 +3292,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
     } catch (err: any) {
       onShowToast?.('error', 'ซิงค์ชื่อคนขับไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsSyncingInline(false);
     }
   };
@@ -3317,19 +3415,21 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
       setIsSavingCustomNote(true);
       setIsSyncingInline(true);
+      activeMutationCountRef.current += 1;
+      mutationEpochRef.current += 1;
       try {
         await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       } catch (err: any) {
         onShowToast?.(
           'error',
           'บันทึกหมายเหตุลง Sheets ไม่สำเร็จ',
           err?.message || 'กรุณาลองใหม่อีกครั้ง'
         );
-        await loadFromGoogleSheets(true, 'plan_only');
-        setIsSavingCustomNote(false);
-        setIsSyncingInline(false);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
         return;
       } finally {
+        activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
         setIsSavingCustomNote(false);
         setIsSyncingInline(false);
       }
@@ -3349,8 +3449,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     contextLabel?: string,
     reason?: string
   ) => {
-    if (orders.length === 0) return;
-    const matchOrderRow = createOrdersRowMatcher(orders);
+    const eligible = orders.filter(
+      (o) => o.deliveryStatus !== 'completed' && o.deliveryStatus !== 'cancelled'
+    );
+    if (eligible.length === 0) return;
+    const matchOrderRow = createOrdersRowMatcher(eligible);
+
+    const canDeferRow = (r: OnlineOrderRawRow) =>
+      r.deliveryStatus !== 'completed' && r.deliveryStatus !== 'cancelled';
 
     const applyDeferToRow = (r: OnlineOrderRawRow): OnlineOrderRawRow => ({
       ...r,
@@ -3363,7 +3469,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     // Remove manual trip overrides for deferred orders
     setOrderTripOverrides((prev) => {
       const next = { ...prev };
-      for (const ord of orders) {
+      for (const ord of eligible) {
         delete next[ord.orderGroupKey];
       }
       return next;
@@ -3371,44 +3477,53 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     // Update staged upload rows if present
     if (pendingRows.length > 0) {
-      setPendingRows((prev) => prev.map((r) => (matchOrderRow(r) ? applyDeferToRow(r) : r)));
+      setPendingRows((prev) =>
+        prev.map((r) => (matchOrderRow(r) && canDeferRow(r) ? applyDeferToRow(r) : r))
+      );
     }
 
     // Update local carryover rows if Sheets is not connected
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map((r) =>
-        r.planDate === selectedPlanDate && matchOrderRow(r) ? applyDeferToRow(r) : r
+        r.planDate === selectedPlanDate && matchOrderRow(r) && canDeferRow(r)
+          ? applyDeferToRow(r)
+          : r
       );
       setLocalCarryoverRows(nextLocal);
       saveLocalCarryoverRows(nextLocal);
       onShowToast?.(
         'info',
         'ส่งเข้างานค้างเรียบร้อย',
-        `${contextLabel || `${orders.length} ออเดอร์`} ถูกย้ายไปแท็บ "งานค้าง / เลื่อนส่ง" เพื่อรอยกยอดไปวันถัดไปแล้ว`
+        `${contextLabel || `${eligible.length} ออเดอร์`} ถูกย้ายไปแท็บ "งานค้าง / เลื่อนส่ง" เพื่อรอยกยอดไปวันถัดไปแล้ว`
       );
       return;
     }
 
     // Update saved Google Sheets rows belonging to these orders on selectedPlanDate
     const affectedSavedRows = savedRowsForSelectedDate
-      .filter(matchOrderRow)
+      .filter((r) => matchOrderRow(r) && canDeferRow(r))
       .map(applyDeferToRow);
 
     if (affectedSavedRows.length > 0 && spreadsheetId) {
       setSheetAllRows((prev) =>
         prev.map((r) =>
-          r.planDate === selectedPlanDate && matchOrderRow(r) ? applyDeferToRow(r) : r
+          r.planDate === selectedPlanDate && matchOrderRow(r) && canDeferRow(r)
+            ? applyDeferToRow(r)
+            : r
         )
       );
       setIsSyncingInline(true);
+      activeMutationCountRef.current += 1;
+      mutationEpochRef.current += 1;
       try {
         await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       } catch (err: any) {
         onShowToast?.('error', 'อัปเดตงานค้างลง Sheets ไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
-        await loadFromGoogleSheets(true, 'plan_only');
-        setIsSyncingInline(false);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
         return;
       } finally {
+        activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
         setIsSyncingInline(false);
       }
     }
@@ -3416,7 +3531,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     onShowToast?.(
       'success',
       'ส่งเข้างานค้างเรียบร้อย',
-      `${contextLabel || `${orders.length} ออเดอร์`} ถูกย้ายไปแท็บ "งานค้าง / เลื่อนส่ง" แล้ว`
+      `${contextLabel || `${eligible.length} ออเดอร์`} ถูกย้ายไปแท็บ "งานค้าง / เลื่อนส่ง" แล้ว`
     );
   };
 
@@ -3425,16 +3540,25 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (orders.length === 0) return;
     const matchOrderRow = createOrdersRowMatcher(orders);
 
+    const applyRestoreFromBacklog = (r: OnlineOrderRawRow): OnlineOrderRawRow => ({
+      ...r,
+      deliveryStatus: 'pending' as OnlineDeliveryStatus,
+      // Ensure Piggyback Sales orders retain [ดึงเข้าแผนแล้ว] tag so they never bounce back to งานพ่วง
+      sellerNote: isPiggybackSalesRow(r) ? stampMcPulledTag(r.sellerNote) : r.sellerNote,
+    });
+
     if (pendingRows.length > 0) {
       setPendingRows((prev) =>
-        prev.map((r) => (matchOrderRow(r) ? { ...r, deliveryStatus: 'pending' } : r))
+        prev.map((r) =>
+          r.deliveryStatus === 'deferred' && matchOrderRow(r) ? applyRestoreFromBacklog(r) : r
+        )
       );
     }
 
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map((r) =>
-        r.planDate === selectedPlanDate && matchOrderRow(r)
-          ? { ...r, deliveryStatus: 'pending' as OnlineDeliveryStatus }
+        r.planDate === selectedPlanDate && r.deliveryStatus === 'deferred' && matchOrderRow(r)
+          ? applyRestoreFromBacklog(r)
           : r
       );
       setLocalCarryoverRows(nextLocal);
@@ -3448,26 +3572,29 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
 
     const affectedSavedRows = savedRowsForSelectedDate
-      .filter(matchOrderRow)
-      .map((r) => ({ ...r, deliveryStatus: 'pending' as OnlineDeliveryStatus }));
+      .filter((r) => r.deliveryStatus === 'deferred' && matchOrderRow(r))
+      .map(applyRestoreFromBacklog);
 
     if (affectedSavedRows.length > 0 && spreadsheetId) {
       setSheetAllRows((prev) =>
         prev.map((r) =>
-          r.planDate === selectedPlanDate && matchOrderRow(r)
-            ? { ...r, deliveryStatus: 'pending' }
+          r.planDate === selectedPlanDate && r.deliveryStatus === 'deferred' && matchOrderRow(r)
+            ? applyRestoreFromBacklog(r)
             : r
         )
       );
       setIsSyncingInline(true);
+      activeMutationCountRef.current += 1;
+      mutationEpochRef.current += 1;
       try {
         await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       } catch (err: any) {
         onShowToast?.('error', 'ดึงกลับไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
-        await loadFromGoogleSheets(true, 'plan_only');
-        setIsSyncingInline(false);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
         return;
       } finally {
+        activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
         setIsSyncingInline(false);
       }
     }
@@ -3479,22 +3606,29 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     );
   };
 
-  // Pull Motorcycle Sales inbox order(s) into today's "รอจัดแผน" staging queue
+  // Pull Piggyback Sales inbox order(s) (Motocycle + Preorder) into today's "รอจัดแผน" staging queue
   const handlePullMcOrdersToPlan = async (orders: OnlineGroupedOrder[]) => {
     if (orders.length === 0) return;
 
+    const targetGroupKeys = new Set<string>();
     const targetOrderNums = new Set<string>();
     for (const ord of orders) {
+      const gk = ord.orderGroupKey || buildOrderGroupKey(ord.orderNumber, ord.recipientName, ord.postalCode);
+      if (gk) targetGroupKeys.add(gk);
       const normNum = String(ord.orderNumber || '').trim().toUpperCase();
       if (normNum) targetOrderNums.add(normNum);
     }
-    if (targetOrderNums.size === 0) return;
+    if (targetGroupKeys.size === 0) return;
+
+    const matchesTargetRow = (row: OnlineOrderRawRow): boolean => {
+      const gk = row.orderGroupKey || buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+      return Boolean(gk && targetGroupKeys.has(gk));
+    };
 
     const totalPacks = orders.reduce((s, o) => s + o.totalPacks, 0);
     const applyRowPull = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
       if (!isPendingMcInboxRow(row)) return row;
-      const normNum = String(row.orderNumber || '').trim().toUpperCase();
-      if (!targetOrderNums.has(normNum)) return row;
+      if (!matchesTargetRow(row)) return row;
       return {
         ...row,
         planDate: selectedPlanDate,
@@ -3550,17 +3684,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
 
     const affectedRows = sheetAllRows
-      .filter(
-        (r) =>
-          isPendingMcInboxRow(r) &&
-          targetOrderNums.has(String(r.orderNumber || '').trim().toUpperCase())
-      )
+      .filter((r) => isPendingMcInboxRow(r) && matchesTargetRow(r))
       .map(applyRowPull);
 
     if (affectedRows.length === 0 && newVirtualRowsToInsert.length === 0) return;
 
     setSheetAllRows((prev) => [...prev.map(applyRowPull), ...newVirtualRowsToInsert]);
     setIsPullingMcOrders(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       if (spreadsheetId) {
         if (affectedRows.length > 0) {
@@ -3575,8 +3707,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             {},
             { skipMasked: false, skipNonWater: false }
           );
-          await loadFromGoogleSheets(true, 'plan_only');
         }
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       }
       setSelectedMcOrderKeys((prev) => {
         const next = new Set(prev);
@@ -3599,24 +3731,29 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         'ดึงเข้า "รอจัดแผน" ไม่สำเร็จ',
         err?.message || 'กรุณาลองใหม่อีกครั้ง'
       );
-      await loadFromGoogleSheets(true, 'plan_only');
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsPullingMcOrders(false);
     }
   };
 
   // Return a pulled (not yet delivered/completed) Piggyback Sales order back to the "งานพ่วง" queue tab
   const handleReturnMcOrderToInbox = async (order: OnlineGroupedOrder) => {
-    const normNum = String(order.orderNumber || '').trim().toUpperCase();
-    if (!normNum) return;
+    if (order.deliveryStatus === 'completed' || order.deliveryStatus === 'cancelled') return;
+    const targetGroupKey =
+      order.orderGroupKey || buildOrderGroupKey(order.orderNumber, order.recipientName, order.postalCode);
+    if (!targetGroupKey) return;
+
+    const isEligibleReturnRow = (row: OnlineOrderRawRow): boolean => {
+      if (row.planDate !== selectedPlanDate) return false;
+      if (row.deliveryStatus === 'completed' || row.deliveryStatus === 'cancelled') return false;
+      const gk = row.orderGroupKey || buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+      return gk === targetGroupKey;
+    };
 
     const applyReturn = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
-      if (
-        row.planDate !== selectedPlanDate ||
-        String(row.orderNumber || '').trim().toUpperCase() !== normNum
-      ) {
-        return row;
-      }
+      if (!isEligibleReturnRow(row)) return row;
       return {
         ...row,
         deliveryStatus: 'mc_inbox' as OnlineDeliveryStatus,
@@ -3626,6 +3763,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         updatedAt: new Date().toLocaleString('th-TH'),
       };
     };
+
+    setOrderTripOverrides((prev) => {
+      if (!prev[order.orderGroupKey]) return prev;
+      const next = { ...prev };
+      delete next[order.orderGroupKey];
+      return next;
+    });
 
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map(applyReturn);
@@ -3641,16 +3785,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
 
     const affectedRows = savedRowsForSelectedDate
-      .filter((r) => String(r.orderNumber || '').trim().toUpperCase() === normNum)
+      .filter(isEligibleReturnRow)
       .map(applyReturn);
 
     if (affectedRows.length === 0) return;
 
     setSheetAllRows((prev) => prev.map(applyReturn));
     setIsPullingMcOrders(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       if (spreadsheetId) {
         await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       }
       onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
       onShowToast?.(
@@ -3664,8 +3811,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         'ส่งกลับไม่สำเร็จ',
         err?.message || 'กรุณาลองใหม่อีกครั้ง'
       );
-      await loadFromGoogleSheets(true, 'plan_only');
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsPullingMcOrders(false);
     }
   };
@@ -3760,14 +3908,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
     }
 
-    const assignByOrderNum = new Map<
+    const assignByGroupKey = new Map<
       string,
       { route: string; driver: string; nextStatus: OnlineDeliveryStatus; tripOverride?: string }
     >();
 
     for (const ord of orders) {
-      const normNum = String(ord.orderNumber || '').trim().toUpperCase();
-      if (!normNum) continue;
+      const gk = ord.orderGroupKey || buildOrderGroupKey(ord.orderNumber, ord.recipientName, ord.postalCode);
+      if (!gk) continue;
 
       const simTrip = simTripByOrderKey.get(ord.orderGroupKey);
       let resolvedRoute = '';
@@ -3794,7 +3942,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         resolvedDriver = simTrip?.driverName || getDriverForPostal(ord.postalCode) || '';
       }
 
-      assignByOrderNum.set(normNum, {
+      assignByGroupKey.set(gk, {
         route: resolvedRoute,
         driver: resolvedDriver,
         nextStatus: ord.carryoverMeta.isCarryover ? 'carryover' : 'pending',
@@ -3805,14 +3953,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const nowStr = new Date().toLocaleString('th-TH');
     const applyMatchToRow = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
       if (row.planDate !== selectedPlanDate || !isUnassignedStagingRow(row)) return row;
-      const normNum = String(row.orderNumber || '').trim().toUpperCase();
-      const assign = assignByOrderNum.get(normNum);
+      const gk = row.orderGroupKey || buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+      const assign = gk ? assignByGroupKey.get(gk) : undefined;
       if (!assign) return row;
       return {
         ...row,
         deliveryStatus: assign.nextStatus,
         assignedRoute: assign.route,
         assignedDriver: assign.driver,
+        sellerNote: isPiggybackSalesRow(row) ? stampMcPulledTag(row.sellerNote) : row.sellerNote,
         updatedAt: nowStr,
       };
     };
@@ -3836,8 +3985,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       setOrderTripOverrides((prev) => {
         const next = { ...prev };
         for (const ord of orders) {
-          const normNum = String(ord.orderNumber || '').trim().toUpperCase();
-          const assign = assignByOrderNum.get(normNum);
+          const gk = ord.orderGroupKey || buildOrderGroupKey(ord.orderNumber, ord.recipientName, ord.postalCode);
+          const assign = gk ? assignByGroupKey.get(gk) : undefined;
           if (assign?.tripOverride) {
             next[ord.orderGroupKey] = assign.tripOverride;
           }
@@ -3860,21 +4009,23 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
 
     const affectedRows = sheetAllRows
-      .filter(
-        (r) =>
-          r.planDate === selectedPlanDate &&
-          isUnassignedStagingRow(r) &&
-          assignByOrderNum.has(String(r.orderNumber || '').trim().toUpperCase())
-      )
+      .filter((r) => {
+        if (r.planDate !== selectedPlanDate || !isUnassignedStagingRow(r)) return false;
+        const gk = r.orderGroupKey || buildOrderGroupKey(r.orderNumber, r.recipientName, r.postalCode);
+        return Boolean(gk && assignByGroupKey.has(gk));
+      })
       .map(applyMatchToRow);
 
     if (affectedRows.length === 0) return;
 
     setSheetAllRows((prev) => prev.map(applyMatchToRow));
     setIsMatchingUnassigned(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       if (spreadsheetId) {
         await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       }
       if (remainingAfter === 0) {
         setViewMode('by_truck');
@@ -3890,8 +4041,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         'จับคู่ลงรถไม่สำเร็จ',
         err?.message || 'กรุณาลองใหม่อีกครั้ง'
       );
-      await loadFromGoogleSheets(true, 'plan_only');
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsMatchingUnassigned(false);
     }
   };
@@ -3903,13 +4055,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   ) => {
     if (entries.length === 0) return;
 
-    const targetOrderNums = new Set(
-      entries.map((e) => String(e.order.orderNumber || '').trim().toUpperCase()).filter(Boolean)
-    );
-    const sourceDateByOrderNum = new Map<string, string>();
+    const targetGroupKeys = new Set<string>();
+    const sourceDateByGroupKey = new Map<string, string>();
+    const orderByGroupKey = new Map<string, OnlineGroupedOrder>();
     for (const e of entries) {
-      sourceDateByOrderNum.set(String(e.order.orderNumber || '').trim().toUpperCase(), e.planDate);
+      const gk =
+        e.order.orderGroupKey ||
+        buildOrderGroupKey(e.order.orderNumber, e.order.recipientName, e.order.postalCode);
+      if (!gk) continue;
+      targetGroupKeys.add(gk);
+      sourceDateByGroupKey.set(gk, e.planDate);
+      orderByGroupKey.set(gk, e.order);
     }
+    if (targetGroupKeys.size === 0) return;
 
     let simTripByOrderKey = new Map<string, PlannedTruckTrip>();
     if (mode === 'match_trucks') {
@@ -3931,16 +4089,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
     }
 
-    const orderByNormNum = new Map<string, OnlineGroupedOrder>();
-    for (const e of entries) {
-      orderByNormNum.set(String(e.order.orderNumber || '').trim().toUpperCase(), e.order);
-    }
-
     const nowStr = new Date().toLocaleString('th-TH');
     const applyPull = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
-      const normNum = String(row.orderNumber || '').trim().toUpperCase();
-      if (!targetOrderNums.has(normNum)) return row;
-      const expectedDate = sourceDateByOrderNum.get(normNum);
+      const gk = row.orderGroupKey || buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+      if (!gk || !targetGroupKeys.has(gk)) return row;
+      const expectedDate = sourceDateByGroupKey.get(gk);
       if (row.planDate !== expectedDate || !isUnassignedStagingRow(row)) return row;
 
       if (mode === 'to_staging') {
@@ -3954,7 +4107,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         };
       }
 
-      const ord = orderByNormNum.get(normNum);
+      const ord = orderByGroupKey.get(gk);
       const simTrip = ord ? simTripByOrderKey.get(ord.orderGroupKey) : undefined;
       return {
         ...row,
@@ -3962,6 +4115,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         deliveryStatus: 'pending' as OnlineDeliveryStatus,
         assignedRoute: simTrip?.tripId || getZoneForPostal(row.postalCode),
         assignedDriver: simTrip?.driverName || getDriverForPostal(row.postalCode) || '',
+        sellerNote: isPiggybackSalesRow(row) ? stampMcPulledTag(row.sellerNote) : row.sellerNote,
         updatedAt: nowStr,
       };
     };
@@ -3983,10 +4137,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     const affectedRows = sheetAllRows
       .filter((r) => {
-        const normNum = String(r.orderNumber || '').trim().toUpperCase();
+        const gk = r.orderGroupKey || buildOrderGroupKey(r.orderNumber, r.recipientName, r.postalCode);
         return (
-          targetOrderNums.has(normNum) &&
-          r.planDate === sourceDateByOrderNum.get(normNum) &&
+          Boolean(gk) &&
+          targetGroupKeys.has(gk) &&
+          r.planDate === sourceDateByGroupKey.get(gk) &&
           isUnassignedStagingRow(r)
         );
       })
@@ -3996,9 +4151,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     setSheetAllRows((prev) => prev.map(applyPull));
     setIsMatchingUnassigned(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       if (spreadsheetId) {
         await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       }
       if (mode === 'match_trucks') setViewMode('by_truck');
       onShowToast?.(
@@ -4012,13 +4170,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         'ดึงรายการรอจัดแผนจากวันก่อนไม่สำเร็จ',
         err?.message || 'กรุณาลองใหม่อีกครั้ง'
       );
-      await loadFromGoogleSheets(true, 'plan_only');
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsMatchingUnassigned(false);
     }
   };
 
-  // Return assigned unfinished orders (both BigSeller online and Sales Motocycle: pending / carryover / delivering) back to the "รอจัดแผน" staging tab
+  // Return assigned unfinished orders (both BigSeller online and Piggyback Sales: pending / carryover / delivering) back to the "รอจัดแผน" staging tab
   const handleReturnOrdersToUnassigned = async (
     orders: OnlineGroupedOrder[],
     label?: string
@@ -4036,22 +4195,31 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return;
     }
 
-    const targetNums = new Set(
-      eligible.map((o) => String(o.orderNumber || '').trim().toUpperCase()).filter(Boolean)
+    const targetKeys = new Set(
+      eligible
+        .map(
+          (o) =>
+            o.orderGroupKey || buildOrderGroupKey(o.orderNumber, o.recipientName, o.postalCode)
+        )
+        .filter(Boolean)
     );
-    const targetKeys = new Set(eligible.map((o) => o.orderGroupKey));
     const nowStr = new Date().toLocaleString('th-TH');
 
+    const matchesTargetReturnRow = (row: OnlineOrderRawRow): boolean => {
+      if (row.planDate !== selectedPlanDate) return false;
+      if (!isReturnableStatus(row.deliveryStatus)) return false;
+      const gk = row.orderGroupKey || buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+      return Boolean(gk && targetKeys.has(gk));
+    };
+
     const applyReturn = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
-      if (row.planDate !== selectedPlanDate) return row;
-      const normNum = String(row.orderNumber || '').trim().toUpperCase();
-      if (!targetNums.has(normNum)) return row;
-      if (!isReturnableStatus(row.deliveryStatus)) return row;
+      if (!matchesTargetReturnRow(row)) return row;
       return {
         ...row,
         deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
         assignedRoute: '',
         assignedDriver: '',
+        sellerNote: isPiggybackSalesRow(row) ? stampMcPulledTag(row.sellerNote) : row.sellerNote,
         updatedAt: nowStr,
       };
     };
@@ -4070,6 +4238,22 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return next;
     });
 
+    if (pendingRows.length > 0) {
+      setPendingRows((prev) =>
+        prev.map((row) => {
+          const gk = row.orderGroupKey || buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+          if (!gk || !targetKeys.has(gk) || !isReturnableStatus(row.deliveryStatus)) return row;
+          return {
+            ...row,
+            deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
+            assignedRoute: '',
+            assignedDriver: '',
+            updatedAt: nowStr,
+          };
+        })
+      );
+    }
+
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map(applyReturn);
       setLocalCarryoverRows(nextLocal);
@@ -4084,10 +4268,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
 
     const affectedRows = savedRowsForSelectedDate
-      .filter((r) => {
-        const normNum = String(r.orderNumber || '').trim().toUpperCase();
-        return targetNums.has(normNum) && isReturnableStatus(r.deliveryStatus);
-      })
+      .filter(matchesTargetReturnRow)
       .map(applyReturn);
 
     if (affectedRows.length === 0) return;
@@ -4095,9 +4276,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     setSheetAllRows((prev) => prev.map(applyReturn));
     syncReturnedMcOrders();
     setIsMatchingUnassigned(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       if (spreadsheetId) {
         await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       }
       onShowToast?.(
         'info',
@@ -4110,8 +4294,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         'ย้ายกลับรอจัดแผนไม่สำเร็จ',
         err?.message || 'กรุณาลองใหม่อีกครั้ง'
       );
-      await loadFromGoogleSheets(true, 'plan_only');
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsMatchingUnassigned(false);
     }
   };
@@ -4137,6 +4322,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (matchingRows.length === 0) return;
 
     setIsRollingOver(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       if (canUseSheets && spreadsheetId) {
         const res = await rolloverOnlineOrdersToDateInSheet(spreadsheetId, targetDate, matchingRows, {
@@ -4146,7 +4333,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         if (pendingRows.length > 0) {
           setPendingRows((prev) => prev.filter((r) => !matchOrderRow(r)));
         }
-        await loadFromGoogleSheets(true, 'plan_only');
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
         const totalMoved = res.movedExistingCount + res.appendedNewCount;
         const detailParts: string[] = [];
         if (totalMoved > 0) detailParts.push(`ย้ายไป ${totalMoved} แถว`);
@@ -4231,6 +4418,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         err?.message || 'เกิดข้อผิดพลาดขณะย้ายวันจัดส่ง'
       );
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsRollingOver(false);
     }
   };
@@ -4264,12 +4452,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (matchingRows.length === 0) return;
 
     setIsRollingOver(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       if (canUseSheets && spreadsheetId) {
         await rolloverOnlineOrdersToDateInSheet(spreadsheetId, selectedPlanDate, matchingRows, {
           reason,
         });
-        await loadFromGoogleSheets(true, 'plan_only');
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       } else {
         const movedRowSet = new Set(matchingRows);
         const existingTargetKeys = new Set<string>(
@@ -4335,6 +4525,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         err?.message || 'เกิดข้อผิดพลาดขณะดึงงานค้างจากวันก่อนหน้า'
       );
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsRollingOver(false);
     }
   };
@@ -4343,10 +4534,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const handleCleanupDuplicateRows = async () => {
     if (isCleaningDuplicates) return;
     setIsCleaningDuplicates(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       if (canUseSheets && spreadsheetId) {
         const res = await cleanupDuplicateOnlinePlanRowsInSheet(spreadsheetId, selectedPlanDate);
-        await loadFromGoogleSheets(true, 'plan_only');
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
         if (res.deletedCount === 0) {
           onShowToast?.(
             'info',
@@ -4400,6 +4593,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         err?.message || 'เกิดข้อผิดพลาดขณะตรวจสอบและลบแถวซ้ำ'
       );
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsCleaningDuplicates(false);
     }
   };
@@ -4462,8 +4656,20 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     );
 
     setIsSyncingInline(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+      if (isPiggybackSalesRow(order)) {
+        const mappedSalesStatus =
+          newStatus === 'completed'
+            ? 'completed'
+            : newStatus === 'delivering'
+            ? 'delivering'
+            : 'pending';
+        onSalesOrderStatusSynced?.(order.orderNumber, mappedSalesStatus);
+      }
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       onShowToast?.(
         'success',
         'อัปเดตสถานะจัดส่งแล้ว',
@@ -4471,8 +4677,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
     } catch (err: any) {
       onShowToast?.('error', 'อัปเดตสถานะไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
-      await loadFromGoogleSheets(true, 'plan_only');
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsSyncingInline(false);
     }
   };
@@ -4495,6 +4702,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const matchRow = createOrdersRowMatcher([order]);
 
     setIsSubmittingUrgentCancel(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       // 1. Race-condition guard: verify latest Google Sheets Plan + POD before cancelling
       if (canUseSheets && spreadsheetId) {
@@ -4547,26 +4756,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
         if (latestMatchingSavedRows.length > 0) {
           await updateOnlinePlanRowsInSheet(spreadsheetId, latestMatchingSavedRows);
-          setSheetAllRows((prev) =>
-            prev.map((r) => {
-              if (r.planDate !== selectedPlanDate || !matchRow(r)) return r;
-              const effectiveRoute = r.assignedRoute || fallbackRoute;
-              const effectiveDriver = r.assignedDriver || fallbackDriver;
-              return {
-                ...r,
-                assignedRoute: effectiveRoute,
-                assignedDriver: effectiveDriver,
-                deliveryStatus: 'cancelled' as OnlineDeliveryStatus,
-                sellerNote: stampUrgentCancelSellerNote(r.sellerNote, {
-                  cancelledAt: nowIso,
-                  cancelledBy,
-                  reason: finalReason,
-                  routeLabel: effectiveRoute,
-                  driverLabel: effectiveDriver,
-                }),
-              };
-            })
-          );
+          await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
         }
       } else {
         const nextLocal = localCarryoverRows.map((r) => {
@@ -4642,6 +4832,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         err?.message || 'กรุณาตรวจสอบการเชื่อมต่อแล้วลองใหม่อีกครั้ง'
       );
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsSubmittingUrgentCancel(false);
     }
   };
@@ -4656,15 +4847,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const matchRow = createOrdersRowMatcher([order]);
     const nowStr = new Date().toLocaleString('th-TH');
 
-    const applyRestore = (r: OnlineOrderRawRow): OnlineOrderRawRow => ({
-      ...r,
-      planDate: selectedPlanDate,
-      deliveryStatus: restoredStatus,
-      assignedRoute: '',
-      assignedDriver: '',
-      sellerNote: stripUrgentCancelTag(r.sellerNote),
-      updatedAt: nowStr,
-    });
+    const applyRestore = (r: OnlineOrderRawRow): OnlineOrderRawRow => {
+      const cleanedNote = stripUrgentCancelTag(r.sellerNote);
+      return {
+        ...r,
+        planDate: selectedPlanDate,
+        deliveryStatus: restoredStatus,
+        assignedRoute: '',
+        assignedDriver: '',
+        sellerNote: isPiggybackSalesRow(r) ? stampMcPulledTag(cleanedNote) : cleanedNote,
+        updatedAt: nowStr,
+      };
+    };
 
     if (pendingRows.length > 0) {
       setPendingRows((prev) =>
@@ -4682,6 +4876,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
       setLocalCarryoverRows(nextLocal);
       saveLocalCarryoverRows(nextLocal);
+      if (isPiggybackSalesRow(order)) {
+        onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
+      }
       onShowToast?.(
         'success',
         'กู้คืนออเดอร์เข้า "รอจัดแผน" แล้ว',
@@ -4710,8 +4907,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     );
 
     setIsSyncingInline(true);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
     try {
       await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+      if (isPiggybackSalesRow(order)) {
+        onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
+      }
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       onShowToast?.(
         'success',
         'กู้คืนออเดอร์เข้า "รอจัดแผน" แล้ว',
@@ -4719,8 +4922,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       );
     } catch (err: any) {
       onShowToast?.('error', 'กู้คืนออเดอร์ไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
-      await loadFromGoogleSheets(true, 'plan_only');
+      await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
     } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsSyncingInline(false);
     }
   };

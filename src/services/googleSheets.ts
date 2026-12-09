@@ -12,11 +12,13 @@ import {
   buildCrossDateOrderSkuKey,
   buildOnlineDeliveryPlanRowsFromSalesOrder,
   buildOnlineRowDedupKey,
+  buildOrderGroupKey,
   buildSalesOrdersFromOnlineDeliveryPlanRows,
   findDuplicateOnlinePlanRows,
   getOnlineStatusLabelThai,
   hasMcPulledTag,
   isPendingMcInboxRow,
+  isPiggybackSalesRow,
   isSalesMotocycleOrderNumber,
   mapSalesStatusToOnlineStatus,
   parseOnlineStatusFromThai,
@@ -1442,12 +1444,12 @@ export const parseOrdersFromValues = (values: any[]): Order[] => {
     else if (rawPay.includes('เครดิต')) pay = 'credit';
 
     let st = 'pending';
-    const rawStatus = String(row[colStatus] || '');
-    if (rawStatus === 'รอดำเนินการ' || rawStatus === 'รอจัดส่ง') st = 'pending';
+    const rawStatus = String(row[colStatus] || '').trim();
+    if (rawStatus === 'รอดำเนินการ' || rawStatus === 'รอจัดส่ง' || rawStatus === 'รอส่ง') st = 'pending';
     else if (rawStatus === 'ยืนยันแล้ว') st = 'confirmed';
     else if (rawStatus === 'กำลังจัดส่ง') st = 'delivering';
-    else if (rawStatus === 'จัดส่งสำเร็จ') st = 'completed';
-    else if (rawStatus === 'ยกเลิก') st = 'cancelled';
+    else if (rawStatus === 'จัดส่งสำเร็จ' || rawStatus === 'จัดส่งแล้ว') st = 'completed';
+    else if (rawStatus === 'ยกเลิก' || rawStatus === 'ยกเลิกออเดอร์') st = 'cancelled';
 
     // Robust Date & Time parsing into ISO format (YYYY-MM-DDTHH:mm:ss)
     const rawDate = String(row[colDate] || '').trim();
@@ -3070,6 +3072,28 @@ const deleteRowsDescending = async (
   return res.deletedCount;
 };
 
+const onlinePlanMutationQueues = new Map<string, Promise<any>>();
+
+/**
+ * Serializes all read-modify-write operations on `OnlineDeliveryPlan` per spreadsheet ID
+ * so back-to-back or concurrent UI actions NEVER interleave and shift row indices under each other.
+ */
+const enqueueOnlinePlanMutation = <T>(
+  spreadsheetId: string,
+  task: () => Promise<T>
+): Promise<T> => {
+  const queueKey = extractSheetId(spreadsheetId) || String(spreadsheetId || 'default');
+  const prev = onlinePlanMutationQueues.get(queueKey) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  const tracked = next.finally(() => {
+    if (onlinePlanMutationQueues.get(queueKey) === tracked) {
+      onlinePlanMutationQueues.delete(queueKey);
+    }
+  });
+  onlinePlanMutationQueues.set(queueKey, tracked);
+  return next;
+};
+
 export interface SaveOnlinePlanResult {
   addedCount: number;
   updatedUnmaskedCount: number;
@@ -3091,14 +3115,15 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
     skipNonWater?: boolean;
     strictSkipExistingOrderNumbers?: boolean;
   } = {}
-): Promise<SaveOnlinePlanResult> => {
+): Promise<SaveOnlinePlanResult> =>
+  enqueueOnlinePlanMutation(spreadsheetId, async () => {
   // Read existing rows to:
   // 1) prevent duplicates on the same delivery date (or across ALL dates when strictSkipExistingOrderNumbers is enabled)
   // 2) auto-carryover prior-day unfinished rows in-place instead of creating cross-date duplicates (2A)
   // 3) skip orders already completed in Sheets so stale BigSeller exports never duplicate delivered jobs
   const existingRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
   const existingKeySet = new Set<string>();
-  const existingOrderNumberSet = new Set<string>();
+  const existingOrderGroupKeySet = new Set<string>();
   const existingMaskedByOrderSku = new Map<string, OnlineOrderRawRow>();
   const alreadyCompletedCrossKeys = new Set<string>();
   const priorUnfinishedByCrossKey = new Map<string, OnlineOrderRawRow[]>();
@@ -3106,8 +3131,9 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
 
   for (const ex of existingRows) {
     const normExOrderNum = String(ex.orderNumber || '').trim().toUpperCase();
-    if (normExOrderNum) {
-      existingOrderNumberSet.add(normExOrderNum);
+    const exGroupKey = buildOrderGroupKey(ex.orderNumber, ex.recipientName, ex.postalCode);
+    if (exGroupKey) {
+      existingOrderGroupKeySet.add(exGroupKey);
     }
 
     const crossKey = buildCrossDateOrderSkuKey(
@@ -3183,7 +3209,7 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
       skippedNonWaterCount++;
       continue;
     }
-    if (options.skipMasked && row.isMasked) {
+    if (options.skipMasked && row.isMasked && !isPiggybackSalesRow(row)) {
       skippedMaskedCount++;
       continue;
     }
@@ -3261,11 +3287,16 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
       }
     }
 
-    // 1B. Strict cross-date duplicate order number guard (prevents re-uploading any previously uploaded orderNumber)
+    // 1B. Strict cross-date duplicate order guard (uses collision-safe orderGroupKey so E+17 scientific IDs of distinct customers never collide)
+    const incomingOrderGroupKey = buildOrderGroupKey(
+      row.orderNumber,
+      row.recipientName,
+      row.postalCode
+    );
     if (
       options.strictSkipExistingOrderNumbers &&
-      normOrderNum &&
-      existingOrderNumberSet.has(normOrderNum)
+      incomingOrderGroupKey &&
+      existingOrderGroupKeySet.has(incomingOrderGroupKey)
     ) {
       skippedDuplicateCount++;
       continue;
@@ -3414,35 +3445,171 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
     skippedMaskedCount,
     skippedNonWaterCount,
   };
-};
+  });
 
+/**
+ * Safely updates rows in `OnlineDeliveryPlan` by ALWAYS re-resolving each row's LIVE `sheetsRowIndex`
+ * against Google Sheets inside the per-spreadsheet serialized mutation queue.
+ *
+ * Why this is critical:
+ * Apps Script's `updateRows` deletes `rowIndices` and appends at the bottom, which shifts all
+ * subsequent row indices upward. Without live index verification, two rapid actions (e.g., assign ->
+ * pull back, or a concurrent driver POD + dispatcher move) would delete an innocent neighbor order!
+ */
 export const updateOnlinePlanRowsInSheet = async (
   spreadsheetId: string,
   updatedRows: OnlineOrderRawRow[]
-): Promise<number> => {
-  const targetRows = updatedRows.filter((r) => typeof r.sheetsRowIndex === 'number' && r.sheetsRowIndex >= 2);
-  if (targetRows.length === 0) return 0;
-
-  const nowStr = new Date().toLocaleString('th-TH');
-  const rowIndices: number[] = [];
-  const rowsData: any[][] = [];
-
-  for (const row of targetRows) {
-    rowIndices.push(row.sheetsRowIndex as number);
-    rowsData.push(
-      buildOnlineDeliveryPlanRowValues(
-        row.planDate || '',
-        row,
-        row.assignedRoute || '',
-        row.assignedDriver || '',
-        nowStr
-      )
+): Promise<number> =>
+  enqueueOnlinePlanMutation(spreadsheetId, async () => {
+    const validInputRows = (updatedRows || []).filter(
+      (r) => r && (String(r.orderNumber || '').trim() || (typeof r.sheetsRowIndex === 'number' && r.sheetsRowIndex >= 2))
     );
-  }
+    if (validInputRows.length === 0) return 0;
 
-  await updateRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, rowIndices, rowsData);
-  return targetRows.length;
-};
+    const liveRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
+    const liveByRowIndex = new Map<number, OnlineOrderRawRow>();
+    const liveByCrossKey = new Map<string, OnlineOrderRawRow[]>();
+    const liveByOrderGroupKey = new Map<string, OnlineOrderRawRow[]>();
+
+    for (const lr of liveRows) {
+      if (typeof lr.sheetsRowIndex !== 'number' || lr.sheetsRowIndex < 2) continue;
+      liveByRowIndex.set(lr.sheetsRowIndex, lr);
+
+      const ck = buildCrossDateOrderSkuKey(
+        lr.orderNumber,
+        lr.sku,
+        lr.productName,
+        lr.recipientName,
+        lr.postalCode
+      );
+      const ckList = liveByCrossKey.get(ck) || [];
+      ckList.push(lr);
+      liveByCrossKey.set(ck, ckList);
+
+      const gk = buildOrderGroupKey(lr.orderNumber, lr.recipientName, lr.postalCode);
+      if (gk) {
+        const gkList = liveByOrderGroupKey.get(gk) || [];
+        gkList.push(lr);
+        liveByOrderGroupKey.set(gk, gkList);
+      }
+    }
+
+    const nowStr = new Date().toLocaleString('th-TH');
+    const claimedLiveIndices = new Set<number>();
+    const updatesByRowIndex = new Map<number, any[]>();
+
+    for (const row of validInputRows) {
+      const targetOrderNorm = String(row.orderNumber || '').trim().toUpperCase();
+      const targetCrossKey = buildCrossDateOrderSkuKey(
+        row.orderNumber,
+        row.sku,
+        row.productName,
+        row.recipientName,
+        row.postalCode
+      );
+      const targetGroupKey = buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+      const hintedIdx =
+        typeof row.sheetsRowIndex === 'number' && row.sheetsRowIndex >= 2 ? row.sheetsRowIndex : null;
+
+      let resolvedIdx: number | null = null;
+
+      // 1. Prefer hintedIdx ONLY if live row at hintedIdx STILL matches the same order+SKU (and isn't claimed)
+      if (hintedIdx !== null && !claimedLiveIndices.has(hintedIdx)) {
+        const liveAtHint = liveByRowIndex.get(hintedIdx);
+        if (liveAtHint) {
+          const liveCrossKey = buildCrossDateOrderSkuKey(
+            liveAtHint.orderNumber,
+            liveAtHint.sku,
+            liveAtHint.productName,
+            liveAtHint.recipientName,
+            liveAtHint.postalCode
+          );
+          const liveOrderNorm = String(liveAtHint.orderNumber || '').trim().toUpperCase();
+          if (liveCrossKey === targetCrossKey && liveOrderNorm === targetOrderNorm) {
+            resolvedIdx = hintedIdx;
+          }
+        }
+      }
+
+      // 2. If row shifted since last fetch, re-resolve by exact crossKey (Order + SKU)
+      if (resolvedIdx === null) {
+        const candidates = (liveByCrossKey.get(targetCrossKey) || []).filter(
+          (c) =>
+            typeof c.sheetsRowIndex === 'number' &&
+            c.sheetsRowIndex >= 2 &&
+            !claimedLiveIndices.has(c.sheetsRowIndex) &&
+            String(c.orderNumber || '').trim().toUpperCase() === targetOrderNorm
+        );
+        if (candidates.length > 0) {
+          // Prefer same planDate first; otherwise pick closest to hintedIdx or latest planDate
+          const sameDateMatch = row.planDate
+            ? candidates.find((c) => c.planDate === row.planDate)
+            : undefined;
+          const picked =
+            sameDateMatch ||
+            (hintedIdx !== null
+              ? [...candidates].sort(
+                  (a, b) =>
+                    Math.abs((a.sheetsRowIndex || 0) - hintedIdx) -
+                    Math.abs((b.sheetsRowIndex || 0) - hintedIdx)
+                )[0]
+              : candidates[candidates.length - 1]);
+          if (picked && typeof picked.sheetsRowIndex === 'number') {
+            resolvedIdx = picked.sheetsRowIndex;
+          }
+        }
+      }
+
+      // 3. Fallback for rows whose SKU/productName changed slightly (e.g. unmasking): match unclaimed live row in same orderGroupKey with same SKU
+      if (resolvedIdx === null && targetGroupKey) {
+        const cleanSku = String(row.sku || '').trim().toUpperCase();
+        const groupCandidates = (liveByOrderGroupKey.get(targetGroupKey) || []).filter(
+          (c) =>
+            typeof c.sheetsRowIndex === 'number' &&
+            c.sheetsRowIndex >= 2 &&
+            !claimedLiveIndices.has(c.sheetsRowIndex) &&
+            (!cleanSku || String(c.sku || '').trim().toUpperCase() === cleanSku)
+        );
+        if (groupCandidates.length > 0) {
+          const picked =
+            (row.planDate ? groupCandidates.find((c) => c.planDate === row.planDate) : undefined) ||
+            groupCandidates[0];
+          if (picked && typeof picked.sheetsRowIndex === 'number') {
+            resolvedIdx = picked.sheetsRowIndex;
+          }
+        }
+      }
+
+      if (resolvedIdx === null) {
+        console.warn(
+          `[OnlineDeliveryPlan] Skipped stale row update for ${row.orderNumber} (hinted row ${hintedIdx}) to prevent deleting an unrelated order.`
+        );
+        continue;
+      }
+
+      claimedLiveIndices.add(resolvedIdx);
+      updatesByRowIndex.set(
+        resolvedIdx,
+        buildOnlineDeliveryPlanRowValues(
+          row.planDate || '',
+          row,
+          row.assignedRoute || '',
+          row.assignedDriver || '',
+          nowStr
+        )
+      );
+    }
+
+    if (updatesByRowIndex.size === 0) return 0;
+
+    const { updatedCount } = await applyRowMutationsDescending(
+      spreadsheetId,
+      ONLINE_DELIVERY_PLAN_TAB_NAME,
+      updatesByRowIndex,
+      []
+    );
+    return updatedCount;
+  });
 
 /**
  * Fetches Sales Motocycle orders directly from `Total_DB_Online -> OnlineDeliveryPlan`
@@ -3470,11 +3637,12 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
   order: Order,
   products: Product[] = [],
   options?: { postalCodeOverride?: string; cityOverride?: string; platformOverride?: string }
-): Promise<{ syncedRows: number; planDate: string; pinSynced: boolean }> => {
-  const targetId = extractSheetId(onlineOpsSpreadsheetId);
-  if (!targetId || !order?.orderNumber) {
-    return { syncedRows: 0, planDate: '', pinSynced: false };
-  }
+): Promise<{ syncedRows: number; planDate: string; pinSynced: boolean }> =>
+  enqueueOnlinePlanMutation(onlineOpsSpreadsheetId, async () => {
+    const targetId = extractSheetId(onlineOpsSpreadsheetId);
+    if (!targetId || !order?.orderNumber) {
+      return { syncedRows: 0, planDate: '', pinSynced: false };
+    }
 
   const { planDate, rows, postalCode, city, addressQuery } =
     buildOnlineDeliveryPlanRowsFromSalesOrder(order, products, options);
@@ -3611,7 +3779,7 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
   }
 
   return { syncedRows: rows.length, planDate, pinSynced };
-};
+  });
 
 /**
  * Syncs a Sales Order status change (made from OrderList) into matching rows of OnlineDeliveryPlan.
@@ -3682,16 +3850,17 @@ export const rolloverOnlineOrdersToDateInSheet = async (
   mergedDuplicateCount: number;
   deletedDuplicateCount: number;
   skippedDuplicateCount: number;
-}> => {
-  if (!targetDate || rows.length === 0) {
-    return {
-      movedExistingCount: 0,
-      appendedNewCount: 0,
-      mergedDuplicateCount: 0,
-      deletedDuplicateCount: 0,
-      skippedDuplicateCount: 0,
-    };
-  }
+}> =>
+  enqueueOnlinePlanMutation(spreadsheetId, async () => {
+    if (!targetDate || rows.length === 0) {
+      return {
+        movedExistingCount: 0,
+        appendedNewCount: 0,
+        mergedDuplicateCount: 0,
+        deletedDuplicateCount: 0,
+        skippedDuplicateCount: 0,
+      };
+    }
 
   const existingAll = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
   const existingByRowIndex = new Map<number, OnlineOrderRawRow>();
@@ -3946,7 +4115,7 @@ export const rolloverOnlineOrdersToDateInSheet = async (
     deletedDuplicateCount,
     skippedDuplicateCount,
   };
-};
+  });
 
 export interface CleanupDuplicateOnlinePlanResult {
   deletedCount: number;
@@ -3963,8 +4132,9 @@ export interface CleanupDuplicateOnlinePlanResult {
 export const cleanupDuplicateOnlinePlanRowsInSheet = async (
   spreadsheetId: string,
   targetPlanDate?: string
-): Promise<CleanupDuplicateOnlinePlanResult> => {
-  const existingAll = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
+): Promise<CleanupDuplicateOnlinePlanResult> =>
+  enqueueOnlinePlanMutation(spreadsheetId, async () => {
+    const existingAll = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
   const scopeRows = targetPlanDate
     ? existingAll.filter((r) => r.planDate === targetPlanDate)
     : existingAll;
@@ -4085,7 +4255,7 @@ export const cleanupDuplicateOnlinePlanRowsInSheet = async (
     duplicateGroupCount: sameDateScan.duplicateGroupCount,
     crossDateCleanedCount,
   };
-};
+  });
 
 export const fetchOnlinePostalRoutesFromSheet = async (
   spreadsheetId: string

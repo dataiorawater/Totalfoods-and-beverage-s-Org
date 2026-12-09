@@ -1475,6 +1475,7 @@ export default function App() {
           [
             'dashboard:view',
             'orders:view',
+            'logistics:view',
             'customers:view',
             'checkin:view',
             'expenses:view',
@@ -2080,7 +2081,11 @@ export default function App() {
 
     // Asynchronously sync to Google Sheets if configured
     if (sheetsConfig?.spreadsheetId) {
-      const isSalesPreorderUser = currentUser?.role === 'sales_preorder';
+      const currentRoleDef = roleList.find((r) => r.id === currentUser?.role);
+      const isSalesPreorderUser =
+        currentUser?.role === 'sales_preorder' ||
+        currentUser?.role === 'sales' ||
+        (currentRoleDef?.baseTeam === 'sales' && currentUser?.role !== 'sales_motorcycle');
       if (isSalesMotocycleUser) {
         // Sales Motocycle writes EXCLUSIVELY to Total_DB_Online -> OnlineDeliveryPlan (never duplicates into Total_DB_Sales)
         const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
@@ -2245,7 +2250,12 @@ export default function App() {
               `อัปเดตแถวข้อมูลของ ${updatedOrder.orderNumber} บน Google Sheets แล้ว`
             );
           }
-          if (currentUser?.role === 'sales_preorder') {
+          const currentRoleDefForEdit = roleList.find((r) => r.id === currentUser?.role);
+          const shouldMirrorPreorderEdit =
+            currentUser?.role === 'sales_preorder' ||
+            currentUser?.role === 'sales' ||
+            (currentRoleDefForEdit?.baseTeam === 'sales' && currentUser?.role !== 'sales_motorcycle');
+          if (shouldMirrorPreorderEdit) {
             const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
             if (onlineOpsId) {
               upsertSalesMotocycleOrderToOnlinePlanSheet(onlineOpsId, updatedOrder, products, {
