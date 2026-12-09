@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   FleetVehicle,
   HiredVehicleTripRecord,
@@ -52,6 +52,7 @@ import {
   Sparkles,
   FileSpreadsheet,
   Loader2,
+  ChevronDown,
 } from 'lucide-react';
 
 interface HiredVehicleExpensesViewProps {
@@ -181,11 +182,39 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
   });
 
   // Filters
-  const [filterFleetType, setFilterFleetType] = useState<'all' | VehicleOwnershipType>('all');
+  const [selectedFleetTypes, setSelectedFleetTypes] = useState<VehicleOwnershipType[]>([]);
+  const [isFleetTypeMenuOpen, setIsFleetTypeMenuOpen] = useState<boolean>(false);
+  const fleetTypeMenuRef = useRef<HTMLDivElement | null>(null);
   const [filterVehicle, setFilterVehicle] = useState<string>('all');
   const [filterDriver, setFilterDriver] = useState<string>('all');
   const [filterPayoutStatus, setFilterPayoutStatus] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
+
+  const FLEET_OWNERSHIP_OPTIONS: Array<{ value: VehicleOwnershipType; label: string }> = [
+    { value: 'company', label: 'รถบริษัท' },
+    { value: 'hired', label: 'รถร่วม' },
+    { value: 'cash', label: 'รถเงินสด' },
+  ];
+
+  useEffect(() => {
+    if (!isFleetTypeMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        fleetTypeMenuRef.current &&
+        !fleetTypeMenuRef.current.contains(event.target as Node)
+      ) {
+        setIsFleetTypeMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isFleetTypeMenuOpen]);
+
+  const toggleLegacyFleetType = (type: VehicleOwnershipType) => {
+    setSelectedFleetTypes((prev) =>
+      prev.includes(type) ? prev.filter((item) => item !== type) : [...prev, type]
+    );
+  };
 
   const resolveTripFleetDisplay = (trip: HiredVehicleTripRecord) => {
     const matched = findMatchingFleetVehicle(fleetVehicles, {
@@ -437,9 +466,12 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
         return false;
       }
 
-      // 1.5 Fleet Ownership Type Filter (รถบริษัท / รถร่วม / รถเงินสด)
+      // 1.5 Fleet Ownership Type Filter (รถบริษัท / รถร่วม / รถเงินสด — Multi-select)
       const { fullDriverName, ownershipType } = resolveTripFleetDisplay(trip);
-      if (filterFleetType !== 'all' && ownershipType !== filterFleetType) {
+      if (
+        selectedFleetTypes.length > 0 &&
+        (!ownershipType || !selectedFleetTypes.includes(ownershipType))
+      ) {
         return false;
       }
 
@@ -471,7 +503,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
     weekStartDate,
     weekEndDate,
     selectedMonth,
-    filterFleetType,
+    selectedFleetTypes,
     filterVehicle,
     filterDriver,
     filterPayoutStatus,
@@ -954,7 +986,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
             <div>
               <div className="flex items-center gap-2.5 flex-wrap">
                 <h1 className="text-xl lg:text-2xl font-black text-slate-900 tracking-tight">
-                  ค่าใช้จ่ายรถจ้าง (Logistics Contractor Wages)
+                  ค่าใช้จ่ายรถเงินสด
                 </h1>
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-800 border border-blue-200/80">
                   ขนส่ง & รถร่วมบริการ
@@ -1206,21 +1238,94 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
 
         {/* 3. Filter Bar: Fleet Type, Vehicle, Driver, Payout Status, Search */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-4">
-          {/* Fleet Ownership Type Filter */}
-          <div>
+          {/* Fleet Ownership Type Multi-Select Filter */}
+          <div className="relative" ref={fleetTypeMenuRef}>
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
-              ประเภทกองรถ:
+              ประเภทกองรถ (เลือกได้มากกว่า 1):
             </label>
-            <select
-              value={filterFleetType}
-              onChange={(e) => setFilterFleetType(e.target.value as 'all' | VehicleOwnershipType)}
-              className="w-full text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700 focus:outline-none focus:border-blue-500"
+            <button
+              type="button"
+              onClick={() => setIsFleetTypeMenuOpen((prev) => !prev)}
+              aria-expanded={isFleetTypeMenuOpen}
+              className={`w-full text-xs font-semibold border rounded-xl px-3 py-2 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                selectedFleetTypes.length > 0 && selectedFleetTypes.length < FLEET_OWNERSHIP_OPTIONS.length
+                  ? 'bg-blue-50/70 border-blue-400 text-blue-900'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+              }`}
             >
-              <option value="all">-- ทุกกองรถ --</option>
-              <option value="company">รถบริษัท</option>
-              <option value="hired">รถร่วม</option>
-              <option value="cash">รถเงินสด</option>
-            </select>
+              <span className="truncate">
+                {selectedFleetTypes.length === 0 ||
+                selectedFleetTypes.length === FLEET_OWNERSHIP_OPTIONS.length
+                  ? '-- ทุกกองรถ --'
+                  : selectedFleetTypes
+                      .map((t) => FLEET_OWNERSHIP_OPTIONS.find((o) => o.value === t)?.label || t)
+                      .join(', ')}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 text-slate-400 transition-transform ${
+                  isFleetTypeMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isFleetTypeMenuOpen && (
+              <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white rounded-xl border border-slate-200 shadow-xl py-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSelectedFleetTypes([])}
+                  className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-50 text-left font-semibold text-slate-800 cursor-pointer"
+                >
+                  <span
+                    className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                      selectedFleetTypes.length === 0 ||
+                      selectedFleetTypes.length === FLEET_OWNERSHIP_OPTIONS.length
+                        ? 'bg-blue-600 border-blue-600 text-white'
+                        : 'bg-white border-slate-300'
+                    }`}
+                  >
+                    {(selectedFleetTypes.length === 0 ||
+                      selectedFleetTypes.length === FLEET_OWNERSHIP_OPTIONS.length) && (
+                      <Check className="w-3 h-3" />
+                    )}
+                  </span>
+                  <span>ทุกกองรถ</span>
+                </button>
+                <div className="my-1 border-t border-slate-100" />
+                {FLEET_OWNERSHIP_OPTIONS.map((opt) => {
+                  const isChecked = selectedFleetTypes.includes(opt.value);
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => toggleLegacyFleetType(opt.value)}
+                      className="w-full px-3 py-2 flex items-center gap-2 hover:bg-blue-50/60 text-left font-medium text-slate-700 cursor-pointer"
+                    >
+                      <span
+                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                          isChecked
+                            ? 'bg-blue-600 border-blue-600 text-white'
+                            : 'bg-white border-slate-300'
+                        }`}
+                      >
+                        {isChecked && <Check className="w-3 h-3" />}
+                      </span>
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+                {selectedFleetTypes.length > 0 && (
+                  <div className="mt-1 pt-1 px-2 border-t border-slate-100 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFleetTypes([])}
+                      className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 px-2 py-1 rounded-lg hover:bg-blue-50 cursor-pointer"
+                    >
+                      ล้างที่เลือก
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Vehicle Filter */}
@@ -2153,7 +2258,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
               <div className="flex items-center gap-2">
                 <Printer className="w-5 h-5 text-blue-400" />
                 <span className="font-bold text-sm">
-                  {printVoucherTrip ? 'ออกเอกสาร: ใบสำคัญจ่ายค่าจ้างรถจ้าง' : 'ออกเอกสาร: ใบสรุปค่าใช้จ่ายรถจ้างตามงวด'}
+                  {printVoucherTrip ? 'ออกเอกสาร: ใบสำคัญจ่ายค่ารถเงินสด' : 'ออกเอกสาร: ใบสรุปค่าใช้จ่ายรถเงินสดตามงวด'}
                 </span>
               </div>
               <button

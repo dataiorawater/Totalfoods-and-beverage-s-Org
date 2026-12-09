@@ -6,7 +6,7 @@ import {
   Product,
 } from '../types';
 import {
-  computeSkuSummaryRows,
+  computeProductNameSummaryRows,
   ExpandedAccountingLine,
   expandRowToAccountingLines,
   HiredTableViewMode,
@@ -410,7 +410,7 @@ function buildSkuSummaryTableHtml(
   variant: 'print' | 'pdf',
   products?: Product[]
 ): string {
-  const summaryRows = computeSkuSummaryRows(rows, skuMap, products);
+  const summaryRows = computeProductNameSummaryRows(rows, skuMap, products);
   if (summaryRows.length === 0) return '';
 
   if (variant === 'print') {
@@ -418,8 +418,7 @@ function buildSkuSummaryTableHtml(
       .map(
         (s) => `
         <tr>
-          <td class="l mono bold">${escapeHtml(s.sku)}</td>
-          <td class="l">${escapeHtml(s.productName)}</td>
+          <td class="l bold">${escapeHtml(s.productName)}</td>
           <td class="r num">${fmtInt(s.orderCount)} รายการ</td>
           <td class="r num bold">${fmtInt(s.totalPacks)} ${escapeHtml(s.unit)}</td>
           <td class="r num">${s.percentage.toFixed(1)}%</td>
@@ -429,18 +428,16 @@ function buildSkuSummaryTableHtml(
 
     return `
     <div class="sku-summary-box">
-      <div class="sku-summary-title">สรุปยอดรวมตามรหัสสินค้า (SKU Summary)</div>
+      <div class="sku-summary-title">สรุปยอดรวมตามชื่อสินค้า</div>
       <table class="sku-summary-table">
         <colgroup>
-          <col style="width:16%;" />
-          <col style="width:44%;" />
-          <col style="width:14%;" />
+          <col style="width:58%;" />
           <col style="width:15%;" />
+          <col style="width:16%;" />
           <col style="width:11%;" />
         </colgroup>
         <thead>
           <tr>
-            <th class="l">รหัสสินค้า (SKU)</th>
             <th class="l">ชื่อสินค้า</th>
             <th class="r">จำนวนออเดอร์</th>
             <th class="r">จำนวนรวม</th>
@@ -450,7 +447,7 @@ function buildSkuSummaryTableHtml(
         <tbody>
           ${body}
           <tr class="sku-total-row">
-            <td colspan="2" class="r bold">รวมทั้งหมด (${fmtInt(summaryRows.length)} รหัสสินค้า)</td>
+            <td class="r bold">รวมทั้งหมด (${fmtInt(summaryRows.length)} รายการสินค้า)</td>
             <td class="r num bold">${fmtInt(rows.length)} รายการ</td>
             <td class="r num bold">${fmtInt(totalPacks)} แพ็ค</td>
             <td class="r num bold">100.0%</td>
@@ -460,13 +457,12 @@ function buildSkuSummaryTableHtml(
     </div>`;
   }
 
-  // PDF inline-styled compact SKU Summary table
+  // PDF inline-styled compact Product Name Summary table (no SKU column)
   const body = summaryRows
     .map(
       (s, idx) => `
       <tr style="background-color:${idx % 2 === 1 ? '#F8FAFC' : '#FFFFFF'};height:15px;">
-        <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:left;font-family:monospace;font-weight:700;color:#1E293B;white-space:nowrap;">${escapeHtml(s.sku)}</td>
-        <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:left;color:#0F172A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(s.productName)}</td>
+        <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:left;font-weight:600;color:#0F172A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(s.productName)}</td>
         <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#475569;white-space:nowrap;">${fmtInt(s.orderCount)} รายการ</td>
         <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;font-weight:700;color:#0F172A;white-space:nowrap;">${fmtInt(s.totalPacks)} ${escapeHtml(s.unit)}</td>
         <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#334155;white-space:nowrap;">${s.percentage.toFixed(1)}%</td>
@@ -477,19 +473,17 @@ function buildSkuSummaryTableHtml(
   return `
     <div style="margin-top:5px;border:1px solid #CBD5E1;border-radius:4px;overflow:hidden;">
       <div style="background-color:#F1F5F9;border-bottom:1px solid #CBD5E1;padding:2.5px 8px;font-size:8.5px;font-weight:700;color:#0F172A;">
-        สรุปยอดรวมตามรหัสสินค้า (SKU Summary)
+        สรุปยอดรวมตามชื่อสินค้า
       </div>
       <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:8.2px;">
         <colgroup>
-          <col style="width:16%;" />
-          <col style="width:44%;" />
-          <col style="width:14%;" />
+          <col style="width:58%;" />
           <col style="width:15%;" />
+          <col style="width:16%;" />
           <col style="width:11%;" />
         </colgroup>
         <thead>
           <tr style="background-color:#E2E8F0;color:#1E293B;height:16px;">
-            <th style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:left;font-weight:700;">รหัสสินค้า (SKU)</th>
             <th style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:left;font-weight:700;">ชื่อสินค้า</th>
             <th style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;font-weight:700;">จำนวนออเดอร์</th>
             <th style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;font-weight:700;">จำนวนรวม</th>
@@ -499,7 +493,7 @@ function buildSkuSummaryTableHtml(
         <tbody>
           ${body}
           <tr style="background-color:#F1F5F9;font-weight:700;height:16px;">
-            <td colspan="2" style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#0F172A;">รวมทั้งหมด (${fmtInt(summaryRows.length)} รหัสสินค้า)</td>
+            <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#0F172A;">รวมทั้งหมด (${fmtInt(summaryRows.length)} รายการสินค้า)</td>
             <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#0F172A;">${fmtInt(rows.length)} รายการ</td>
             <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#0F172A;">${fmtInt(totalPacks)} แพ็ค</td>
             <td style="border:1px solid #CBD5E1;padding:1.5px 5px;text-align:right;color:#0F172A;">100.0%</td>
@@ -570,10 +564,10 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
 
   const isDriverVoucher = Boolean(driverTarget);
   const docTitle = isDriverVoucher
-    ? `ใบสำคัญจ่าย / สรุปค่าขนส่งรถจ้าง — ${driverTarget!.assigneeName}`
+    ? `ใบสำคัญจ่าย / สรุปค่าขนส่งรถเงินสด — ${driverTarget!.assigneeName}`
     : isAccounting
-    ? 'รายงานสรุปค่าใช้จ่ายรถจ้าง — รูปแบบบัญชี (SKU)'
-    : 'รายงานสรุปค่าใช้จ่ายรถจ้าง (Completed_Jobs)';
+    ? 'รายงานสรุปค่าใช้จ่ายรถเงินสด — รูปแบบบัญชี'
+    : 'รายงานสรุปค่าใช้จ่ายรถเงินสด (Completed_Jobs)';
   const docCode = isDriverVoucher
     ? `PAY-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`
     : `RPT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
@@ -1019,8 +1013,8 @@ export async function exportCompletedJobsHiredDocumentPdf(
   const docTitle = isDriverVoucher
     ? `ใบสำคัญจ่าย / สรุปค่าขนส่งรถจ้าง — ${driverTarget!.assigneeName}`
     : isAccounting
-    ? 'รายงานสรุปค่าใช้จ่ายรถจ้าง — รูปแบบบัญชี (SKU)'
-    : 'รายงานสรุปค่าใช้จ่ายรถจ้าง (Completed_Jobs)';
+    ? 'รายงานสรุปค่าใช้จ่ายรถเงินสด — รูปแบบบัญชี'
+    : 'รายงานสรุปค่าใช้จ่ายรถเงินสด (Completed_Jobs)';
   const printedAt = formatThaiNow();
 
   // Exact A4 landscape pixel canvas (297mm x 210mm ratio = 1122px x 793px at 96dpi)
@@ -1377,7 +1371,7 @@ export async function exportCompletedJobsHiredDocumentPdf(
     const modeTag = isAccounting ? '_SKU' : '';
     const fileName = driverTarget
       ? `ใบสรุปจ่ายรถจ้าง${modeTag}_${scopeTag}_${today}.pdf`
-      : `รายงานค่าใช้จ่ายรถจ้าง${modeTag}_${scopeTag}_${today}.pdf`;
+      : `รายงานค่าใช้จ่ายรถเงินสด${modeTag}_${scopeTag}_${today}.pdf`;
 
     pdf.save(fileName);
   } finally {
@@ -1612,7 +1606,7 @@ function buildLegacyHiredInnerHtml(
 export async function printLegacyHiredDocument(params: LegacyHiredDocumentParams): Promise<void> {
   const title = params.trip
     ? `ใบสำคัญจ่ายค่าจ้างรถจ้าง - ${params.trip.vehiclePlate}`
-    : 'ใบสรุปค่าใช้จ่ายรถจ้างตามงวด';
+    : 'ใบสรุปค่าใช้จ่ายรถเงินสดตามงวด';
   const html = `<!doctype html>
 <html lang="th">
 <head>
@@ -1695,7 +1689,7 @@ export async function exportLegacyHiredDocumentPdf(
     const today = new Date().toISOString().slice(0, 10);
     const fileName = params.trip
       ? `ใบสำคัญจ่ายรถจ้าง_${sanitizeFileSegment(params.trip.vehiclePlate)}_${params.trip.date}.pdf`
-      : `ใบสรุปค่าใช้จ่ายรถจ้าง_${today}.pdf`;
+      : `ใบสรุปค่าใช้จ่ายรถเงินสด_${today}.pdf`;
     pdf.save(fileName);
   } finally {
     if (container.parentNode) {

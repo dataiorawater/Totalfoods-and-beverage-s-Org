@@ -139,7 +139,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
       },
       {
         id: 'hired_vehicles',
-        label: 'ค่าใช้จ่ายรถจ้าง',
+        label: 'ค่าใช้จ่ายรถเงินสด',
         description: 'บันทึกและตรวจเที่ยววิ่งรถรับจ้างภายนอก',
         viewKey: 'hired_vehicles:view',
         actions: [
@@ -287,6 +287,21 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
             key: 'store_daily_stock:edit',
             label: 'บันทึกและแก้ไขการนับสต๊อครายวัน',
             shortLabel: 'นับ/บันทึก',
+            tone: 'accent',
+          },
+        ],
+      },
+      {
+        id: 'store_warehouse_sales',
+        label: 'ขายหน้าโกดัง',
+        description: 'บันทึกขายหน้าร้าน สแกนบาร์โค้ด แนบสลิปการชำระเงิน และพิมพ์รายงานสรุปยอดขายประจำวัน',
+        viewKey: 'store_warehouse_sales:view',
+        actions: [
+          { key: 'store_warehouse_sales:view', label: 'ดูรายการและสรุปยอดขายหน้าโกดัง', shortLabel: 'ดู/สรุปยอด' },
+          {
+            key: 'store_warehouse_sales:edit',
+            label: 'บันทึก แก้ไข และลบรายการขายหน้าโกดัง',
+            shortLabel: 'ขาย/บันทึก',
             tone: 'accent',
           },
         ],
@@ -483,6 +498,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_expenses:view',
       'store_daily_stock:view',
       'store_daily_stock:edit',
+      'store_warehouse_sales:view',
+      'store_warehouse_sales:edit',
       'users:manage',
       'routes:manage',
       'export:run',
@@ -592,6 +609,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
     permissions: [
       'store_daily_stock:view',
       'store_daily_stock:edit',
+      'store_warehouse_sales:view',
+      'store_warehouse_sales:edit',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
@@ -619,6 +638,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'online_delivery:check',
       'online_customer_cases:view',
       'store_daily_stock:view',
+      'store_warehouse_sales:view',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'all' },
@@ -649,6 +669,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_summary:view',
       'driver_expenses:view',
       'store_daily_stock:view',
+      'store_warehouse_sales:view',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'all' },
@@ -813,6 +834,7 @@ const LEGACY_PERMISSION_MIGRATION_CUTOFF = '2026-12-03T02:00:00.000Z';
 const DRIVER_STORE_MIGRATION_CUTOFF = '2026-12-07T03:00:00.000Z';
 const STORE_STOCK_EDIT_MIGRATION_CUTOFF = '2026-12-08T12:00:00.000Z';
 const DRIVER_EXPENSES_MIGRATION_CUTOFF = '2026-12-09T00:00:00.000Z';
+const STORE_WAREHOUSE_SALES_MIGRATION_CUTOFF = '2026-12-10T00:00:00.000Z';
 
 export function getDefaultRoleTemplate(roleId: string): RoleDefinition | undefined {
   const cleanId = String(roleId || '').trim().toLowerCase();
@@ -900,6 +922,22 @@ function migrateLegacyRolePermissions(
   if (!hasExplicitDriverExpenses && (!updatedAt || updatedAt < DRIVER_EXPENSES_MIGRATION_CUTOFF)) {
     if (next.has('driver_jobs:view') || next.has('driver_summary:view')) {
       next.add('driver_expenses:view');
+    }
+  }
+
+  // Roles saved before store_warehouse_sales was introduced inherit it cleanly from store_daily_stock
+  const hasExplicitWarehouseSales =
+    permissions.includes('store_warehouse_sales:view') ||
+    permissions.includes('store_warehouse_sales:edit');
+  if (
+    !hasExplicitWarehouseSales &&
+    (!updatedAt || updatedAt < STORE_WAREHOUSE_SALES_MIGRATION_CUTOFF)
+  ) {
+    if (next.has('store_daily_stock:edit') || cleanRoleId === 'store') {
+      next.add('store_warehouse_sales:view');
+      next.add('store_warehouse_sales:edit');
+    } else if (next.has('store_daily_stock:view')) {
+      next.add('store_warehouse_sales:view');
     }
   }
 
@@ -1142,6 +1180,7 @@ export type AppNavTabId =
   | 'driver_summary'
   | 'driver_expenses'
   | 'store_daily_stock'
+  | 'store_warehouse_sales'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -1167,6 +1206,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   driver_summary: 'driver_summary:view',
   driver_expenses: 'driver_expenses:view',
   store_daily_stock: 'store_daily_stock:view',
+  store_warehouse_sales: 'store_warehouse_sales:view',
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
@@ -1188,6 +1228,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'driver_summary',
   'driver_expenses',
   'store_daily_stock',
+  'store_warehouse_sales',
   'orders',
   'logistics',
   'customers',

@@ -247,6 +247,8 @@ export type PermissionKey =
   // 5. เมนูสโตร์ (Store)
   | 'store_daily_stock:view'
   | 'store_daily_stock:edit'
+  | 'store_warehouse_sales:view'
+  | 'store_warehouse_sales:edit'
   // 6. การจัดการ (System & Tools)
   | 'users:manage'
   | 'routes:manage'
@@ -813,6 +815,39 @@ export interface DailyStockCountRecord {
   countedAt: string; // ISO timestamp
   sheetsRowIndex?: number;
 }
+
+export interface WarehouseSaleItem {
+  id: string;
+  productId?: string;
+  sku?: string;
+  productName: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+  unit: string;
+}
+
+export interface WarehouseSaleRecord {
+  id: string;
+  billNumber: string; // e.g. WH-20261209-001
+  saleDate: string; // YYYY-MM-DD
+  soldAt: string; // ISO timestamp
+  customerName: string;
+  customerPhone?: string;
+  items: WarehouseSaleItem[];
+  totalQty: number;
+  subtotal: number;
+  discount: number;
+  netAmount: number;
+  paymentMethod: string;
+  slipPhotoUrl?: string;
+  note?: string;
+  recordedBy: string;
+  recordedById?: string;
+  updatedAt: string;
+  sheetsRowIndex?: number;
+}
+
 
 
 

@@ -414,3 +414,96 @@ export function computeSkuSummaryRows(
       };
     });
 }
+
+export interface ProductNameSummaryRow {
+  key: string;
+  productName: string;
+  sizeLabel: string;
+  unit: string;
+  totalPacks: number;
+  orderCount: number;
+  percentage: number;
+}
+
+/**
+ * Computes aggregated totals grouped strictly by normalized product name so
+ * identical product names (even across different SKU codes) are summed together.
+ */
+export function computeProductNameSummaryRows(
+  rows: CompletedJobExpenseRow[],
+  skuMap: ResolvedHiredSkuMap,
+  products?: Product[]
+): ProductNameSummaryRow[] {
+  const groups = new Map<
+    string,
+    {
+      key: string;
+      productName: string;
+      sizeLabels: Set<string>;
+      unit: string;
+      totalPacks: number;
+      orderIds: Set<string>;
+    }
+  >();
+
+  let grandTotalPacks = 0;
+
+  for (const r of rows) {
+    const lines = expandRowToAccountingLines(r, skuMap, products);
+    for (const line of lines) {
+      if (line.qty <= 0) continue;
+
+      const nameClean =
+        String(line.productName || '')
+          .replace(/\s+/g, ' ')
+          .trim() || 'ไม่ระบุรายการสินค้า';
+      const groupKey = nameClean.toLowerCase();
+
+      let entry = groups.get(groupKey);
+      if (!entry) {
+        entry = {
+          key: groupKey,
+          productName: nameClean,
+          sizeLabels: new Set<string>(),
+          unit: line.unit || 'แพ็ค',
+          totalPacks: 0,
+          orderIds: new Set<string>(),
+        };
+        groups.set(groupKey, entry);
+      }
+
+      if (line.sizeKey) {
+        entry.sizeLabels.add(FALLBACK_SKU_DEFS[line.sizeKey].sizeLabel);
+      }
+
+      entry.totalPacks += line.qty;
+      entry.orderIds.add(r.record.uid);
+      grandTotalPacks += line.qty;
+    }
+  }
+
+  return Array.from(groups.values())
+    .sort((a, b) => {
+      if (b.totalPacks !== a.totalPacks) return b.totalPacks - a.totalPacks;
+      return a.productName.localeCompare(b.productName, 'th');
+    })
+    .map((entry) => {
+      const pct =
+        grandTotalPacks > 0
+          ? Math.round((entry.totalPacks / grandTotalPacks) * 1000) / 10
+          : 0;
+      return {
+        key: entry.key,
+        productName: entry.productName,
+        sizeLabel:
+          entry.sizeLabels.size > 0
+            ? Array.from(entry.sizeLabels).join(', ')
+            : '-',
+        unit: entry.unit,
+        totalPacks: entry.totalPacks,
+        orderCount: entry.orderIds.size,
+        percentage: pct,
+      };
+    });
+}
+

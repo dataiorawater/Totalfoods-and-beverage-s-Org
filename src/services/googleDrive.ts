@@ -548,6 +548,95 @@ export async function uploadHiredTransferSlipToDrive(
   };
 }
 
+export async function uploadWarehouseSaleSlipToDrive(
+  fileOrDataUrl: File | Blob | string,
+  options: {
+    saleDate: string; // YYYY-MM-DD
+    billNumber?: string;
+    recordedBy?: string;
+  }
+): Promise<DriveUploadResult & { localDataUrl: string }> {
+  const compressedDataUrl = await compressImageFile(fileOrDataUrl, 1280, 1280, 0.78);
+  const { gasUrl, spreadsheetId, storePhotoFolderId } = getConfiguredSheetsSettings();
+
+  const cleanSaleDate = /^\d{4}-\d{2}-\d{2}$/.test(options.saleDate)
+    ? options.saleDate
+    : new Date().toISOString().slice(0, 10);
+  const yearMonth = cleanSaleDate.slice(0, 7);
+  const subFolderName = `สลิปขายหน้าโกดัง_${yearMonth}`;
+  const safeBill = sanitizeFilenamePart(options.billNumber || '', 'WH');
+  const safeStaff = sanitizeFilenamePart(options.recordedBy || '', 'store');
+  const customFileName = `wh_slip_${cleanSaleDate}_${safeBill}_${safeStaff}_${Date.now()}.jpg`;
+
+  const mimeMatch = compressedDataUrl.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const base64Data = compressedDataUrl.replace(/^data:[a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+;base64,/, '');
+
+  const performSlipUpload = (cfg: {
+    gasUrl?: string;
+    spreadsheetId: string;
+    storePhotoFolderId: string;
+  }) => {
+    const parentId = cfg.storePhotoFolderId || DEFAULT_STORE_PHOTO_FOLDER_ID;
+    return callDriveApiWithFallback(
+      '/api/drive/upload-store-photo',
+      {
+        category: 'checkin',
+        parentFolderId: parentId,
+        useCheckInRootSubfolder: false,
+        subFolderName,
+        customFileName,
+        storeName: subFolderName,
+        slotNumber: 1,
+        imageDataUrl: compressedDataUrl,
+        gasUrl: cfg.gasUrl,
+        spreadsheetId: cfg.spreadsheetId,
+      },
+      {
+        action: 'uploadDrivePhoto',
+        spreadsheetId: cfg.spreadsheetId,
+        parentFolderId: parentId,
+        category: 'checkin',
+        useCheckInRootSubfolder: false,
+        subFolderName,
+        customFileName,
+        storeName: subFolderName,
+        slotNumber: 1,
+        base64Data,
+        mimeType,
+      },
+      cfg.gasUrl
+    );
+  };
+
+  let data = await performSlipUpload({ gasUrl, spreadsheetId, storePhotoFolderId });
+
+  if (!data?.success && isStaleGasActionError(data?.error)) {
+    const healed = await trySelfHealDriveSettingsFromCloud(spreadsheetId, gasUrl);
+    if (healed) {
+      data = await performSlipUpload(healed);
+    }
+  }
+
+  if (!data?.success) {
+    throw new Error(data?.error || 'อัปโหลดรูปสลิปขายหน้าโกดังขึ้น Google Drive ไม่สำเร็จ');
+  }
+
+  const fileId = String(data.fileId || '');
+  const webViewLink =
+    data.webViewLink || (fileId ? `https://drive.google.com/file/d/${fileId}/view` : '');
+
+  return {
+    fileId,
+    fileName: String(data.fileName || customFileName),
+    folderId: data.folderId ? String(data.folderId) : undefined,
+    folderName: data.folderName ? String(data.folderName) : subFolderName,
+    webViewLink,
+    thumbnailUrl: getDriveImageDisplayUrl(fileId || webViewLink, 1280),
+    localDataUrl: compressedDataUrl,
+  };
+}
+
 export async function uploadOnlineDeliveryPhotoToDrive(
   fileOrDataUrl: File | Blob | string,
   options: {

@@ -863,7 +863,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
               <div className="text-amber-800">
                 จากวันที่:{' '}
                 {priorDaySummary.dates.map((d) => formatThaiShortDate(d)).join(', ')} —
-                สามารถดึงมารวมในคิวรอจัดแผนวันนี้ หรือจับคู่ลงรถวันนี้ได้ทันที
+                สามารถดึงมารวมในคิวรอจัดแผนวันนี้ได้ทันที
               </div>
             </div>
           </div>
@@ -875,15 +875,6 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
               className="h-8 px-3 rounded-xl bg-white hover:bg-amber-100/70 text-amber-900 border border-amber-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               ดึงเข้าคิวรอจัดแผนวันนี้
-            </button>
-            <button
-              type="button"
-              disabled={isMatching}
-              onClick={() => void onPullPriorDayUnassigned(priorDayUnassignedEntries, 'match_trucks')}
-              className="h-8 px-3 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap inline-flex items-center gap-1.5"
-            >
-              {isMatching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
-              <span>จับคู่ลงรถวันนี้ทันที</span>
             </button>
           </div>
         </div>

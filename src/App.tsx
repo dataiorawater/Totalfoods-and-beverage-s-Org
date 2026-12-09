@@ -53,6 +53,7 @@ import { getRoleShortLabel } from './utils/roleUtils';
 import { getVehicleComplianceAlerts, EXPIRY_WARNING_DAYS } from './utils/fleetUtils';
 import {
   SALES_MOTOCYCLE_ORDER_PREFIX,
+  SALES_PREORDER_PLATFORM,
   buildSalesOrdersFromOnlineDeliveryPlanRows,
   isSalesMotocycleOrderNumber,
 } from './utils/onlineOrderCsv';
@@ -201,6 +202,7 @@ const DriverOnlineDeliveryView = lazyWithRetry(() => import('./components/Driver
 const DriverDeliveryMapView = lazyWithRetry(() => import('./components/DriverDeliveryMapView').then((m) => ({ default: m.DriverDeliveryMapView })), 'DriverDeliveryMapView');
 const DriverDeliverySummaryView = lazyWithRetry(() => import('./components/DriverDeliverySummaryView').then((m) => ({ default: m.DriverDeliverySummaryView })), 'DriverDeliverySummaryView');
 const DailyStockCountView = lazyWithRetry(() => import('./components/DailyStockCountView').then((m) => ({ default: m.DailyStockCountView })), 'DailyStockCountView');
+const WarehouseCounterSalesView = lazyWithRetry(() => import('./components/WarehouseCounterSalesView').then((m) => ({ default: m.WarehouseCounterSalesView })), 'WarehouseCounterSalesView');
 import { PublicTrackingView } from './components/PublicTrackingView';
 
 import {
@@ -261,6 +263,7 @@ type AppTab =
   | 'driver_summary'
   | 'driver_expenses'
   | 'store_daily_stock'
+  | 'store_warehouse_sales'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -289,6 +292,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'driver_summary',
   'driver_expenses',
   'store_daily_stock',
+  'store_warehouse_sales',
   'deposits',
   'hired_vehicles',
   'hired_transfer_slips',
@@ -1028,7 +1032,7 @@ export default function App() {
     []
   );
 
-  // Keep in-memory Sales Order list immediately synced when Logistics or Driver updates a Sales Motocycle order
+  // Keep Sales Order list (and Total_DB_Sales for Preorder orders) synced when Logistics or Driver updates an order
   const handleSalesOrderStatusSyncedFromOnline = useCallback(
     (orderNumber: string, newStatus: OrderStatus) => {
       const targetKey = String(orderNumber || '').trim().toUpperCase();
@@ -1045,8 +1049,13 @@ export default function App() {
           ? { ...prev, status: newStatus, updatedAt: new Date().toISOString() }
           : prev
       );
+      if (sheetsConfig?.spreadsheetId && !isSalesMotocycleOrderNumber(targetKey)) {
+        updateOrderStatusInSheet(sheetsConfig, targetKey, newStatus).catch((err) => {
+          console.warn('Sync Preorder status back to Total_DB_Sales failed:', err);
+        });
+      }
     },
-    []
+    [sheetsConfig]
   );
 
   const handleFreshOrdersFromNotif = useCallback(
@@ -2071,6 +2080,7 @@ export default function App() {
 
     // Asynchronously sync to Google Sheets if configured
     if (sheetsConfig?.spreadsheetId) {
+      const isSalesPreorderUser = currentUser?.role === 'sales_preorder';
       if (isSalesMotocycleUser) {
         // Sales Motocycle writes EXCLUSIVELY to Total_DB_Online -> OnlineDeliveryPlan (never duplicates into Total_DB_Sales)
         const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
@@ -2083,7 +2093,7 @@ export default function App() {
                 );
                 showToast(
                   'info',
-                  'ส่งเข้าแถบงานเซลล์มอเตอร์ไซค์แล้ว',
+                  'ส่งเข้าแถบงานพ่วงแล้ว',
                   `${orderNumber} รอดึงเข้าแผนจัดรถในเมนูแผนงานจัดส่ง (${res.syncedRows} รายการ · วันที่ขอส่ง ${res.planDate})`
                 );
               }
@@ -2113,6 +2123,28 @@ export default function App() {
           .catch((err) => {
             console.warn('Sync to sheets failed:', err);
           });
+
+        // Also mirror Sales Preorder orders into Total_DB_Online -> OnlineDeliveryPlan ("งานพ่วง") for delivery planning
+        if (isSalesPreorderUser) {
+          const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+          if (onlineOpsId) {
+            upsertSalesMotocycleOrderToOnlinePlanSheet(onlineOpsId, newOrder, products, {
+              platformOverride: SALES_PREORDER_PLATFORM,
+            })
+              .then((res) => {
+                if (res.syncedRows > 0) {
+                  showToast(
+                    'info',
+                    'ส่งเข้าแถบงานพ่วงแล้ว',
+                    `${orderNumber} (เซลล์ Preorder) รอดึงเข้าแผนจัดรถในเมนูแผนงานจัดส่ง (${res.syncedRows} รายการ)`
+                  );
+                }
+              })
+              .catch((err) => {
+                console.warn('Sync Sales Preorder order to OnlineDeliveryPlan failed:', err);
+              });
+          }
+        }
       }
     }
 
@@ -2212,6 +2244,16 @@ export default function App() {
               'ซิงค์กับ Sheets เรียบร้อย',
               `อัปเดตแถวข้อมูลของ ${updatedOrder.orderNumber} บน Google Sheets แล้ว`
             );
+          }
+          if (currentUser?.role === 'sales_preorder') {
+            const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+            if (onlineOpsId) {
+              upsertSalesMotocycleOrderToOnlinePlanSheet(onlineOpsId, updatedOrder, products, {
+                platformOverride: SALES_PREORDER_PLATFORM,
+              }).catch((err) => {
+                console.warn('Sync updated Sales Preorder order to OnlineDeliveryPlan failed:', err);
+              });
+            }
           }
         } catch (err) {
           console.warn('Update order in sheet failed:', err);
@@ -4234,6 +4276,7 @@ export default function App() {
           ) : activeTab === 'logistics' ? (
             <LogisticsManagementView
               products={products}
+              salesOrders={orders}
               currentUser={currentUser}
               staffList={staffList}
               routes={routes}
@@ -4379,6 +4422,21 @@ export default function App() {
               currentUser={currentUser}
               coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
               canEdit={hasPermission(currentUser, 'store_daily_stock:edit', roleList)}
+              onRefreshProducts={async () => {
+                const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
+                if (coreSpreadsheetId) {
+                  const freshProducts = await fetchProductsFromSheet(coreSpreadsheetId);
+                  if (freshProducts.length > 0) setProducts(freshProducts);
+                }
+              }}
+              onShowToast={showToast}
+            />
+          ) : activeTab === 'store_warehouse_sales' ? (
+            <WarehouseCounterSalesView
+              products={products}
+              currentUser={currentUser}
+              coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
+              canEdit={hasPermission(currentUser, 'store_warehouse_sales:edit', roleList)}
               onRefreshProducts={async () => {
                 const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
                 if (coreSpreadsheetId) {

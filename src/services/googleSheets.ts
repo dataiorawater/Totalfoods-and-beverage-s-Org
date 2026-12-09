@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
   normalizeCustomerNameKey,
@@ -73,6 +73,7 @@ export const ONLINE_TAX_INVOICES_TAB_NAME = 'OnlineTaxInvoices';
 export const DAILY_ROUTE_SCHEDULES_TAB_NAME = 'DailyRouteSchedules';
 export const ROUTE_SCHEDULE_HISTORY_TAB_NAME = 'RouteScheduleHistory';
 export const DAILY_STOCK_COUNTS_TAB_NAME = 'DailyStockCounts';
+export const WAREHOUSE_SALES_TAB_NAME = 'WarehouseSales';
 
 // --- Multi-Workbook Domain Sheet Router ---
 export type SheetDatabaseDomain = 'core' | 'sales' | 'logistics' | 'onlineOps';
@@ -83,6 +84,7 @@ export const DOMAIN_SHEET_TABS: Record<SheetDatabaseDomain, readonly string[]> =
     ROLES_TAB_NAME,
     PRODUCTS_TAB_NAME,
     DAILY_STOCK_COUNTS_TAB_NAME,
+    WAREHOUSE_SALES_TAB_NAME,
     ROUTES_TAB_NAME,
     SYSTEM_CONFIG_TAB_NAME,
   ],
@@ -3467,7 +3469,7 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
   onlineOpsSpreadsheetId: string,
   order: Order,
   products: Product[] = [],
-  options?: { postalCodeOverride?: string; cityOverride?: string }
+  options?: { postalCodeOverride?: string; cityOverride?: string; platformOverride?: string }
 ): Promise<{ syncedRows: number; planDate: string; pinSynced: boolean }> => {
   const targetId = extractSheetId(onlineOpsSpreadsheetId);
   if (!targetId || !order?.orderNumber) {
@@ -6664,6 +6666,301 @@ export const saveDailyStockCountsBatchToSheet = async (
 
   return { updatedCount, appendedCount: rowsToAppend.length };
 };
+
+// =========================================================================
+// WAREHOUSE COUNTER SALES (ขายหน้าโกดัง — เก็บข้อมูลในแท็บ WarehouseSales)
+// =========================================================================
+
+const WAREHOUSE_SALES_LOCAL_KEY = 'iora_warehouse_sales_v1';
+
+const WAREHOUSE_SALES_HEADERS = [
+  'ID',
+  'เลขที่บิล',
+  'วันที่ขาย',
+  'เวลาบันทึก',
+  'ชื่อลูกค้า',
+  'เบอร์โทร',
+  'รายการสินค้า (สรุป)',
+  'รายการสินค้า (JSON)',
+  'จำนวนรวม',
+  'ยอดก่อนส่วนลด',
+  'ส่วนลด',
+  'ยอดสุทธิ',
+  'วิธีชำระเงิน',
+  'ลิงก์รูปสลิป',
+  'หมายเหตุ',
+  'ผู้บันทึก',
+  'รหัสผู้บันทึก',
+  'อัปเดตล่าสุด',
+];
+
+export function loadLocalWarehouseSales(): WarehouseSaleRecord[] {
+  try {
+    const raw = localStorage.getItem(WAREHOUSE_SALES_LOCAL_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (r): r is WarehouseSaleRecord =>
+        Boolean(r && typeof r === 'object' && r.billNumber && r.saleDate && Array.isArray(r.items))
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalWarehouseSales(records: WarehouseSaleRecord[]): void {
+  try {
+    localStorage.setItem(WAREHOUSE_SALES_LOCAL_KEY, JSON.stringify(records));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function mergeWarehouseSalesRecords(
+  localRecords: WarehouseSaleRecord[],
+  remoteRecords: WarehouseSaleRecord[]
+): WarehouseSaleRecord[] {
+  const byId = new Map<string, WarehouseSaleRecord>();
+  for (const r of remoteRecords) {
+    const key = String(r.id || r.billNumber).trim();
+    if (!key) continue;
+    byId.set(key, r);
+  }
+  for (const r of localRecords) {
+    const key = String(r.id || r.billNumber).trim();
+    if (!key) continue;
+    const existing = byId.get(key);
+    if (!existing) {
+      byId.set(key, r);
+    } else {
+      const localTs = Date.parse(r.updatedAt || r.soldAt || '') || 0;
+      const remoteTs = Date.parse(existing.updatedAt || existing.soldAt || '') || 0;
+      if (localTs > remoteTs) {
+        byId.set(key, { ...existing, ...r });
+      } else if (!existing.slipPhotoUrl && r.slipPhotoUrl) {
+        byId.set(key, { ...existing, slipPhotoUrl: r.slipPhotoUrl });
+      }
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const tA = Date.parse(a.soldAt || a.updatedAt || a.saleDate || '') || 0;
+    const tB = Date.parse(b.soldAt || b.updatedAt || b.saleDate || '') || 0;
+    return tB - tA;
+  });
+}
+
+function parseWarehouseSaleRows(values: any[][]): WarehouseSaleRecord[] {
+  if (!Array.isArray(values) || values.length <= 1) return [];
+  const results: WarehouseSaleRecord[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    if (!Array.isArray(row) || row.every((c) => c === '' || c === null || c === undefined)) continue;
+    const id = String(row[0] ?? '').replace(/^'+/, '').trim();
+    const billNumber = String(row[1] ?? '').replace(/^'+/, '').trim();
+    const saleDate = normalizeSheetsPlanDate(row[2]) || String(row[2] ?? '').replace(/^'+/, '').trim();
+    if (!billNumber && !id) continue;
+
+    let items: WarehouseSaleItem[] = [];
+    try {
+      const parsed = JSON.parse(String(row[7] ?? '[]'));
+      if (Array.isArray(parsed)) {
+        items = parsed
+          .filter((it) => it && typeof it === 'object')
+          .map((it: any, idx: number) => {
+            const quantity = Math.max(0, Number(it.quantity) || 0);
+            const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+            const subtotal =
+              Number.isFinite(Number(it.subtotal)) && Number(it.subtotal) >= 0
+                ? Number(it.subtotal)
+                : Math.round(quantity * unitPrice * 100) / 100;
+            return {
+              id: String(it.id || `item-${idx + 1}`),
+              productId: it.productId ? String(it.productId) : undefined,
+              sku: it.sku ? String(it.sku) : undefined,
+              productName: String(it.productName || it.name || 'สินค้า').trim(),
+              quantity,
+              unitPrice,
+              subtotal,
+              unit: String(it.unit || 'แพค').trim(),
+            };
+          });
+      }
+    } catch {
+      items = [];
+    }
+
+    const totalQty =
+      Number(row[8]) || items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+    const subtotal =
+      Number(row[9]) || items.reduce((sum, it) => sum + (Number(it.subtotal) || 0), 0);
+    const discount = Math.max(0, Number(row[10]) || 0);
+    const netAmount =
+      Number.isFinite(Number(row[11])) && row[11] !== ''
+        ? Math.max(0, Number(row[11]))
+        : Math.max(0, subtotal - discount);
+
+    results.push({
+      id: id || `wh-${billNumber}`,
+      billNumber: billNumber || id,
+      saleDate: saleDate || new Date().toISOString().slice(0, 10),
+      soldAt: String(row[3] ?? '').replace(/^'+/, '').trim() || new Date().toISOString(),
+      customerName: String(row[4] ?? '').replace(/^'+/, '').trim() || 'ลูกค้าหน้าโกดัง',
+      customerPhone: String(row[5] ?? '').replace(/^'+/, '').trim(),
+      items,
+      totalQty,
+      subtotal,
+      discount,
+      netAmount,
+      paymentMethod: String(row[12] ?? '').replace(/^'+/, '').trim() || 'เงินสด',
+      slipPhotoUrl: String(row[13] ?? '').replace(/^'+/, '').trim(),
+      note: String(row[14] ?? '').replace(/^'+/, '').trim(),
+      recordedBy: String(row[15] ?? '').replace(/^'+/, '').trim(),
+      recordedById: String(row[16] ?? '').replace(/^'+/, '').trim(),
+      updatedAt: String(row[17] ?? '').replace(/^'+/, '').trim() || String(row[3] ?? '').trim(),
+      sheetsRowIndex: i + 1,
+    });
+  }
+  return results;
+}
+
+function serializeWarehouseSaleRow(rec: WarehouseSaleRecord): any[] {
+  const cleanDate = normalizeSheetsPlanDate(rec.saleDate) || String(rec.saleDate || '').trim();
+  const itemsSummary = (rec.items || [])
+    .map((it) => `${it.productName} x${it.quantity} ${it.unit || 'แพค'} (฿${(it.subtotal || 0).toLocaleString()})`)
+    .join(' | ');
+  return [
+    `'${rec.id}`,
+    `'${rec.billNumber}`,
+    `'${cleanDate}`,
+    `'${rec.soldAt || new Date().toISOString()}`,
+    rec.customerName || 'ลูกค้าหน้าโกดัง',
+    rec.customerPhone ? `'${rec.customerPhone}` : '',
+    itemsSummary,
+    JSON.stringify(rec.items || []),
+    Number(rec.totalQty) || 0,
+    Number(rec.subtotal) || 0,
+    Number(rec.discount) || 0,
+    Number(rec.netAmount) || 0,
+    rec.paymentMethod || 'เงินสด',
+    rec.slipPhotoUrl || '',
+    rec.note || '',
+    rec.recordedBy || '',
+    rec.recordedById || '',
+    `'${rec.updatedAt || new Date().toISOString()}`,
+  ];
+}
+
+async function ensureWarehouseSalesTabReady(spreadsheetId: string): Promise<any[][]> {
+  let existingRows: any[][] = [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', WAREHOUSE_SALES_TAB_NAME);
+    existingRows = Array.isArray(res?.values) ? res.values : [];
+  } catch {
+    existingRows = [];
+  }
+
+  if (existingRows.length === 0) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'createSheet',
+        WAREHOUSE_SALES_TAB_NAME,
+        undefined,
+        WAREHOUSE_SALES_HEADERS
+      );
+    } catch {
+      try {
+        await gasRequest(spreadsheetId, 'addSheet', WAREHOUSE_SALES_TAB_NAME);
+      } catch {
+        // Ignore if sheet already exists
+      }
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        WAREHOUSE_SALES_TAB_NAME,
+        undefined,
+        WAREHOUSE_SALES_HEADERS
+      );
+    }
+    return [WAREHOUSE_SALES_HEADERS];
+  }
+  return existingRows;
+}
+
+export const fetchWarehouseSalesFromSheet = async (
+  spreadsheetId: string
+): Promise<WarehouseSaleRecord[]> => {
+  if (!spreadsheetId) return [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', WAREHOUSE_SALES_TAB_NAME);
+    const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+    return parseWarehouseSaleRows(values);
+  } catch {
+    return [];
+  }
+};
+
+export const saveWarehouseSaleToSheet = async (
+  spreadsheetId: string,
+  record: WarehouseSaleRecord
+): Promise<{ mode: 'updated' | 'appended' }> => {
+  if (!spreadsheetId || !record?.id) {
+    throw new Error('Missing spreadsheetId or record');
+  }
+  const existingRows = await ensureWarehouseSalesTabReady(spreadsheetId);
+  const targetId = String(record.id).trim();
+  const targetBill = String(record.billNumber || '').trim().toUpperCase();
+  let matchedRowIndex = -1;
+
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (!Array.isArray(row)) continue;
+    const rowId = String(row[0] ?? '').replace(/^'+/, '').trim();
+    const rowBill = String(row[1] ?? '').replace(/^'+/, '').trim().toUpperCase();
+    if ((targetId && rowId === targetId) || (targetBill && rowBill === targetBill)) {
+      matchedRowIndex = i + 1;
+      break;
+    }
+  }
+
+  const serialized = serializeWarehouseSaleRow(record);
+  if (matchedRowIndex >= 2) {
+    await applyRowMutationsDescending(
+      spreadsheetId,
+      WAREHOUSE_SALES_TAB_NAME,
+      new Map<number, any[]>([[matchedRowIndex, serialized]])
+    );
+    return { mode: 'updated' };
+  }
+
+  await appendRowsChunked(spreadsheetId, WAREHOUSE_SALES_TAB_NAME, [serialized]);
+  return { mode: 'appended' };
+};
+
+export const deleteWarehouseSaleFromSheet = async (
+  spreadsheetId: string,
+  idOrBillNumber: string
+): Promise<number> => {
+  if (!spreadsheetId || !idOrBillNumber) return 0;
+  const existingRows = await ensureWarehouseSalesTabReady(spreadsheetId);
+  const target = String(idOrBillNumber).trim().toUpperCase();
+  const deleteIndices: number[] = [];
+
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (!Array.isArray(row)) continue;
+    const rowId = String(row[0] ?? '').replace(/^'+/, '').trim().toUpperCase();
+    const rowBill = String(row[1] ?? '').replace(/^'+/, '').trim().toUpperCase();
+    if (rowId === target || rowBill === target) {
+      deleteIndices.push(i + 1);
+    }
+  }
+
+  if (deleteIndices.length === 0) return 0;
+  return await deleteRowsDescending(spreadsheetId, WAREHOUSE_SALES_TAB_NAME, deleteIndices);
+};
+
 
 
 

@@ -63,7 +63,7 @@ import {
 const OnlineRouteMapView = lazy(() =>
   import('./OnlineRouteMapView').then((m) => ({ default: m.OnlineRouteMapView }))
 );
-import { FleetVehicle, Product, Route, StaffUser } from '../types';
+import { FleetVehicle, Order, Product, Route, StaffUser } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
 import {
   ShopeeTaxInvoiceRecord,
@@ -85,12 +85,14 @@ import {
   PlannedTruckTrip,
   PostalCodeRouteGroup,
   SAMPLE_ONLINE_CSV_PATH,
+  SALES_PREORDER_PLATFORM,
   SkuPackRule,
   SlaPriorityLevel,
   TripVehicleMatchReason,
   autoPlanOnlineTruckTrips,
   buildCrossDateOrderSkuKey,
   buildExportOnlinePlanCsv,
+  buildOnlineDeliveryPlanRowsFromSalesOrder,
   buildOnlineRowDedupKey,
   compareRouteNameNatural,
   enrichOnlineOrderRow,
@@ -101,8 +103,11 @@ import {
   getOnlineStatusLabelThai,
   groupOnlineOrdersByPostalCode,
   isPendingMcInboxRow,
+  isPiggybackSalesRow,
   isUnassignedStagingRow,
+  isSalesMotocycleOrderNumber,
   isSalesMotocycleRow,
+  isSalesPreorderRow,
   loadSkuPackRules,
   mergeSavedAndUploadedOnlineRows,
   parseOnlineOrdersFromFileBuffer,
@@ -152,6 +157,7 @@ interface OnlineLogisticsPlanTabProps {
   staffList: StaffUser[];
   fleetVehicles?: FleetVehicle[];
   products?: Product[];
+  salesOrders?: Order[];
   currentUser?: StaffUser;
   spreadsheetId?: string;
   coreSpreadsheetId?: string;
@@ -654,6 +660,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   staffList,
   fleetVehicles = [],
   products = [],
+  salesOrders = [],
   currentUser,
   spreadsheetId,
   coreSpreadsheetId,
@@ -2030,12 +2037,77 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return map;
   }, [fullGroupedDataset.groupedOrders]);
 
-  // Motorcycle Sales Inbox Queue across ALL dates (held until dispatcher clicks "ดึงเข้าแผนจัดรถ")
+  // Virtual un-synced Sales Preorder rows from Total_DB_Sales (for historical/existing Preorder orders not yet in OnlineDeliveryPlan)
+  const virtualPreorderInboxRowsByOrderNum = useMemo(() => {
+    const map = new Map<string, OnlineOrderRawRow[]>();
+    if (!Array.isArray(salesOrders) || salesOrders.length === 0) return map;
+
+    const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
+    const existingOnlineOrderNums = new Set<string>();
+    for (const r of sourceRows) {
+      const key = String(r.orderNumber || '').trim().toUpperCase();
+      if (key) existingOnlineOrderNums.add(key);
+    }
+
+    const preorderStaffIds = new Set<string>();
+    const preorderStaffEmails = new Set<string>();
+    const preorderStaffNames = new Set<string>();
+    for (const u of staffList || []) {
+      const role = String(u.role || '').trim().toLowerCase();
+      if (role === 'sales_preorder' || role === 'sales') {
+        if (u.id) preorderStaffIds.add(String(u.id).trim().toLowerCase());
+        if (u.email) preorderStaffEmails.add(String(u.email).trim().toLowerCase());
+        if (u.name) preorderStaffNames.add(String(u.name).trim().toLowerCase());
+      }
+    }
+
+    for (const ord of salesOrders) {
+      const orderNoKey = String(ord?.orderNumber || '').trim().toUpperCase();
+      if (!orderNoKey) continue;
+      if (isSalesMotocycleOrderNumber(orderNoKey) || String(ord.id || '').startsWith('online-')) {
+        continue;
+      }
+      if (existingOnlineOrderNums.has(orderNoKey)) continue;
+      if (ord.status && ord.status !== 'pending' && ord.status !== 'confirmed') continue;
+
+      const spId = String(ord.salespersonId || '').trim().toLowerCase();
+      const spEmail = String(ord.salespersonEmail || '').trim().toLowerCase();
+      const spName = String(ord.salespersonName || '').trim().toLowerCase();
+      const isPreorderStaff =
+        (spId && preorderStaffIds.has(spId)) ||
+        (spEmail && preorderStaffEmails.has(spEmail)) ||
+        (spName && preorderStaffNames.has(spName));
+      if (!isPreorderStaff) continue;
+
+      const built = buildOnlineDeliveryPlanRowsFromSalesOrder(ord, effectiveProducts, {
+        platformOverride: SALES_PREORDER_PLATFORM,
+      });
+      if (built.rows.length === 0) continue;
+      const inboxRows = built.rows.map((r) =>
+        enrichOnlineOrderRow(
+          {
+            ...r,
+            deliveryStatus: 'mc_inbox',
+            assignedRoute: '',
+            assignedDriver: '',
+          },
+          skuRules
+        )
+      );
+      map.set(orderNoKey, inboxRows);
+    }
+
+    return map;
+  }, [salesOrders, staffList, sheetAllRows, localCarryoverRows, canUseSheets, effectiveProducts, skuRules]);
+
+  // Piggyback Sales Inbox Queue (งานพ่วง: Sales Motocycle + Sales Preorder) across ALL dates
   const mcInboxOrdersAllDates = useMemo(() => {
     const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
-    const mcRows = sourceRows
+    const sheetInboxRows = sourceRows
       .filter((r) => isPendingMcInboxRow(r))
       .map((r) => enrichOnlineOrderRow(r, skuRules));
+    const virtualPreorderRows = Array.from(virtualPreorderInboxRowsByOrderNum.values()).flat();
+    const mcRows = [...sheetInboxRows, ...virtualPreorderRows];
     if (mcRows.length === 0) return [] as Array<{ order: OnlineGroupedOrder; planDate: string }>;
 
     const byDate = new Map<string, OnlineOrderRawRow[]>();
@@ -2065,7 +2137,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return b.order.orderNumber.localeCompare(a.order.orderNumber);
     });
     return entries;
-  }, [sheetAllRows, localCarryoverRows, canUseSheets, skuRules, selectedPlanDate]);
+  }, [sheetAllRows, localCarryoverRows, canUseSheets, skuRules, selectedPlanDate, virtualPreorderInboxRowsByOrderNum]);
 
   const visibleMcInboxEntries = useMemo(() => {
     const q = deferredSearchTerm.trim().toLowerCase();
@@ -2078,6 +2150,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         order.phone.toLowerCase().includes(q) ||
         order.address.toLowerCase().includes(q) ||
         order.postalCode.toLowerCase().includes(q) ||
+        order.platform.toLowerCase().includes(q) ||
         order.sellerNote.toLowerCase().includes(q) ||
         order.buyerNote.toLowerCase().includes(q) ||
         order.items.some(
@@ -2101,7 +2174,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const pulledMcOrdersForSelectedDate = useMemo(
     () =>
       [...fullGroupedDataset.unassignedOrders, ...fullGroupedDataset.waterOrders].filter((ord) =>
-        isSalesMotocycleRow(ord)
+        isPiggybackSalesRow(ord)
       ),
     [fullGroupedDataset.unassignedOrders, fullGroupedDataset.waterOrders]
   );
@@ -2837,10 +2910,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await updateOnlinePlanRowsInSheet(spreadsheetId, tripSavedRowsToUpdate);
       }
 
-      // Keep in-memory Sales Motocycle orders immediately synced when dispatched on a truck (skip completed/cancelled/deferred)
+      // Keep in-memory piggyback sales orders (Motocycle & Preorder) immediately synced when dispatched on a truck
       const mcOrders = trip.orders.filter(
         (o) =>
-          isSalesMotocycleRow(o) &&
+          isPiggybackSalesRow(o) &&
           o.deliveryStatus !== 'completed' &&
           o.deliveryStatus !== 'cancelled' &&
           o.deliveryStatus !== 'deferred'
@@ -2944,11 +3017,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         await updateOnlinePlanRowsInSheet(spreadsheetId, existingRowsToRouteUpdate);
       }
 
-      // Keep in-memory Sales Motocycle orders immediately synced when assigned to a truck (skip completed/cancelled/deferred)
+      // Keep in-memory piggyback sales orders (Motocycle & Preorder) immediately synced when assigned to a truck
       const mcOrderNos = new Set<string>();
       for (const r of [...rowsPrepared, ...existingRowsToRouteUpdate]) {
         if (
-          isSalesMotocycleRow(r) &&
+          isPiggybackSalesRow(r) &&
           (r.assignedRoute || r.assignedDriver) &&
           r.deliveryStatus !== 'completed' &&
           r.deliveryStatus !== 'cancelled' &&
@@ -3435,8 +3508,27 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     const pulledKeys = new Set(orders.map((o) => o.orderGroupKey));
 
+    // Virtual Preorder rows that have not been written to OnlineDeliveryPlan yet
+    const newVirtualRowsToInsert: OnlineOrderRawRow[] = [];
+    for (const normNum of targetOrderNums) {
+      const vRows = virtualPreorderInboxRowsByOrderNum.get(normNum);
+      if (vRows && vRows.length > 0) {
+        vRows.forEach((row) => {
+          newVirtualRowsToInsert.push({
+            ...row,
+            planDate: selectedPlanDate,
+            deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
+            assignedRoute: '',
+            assignedDriver: '',
+            sellerNote: stampMcPulledTag(row.sellerNote),
+            updatedAt: new Date().toLocaleString('th-TH'),
+          });
+        });
+      }
+    }
+
     if (!canUseSheets) {
-      const nextLocal = localCarryoverRows.map(applyRowPull);
+      const nextLocal = [...localCarryoverRows.map(applyRowPull), ...newVirtualRowsToInsert];
       setLocalCarryoverRows(nextLocal);
       saveLocalCarryoverRows(nextLocal);
       setSelectedMcOrderKeys((prev) => {
@@ -3452,7 +3544,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onShowToast?.(
         'success',
         'ดึงเข้า "รอจัดแผน" เรียบร้อย',
-        `นำงานเซลล์มอเตอร์ไซค์ ${orders.length} ออเดอร์ (${totalPacks.toLocaleString()} แพค) เข้าคิว "รอจัดแผน" วันที่ ${formatThaiShortDate(selectedPlanDate)}`
+        `นำงานพ่วง ${orders.length} ออเดอร์ (${totalPacks.toLocaleString()} แพค) เข้าคิว "รอจัดแผน" วันที่ ${formatThaiShortDate(selectedPlanDate)}`
       );
       return;
     }
@@ -3465,13 +3557,26 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       )
       .map(applyRowPull);
 
-    if (affectedRows.length === 0) return;
+    if (affectedRows.length === 0 && newVirtualRowsToInsert.length === 0) return;
 
-    setSheetAllRows((prev) => prev.map(applyRowPull));
+    setSheetAllRows((prev) => [...prev.map(applyRowPull), ...newVirtualRowsToInsert]);
     setIsPullingMcOrders(true);
     try {
       if (spreadsheetId) {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        if (affectedRows.length > 0) {
+          await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        }
+        if (newVirtualRowsToInsert.length > 0) {
+          await saveOnlineDeliveryPlanBatchToSheet(
+            spreadsheetId,
+            selectedPlanDate,
+            newVirtualRowsToInsert,
+            {},
+            {},
+            { skipMasked: false, skipNonWater: false }
+          );
+          await loadFromGoogleSheets(true, 'plan_only');
+        }
       }
       setSelectedMcOrderKeys((prev) => {
         const next = new Set(prev);
@@ -3486,7 +3591,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onShowToast?.(
         'success',
         'ดึงเข้า "รอจัดแผน" เรียบร้อย',
-        `นำงานเซลล์มอเตอร์ไซค์ ${orders.length} ออเดอร์ (${totalPacks.toLocaleString()} แพค) เข้าคิว "รอจัดแผน" วันที่ ${formatThaiShortDate(selectedPlanDate)} แล้ว`
+        `นำงานพ่วง ${orders.length} ออเดอร์ (${totalPacks.toLocaleString()} แพค) เข้าคิว "รอจัดแผน" วันที่ ${formatThaiShortDate(selectedPlanDate)} แล้ว`
       );
     } catch (err: any) {
       onShowToast?.(
@@ -3500,7 +3605,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Return a pulled (not yet delivered/completed) Motorcycle Sales order back to the Motorcycle Sales queue tab
+  // Return a pulled (not yet delivered/completed) Piggyback Sales order back to the "งานพ่วง" queue tab
   const handleReturnMcOrderToInbox = async (order: OnlineGroupedOrder) => {
     const normNum = String(order.orderNumber || '').trim().toUpperCase();
     if (!normNum) return;
@@ -3529,8 +3634,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
       onShowToast?.(
         'info',
-        'ส่งกลับแถบงานเซลล์มอเตอร์ไซค์แล้ว',
-        `ย้ายออเดอร์ ${order.orderNumber} กลับไปพักในแถบงานเซลล์มอเตอร์ไซค์`
+        'ส่งกลับแถบงานพ่วงแล้ว',
+        `ย้ายออเดอร์ ${order.orderNumber} กลับไปพักในแถบงานพ่วง`
       );
       return;
     }
@@ -3550,8 +3655,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
       onShowToast?.(
         'info',
-        'ส่งกลับแถบงานเซลล์มอเตอร์ไซค์แล้ว',
-        `ย้ายออเดอร์ ${order.orderNumber} กลับไปพักในแถบงานเซลล์มอเตอร์ไซค์เรียบร้อย`
+        'ส่งกลับแถบงานพ่วงแล้ว',
+        `ย้ายออเดอร์ ${order.orderNumber} กลับไปพักในแถบงานพ่วงเรียบร้อย`
       );
     } catch (err: any) {
       onShowToast?.(
@@ -3913,7 +4018,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Return assigned non-MC unfinished orders (pending / carryover / delivering) back to the "รอจัดแผน" staging tab
+  // Return assigned unfinished orders (both BigSeller online and Sales Motocycle: pending / carryover / delivering) back to the "รอจัดแผน" staging tab
   const handleReturnOrdersToUnassigned = async (
     orders: OnlineGroupedOrder[],
     label?: string
@@ -3921,14 +4026,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const isReturnableStatus = (st?: OnlineDeliveryStatus) =>
       st === 'pending' || st === 'carryover' || st === 'delivering';
 
-    const eligible = orders.filter(
-      (o) => !isSalesMotocycleRow(o) && isReturnableStatus(o.deliveryStatus)
-    );
+    const eligible = orders.filter((o) => isReturnableStatus(o.deliveryStatus));
     if (eligible.length === 0) {
       onShowToast?.(
         'info',
         'ไม่สามารถย้ายกลับรอจัดแผนได้',
-        'ย้ายกลับได้เฉพาะออเดอร์ BigSeller ที่ยังไม่จัดส่งสำเร็จ เลื่อนส่ง หรือยกเลิก'
+        'ย้ายกลับได้เฉพาะออเดอร์ที่ยังไม่จัดส่งสำเร็จ เลื่อนส่ง หรือยกเลิก'
       );
       return;
     }
@@ -3953,6 +4056,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       };
     };
 
+    const syncReturnedMcOrders = () => {
+      eligible.forEach((o) => {
+        if (isPiggybackSalesRow(o)) {
+          onSalesOrderStatusSynced?.(o.orderNumber, 'pending');
+        }
+      });
+    };
+
     setOrderTripOverrides((prev) => {
       const next = { ...prev };
       targetKeys.forEach((k) => delete next[k]);
@@ -3963,6 +4074,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       const nextLocal = localCarryoverRows.map(applyReturn);
       setLocalCarryoverRows(nextLocal);
       saveLocalCarryoverRows(nextLocal);
+      syncReturnedMcOrders();
       onShowToast?.(
         'info',
         'ย้ายกลับแถบ "รอจัดแผน" แล้ว',
@@ -3981,6 +4093,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (affectedRows.length === 0) return;
 
     setSheetAllRows((prev) => prev.map(applyReturn));
+    syncReturnedMcOrders();
     setIsMatchingUnassigned(true);
     try {
       if (spreadsheetId) {
@@ -4501,8 +4614,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         );
       }
 
-      // Keep in-memory Sales Motocycle orders immediately synced on urgent cancellation (Total_DB_Online is single source of truth)
-      if (isSalesMotocycleRow(order)) {
+      // Keep in-memory piggyback sales orders (Motocycle & Preorder) immediately synced on urgent cancellation
+      if (isPiggybackSalesRow(order)) {
         onSalesOrderStatusSynced?.(order.orderNumber, 'cancelled');
       }
 
@@ -5791,7 +5904,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   onClick={() => setViewMode('mc_inbox')}
                   className="text-cyan-700 font-bold hover:underline cursor-pointer whitespace-nowrap"
                 >
-                  งานมอเตอร์ไซค์ {mcInboxOrdersAllDates.length}
+                  งานพ่วง {mcInboxOrdersAllDates.length}
                 </button>
               )}
 
@@ -6135,7 +6248,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   }`}
                 >
                   <Bike className="w-3.5 h-3.5" />
-                  <span>งานเซลล์มอเตอร์ไซค์ ({mcInboxOrdersAllDates.length})</span>
+                  <span>งานพ่วง ({mcInboxOrdersAllDates.length})</span>
                 </button>
                 <button
                   id="tab-logistics-cancelled-archive"
@@ -6325,7 +6438,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     ยังไม่มีออเดอร์ที่จัดลงรถแล้วตามเงื่อนไขที่กรอง
                   </div>
                   <p className="text-xs text-slate-500">
-                    อัปโหลดไฟล์ BigSeller แล้วกดจับคู่ลงรถจากแถบ &ldquo;รอจัดแผน&rdquo; หรือดึงออเดอร์จากแถบงานเซลล์มอเตอร์ไซค์
+                    อัปโหลดไฟล์ BigSeller แล้วกดจับคู่ลงรถจากแถบ &ldquo;รอจัดแผน&rdquo; หรือดึงออเดอร์จากแถบงานพ่วง
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                     {datasetSummary.unassignedOrderCount > 0 && (
@@ -6348,7 +6461,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                       >
                         <Bike className="w-4 h-4" />
                         <span>
-                          เปิดแถบงานเซลล์มอเตอร์ไซค์ ({mcInboxOrdersAllDates.length} ออเดอร์รอดึง)
+                          เปิดแถบงานพ่วง ({mcInboxOrdersAllDates.length} ออเดอร์รอดึง)
                         </span>
                       </button>
                     )}
@@ -6466,114 +6579,115 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         )}
 
                         {/* Truck Card Header */}
-                        <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70 space-y-3">
-                          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                            <button
-                              type="button"
-                              onClick={() => toggleTripExpanded(trip.tripId)}
-                              className="flex items-start gap-3 min-w-0 text-left group cursor-pointer"
-                              aria-expanded={isTripExpanded}
+                        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 space-y-2.5">
+                          {/* Row 1: Truck Identity + SLA & Postal Summary */}
+                          <button
+                            type="button"
+                            onClick={() => toggleTripExpanded(trip.tripId)}
+                            className="w-full flex items-start gap-2.5 min-w-0 text-left group cursor-pointer"
+                            aria-expanded={isTripExpanded}
+                          >
+                            <div
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                                isOver || hasTripUrgentSla
+                                  ? 'bg-rose-600 text-white'
+                                  : 'bg-[#1D4ED8] text-white'
+                              }`}
                             >
-                              <div
-                                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                                  isOver || hasTripUrgentSla
-                                    ? 'bg-rose-600 text-white'
-                                    : 'bg-[#1D4ED8] text-white'
-                                }`}
-                              >
-                                <Truck className="w-4 h-4" />
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <h3 className="text-sm font-bold text-slate-900 group-hover:text-[#1D4ED8] transition-colors">
-                                    {trip.tripId}
-                                  </h3>
-                                  <span
-                                    className={`text-xs ${getMatchReasonTextClasses(trip.matchReason)}`}
-                                  >
-                                    · {trip.matchLabel}
+                              <Truck className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap">
+                                <h3 className="text-sm font-bold text-slate-900 group-hover:text-[#1D4ED8] transition-colors">
+                                  {trip.tripId}
+                                </h3>
+                                <span
+                                  className={`text-xs ${getMatchReasonTextClasses(trip.matchReason)}`}
+                                >
+                                  · {trip.matchLabel}
+                                </span>
+                                {trip.vehiclePlate && (
+                                  <span className="text-xs font-semibold text-slate-700">
+                                    · {trip.vehiclePlate}
+                                    {trip.driverName ? ` (${trip.driverName})` : ''}
                                   </span>
-                                  {trip.vehiclePlate && (
-                                    <span className="text-xs font-semibold text-slate-700">
-                                      · {trip.vehiclePlate}
-                                      {trip.driverName ? ` (${trip.driverName})` : ''}
-                                    </span>
-                                  )}
-                                  {tripOverdueCount > 0 && (
-                                    <span className="text-xs font-bold text-[#DC2626] tabular-nums">
-                                      · เกินกำหนด {tripOverdueCount}
-                                    </span>
-                                  )}
-                                  {tripNearOverdueCount > 0 && (
-                                    <span className="text-xs font-bold text-[#DC2626] tabular-nums">
-                                      · ด่วนวิกฤต {tripNearOverdueCount}
-                                    </span>
-                                  )}
-                                  {tripDueSoonCount > 0 && (
-                                    <span className="text-xs font-bold text-[#D97706] tabular-nums">
-                                      · ควรออกวันนี้ {tripDueSoonCount}
-                                    </span>
-                                  )}
-                                  {tripTaxInvoiceCount > 0 && (
-                                    <span className="text-xs font-semibold text-blue-700 tabular-nums">
-                                      · ใบกำกับภาษี {tripTaxInvoiceCount}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                  <span>
-                                    ปณ.:{' '}
-                                    <strong className="font-mono text-slate-700">
-                                      {trip.postalCodes.join(', ')}
-                                    </strong>
+                                )}
+                                {tripOverdueCount > 0 && (
+                                  <span className="text-xs font-bold text-[#DC2626] tabular-nums">
+                                    · เกินกำหนด {tripOverdueCount}
                                   </span>
-                                  {trip.districts.length > 0 && (
-                                    <span>· {trip.districts.slice(0, 5).join(', ')}</span>
-                                  )}
-                                </div>
+                                )}
+                                {tripNearOverdueCount > 0 && (
+                                  <span className="text-xs font-bold text-[#DC2626] tabular-nums">
+                                    · ด่วนวิกฤต {tripNearOverdueCount}
+                                  </span>
+                                )}
+                                {tripDueSoonCount > 0 && (
+                                  <span className="text-xs font-bold text-[#D97706] tabular-nums">
+                                    · ควรออกวันนี้ {tripDueSoonCount}
+                                  </span>
+                                )}
+                                {tripTaxInvoiceCount > 0 && (
+                                  <span className="text-xs font-semibold text-blue-700 tabular-nums">
+                                    · ใบกำกับภาษี {tripTaxInvoiceCount}
+                                  </span>
+                                )}
                               </div>
-                            </button>
+                              <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span>
+                                  ปณ.:{' '}
+                                  <strong className="font-mono text-slate-700">
+                                    {trip.postalCodes.join(', ')}
+                                  </strong>
+                                </span>
+                                {trip.districts.length > 0 && (
+                                  <span>· {trip.districts.slice(0, 5).join(', ')}</span>
+                                )}
+                              </div>
+                            </div>
+                          </button>
 
-                            {/* 4A: Streamlined Per-Trip Controls (Vehicle + Map + Print + Overflow Menu) */}
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <select
-                                value={trip.vehicleId}
-                                onChange={(e) => handleChangeTripVehicle(trip.tripId, e.target.value)}
-                                aria-label="เลือกรถจัดส่ง"
-                                className="h-8 px-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-blue-500 max-w-[215px] cursor-pointer"
-                              >
-                                <option value="">เลือกรถ (ค่าเริ่มต้น 45/450)</option>
-                                {activeFleetVehicles.map((v) => {
-                                  const roleTag =
-                                    v.routeRole === 'backup'
-                                      ? '[เสริม]'
-                                      : v.assignedRoutes && v.assignedRoutes.length > 0
-                                      ? `[${v.assignedRoutes[0].split('(')[0].trim()}]`
-                                      : '';
-                                  const availTag =
-                                    v.status === 'maintenance'
-                                      ? ' (ซ่อม)'
-                                      : todayUnavailableSet.has(v.id)
-                                      ? ' (หยุด)'
-                                      : '';
-                                  return (
-                                    <option key={v.id} value={v.id}>
-                                      {v.plateNumber}
-                                      {v.driverName ? ` · ${v.driverName}` : ''}
-                                      {roleTag ? ` ${roleTag}` : ''} ({v.maxStopsPerDay ?? 45}/
-                                      {v.maxPacksPerDay ?? 450}){availTag}
-                                    </option>
-                                  );
-                                })}
-                              </select>
+                          {/* Row 2: Compact Single-Line Per-Trip Action Toolbar (No Wrapping Overflow) */}
+                          <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-200/70 overflow-x-auto">
+                            <select
+                              value={trip.vehicleId}
+                              onChange={(e) => handleChangeTripVehicle(trip.tripId, e.target.value)}
+                              aria-label="เลือกรถจัดส่ง"
+                              className="h-7 px-2 text-[11px] font-semibold bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-blue-500 w-[180px] sm:w-[210px] shrink-0 cursor-pointer"
+                            >
+                              <option value="">เลือกรถ (ค่าเริ่มต้น 45/450)</option>
+                              {activeFleetVehicles.map((v) => {
+                                const roleTag =
+                                  v.routeRole === 'backup'
+                                    ? '[เสริม]'
+                                    : v.assignedRoutes && v.assignedRoutes.length > 0
+                                    ? `[${v.assignedRoutes[0].split('(')[0].trim()}]`
+                                    : '';
+                                const availTag =
+                                  v.status === 'maintenance'
+                                    ? ' (ซ่อม)'
+                                    : todayUnavailableSet.has(v.id)
+                                    ? ' (หยุด)'
+                                    : '';
+                                return (
+                                  <option key={v.id} value={v.id}>
+                                    {v.plateNumber}
+                                    {v.driverName ? ` · ${v.driverName}` : ''}
+                                    {roleTag ? ` ${roleTag}` : ''} ({v.maxStopsPerDay ?? 45}/
+                                    {v.maxPacksPerDay ?? 450}){availTag}
+                                  </option>
+                                );
+                              })}
+                            </select>
 
+                            <div className="flex items-center gap-1 shrink-0 flex-nowrap">
                               {isOver && (
                                 <button
                                   type="button"
                                   onClick={() => handleSplitOverloadedTrip(trip)}
-                                  className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                  className="h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                                 >
-                                  <Split className="w-3.5 h-3.5" />
+                                  <Split className="w-3 h-3" />
                                   <span>แตกคัน</span>
                                 </button>
                               )}
@@ -6584,34 +6698,33 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                   setFocusedMapTripId(trip.tripId);
                                   setViewMode('route_map');
                                 }}
-                                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                className="h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                                 title="เปิดดูแผนที่ลำดับการวิ่งงานของคันนี้"
                               >
-                                <Navigation className="w-3.5 h-3.5" />
+                                <Navigation className="w-3 h-3" />
                                 <span>แผนที่</span>
                               </button>
 
                               <button
                                 type="button"
                                 onClick={() => openPrintForTrip(trip)}
-                                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                className="h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-white hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                                 title="พิมพ์ใบเบิกสินค้าและใบจัดส่ง"
                               >
-                                <Printer className="w-3.5 h-3.5" />
+                                <Printer className="w-3 h-3" />
                                 <span>ใบเบิก</span>
                               </button>
 
-                              {/* Per-Trip Direct Actions: Postpone Whole Truck & Save Single Truck Plan */}
+                              {/* Per-Trip Direct Actions: Return to Staging, Postpone Whole Truck & Save Single Truck Plan */}
                               {(() => {
                                 const tripUnfinished = trip.orders.filter((o) =>
                                   isUnfinishedOnlineStatus(o.deliveryStatus)
                                 );
-                                const tripReturnableBigSeller = trip.orders.filter(
+                                const tripReturnableOrders = trip.orders.filter(
                                   (o) =>
-                                    !isSalesMotocycleRow(o) &&
-                                    (o.deliveryStatus === 'pending' ||
-                                      o.deliveryStatus === 'carryover' ||
-                                      o.deliveryStatus === 'delivering')
+                                    o.deliveryStatus === 'pending' ||
+                                    o.deliveryStatus === 'carryover' ||
+                                    o.deliveryStatus === 'delivering'
                                 );
                                 const tripCompleted = trip.orders.length - tripUnfinished.length;
                                 const saveStatus = tripSaveStatusMap.get(trip.tripId);
@@ -6625,21 +6738,21 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
                                 return (
                                   <>
-                                    {tripReturnableBigSeller.length > 0 && (
+                                    {tripReturnableOrders.length > 0 && (
                                       <button
                                         type="button"
                                         disabled={isSyncingInline || isMatchingUnassigned}
                                         onClick={() =>
                                           void handleReturnOrdersToUnassigned(
-                                            tripReturnableBigSeller,
-                                            `${trip.tripId} (${tripReturnableBigSeller.length} ออเดอร์)`
+                                            tripReturnableOrders,
+                                            `${trip.tripId} (${tripReturnableOrders.length} ออเดอร์)`
                                           )
                                         }
-                                        className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-800 border border-slate-200 hover:border-amber-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
-                                        title={`ถอดออเดอร์ BigSeller ที่ยังไม่ส่งสำเร็จ (${tripReturnableBigSeller.length} จุด) กลับไปพักในแถบรอจัดแผน`}
+                                        className="h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-800 border border-slate-200 hover:border-amber-300 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
+                                        title={`ถอดออเดอร์ที่ยังไม่ส่งสำเร็จ (${tripReturnableOrders.length} จุด) กลับไปพักในแถบรอจัดแผน`}
                                       >
-                                        <CornerUpLeft className="w-3.5 h-3.5" />
-                                        <span>คืนรอจัดแผน ({tripReturnableBigSeller.length})</span>
+                                        <CornerUpLeft className="w-3 h-3" />
+                                        <span>คืนรอจัดแผน ({tripReturnableOrders.length})</span>
                                       </button>
                                     )}
 
@@ -6661,18 +6774,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                             orders: tripUnfinished,
                                           })
                                         }
-                                        className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
+                                        className="h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
                                         title={
                                           tripCompleted > 0
                                             ? `เลื่อนเฉพาะ ${tripUnfinished.length} จุดที่ยังไม่สำเร็จไปวันถัดไป`
                                             : `เลื่อนงานทั้งคัน (${tripUnfinished.length} จุด) ไปจัดแผนวันถัดไป`
                                         }
                                       >
-                                        <ArrowRightCircle className="w-3.5 h-3.5 text-amber-700" />
+                                        <ArrowRightCircle className="w-3 h-3 text-amber-700" />
                                         <span>
                                           {tripCompleted > 0
-                                            ? `เลื่อนงานค้าง (${tripUnfinished.length})`
-                                            : 'เลื่อนงานทั้งคัน'}
+                                            ? `เลื่อนค้าง (${tripUnfinished.length})`
+                                            : 'เลื่อนทั้งคัน'}
                                         </span>
                                       </button>
                                     )}
@@ -6686,7 +6799,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         isRollingOver ||
                                         Boolean(savingTripId)
                                       }
-                                      className={`h-8 inline-flex items-center gap-1.5 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
+                                      className={`h-7 inline-flex items-center gap-1 px-2.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
                                         isAlreadySynced
                                           ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
                                           : 'bg-emerald-600 hover:bg-emerald-700 text-white'
@@ -6700,17 +6813,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                       }
                                     >
                                       {isSavingThisTrip ? (
-                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                        <Loader2 className="w-3 h-3 animate-spin" />
                                       ) : isAlreadySynced ? (
-                                        <Check className="w-3.5 h-3.5" />
+                                        <Check className="w-3 h-3" />
                                       ) : (
-                                        <CloudUpload className="w-3.5 h-3.5" />
+                                        <CloudUpload className="w-3 h-3" />
                                       )}
                                       <span>
                                         {isSavingThisTrip
                                           ? 'กำลังบันทึก...'
                                           : isAlreadySynced
-                                          ? 'บันทึกแผนรถแล้ว'
+                                          ? 'บันทึกแล้ว'
                                           : 'บันทึกแผนรถ'}
                                       </span>
                                     </button>
@@ -6897,7 +7010,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                   ord.noteFlags.weekdayOfficeHoursOnly ||
                                   Boolean(combinedNote);
                                 const hasOrderMetaFlags =
-                                  isSalesMotocycleRow(ord) ||
+                                  isPiggybackSalesRow(ord) ||
                                   ord.sla.priority === 'critical' ||
                                   ord.sla.priority === 'due_soon' ||
                                   ord.carryoverMeta.isCarryover ||
@@ -6951,9 +7064,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                           {isSalesMotocycleRow(ord) && (
                                             <span
                                               className="text-[9.5px] font-extrabold text-cyan-700 shrink-0"
-                                              title="ออเดอร์จากพนักงานขาย (Motocycle)"
+                                              title="งานพ่วง · พนักงานขาย (Motocycle)"
                                             >
                                               MC
+                                            </span>
+                                          )}
+                                          {isSalesPreorderRow(ord) && (
+                                            <span
+                                              className="text-[9.5px] font-extrabold text-indigo-700 shrink-0"
+                                              title="งานพ่วง · พนักงานขาย (Pre-Order)"
+                                            >
+                                              PO
                                             </span>
                                           )}
                                           {!isCompleted && ord.sla.priority === 'critical' && (
@@ -7166,35 +7287,33 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                             </option>
                                           ))}
                                           <option value="__NEW_TRIP__">+ แยกคันใหม่</option>
-                                          {!isSalesMotocycleRow(ord) &&
-                                            (ord.deliveryStatus === 'pending' ||
-                                              ord.deliveryStatus === 'carryover' ||
-                                              ord.deliveryStatus === 'delivering') && (
-                                              <option value="__RETURN_UNASSIGNED__">
-                                                ↩ ย้ายกลับรอจัดแผน
-                                              </option>
-                                            )}
-                                        </select>
-                                        {!isSalesMotocycleRow(ord) &&
-                                          (ord.deliveryStatus === 'pending' ||
+                                          {(ord.deliveryStatus === 'pending' ||
                                             ord.deliveryStatus === 'carryover' ||
                                             ord.deliveryStatus === 'delivering') && (
-                                            <button
-                                              type="button"
-                                              disabled={isSyncingInline || isMatchingUnassigned}
-                                              onClick={() =>
-                                                void handleReturnOrdersToUnassigned(
-                                                  [ord],
-                                                  `ออเดอร์ ${ord.orderNumber}`
-                                                )
-                                              }
-                                              title="ย้ายกลับไปพักในแถบรอจัดแผน"
-                                              aria-label={`ย้ายออเดอร์ ${ord.orderNumber} กลับรอจัดแผน`}
-                                              className="w-5 h-6 rounded border border-slate-200 bg-white hover:bg-amber-50 hover:border-amber-300 text-slate-500 hover:text-amber-700 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-                                            >
-                                              <CornerUpLeft className="w-3 h-3" />
-                                            </button>
+                                            <option value="__RETURN_UNASSIGNED__">
+                                              ↩ ย้ายกลับรอจัดแผน
+                                            </option>
                                           )}
+                                        </select>
+                                        {(ord.deliveryStatus === 'pending' ||
+                                          ord.deliveryStatus === 'carryover' ||
+                                          ord.deliveryStatus === 'delivering') && (
+                                          <button
+                                            type="button"
+                                            disabled={isSyncingInline || isMatchingUnassigned}
+                                            onClick={() =>
+                                              void handleReturnOrdersToUnassigned(
+                                                [ord],
+                                                `ออเดอร์ ${ord.orderNumber}`
+                                              )
+                                            }
+                                            title="ย้ายไปพักในรอจัดแผน"
+                                            aria-label={`ย้ายออเดอร์ ${ord.orderNumber} ไปพักในรอจัดแผน`}
+                                            className="w-5 h-6 rounded border border-slate-200 bg-white hover:bg-amber-50 hover:border-amber-300 text-slate-500 hover:text-amber-700 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                                          >
+                                            <CornerUpLeft className="w-3 h-3" />
+                                          </button>
+                                        )}
                                       </div>
                                     </td>
                                   </tr>
@@ -7596,9 +7715,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     {isSalesMotocycleRow(ord) && (
                                       <span
                                         className="text-[9.5px] font-extrabold text-cyan-700 bg-cyan-50 border border-cyan-200 px-1 rounded"
-                                        title="ออเดอร์จากพนักงานขาย (Motocycle)"
+                                        title="งานพ่วง · พนักงานขาย (Motocycle)"
                                       >
                                         MC
+                                      </span>
+                                    )}
+                                    {isSalesPreorderRow(ord) && (
+                                      <span
+                                        className="text-[9.5px] font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1 rounded"
+                                        title="งานพ่วง · พนักงานขาย (Pre-Order)"
+                                      >
+                                        PO
                                       </span>
                                     )}
                                     {ord.sla.priority === 'critical' && (
@@ -7766,7 +7893,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           )}
 
           {/* ========================================================================
-              4B-1B. VIEW MODE: MOTORCYCLE SALES INBOX (งานเซลล์มอเตอร์ไซค์)
+              4B-1B. VIEW MODE: PIGGYBACK SALES INBOX (งานพ่วง: มอเตอร์ไซค์ + Preorder)
              ======================================================================== */}
           {viewMode === 'mc_inbox' && (
             <div className="space-y-4">
@@ -7777,12 +7904,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     <div className="flex items-center gap-2 flex-wrap">
                       <Bike className="w-4 h-4 text-cyan-700 shrink-0" />
                       <h3 className="text-sm font-bold text-slate-900">
-                        งานเซลล์มอเตอร์ไซค์ — รอดึงเข้า &ldquo;รอจัดแผน&rdquo; ({mcInboxOrdersAllDates.length} ออเดอร์ ·{' '}
+                        งานพ่วง — รอดึงเข้า &ldquo;รอจัดแผน&rdquo; ({mcInboxOrdersAllDates.length} ออเดอร์ ·{' '}
                         {mcInboxTotalPacks.toLocaleString()} แพค)
                       </h3>
                     </div>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      ออเดอร์ที่เซลล์มอเตอร์ไซค์คีย์เข้ามาจะพักอยู่ในแถบนี้ก่อน — กดปุ่ม{' '}
+                      รวมออเดอร์จากเซลล์มอเตอร์ไซค์และเซลล์ Preorder ที่รอจัดส่ง — กดปุ่ม{' '}
                       <strong>&ldquo;ดึงเข้า &apos;รอจัดแผน&apos;&rdquo;</strong> เพื่อนำเข้าคิวรอจัดแผนวันที่{' '}
                       <strong className="text-[#1D4ED8]">{formatThaiShortDate(selectedPlanDate)}</strong>{' '}
                       สำหรับตรวจสอบและจับคู่ลงรถ
@@ -7823,7 +7950,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         disabled={isLoadingSheets || isPullingMcOrders}
                         onClick={() => void loadFromGoogleSheets(false, 'plan_only')}
                         className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                        title="โหลดออเดอร์เซลล์มอเตอร์ไซค์ล่าสุดจาก Google Sheets"
+                        title="โหลดออเดอร์งานพ่วงล่าสุดจาก Google Sheets"
                       >
                         <RefreshCw
                           className={`w-3.5 h-3.5 ${isLoadingSheets ? 'animate-spin text-[#1D4ED8]' : ''}`}
@@ -7886,12 +8013,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     </div>
                     <div className="text-sm font-bold text-slate-800">
                       {mcInboxOrdersAllDates.length === 0
-                        ? 'ยังไม่มีออเดอร์เซลล์มอเตอร์ไซค์รอดึงเข้า "รอจัดแผน"'
+                        ? 'ยังไม่มีออเดอร์งานพ่วงรอดึงเข้า "รอจัดแผน"'
                         : 'ไม่พบออเดอร์ตามเงื่อนไขที่กรอง'}
                     </div>
                     <p className="text-xs text-slate-500 max-w-md mx-auto">
                       {mcInboxOrdersAllDates.length === 0
-                        ? 'เมื่อพนักงานขายหน่วยรถจักรยานยนต์ (Motocycle) คีย์ออเดอร์ใหม่เข้ามา รายการจะปรากฏในแถบนี้เพื่อให้กดดึงเข้า "รอจัดแผน" ได้ทันที'
+                        ? 'เมื่อพนักงานขายหน่วยรถจักรยานยนต์ (Motocycle) หรือเซลล์ Preorder คีย์ออเดอร์ใหม่เข้ามา รายการจะปรากฏในแถบนี้เพื่อให้กดดึงเข้า "รอจัดแผน" ได้ทันที'
                         : 'ลองเปลี่ยนตัวกรองเป็น "ทุกวัน" หรือล้างคำค้นหา'}
                     </p>
                     {datasetSummary.unassignedOrderCount > 0 && mcInboxOrdersAllDates.length === 0 && (
@@ -8016,11 +8143,25 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 )}
                               </td>
                               <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
-                                <div className="font-mono font-bold text-slate-900 text-[11px] leading-tight">
-                                  {ord.orderNumber}
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono font-bold text-slate-900 text-[11px] leading-tight">
+                                    {ord.orderNumber}
+                                  </span>
+                                  <span
+                                    className={`text-[9.5px] font-extrabold ${
+                                      isSalesPreorderRow(ord) ? 'text-indigo-700' : 'text-cyan-700'
+                                    }`}
+                                  >
+                                    {isSalesPreorderRow(ord) ? 'Preorder' : 'MC'}
+                                  </span>
                                 </div>
-                                <div className="mt-0.5 text-[11px] font-semibold text-cyan-700 truncate max-w-[165px]">
-                                  {salespersonName || 'เซลล์มอเตอร์ไซค์'}
+                                <div
+                                  className={`mt-0.5 text-[11px] font-semibold truncate max-w-[165px] ${
+                                    isSalesPreorderRow(ord) ? 'text-indigo-700' : 'text-cyan-700'
+                                  }`}
+                                >
+                                  {salespersonName ||
+                                    (isSalesPreorderRow(ord) ? 'เซลล์ Preorder' : 'เซลล์มอเตอร์ไซค์')}
                                 </div>
                                 {paymentTag && (
                                   <div
@@ -8157,7 +8298,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     <div className="flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                       <h4 className="text-xs font-bold text-slate-900">
-                        ออเดอร์เซลล์มอเตอร์ไซค์ที่ดึงเข้าวันที่ {formatThaiShortDate(selectedPlanDate)} แล้ว (
+                        ออเดอร์งานพ่วงที่ดึงเข้าวันที่ {formatThaiShortDate(selectedPlanDate)} แล้ว (
                         {pulledMcOrdersForSelectedDate.length} ออเดอร์ ·{' '}
                         {pulledMcOrdersForSelectedDate
                           .reduce((s, o) => s + o.totalPacks, 0)
@@ -8205,11 +8346,25 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           return (
                             <tr key={ord.orderGroupKey} className="hover:bg-slate-50/60">
                               <td className="py-2 pl-4 pr-2 whitespace-nowrap">
-                                <div className="font-mono font-bold text-slate-900 text-[11px]">
-                                  {ord.orderNumber}
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono font-bold text-slate-900 text-[11px]">
+                                    {ord.orderNumber}
+                                  </span>
+                                  <span
+                                    className={`text-[9.5px] font-extrabold ${
+                                      isSalesPreorderRow(ord) ? 'text-indigo-700' : 'text-cyan-700'
+                                    }`}
+                                  >
+                                    {isSalesPreorderRow(ord) ? 'Preorder' : 'MC'}
+                                  </span>
                                 </div>
-                                <div className="text-[10px] text-cyan-700 font-semibold">
-                                  {salespersonName || 'เซลล์มอเตอร์ไซค์'}
+                                <div
+                                  className={`text-[10px] font-semibold ${
+                                    isSalesPreorderRow(ord) ? 'text-indigo-700' : 'text-cyan-700'
+                                  }`}
+                                >
+                                  {salespersonName ||
+                                    (isSalesPreorderRow(ord) ? 'เซลล์ Preorder' : 'เซลล์มอเตอร์ไซค์')}
                                 </div>
                               </td>
                               <td className="py-2 px-2 max-w-[260px]">
@@ -8250,7 +8405,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     onClick={() => void handleReturnMcOrderToInbox(ord)}
                                     className="px-2 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
                                   >
-                                    ส่งกลับแถบมอเตอร์ไซค์
+                                    ส่งกลับแถบงานพ่วง
                                   </button>
                                 ) : (
                                   <span className="text-[11px] text-slate-400">—</span>
@@ -9034,7 +9189,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           <td className="py-2 px-2 whitespace-nowrap">
                             <span
                               className={
-                                isSalesMotocycleRow(row)
+                                isSalesPreorderRow(row)
+                                  ? 'font-bold text-indigo-700'
+                                  : isSalesMotocycleRow(row)
                                   ? 'font-bold text-cyan-700'
                                   : 'text-slate-700'
                               }
@@ -9616,6 +9773,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             {isSalesMotocycleRow(ord) && (
                               <span className="ml-1 text-[9px] font-extrabold text-black">
                                 [MC]
+                              </span>
+                            )}
+                            {isSalesPreorderRow(ord) && (
+                              <span className="ml-1 text-[9px] font-extrabold text-black">
+                                [PO]
                               </span>
                             )}
                             {ord.sla.priority === 'critical' && (

@@ -1,9 +1,10 @@
 import React from 'react';
-import { FleetVehicle, OrderStatus, Product, Route, StaffUser } from '../types';
+import { FleetVehicle, Order, OrderStatus, Product, Route, StaffUser } from '../types';
 import { OnlineLogisticsPlanTab } from './OnlineLogisticsPlanTab';
 
 interface LogisticsManagementViewProps {
   products?: Product[];
+  salesOrders?: Order[];
   currentUser: StaffUser;
   staffList: StaffUser[];
   routes: Route[];
@@ -18,6 +19,7 @@ interface LogisticsManagementViewProps {
 
 export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = ({
   products = [],
+  salesOrders = [],
   currentUser,
   staffList,
   routes,
@@ -35,6 +37,7 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
       staffList={staffList}
       fleetVehicles={fleetVehicles}
       products={products}
+      salesOrders={salesOrders}
       currentUser={currentUser}
       spreadsheetId={spreadsheetId}
       coreSpreadsheetId={coreSpreadsheetId}

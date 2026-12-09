@@ -5,6 +5,7 @@ import { CarryoverMeta, parseCarryoverMeta } from './carryoverUtils';
 import { parseUrgentCancelMeta } from './urgentCancelUtils';
 
 export const SALES_MOTOCYCLE_PLATFORM = 'Sales Motocycle';
+export const SALES_PREORDER_PLATFORM = 'Sales Preorder';
 export const SALES_MOTOCYCLE_ORDER_PREFIX = 'MC-';
 export const MC_PULLED_TAG = '[ดึงเข้าแผนแล้ว]';
 const MC_PULLED_TAG_REGEX = /\[ดึงเข้าแผนแล้ว\]/g;
@@ -14,6 +15,11 @@ export function isSalesMotocyclePlatform(platform?: string): boolean {
   return norm === 'sales motocycle' || norm === 'sales motorcycle';
 }
 
+export function isSalesPreorderPlatform(platform?: string): boolean {
+  const norm = String(platform || '').trim().toLowerCase();
+  return norm === 'sales preorder' || norm === 'sales pre-order' || norm === 'preorder';
+}
+
 export function isSalesMotocycleOrderNumber(orderNumber?: string): boolean {
   return String(orderNumber || '').trim().toUpperCase().startsWith(SALES_MOTOCYCLE_ORDER_PREFIX);
 }
@@ -21,6 +27,16 @@ export function isSalesMotocycleOrderNumber(orderNumber?: string): boolean {
 export function isSalesMotocycleRow(row?: { platform?: string; orderNumber?: string } | null): boolean {
   if (!row) return false;
   return isSalesMotocyclePlatform(row.platform) || isSalesMotocycleOrderNumber(row.orderNumber);
+}
+
+export function isSalesPreorderRow(row?: { platform?: string; orderNumber?: string } | null): boolean {
+  if (!row) return false;
+  return isSalesPreorderPlatform(row.platform);
+}
+
+export function isPiggybackSalesRow(row?: { platform?: string; orderNumber?: string } | null): boolean {
+  if (!row) return false;
+  return isSalesMotocycleRow(row) || isSalesPreorderRow(row);
 }
 
 export function hasMcPulledTag(sellerNote?: string): boolean {
@@ -59,7 +75,7 @@ export function isPendingMcInboxRow(
 ): boolean {
   if (!row) return false;
   if (row.deliveryStatus === 'mc_inbox') return true;
-  if (!isSalesMotocycleRow(row)) return false;
+  if (!isPiggybackSalesRow(row)) return false;
   if (row.deliveryStatus !== 'pending') return false;
   if (hasMcPulledTag(row.sellerNote)) return false;
   if (String(row.assignedDriver || '').trim()) return false;
@@ -984,8 +1000,8 @@ export function enrichOnlineOrderRow(
   row: OnlineOrderRawRow,
   skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
 ): OnlineOrderRawRow {
-  // Sales Motocycle orders enter quantities directly in individual packs/units (1:1), never Shopee x10 bundles
-  const packInfo = isSalesMotocycleRow(row)
+  // Piggyback sales orders (Motocycle & Preorder) enter quantities directly in individual packs/units (1:1), never Shopee x10 bundles
+  const packInfo = isPiggybackSalesRow(row)
     ? { packsPerUnit: 1, isNonWater: false, matchedBy: 'default' as const }
     : resolveSkuPackInfo(row.sku, row.productName, skuRules);
   const qty = Math.max(1, Number(row.quantity) || 1);
@@ -1014,7 +1030,7 @@ export function getOnlineStatusLabelThai(status?: OnlineDeliveryStatus | string)
     case 'carryover':
       return 'ยกยอดจากวันก่อน';
     case 'mc_inbox':
-      return 'รอดึงเข้าแผน (มอเตอร์ไซค์)';
+      return 'รอดึงเข้าแผน (งานพ่วง)';
     case 'unassigned':
       return 'รอจัดแผน';
     case 'pending':
@@ -1030,7 +1046,12 @@ export function parseOnlineStatusFromThai(raw?: string): OnlineDeliveryStatus {
   if (s === 'cancelled' || s.includes('ยกเลิก')) return 'cancelled';
   if (s === 'deferred' || s.includes('งานค้าง') || s.includes('เลื่อนส่ง')) return 'deferred';
   if (s === 'carryover' || s.includes('ยกยอด')) return 'carryover';
-  if (s === 'mc_inbox' || s.includes('รอดึงเข้าแผน') || s.includes('งานเซลล์มอเตอร์ไซค์')) {
+  if (
+    s === 'mc_inbox' ||
+    s.includes('รอดึงเข้าแผน') ||
+    s.includes('งานเซลล์มอเตอร์ไซค์') ||
+    s.includes('งานพ่วง')
+  ) {
     return 'mc_inbox';
   }
   if (s === 'unassigned' || s.includes('รอจัดแผน')) {
@@ -1851,7 +1872,7 @@ export function groupOnlineOrdersByPostalCode(
   const waterOrders = allGroupedOrders.filter(
     (o) =>
       !o.isNonWaterOnly &&
-      (!o.isMasked || isSalesMotocycleRow(o)) &&
+      (!o.isMasked || isPiggybackSalesRow(o)) &&
       o.deliveryStatus !== 'deferred' &&
       o.deliveryStatus !== 'cancelled' &&
       o.deliveryStatus !== 'unassigned' &&
@@ -1861,7 +1882,7 @@ export function groupOnlineOrdersByPostalCode(
     (o) =>
       !o.isNonWaterOnly &&
       o.isMasked &&
-      !isSalesMotocycleRow(o) &&
+      !isPiggybackSalesRow(o) &&
       o.deliveryStatus !== 'deferred' &&
       o.deliveryStatus !== 'cancelled' &&
       !isPendingMcInboxRow(o)
@@ -2635,7 +2656,7 @@ function resolveCatalogSkuForSalesItem(
 export function buildOnlineDeliveryPlanRowsFromSalesOrder(
   order: Order,
   products: Product[] = [],
-  options?: { postalCodeOverride?: string; cityOverride?: string }
+  options?: { postalCodeOverride?: string; cityOverride?: string; platformOverride?: string }
 ): {
   planDate: string;
   rows: OnlineOrderRawRow[];
@@ -2643,6 +2664,9 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
   city: string;
   addressQuery: string;
 } {
+  const effectivePlatform = options?.platformOverride || SALES_MOTOCYCLE_PLATFORM;
+  const fallbackSkuPrefix =
+    effectivePlatform === SALES_PREORDER_PLATFORM ? 'PO' : 'MC';
   const dateMatch = String(order.requestedDeliveryDate || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
   const planDate = dateMatch ? dateMatch[1] : getLocalIsoDateToday();
   const timeSlotPart = String(order.requestedDeliveryDate || '')
@@ -2708,7 +2732,7 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
     const qty = Math.max(1, Number(item.quantity) || 1);
     const unitPrice = Math.max(0, Number(item.unitPrice) || 0);
     const catalogSku = resolveCatalogSkuForSalesItem(products, item.productId, item.name);
-    const sku = makeUniqueSku(catalogSku, `MC-ITEM-${idx + 1}`, false);
+    const sku = makeUniqueSku(catalogSku, `${fallbackSkuPrefix}-ITEM-${idx + 1}`, false);
     const itemSellerNoteTags: string[] = [];
     if (baseSellerNote) itemSellerNoteTags.push(baseSellerNote);
     if (unitPrice > 0) itemSellerNoteTags.push(`[ราคา@${unitPrice}]`);
@@ -2719,7 +2743,7 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
         rowIndex: idx + 1,
         planDate,
         orderNumber: order.orderNumber,
-        platform: SALES_MOTOCYCLE_PLATFORM,
+        platform: effectivePlatform,
         recipientName: order.customerName || 'ลูกค้า',
         phone: cleanPhone,
         rawPhone: order.customerPhone || '',
@@ -2746,7 +2770,7 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
   (order.freebies || []).forEach((freebie, idx) => {
     const qty = Math.max(1, Number(freebie.quantity) || 1);
     const catalogSku = resolveCatalogSkuForSalesItem(products, freebie.productId, freebie.name);
-    const sku = makeUniqueSku(catalogSku, `MC-FREE-${idx + 1}`, true);
+    const sku = makeUniqueSku(catalogSku, `${fallbackSkuPrefix}-FREE-${idx + 1}`, true);
     const cleanFreebieName = String(freebie.name || 'ของแถม')
       .replace(/^\[(?:แถมฟรี|ของแถม)\]\s*/i, '')
       .trim();
@@ -2755,7 +2779,7 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
         rowIndex: rows.length + 1,
         planDate,
         orderNumber: order.orderNumber,
-        platform: SALES_MOTOCYCLE_PLATFORM,
+        platform: effectivePlatform,
         recipientName: order.customerName || 'ลูกค้า',
         phone: cleanPhone,
         rawPhone: order.customerPhone || '',

@@ -26,6 +26,7 @@ import {
   Map as MapIcon,
   Receipt,
   Warehouse,
+  Store,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
 import {
@@ -51,6 +52,7 @@ export type NavTabId =
   | 'driver_summary'
   | 'driver_expenses'
   | 'store_daily_stock'
+  | 'store_warehouse_sales'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -285,8 +287,8 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         sidebarId: 'sidebar-tab-hired-vehicles',
         tab: 'hired_vehicles',
         icon: CircleDollarSign,
-        title: hiredVehicleCount > 0 ? `ค่าใช้จ่ายรถจ้าง (${hiredVehicleCount})` : 'ค่าใช้จ่ายรถจ้าง',
-        label: 'ค่าใช้จ่ายรถจ้าง',
+        title: hiredVehicleCount > 0 ? `ค่าใช้จ่ายรถเงินสด (${hiredVehicleCount})` : 'ค่าใช้จ่ายรถเงินสด',
+        label: 'ค่าใช้จ่ายรถเงินสด',
         countText: hiredVehicleCount > 0 ? hiredVehicleCount.toLocaleString() : undefined,
         badgeCount: hiredVehicleCount,
         alertTone: hiredVehicleCount > 0 ? 'amber' : 'neutral',
@@ -410,6 +412,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         title: 'นับสต๊อครายวัน',
         label: 'นับสต๊อครายวัน',
       },
+      {
+        key: 'store_warehouse_sales',
+        sidebarId: 'sidebar-tab-store-warehouse-sales',
+        tab: 'store_warehouse_sales',
+        icon: Store,
+        title: 'ขายหน้าโกดัง',
+        label: 'ขายหน้าโกดัง',
+      },
     ];
 
     const isItemPermitted = (item: NavItemConfig): boolean => {
@@ -497,6 +507,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     driver_summary: 'สรุปผล',
     driver_expenses: 'ค่าใช้จ่าย',
     store_daily_stock: 'นับสต๊อค',
+    store_warehouse_sales: 'ขายโกดัง',
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',
     hired_vehicles: 'รถจ้าง',

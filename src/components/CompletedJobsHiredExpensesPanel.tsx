@@ -16,7 +16,7 @@ import {
 } from '../types';
 import {
   autoMatchProductForWaterSize,
-  computeSkuSummaryRows,
+  computeProductNameSummaryRows,
   expandRowToAccountingLines,
   HiredTableViewMode,
   resolveHiredSkuMap,
@@ -51,6 +51,7 @@ import { hasPermission } from '../services/permissions';
 import { TotalEmblem } from './TotalLogo';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -91,7 +92,7 @@ const WHT_OPTIONS: CompletedJobWhtPercent[] = [0, 1, 3];
 
 type CheckedFilterMode = 'all' | 'checked' | 'unchecked';
 type DeliveryStatusFilterMode = 'all' | 'completed' | 'postponed' | 'cancelled';
-type FleetTypeFilterMode = 'all' | VehicleOwnershipType;
+const FLEET_TYPE_OPTIONS: VehicleOwnershipType[] = ['company', 'hired', 'cash'];
 
 const FLEET_TYPE_LABELS: Record<VehicleOwnershipType, string> = {
   company: 'รถบริษัท',
@@ -375,8 +376,30 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   const [customEndDate, setCustomEndDate] = useState<string>('');
   const [selectedDriverKey, setSelectedDriverKey] = useState<string>('all');
   const [selectedDistrict, setSelectedDistrict] = useState<string>('all');
-  const [fleetTypeFilter, setFleetTypeFilter] = useState<FleetTypeFilterMode>('all');
+  const [selectedFleetTypes, setSelectedFleetTypes] = useState<VehicleOwnershipType[]>([]);
+  const [isFleetTypeDropdownOpen, setIsFleetTypeDropdownOpen] = useState<boolean>(false);
+  const fleetTypeDropdownRef = useRef<HTMLDivElement | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  useEffect(() => {
+    if (!isFleetTypeDropdownOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        fleetTypeDropdownRef.current &&
+        !fleetTypeDropdownRef.current.contains(event.target as Node)
+      ) {
+        setIsFleetTypeDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isFleetTypeDropdownOpen]);
+
+  const toggleFleetTypeFilter = useCallback((type: VehicleOwnershipType) => {
+    setSelectedFleetTypes((prev) =>
+      prev.includes(type) ? prev.filter((item) => item !== type) : [...prev, type]
+    );
+  }, []);
 
   // UI Controls
   const [viewMode, setViewMode] = useState<HiredTableViewMode>(() => loadViewMode());
@@ -687,7 +710,12 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         r,
         fleetVehicles
       );
-      if (fleetTypeFilter !== 'all' && ownershipType !== fleetTypeFilter) continue;
+      if (
+        selectedFleetTypes.length > 0 &&
+        (!ownershipType || !selectedFleetTypes.includes(ownershipType))
+      ) {
+        continue;
+      }
       if (selectedDriverKey !== 'all' && assigneeKey !== selectedDriverKey) continue;
 
       // 4. District filter
@@ -796,7 +824,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     fleetVehicles,
     deliveryStatusFilter,
     checkedFilter,
-    fleetTypeFilter,
+    selectedFleetTypes,
     customStartDate,
     customEndDate,
     selectedDriverKey,
@@ -811,7 +839,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   }, [
     deliveryStatusFilter,
     checkedFilter,
-    fleetTypeFilter,
+    selectedFleetTypes,
     customStartDate,
     customEndDate,
     selectedDriverKey,
@@ -923,9 +951,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     return calculatedRows.slice(start, start + pageSize);
   }, [calculatedRows, pageSize, safePage]);
 
-  // Aggregated SKU Summary across all filtered rows (2A)
-  const skuSummaryRows = useMemo(
-    () => computeSkuSummaryRows(calculatedRows, resolvedSkuMap, effectiveProducts),
+  // Aggregated Product Name Summary across all filtered rows (summed by product name, no SKU column)
+  const productNameSummaryRows = useMemo(
+    () => computeProductNameSummaryRows(calculatedRows, resolvedSkuMap, effectiveProducts),
     [calculatedRows, resolvedSkuMap, effectiveProducts]
   );
 
@@ -950,12 +978,16 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       : 'ทั้งหมด';
 
   const fleetTypeFilterLabel =
-    fleetTypeFilter === 'all' ? 'ทุกกองรถ' : FLEET_TYPE_LABELS[fleetTypeFilter];
+    selectedFleetTypes.length === 0 || selectedFleetTypes.length === FLEET_TYPE_OPTIONS.length
+      ? 'ทุกกองรถ'
+      : selectedFleetTypes.map((t) => FLEET_TYPE_LABELS[t]).join(', ');
 
   const combinedDocStatusLabel = [
     checkedFilterLabel,
     deliveryStatusFilter !== 'all' ? `สถานะจัดส่ง: ${deliveryStatusFilterLabel}` : '',
-    fleetTypeFilter !== 'all' ? `กองรถ: ${fleetTypeFilterLabel}` : '',
+    selectedFleetTypes.length > 0 && selectedFleetTypes.length < FLEET_TYPE_OPTIONS.length
+      ? `กองรถ: ${fleetTypeFilterLabel}`
+      : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -963,7 +995,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   const hasActiveFilters =
     deliveryStatusFilter !== 'all' ||
     checkedFilter !== 'all' ||
-    fleetTypeFilter !== 'all' ||
+    selectedFleetTypes.length > 0 ||
     Boolean(customStartDate || customEndDate) ||
     selectedDriverKey !== 'all' ||
     selectedDistrict !== 'all' ||
@@ -1388,31 +1420,29 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         ];
         XLSX.utils.book_append_sheet(wb, wsDetail, 'รายละเอียดค่าขนส่ง (SKU)');
 
-        // Sheet 2: SKU Summary Breakdown
-        const skuAoa: Array<Array<string | number>> = [
-          ['รหัสสินค้า (SKU)', 'ชื่อสินค้า', 'ขนาดอ้างอิง', 'จำนวนออเดอร์', 'จำนวนรวม (แพ็ค)', 'สัดส่วน (%)'],
-          ...skuSummaryRows.map((s) => [
-            s.sku,
+        // Sheet 2: Product Name Summary Breakdown (grouped strictly by product name, no SKU column)
+        const summaryAoa: Array<Array<string | number>> = [
+          ['ชื่อสินค้า', 'ขนาดอ้างอิง', 'จำนวนออเดอร์', 'จำนวนรวม (แพ็ค)', 'สัดส่วน (%)'],
+          ...productNameSummaryRows.map((s) => [
             s.productName,
             s.sizeLabel,
             s.orderCount,
             s.totalPacks,
             s.percentage,
           ]),
-          ['รวมทั้งหมด', `${skuSummaryRows.length} รหัสสินค้า`, '-', calculatedRows.length, totals.totalPacks, 100],
+          ['รวมทั้งหมด', `${productNameSummaryRows.length} รายการสินค้า`, calculatedRows.length, totals.totalPacks, 100],
         ];
-        const wsSummary = XLSX.utils.aoa_to_sheet(skuAoa);
+        const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoa);
         wsSummary['!cols'] = [
-          { wch: 16 },
-          { wch: 32 },
-          { wch: 12 },
+          { wch: 36 },
+          { wch: 14 },
           { wch: 14 },
           { wch: 16 },
           { wch: 12 },
         ];
-        XLSX.utils.book_append_sheet(wb, wsSummary, 'สรุปตามรหัสสินค้า');
+        XLSX.utils.book_append_sheet(wb, wsSummary, 'สรุปตามชื่อสินค้า');
 
-        XLSX.writeFile(wb, `ค่าใช้จ่ายรถจ้าง_SKU_${today}.xlsx`);
+        XLSX.writeFile(wb, `ค่าใช้จ่ายรถเงินสด_บัญชี_${today}.xlsx`);
       } else {
         const aoa: Array<Array<string | number>> = [
           [
@@ -1481,13 +1511,13 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
           { wch: 14 },
           { wch: 16 },
         ];
-        XLSX.utils.book_append_sheet(wb, ws, 'รายละเอียดค่าขนส่งรถจ้าง');
-        XLSX.writeFile(wb, `ค่าใช้จ่ายรถจ้าง_${today}.xlsx`);
+        XLSX.utils.book_append_sheet(wb, ws, 'รายละเอียดค่าขนส่งรถเงินสด');
+        XLSX.writeFile(wb, `ค่าใช้จ่ายรถเงินสด_${today}.xlsx`);
       }
 
       onShowToast?.(
         `ส่งออกไฟล์ Excel (${calculatedRows.length.toLocaleString()} รายการ · ${
-          viewMode === 'accounting_sku' ? 'โหมดบัญชี SKU' : 'โหมดแยกขนาดน้ำ'
+          viewMode === 'accounting_sku' ? 'โหมดบัญชี' : 'โหมดแยกขนาดน้ำ'
         }) สำเร็จ`,
         'success'
       );
@@ -1496,12 +1526,12 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     } finally {
       setIsExportingExcel(false);
     }
-  }, [calculatedRows, viewMode, resolvedSkuMap, effectiveProducts, totals, skuSummaryRows, onShowToast]);
+  }, [calculatedRows, viewMode, resolvedSkuMap, effectiveProducts, totals, productNameSummaryRows, onShowToast]);
 
   const handleResetFilters = () => {
     setDeliveryStatusFilter('all');
     setCheckedFilter('all');
-    setFleetTypeFilter('all');
+    setSelectedFleetTypes([]);
     setCustomStartDate('');
     setCustomEndDate('');
     setSelectedDriverKey('all');
@@ -1542,8 +1572,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     };
   }, [printTarget, totals]);
 
-  const printSkuSummaryRows = useMemo(
-    () => computeSkuSummaryRows(printRows, resolvedSkuMap, effectiveProducts),
+  const printProductNameSummaryRows = useMemo(
+    () => computeProductNameSummaryRows(printRows, resolvedSkuMap, effectiveProducts),
     [printRows, resolvedSkuMap, effectiveProducts]
   );
 
@@ -1786,7 +1816,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       <div className="bg-white rounded-2xl border border-slate-200 p-4 lg:p-5">
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
           <h2 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight min-w-0 truncate">
-            คำนวณค่าใช้จ่ายรถจ้างจาก Completed_Jobs
+            คำนวณค่าใช้จ่ายรถเงินสดจาก Completed_Jobs
           </h2>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -2013,21 +2043,107 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
             </select>
           </div>
 
-          {/* Fleet Ownership Type Dropdown */}
-          <div className="xl:col-span-3">
+          {/* Fleet Ownership Type Multi-Select Dropdown */}
+          <div className="xl:col-span-3 relative" ref={fleetTypeDropdownRef}>
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              ประเภทกองรถ
+              ประเภทกองรถ (เลือกได้มากกว่า 1)
             </label>
-            <select
-              value={fleetTypeFilter}
-              onChange={(e) => setFleetTypeFilter(e.target.value as FleetTypeFilterMode)}
-              className="w-full h-9 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl px-3 text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer"
+            <button
+              type="button"
+              onClick={() => setIsFleetTypeDropdownOpen((prev) => !prev)}
+              aria-expanded={isFleetTypeDropdownOpen}
+              className={`w-full h-9 text-xs font-medium border rounded-xl px-3 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                selectedFleetTypes.length > 0 && selectedFleetTypes.length < FLEET_TYPE_OPTIONS.length
+                  ? 'bg-blue-50/70 border-blue-400 text-blue-900 font-semibold'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+              }`}
             >
-              <option value="all">ทั้งหมด ({formatInt(fleetTypeCounts.total)})</option>
-              <option value="company">รถบริษัท ({formatInt(fleetTypeCounts.company)})</option>
-              <option value="hired">รถร่วม ({formatInt(fleetTypeCounts.hired)})</option>
-              <option value="cash">รถเงินสด ({formatInt(fleetTypeCounts.cash)})</option>
-            </select>
+              <span className="truncate">
+                {selectedFleetTypes.length === 0 || selectedFleetTypes.length === FLEET_TYPE_OPTIONS.length
+                  ? `ทั้งหมด (${formatInt(fleetTypeCounts.total)})`
+                  : selectedFleetTypes.map((t) => FLEET_TYPE_LABELS[t]).join(', ')}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 text-slate-400 transition-transform ${
+                  isFleetTypeDropdownOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isFleetTypeDropdownOpen && (
+              <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white rounded-xl border border-slate-200 shadow-xl py-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSelectedFleetTypes([])}
+                  className="w-full px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50 text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 font-semibold text-slate-800">
+                    <span
+                      className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                        selectedFleetTypes.length === 0 ||
+                        selectedFleetTypes.length === FLEET_TYPE_OPTIONS.length
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'bg-white border-slate-300'
+                      }`}
+                    >
+                      {(selectedFleetTypes.length === 0 ||
+                        selectedFleetTypes.length === FLEET_TYPE_OPTIONS.length) && (
+                        <Check className="w-3 h-3" />
+                      )}
+                    </span>
+                    <span>ทั้งหมด</span>
+                  </span>
+                  <span className="text-[11px] text-slate-500 tabular-nums">
+                    {formatInt(fleetTypeCounts.total)}
+                  </span>
+                </button>
+                <div className="my-1 border-t border-slate-100" />
+                {FLEET_TYPE_OPTIONS.map((type) => {
+                  const isChecked = selectedFleetTypes.includes(type);
+                  const countVal =
+                    type === 'company'
+                      ? fleetTypeCounts.company
+                      : type === 'hired'
+                      ? fleetTypeCounts.hired
+                      : fleetTypeCounts.cash;
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => toggleFleetTypeFilter(type)}
+                      className="w-full px-3 py-2 flex items-center justify-between gap-2 hover:bg-blue-50/60 text-left cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 font-medium text-slate-700">
+                        <span
+                          className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                            isChecked
+                              ? 'bg-blue-600 border-blue-600 text-white'
+                              : 'bg-white border-slate-300'
+                          }`}
+                        >
+                          {isChecked && <Check className="w-3 h-3" />}
+                        </span>
+                        <span>{FLEET_TYPE_LABELS[type]}</span>
+                      </span>
+                      <span className="text-[11px] text-slate-500 tabular-nums">
+                        {formatInt(countVal)}
+                      </span>
+                    </button>
+                  );
+                })}
+                {selectedFleetTypes.length > 0 && (
+                  <div className="mt-1 pt-1 px-2 border-t border-slate-100 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFleetTypes([])}
+                      className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 px-2 py-1 rounded-lg hover:bg-blue-50 cursor-pointer"
+                    >
+                      ล้างที่เลือก
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Date Range Picker Only (ช่วงวันที่เลือก) */}
@@ -3125,17 +3241,17 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         )}
       </div>
 
-      {/* 6.5 SKU Summary Breakdown Table (2A — Shown in Accounting SKU Mode) */}
-      {isAccountingView && !isLoading && skuSummaryRows.length > 0 && (
+      {/* 6.5 Product Name Summary Breakdown Table (Shown in Accounting Mode, summed by product name without SKU column) */}
+      {isAccountingView && !isLoading && productNameSummaryRows.length > 0 && (
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Package className="w-4 h-4 text-indigo-600 shrink-0" />
               <h3 className="text-sm font-bold text-slate-900">
-                สรุปยอดรวมตามรหัสสินค้า (SKU Summary)
+                สรุปยอดรวมตามชื่อสินค้า
               </h3>
               <span className="text-xs text-slate-500">
-                รหัสสินค้าจากชีท Completed_Jobs (SKU) · ชื่อสินค้าจากชีท Products ({skuSummaryRows.length} รหัสสินค้า)
+                รวมยอดสินค้าชื่อเดียวกันทั้งหมด ({productNameSummaryRows.length} รายการสินค้า)
               </span>
             </div>
             <button
@@ -3151,7 +3267,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
             <table className="w-full text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <th className="py-2.5 px-4 text-left font-semibold w-40">รหัสสินค้า (SKU)</th>
                   <th className="py-2.5 px-4 text-left font-semibold">ชื่อสินค้า</th>
                   <th className="py-2.5 px-4 text-left font-semibold w-28">ขนาดอ้างอิง</th>
                   <th className="py-2.5 px-4 text-right font-semibold w-32">จำนวนออเดอร์</th>
@@ -3160,10 +3275,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {skuSummaryRows.map((s) => (
+                {productNameSummaryRows.map((s) => (
                   <tr key={s.key} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-4 font-mono font-bold text-slate-800">{s.sku}</td>
-                    <td className="py-2.5 px-4 font-medium text-slate-900">{s.productName}</td>
+                    <td className="py-2.5 px-4 font-semibold text-slate-900">{s.productName}</td>
                     <td className="py-2.5 px-4 text-slate-500">{s.sizeLabel}</td>
                     <td className="py-2.5 px-4 text-right tabular-nums text-slate-700">
                       {formatInt(s.orderCount)} รายการ
@@ -3179,8 +3293,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
               </tbody>
               <tfoot>
                 <tr className="bg-slate-100 border-t border-slate-300 font-bold text-slate-900">
-                  <td colSpan={3} className="py-2.5 px-4 text-right">
-                    รวมทั้งหมด ({skuSummaryRows.length} รหัสสินค้า)
+                  <td colSpan={2} className="py-2.5 px-4 text-right">
+                    รวมทั้งหมด ({productNameSummaryRows.length} รายการสินค้า)
                   </td>
                   <td className="py-2.5 px-4 text-right tabular-nums">
                     {formatInt(totals.jobCount)} รายการ
@@ -3763,8 +3877,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                 <span className="text-sm font-bold text-slate-900 truncate">
                   {printTarget === 'all'
                     ? isAccountingView
-                      ? 'ออกเอกสาร: รายงานค่าใช้จ่ายรถจ้าง — รูปแบบบัญชี (SKU)'
-                      : 'ออกเอกสาร: รายงานค่าใช้จ่ายรถจ้าง (14 คอลัมน์)'
+                      ? 'ออกเอกสาร: รายงานค่าใช้จ่ายรถเงินสด — รูปแบบบัญชี'
+                      : 'ออกเอกสาร: รายงานค่าใช้จ่ายรถเงินสด (14 คอลัมน์)'
                     : `ออกเอกสาร: ใบสรุปจ่ายค่าขนส่ง — ${printTarget.assigneeName}`}
                 </span>
               </div>
@@ -3882,9 +3996,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     <h2 className="text-base font-bold text-slate-900">
                       {printTarget === 'all'
                         ? isAccountingView
-                          ? 'รายงานสรุปค่าใช้จ่ายรถจ้าง — รูปแบบบัญชี (SKU)'
-                          : 'รายงานสรุปค่าใช้จ่ายรถจ้าง (Completed_Jobs)'
-                        : 'ใบสำคัญจ่าย / สรุปค่าขนส่งรถจ้าง'}
+                          ? 'รายงานสรุปค่าใช้จ่ายรถเงินสด — รูปแบบบัญชี'
+                          : 'รายงานสรุปค่าใช้จ่ายรถเงินสด (Completed_Jobs)'
+                        : 'ใบสำคัญจ่าย / สรุปค่าขนส่งรถเงินสด'}
                     </h2>
                     <p className="text-xs font-medium text-slate-700">
                       บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด
@@ -4199,16 +4313,15 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                 </table>
               </div>
 
-              {/* SKU Summary Table in Print Preview (2A) */}
-              {isAccountingView && printSkuSummaryRows.length > 0 && (
+              {/* Product Name Summary Table in Print Preview (summed by product name, no SKU column) */}
+              {isAccountingView && printProductNameSummaryRows.length > 0 && (
                 <div className="border border-slate-300 rounded-lg overflow-hidden">
                   <div className="bg-slate-100 border-b border-slate-300 px-3 py-1.5 text-[11px] font-bold text-slate-900">
-                    สรุปยอดรวมตามรหัสสินค้า (SKU Summary)
+                    สรุปยอดรวมตามชื่อสินค้า
                   </div>
                   <table className="w-full text-[10.5px] border-collapse">
                     <thead>
                       <tr className="bg-slate-50 text-slate-700">
-                        <th className="border border-slate-300 py-1 px-2 text-left font-semibold w-36">รหัสสินค้า (SKU)</th>
                         <th className="border border-slate-300 py-1 px-2 text-left font-semibold">ชื่อสินค้า</th>
                         <th className="border border-slate-300 py-1 px-2 text-right font-semibold w-28">จำนวนออเดอร์</th>
                         <th className="border border-slate-300 py-1 px-2 text-right font-semibold w-32">จำนวนรวม</th>
@@ -4216,12 +4329,11 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                       </tr>
                     </thead>
                     <tbody>
-                      {printSkuSummaryRows.map((s) => (
+                      {printProductNameSummaryRows.map((s) => (
                         <tr key={s.key}>
-                          <td className="border border-slate-300 py-1 px-2 font-mono font-bold text-slate-800">
-                            {s.sku}
+                          <td className="border border-slate-300 py-1 px-2 font-semibold text-slate-800">
+                            {s.productName}
                           </td>
-                          <td className="border border-slate-300 py-1 px-2 text-slate-800">{s.productName}</td>
                           <td className="border border-slate-300 py-1 px-2 text-right tabular-nums text-slate-600">
                             {formatInt(s.orderCount)} รายการ
                           </td>
@@ -4234,8 +4346,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                         </tr>
                       ))}
                       <tr className="bg-slate-100 font-bold text-slate-900">
-                        <td colSpan={2} className="border border-slate-300 py-1 px-2 text-right">
-                          รวมทั้งหมด ({printSkuSummaryRows.length} รหัสสินค้า)
+                        <td className="border border-slate-300 py-1 px-2 text-right">
+                          รวมทั้งหมด ({printProductNameSummaryRows.length} รายการสินค้า)
                         </td>
                         <td className="border border-slate-300 py-1 px-2 text-right tabular-nums">
                           {formatInt(printRows.length)} รายการ

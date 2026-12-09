@@ -86,6 +86,9 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   const isSalesMotocycleOrder =
     currentUser?.role === 'sales_motorcycle' ||
     isSalesMotocycleOrderNumber(editingOrder?.orderNumber);
+  const isSalesPreorderOrder =
+    !isSalesMotocycleOrder && currentUser?.role === 'sales_preorder';
+  const isPiggybackDeliveryOrder = isSalesMotocycleOrder || isSalesPreorderOrder;
 
   // 2. Order Date & Time: Auto-filled with current date/time
   const getNowFormatted = () => {
@@ -1141,14 +1144,16 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
             </div>
           </div>
 
-          {isSalesMotocycleOrder && (
+          {isPiggybackDeliveryOrder && (
             <div className="mt-3 pt-3.5 border-t border-cyan-100 space-y-3 bg-cyan-50/40 -mx-4 sm:-mx-5 px-4 sm:px-5 pb-1 rounded-b-xl">
               <div className="flex items-start gap-2 text-xs text-cyan-900">
                 <Truck className="w-4 h-4 text-cyan-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold">ส่งเข้าแถบ "งานเซลล์มอเตอร์ไซค์" ในแผนงานจัดส่ง (แพลตฟอร์ม: Sales Motocycle)</p>
+                  <p className="font-bold">
+                    ส่งเข้าแถบ &ldquo;งานพ่วง&rdquo; ในแผนงานจัดส่ง ({isSalesPreorderOrder ? 'เซลล์ Preorder' : 'เซลล์มอเตอร์ไซค์'})
+                  </p>
                   <p className="text-[11px] text-cyan-800/80 mt-0.5">
-                    ออเดอร์จะถูกพักไว้ในแถบงานเซลล์มอเตอร์ไซค์ก่อนเพื่อให้ฝ่ายจัดส่งกดดึงเข้าแผนจัดรถ โดยข้อมูลยังคงแสดงในรายการออเดอร์และภาพรวมยอดขายของเซลล์ทันที
+                    ออเดอร์จะถูกพักไว้ในแถบงานพ่วงก่อนเพื่อให้ฝ่ายจัดส่งกดดึงเข้า &ldquo;รอจัดแผน&rdquo; และจับคู่ลงรถ โดยข้อมูลยังคงแสดงในรายการออเดอร์และภาพรวมยอดขายของเซลล์ทันที
                   </p>
                 </div>
               </div>
@@ -1156,7 +1161,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
                 <div className="sm:col-span-6">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    ที่อยู่จัดส่ง <span className="text-rose-500">*</span>
+                    ที่อยู่จัดส่ง {isSalesMotocycleOrder && <span className="text-rose-500">*</span>}
                   </label>
                   <input
                     id="order-delivery-address"
@@ -1191,7 +1196,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
 
                 <div className="sm:col-span-3">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    รหัสไปรษณีย์ (5 หลัก) <span className="text-rose-500">*</span>
+                    รหัสไปรษณีย์ (5 หลัก) {isSalesMotocycleOrder && <span className="text-rose-500">*</span>}
                   </label>
                   <input
                     id="order-delivery-postal"

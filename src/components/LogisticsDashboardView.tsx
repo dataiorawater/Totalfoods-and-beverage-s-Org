@@ -550,7 +550,7 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
           className="nordic-card-interactive p-5 flex flex-col justify-between cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>ค่าใช้จ่ายรถจ้าง ({periodLabel})</span>
+            <span>ค่าใช้จ่ายรถเงินสด ({periodLabel})</span>
             <CircleDollarSign className="w-4 h-4 text-slate-400" />
           </div>
           <div className="mt-3">
