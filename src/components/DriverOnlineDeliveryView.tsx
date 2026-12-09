@@ -54,7 +54,6 @@ import {
 import {
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   getDriveImageDisplayUrl,
-  preUploadOnlineDeliveryPhoto,
   resolveOnlineDeliveryPhotoUrl,
 } from '../services/googleDrive';
 import { hasPermission } from '../services/permissions';
@@ -65,9 +64,9 @@ import {
   extractCashOnDeliveryLabel,
   getNextWorkingDayMonSat,
   groupOnlineOrdersByPostalCode,
-  isPendingMcInboxRow,
-  isUnassignedStagingRow,
+  isPiggybackSalesRow,
   isSalesMotocycleRow,
+  isSavedTruckPlanRow,
   loadSkuPackRules,
   mapOnlineStatusToSalesStatus,
 } from '../utils/onlineOrderCsv';
@@ -82,7 +81,11 @@ import {
   mergeShopeeTaxInvoices,
   normalizeShopeeOrderNumber,
 } from '../utils/shopeeTaxInvoice';
-import { compressImageFile } from '../utils/geoUtils';
+import {
+  compressImageFile,
+  reverseGeocodeThaiCoords,
+  stampDeliveryPhotoWatermark,
+} from '../utils/geoUtils';
 import {
   parseUrgentCancelMeta,
   stampDriverAckUrgentCancelSellerNote,
@@ -425,6 +428,10 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     location: 'idle',
   });
   const [gpsCoords, setGpsCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
+  const [gpsLocationName, setGpsLocationName] = useState<string>('');
+  const gpsCoordsRef = useRef<{ lat: number; lng: number; accuracy?: number } | null>(null);
+  const gpsLocationNameRef = useRef<string>('');
+  const rawPhotoDraftsRef = useRef<PhotoDraftState>({ product: '', receipt: '', location: '' });
   const [isCapturingGps, setIsCapturingGps] = useState<boolean>(false);
   const [gpsError, setGpsError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -623,14 +630,15 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
           });
         }
 
-        // If selected date has no rows yet, gently jump to the latest date that has rows for this driver (or overall)
+        // If selected date has no saved truck-plan rows yet, gently jump to the latest date that has saved rows for this driver
         const todayIso = getTodayBangkokIso();
+        const savedPlanRowsOnly = planRows.filter((r) => isSavedTruckPlanRow(r));
         setSelectedDate((prevDate) => {
-          const hasRowsForPrev = planRows.some((r) => r.planDate === prevDate);
+          const hasRowsForPrev = savedPlanRowsOnly.some((r) => r.planDate === prevDate);
           if (hasRowsForPrev) return prevDate;
           const driverScoped = canViewAllDrivers
-            ? planRows
-            : planRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
+            ? savedPlanRowsOnly
+            : savedPlanRowsOnly.filter((r) => matchesCurrentDriver(r.assignedDriver));
           const availableDates = Array.from(
             new Set(driverScoped.map((r) => r.planDate).filter((d): d is string => Boolean(d)))
           ).sort((a, b) => b.localeCompare(a));
@@ -682,11 +690,9 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     };
   }, [onlineOpsSpreadsheetId, loadData]);
 
-  // Distinct available dates for quick date picker
+  // Distinct available dates for quick date picker (ONLY rows from saved truck plans)
   const availablePlanDates = useMemo(() => {
-    const dispatchedRows = allPlanRows.filter(
-      (r) => !isPendingMcInboxRow(r) && !isUnassignedStagingRow(r)
-    );
+    const dispatchedRows = allPlanRows.filter((r) => isSavedTruckPlanRow(r));
     const scoped = canViewAllDrivers
       ? dispatchedRows
       : dispatchedRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
@@ -701,12 +707,11 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       .map(([date, rowCount]) => ({ date, rowCount }));
   }, [allPlanRows, canViewAllDrivers, matchesCurrentDriver]);
 
-  // Rows for selected date
+  // Rows for selected date (ONLY rows whose truck plan has been saved/dispatched)
   const dateRows = useMemo(
     () =>
       allPlanRows.filter(
-        (r) =>
-          r.planDate === selectedDate && !isPendingMcInboxRow(r) && !isUnassignedStagingRow(r)
+        (r) => r.planDate === selectedDate && isSavedTruckPlanRow(r)
       ),
     [allPlanRows, selectedDate]
   );
@@ -1004,7 +1009,46 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     });
   }, [groupedStops, filterMode, searchQuery, getEffectiveStatus, resolveProductName]);
 
-  // GPS capture helper
+  const POD_SLOT_LABELS: Record<PhotoSlotKey, string> = {
+    receipt: 'รูปใบส่งของ',
+    product: 'รูปสินค้า',
+    location: 'รูปสถานที่',
+  };
+
+  // Re-stamp already captured local preview photos whenever GPS or location name updates
+  const restampCapturedPreviews = useCallback(
+    async (
+      coords: { lat: number; lng: number } | null,
+      locName: string,
+      orderNumber?: string
+    ) => {
+      const nowMeta = getBangkokDateTimeDisplays(new Date());
+      const slots: PhotoSlotKey[] = ['receipt', 'product', 'location'];
+      const updates: Partial<PhotoDraftState> = {};
+      await Promise.all(
+        slots.map(async (slot) => {
+          const raw = rawPhotoDraftsRef.current[slot];
+          if (!raw || !raw.startsWith('data:image')) return;
+          updates[slot] = await stampDeliveryPhotoWatermark(raw, {
+            dateDisplay: nowMeta.dateDisplay,
+            timeDisplay: nowMeta.timeDisplay,
+            latitude: coords?.lat,
+            longitude: coords?.lng,
+            locationName: locName,
+            orderNumber,
+            slotLabel: POD_SLOT_LABELS[slot],
+            quality: 0.72,
+          });
+        })
+      );
+      if (Object.keys(updates).length > 0) {
+        setPhotoDrafts((prev) => ({ ...prev, ...updates }));
+      }
+    },
+    []
+  );
+
+  // GPS capture helper (+ non-blocking Thai reverse geocode for photo watermark)
   const captureCurrentGps = useCallback(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setGpsError('อุปกรณ์นี้ไม่รองรับการดึงพิกัด GPS');
@@ -1014,12 +1058,25 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     setGpsError('');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setGpsCoords({
+        const nextCoords = {
           lat: Number(pos.coords.latitude.toFixed(6)),
           lng: Number(pos.coords.longitude.toFixed(6)),
           accuracy: Math.round(pos.coords.accuracy || 0),
-        });
+        };
+        gpsCoordsRef.current = nextCoords;
+        setGpsCoords(nextCoords);
         setIsCapturingGps(false);
+        void restampCapturedPreviews(
+          nextCoords,
+          gpsLocationNameRef.current,
+          activeOrder?.orderNumber
+        );
+        void reverseGeocodeThaiCoords(nextCoords.lat, nextCoords.lng, 2500).then((label) => {
+          if (!label) return;
+          gpsLocationNameRef.current = label;
+          setGpsLocationName(label);
+          void restampCapturedPreviews(nextCoords, label, activeOrder?.orderNumber);
+        });
       },
       (err) => {
         setIsCapturingGps(false);
@@ -1031,7 +1088,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
     );
-  }, []);
+  }, [activeOrder?.orderNumber, restampCapturedPreviews]);
 
   // Close open POD modal immediately if the active order gets urgently cancelled in background sync
   useEffect(() => {
@@ -1056,6 +1113,9 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         return;
       }
       const existingPod = podByOrderKey.get(ord.orderNumber.trim().toUpperCase());
+      rawPhotoDraftsRef.current = { product: '', receipt: '', location: '' };
+      gpsLocationNameRef.current = '';
+      setGpsLocationName('');
       setActiveOrder(ord);
       setPodStatus(existingPod?.status || 'completed');
       setDriverNote(existingPod?.driverNote || '');
@@ -1070,9 +1130,18 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         location: existingPod?.photoLocationUrl ? 'done' : 'idle',
       });
       if (existingPod?.latitude !== undefined && existingPod?.longitude !== undefined) {
-        setGpsCoords({ lat: existingPod.latitude, lng: existingPod.longitude });
+        const existingCoords = { lat: existingPod.latitude, lng: existingPod.longitude };
+        gpsCoordsRef.current = existingCoords;
+        setGpsCoords(existingCoords);
         setGpsError('');
+        void reverseGeocodeThaiCoords(existingCoords.lat, existingCoords.lng, 2500).then((label) => {
+          if (label) {
+            gpsLocationNameRef.current = label;
+            setGpsLocationName(label);
+          }
+        });
       } else {
+        gpsCoordsRef.current = null;
         setGpsCoords(null);
         captureCurrentGps();
       }
@@ -1102,42 +1171,30 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     [fleetVehicles, driverIdentity, currentUser.name]
   );
 
-  // Handle photo file selection: fast mobile compression (960px, 0.68) + immediate background pre-upload to Google Drive!
+  // Handle photo file selection: compress cleanly + render instant Timestamp/Location preview
+  // Final exact save-time Timestamp + Location watermark is stamped right when the driver presses Save!
   const handleSelectPhoto = async (slot: PhotoSlotKey, file?: File | null) => {
     if (!file) return;
     const targetOrder = activeOrder;
     try {
-      const compressed = await compressImageFile(file, 960, 960, 0.68);
-      setPhotoDrafts((prev) => ({ ...prev, [slot]: compressed }));
+      const compressedRaw = await compressImageFile(file, 960, 960, 0.76);
+      rawPhotoDraftsRef.current[slot] = compressedRaw;
 
-      if (!targetOrder) {
-        setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
-        return;
-      }
+      const nowMeta = getBangkokDateTimeDisplays(new Date());
+      const currentCoords = gpsCoordsRef.current;
+      const stampedPreview = await stampDeliveryPhotoWatermark(compressedRaw, {
+        dateDisplay: nowMeta.dateDisplay,
+        timeDisplay: nowMeta.timeDisplay,
+        latitude: currentCoords?.lat,
+        longitude: currentCoords?.lng,
+        locationName: gpsLocationNameRef.current,
+        orderNumber: targetOrder?.orderNumber,
+        slotLabel: POD_SLOT_LABELS[slot],
+        quality: 0.72,
+      });
 
-      const { driverName } = resolveOrderDriverMeta(targetOrder);
-      setPhotoUploadState((prev) => ({ ...prev, [slot]: 'uploading' }));
-
-      void preUploadOnlineDeliveryPhoto(compressed, {
-        orderNumber: targetOrder.orderNumber,
-        planDate: selectedDate,
-        slot,
-        driverName,
-        customFolderId: sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
-      })
-        .then((res) => {
-          const uploadedUrl = res.webViewLink || res.thumbnailUrl;
-          if (uploadedUrl) {
-            setPhotoDrafts((prev) => (prev[slot] === compressed ? { ...prev, [slot]: uploadedUrl } : prev));
-            setPhotoUploadState((prev) => ({ ...prev, [slot]: 'done' }));
-          } else {
-            setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
-          }
-        })
-        .catch(() => {
-          // Non-fatal: will retry cleanly when driver taps confirm
-          setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
-        });
+      setPhotoDrafts((prev) => ({ ...prev, [slot]: stampedPreview }));
+      setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
     } catch {
       onShowToast?.('error', 'อ่านไฟล์รูปไม่สำเร็จ', 'กรุณาลองถ่ายรูปหรือเลือกรูปใหม่อีกครั้ง');
     }
@@ -1242,20 +1299,20 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     ]
   );
 
-  // Instant-Save POD Submit: Optimistic UI (<100ms) + Parallel Background Cloud Sync
+  // Instant-Save POD Submit: Stamps exact save-time Date/Time/Location onto captured photos -> Optimistic UI -> Parallel Background Cloud Sync
   const handleSubmitPod = async () => {
-    if (!activeOrder) return;
+    if (!activeOrder || isSubmitting) return;
     if (!canSubmitPod) {
       onShowToast?.('error', 'ไม่มีสิทธิ์บันทึกผลจัดส่ง', 'บัญชีนี้ได้รับสิทธิ์ดูข้อมูลอย่างเดียว');
       return;
     }
 
-    const hasAnyPhoto = Boolean(photoDrafts.product || photoDrafts.receipt || photoDrafts.location);
+    const hasAnyPhoto = Boolean(photoDrafts.receipt || photoDrafts.product || photoDrafts.location);
     if (podStatus === 'completed' && !hasAnyPhoto) {
       onShowToast?.(
         'error',
         'กรุณาถ่ายรูปยืนยันอย่างน้อย 1 รูป',
-        'ถ่ายรูปสินค้า รูปใบส่งของ หรือรูปหน้างานก่อนกดยืนยันจัดส่งสำเร็จ'
+        'ถ่ายรูปใบส่งของ รูปสินค้า หรือรูปสถานที่ก่อนกดยืนยันจัดส่งสำเร็จ'
       );
       return;
     }
@@ -1269,12 +1326,70 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     }
 
     const orderSnapshot = activeOrder;
-    const photoDraftsSnapshot: PhotoDraftState = { ...photoDrafts };
     const statusSnapshot = podStatus;
     const noteSnapshot = driverNote.trim();
     const { vehiclePlate, driverName, driverPhone } = resolveOrderDriverMeta(orderSnapshot);
 
+    setIsSubmitting(true);
+    setSubmitStepLabel('กำลังประทับวันที่ เวลา และโลเคชั่นลงบนรูป...');
+
+    // Capture exact GPS & Thai location name at the moment of saving (bounded timeout so save stays snappy)
+    let finalCoords = gpsCoordsRef.current;
+    if (!finalCoords && typeof navigator !== 'undefined' && navigator.geolocation) {
+      finalCoords = await new Promise<{ lat: number; lng: number; accuracy?: number } | null>((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) =>
+            resolve({
+              lat: Number(pos.coords.latitude.toFixed(6)),
+              lng: Number(pos.coords.longitude.toFixed(6)),
+              accuracy: Math.round(pos.coords.accuracy || 0),
+            }),
+          () => resolve(null),
+          { enableHighAccuracy: true, timeout: 2500, maximumAge: 30000 }
+        );
+      });
+      if (finalCoords) {
+        gpsCoordsRef.current = finalCoords;
+        setGpsCoords(finalCoords);
+      }
+    }
+
+    let finalLocationName = gpsLocationNameRef.current;
+    if (finalCoords && !finalLocationName) {
+      finalLocationName = await reverseGeocodeThaiCoords(finalCoords.lat, finalCoords.lng, 1500);
+      if (finalLocationName) {
+        gpsLocationNameRef.current = finalLocationName;
+        setGpsLocationName(finalLocationName);
+      }
+    }
+
     const nowMeta = getBangkokDateTimeDisplays(new Date());
+    const slotOrder: PhotoSlotKey[] = ['receipt', 'product', 'location'];
+    const stampedList = await Promise.all(
+      slotOrder.map(async (slot) => {
+        const rawLocal = rawPhotoDraftsRef.current[slot];
+        if (rawLocal && rawLocal.startsWith('data:image')) {
+          return await stampDeliveryPhotoWatermark(rawLocal, {
+            dateDisplay: nowMeta.dateDisplay,
+            timeDisplay: nowMeta.timeDisplay,
+            latitude: finalCoords?.lat,
+            longitude: finalCoords?.lng,
+            locationName: finalLocationName,
+            orderNumber: orderSnapshot.orderNumber,
+            slotLabel: POD_SLOT_LABELS[slot],
+            quality: 0.72,
+          });
+        }
+        return photoDrafts[slot] || '';
+      })
+    );
+
+    const photoDraftsSnapshot: PhotoDraftState = {
+      receipt: stampedList[0],
+      product: stampedList[1],
+      location: stampedList[2],
+    };
+
     const waterBreakdown = computeWaterSizeBreakdown(orderSnapshot);
     const existingPod = podByOrderKey.get(orderSnapshot.orderNumber.trim().toUpperCase());
     const matchedTax = taxInvoiceMap.get(normalizeShopeeOrderNumber(orderSnapshot.orderNumber));
@@ -1287,8 +1402,8 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         ? 'ยกเลิก'
         : 'เลื่อนส่ง';
 
-    const locationText = gpsCoords
-      ? `${gpsCoords.lat}, ${gpsCoords.lng}`
+    const locationText = finalCoords
+      ? `${finalCoords.lat}, ${finalCoords.lng}`
       : existingPod?.locationText || '';
 
     const customerNoteParts = [
@@ -1328,8 +1443,8 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       photoProductUrl: photoDraftsSnapshot.product,
       photoReceiptUrl: photoDraftsSnapshot.receipt,
       photoLocationUrl: photoDraftsSnapshot.location,
-      latitude: gpsCoords?.lat ?? existingPod?.latitude,
-      longitude: gpsCoords?.lng ?? existingPod?.longitude,
+      latitude: finalCoords?.lat ?? existingPod?.latitude,
+      longitude: finalCoords?.lng ?? existingPod?.longitude,
       locationText,
       deliveredAt: nowMeta.iso,
       deliveredDateDisplay: nowMeta.dateDisplay,
@@ -1393,11 +1508,14 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       return next;
     });
 
-    if (isSalesMotocycleRow(orderSnapshot)) {
+    if (isPiggybackSalesRow(orderSnapshot)) {
       const mappedSalesStatus = mapOnlineStatusToSalesStatus(statusSnapshot);
       onSalesOrderStatusSynced?.(orderSnapshot.orderNumber, mappedSalesStatus);
     }
 
+    rawPhotoDraftsRef.current = { product: '', receipt: '', location: '' };
+    setIsSubmitting(false);
+    setSubmitStepLabel('');
     setActiveOrder(null);
 
     if (statusSnapshot === 'completed') {
@@ -1676,9 +1794,9 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       `สินค้า: ${ord.totalPacks} แพค (${ord.items.map((i) => i.sku || i.productName).join(', ')})`,
       pod?.deliveredTimeDisplay ? `เวลา: ${pod.deliveredDateDisplay} ${pod.deliveredTimeDisplay}` : '',
       pod?.driverNote ? `หมายเหตุ: ${pod.driverNote}` : '',
-      pod?.photoProductUrl ? `รูปสินค้า: ${pod.photoProductUrl}` : '',
-      pod?.photoReceiptUrl ? `รูปใบส่งของ: ${pod.photoReceiptUrl}` : '',
-      pod?.photoLocationUrl ? `รูปหน้างาน: ${pod.photoLocationUrl}` : '',
+      pod?.photoReceiptUrl ? `1. รูปใบส่งของ: ${pod.photoReceiptUrl}` : '',
+      pod?.photoProductUrl ? `2. รูปสินค้า: ${pod.photoProductUrl}` : '',
+      pod?.photoLocationUrl ? `3. รูปสถานที่: ${pod.photoLocationUrl}` : '',
     ].filter(Boolean);
 
     try {
@@ -2073,9 +2191,9 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
             );
             const mapsHref = `https://www.google.com/maps/search/?api=1&query=${mapsQuery}`;
             const photos = [
-              { label: 'สินค้า', url: pod?.photoProductUrl || '' },
               { label: 'ใบส่งของ', url: pod?.photoReceiptUrl || '' },
-              { label: 'หน้างาน', url: pod?.photoLocationUrl || '' },
+              { label: 'สินค้า', url: pod?.photoProductUrl || '' },
+              { label: 'สถานที่', url: pod?.photoLocationUrl || '' },
             ].filter((p) => Boolean(p.url));
 
             return (
@@ -2514,7 +2632,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-bold text-slate-700">
-                    รูปถ่ายยืนยันการจัดส่ง (อัปโหลดเข้า Google Drive อัตโนมัติ)
+                    รูปถ่ายยืนยันการจัดส่ง (ประทับวันที่ เวลา และโลเคชั่นอัตโนมัติขณะบันทึก)
                   </label>
                   <span className="text-[11px] text-slate-500">
                     {podStatus === 'completed' ? 'อย่างน้อย 1 รูป' : 'แนบเพิ่มได้'}
@@ -2524,13 +2642,21 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   {(
                     [
-                      { key: 'product' as PhotoSlotKey, title: 'รูปสินค้า', hint: 'น้ำดื่มที่จัดส่ง' },
                       {
                         key: 'receipt' as PhotoSlotKey,
-                        title: 'รูปใบส่งของ',
+                        title: '1. รูปใบส่งของ',
                         hint: 'ใบปะหน้า / ใบกำกับภาษี',
                       },
-                      { key: 'location' as PhotoSlotKey, title: 'รูปหน้างาน', hint: 'หน้าบ้าน / จุดวาง' },
+                      {
+                        key: 'product' as PhotoSlotKey,
+                        title: '2. รูปสินค้า',
+                        hint: 'น้ำดื่มที่จัดส่ง',
+                      },
+                      {
+                        key: 'location' as PhotoSlotKey,
+                        title: '3. รูปสถานที่',
+                        hint: 'หน้าบ้าน / จุดวางสินค้า',
+                      },
                     ]
                   ).map((slot) => {
                     const currentVal = photoDrafts[slot.key];
@@ -2549,6 +2675,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                             <button
                               type="button"
                               onClick={() => {
+                                rawPhotoDraftsRef.current[slot.key] = '';
                                 setPhotoDrafts((prev) => ({ ...prev, [slot.key]: '' }));
                                 setPhotoUploadState((prev) => ({ ...prev, [slot.key]: 'idle' }));
                               }}
@@ -2665,10 +2792,17 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                       กำลังจับพิกัดตำแหน่งปัจจุบัน...
                     </p>
                   ) : gpsCoords ? (
-                    <p className="text-xs font-mono text-emerald-700 mt-0.5">
-                      {gpsCoords.lat}, {gpsCoords.lng}
-                      {gpsCoords.accuracy ? ` (±${gpsCoords.accuracy} ม.)` : ''}
-                    </p>
+                    <div className="mt-0.5 space-y-0.5">
+                      <p className="text-xs font-mono text-emerald-700">
+                        {gpsCoords.lat}, {gpsCoords.lng}
+                        {gpsCoords.accuracy ? ` (±${gpsCoords.accuracy} ม.)` : ''}
+                      </p>
+                      {gpsLocationName && (
+                        <p className="text-[11px] text-slate-600 line-clamp-1">
+                          {gpsLocationName}
+                        </p>
+                      )}
+                    </div>
                   ) : (
                     <p className="text-xs text-slate-500 mt-0.5">
                       {gpsError || 'ยังไม่มีพิกัด GPS'}

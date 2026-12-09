@@ -56,8 +56,7 @@ import {
   OnlineGroupedOrder,
   OnlineOrderRawRow,
   groupOnlineOrdersByPostalCode,
-  isPendingMcInboxRow,
-  isUnassignedStagingRow,
+  isSavedTruckPlanRow,
   isSalesMotocycleOrderNumber,
   loadSkuPackRules,
 } from '../utils/onlineOrderCsv';
@@ -578,13 +577,14 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
         }
         setSheetsPinsLoaded(true);
 
-        // Auto-select latest date that has stops if today is empty
+        // Auto-select latest date that has saved truck-plan stops if today is empty
         const todayIso = getTodayBangkokIso();
+        const savedPlanRowsOnly = planRows.filter((r) => isSavedTruckPlanRow(r));
         setSelectedDate((prevDate) => {
-          if (planRows.some((r) => r.planDate === prevDate)) return prevDate;
+          if (savedPlanRowsOnly.some((r) => r.planDate === prevDate)) return prevDate;
           const driverScoped = canViewAllDrivers
-            ? planRows
-            : planRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
+            ? savedPlanRowsOnly
+            : savedPlanRowsOnly.filter((r) => matchesCurrentDriver(r.assignedDriver));
           const dates = Array.from(
             new Set(driverScoped.map((r) => r.planDate).filter((d): d is string => Boolean(d)))
           ).sort((a, b) => b.localeCompare(a));
@@ -678,12 +678,11 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     locateDriverGps(false);
   }, [locateDriverGps]);
 
-  // Scoped rows & driver switcher options
+  // Scoped rows & driver switcher options (ONLY saved truck plan rows)
   const dateRows = useMemo(
     () =>
       allPlanRows.filter(
-        (r) =>
-          r.planDate === selectedDate && !isPendingMcInboxRow(r) && !isUnassignedStagingRow(r)
+        (r) => r.planDate === selectedDate && isSavedTruckPlanRow(r)
       ),
     [allPlanRows, selectedDate]
   );

@@ -31,7 +31,6 @@ import {
 import {
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   getDriveImageDisplayUrl,
-  preUploadOnlineDeliveryPhoto,
   resolveOnlineDeliveryPhotoUrl,
 } from '../services/googleDrive';
 import {
@@ -40,7 +39,11 @@ import {
   OnlineOrderRawRow,
   getNextWorkingDayMonSat,
 } from '../utils/onlineOrderCsv';
-import { compressImageFile } from '../utils/geoUtils';
+import {
+  compressImageFile,
+  reverseGeocodeThaiCoords,
+  stampDeliveryPhotoWatermark,
+} from '../utils/geoUtils';
 import { stampCarryoverSellerNote } from '../utils/carryoverUtils';
 import {
   DriverProductSkuLookupIndex,
@@ -219,10 +222,24 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
       ? { lat: existingPod.latitude, lng: existingPod.longitude }
       : null
   );
+  const [gpsLocationName, setGpsLocationName] = useState<string>('');
+  const gpsCoordsRef = useRef<{ lat: number; lng: number; accuracy?: number } | null>(
+    existingPod?.latitude !== undefined && existingPod?.longitude !== undefined
+      ? { lat: existingPod.latitude, lng: existingPod.longitude }
+      : null
+  );
+  const gpsLocationNameRef = useRef<string>('');
+  const rawPhotoDraftsRef = useRef<PhotoDraftState>({ product: '', receipt: '', location: '' });
   const [isCapturingGps, setIsCapturingGps] = useState<boolean>(false);
   const [gpsError, setGpsError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitStepLabel, setSubmitStepLabel] = useState<string>('');
+
+  const POD_SLOT_LABELS: Record<PhotoSlotKey, string> = {
+    receipt: 'รูปใบส่งของ',
+    product: 'รูปสินค้า',
+    location: 'รูปสถานที่',
+  };
 
   const cameraInputRefs = useRef<Record<PhotoSlotKey, HTMLInputElement | null>>({
     product: null,
@@ -235,6 +252,34 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
     location: null,
   });
 
+  const restampCapturedPreviews = useCallback(
+    async (coords: { lat: number; lng: number } | null, locName: string) => {
+      const nowMeta = getBangkokDateTimeDisplays(new Date());
+      const slots: PhotoSlotKey[] = ['receipt', 'product', 'location'];
+      const updates: Partial<PhotoDraftState> = {};
+      await Promise.all(
+        slots.map(async (slot) => {
+          const raw = rawPhotoDraftsRef.current[slot];
+          if (!raw || !raw.startsWith('data:image')) return;
+          updates[slot] = await stampDeliveryPhotoWatermark(raw, {
+            dateDisplay: nowMeta.dateDisplay,
+            timeDisplay: nowMeta.timeDisplay,
+            latitude: coords?.lat,
+            longitude: coords?.lng,
+            locationName: locName,
+            orderNumber: order.orderNumber,
+            slotLabel: POD_SLOT_LABELS[slot],
+            quality: 0.72,
+          });
+        })
+      );
+      if (Object.keys(updates).length > 0) {
+        setPhotoDrafts((prev) => ({ ...prev, ...updates }));
+      }
+    },
+    [order.orderNumber]
+  );
+
   const captureCurrentGps = useCallback(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setGpsError('อุปกรณ์นี้ไม่รองรับการดึงพิกัด GPS');
@@ -244,12 +289,21 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
     setGpsError('');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setGpsCoords({
+        const nextCoords = {
           lat: Number(pos.coords.latitude.toFixed(6)),
           lng: Number(pos.coords.longitude.toFixed(6)),
           accuracy: Math.round(pos.coords.accuracy || 0),
-        });
+        };
+        gpsCoordsRef.current = nextCoords;
+        setGpsCoords(nextCoords);
         setIsCapturingGps(false);
+        void restampCapturedPreviews(nextCoords, gpsLocationNameRef.current);
+        void reverseGeocodeThaiCoords(nextCoords.lat, nextCoords.lng, 2500).then((label) => {
+          if (!label) return;
+          gpsLocationNameRef.current = label;
+          setGpsLocationName(label);
+          void restampCapturedPreviews(nextCoords, label);
+        });
       },
       (err) => {
         setIsCapturingGps(false);
@@ -261,41 +315,40 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
     );
-  }, []);
+  }, [restampCapturedPreviews]);
 
   useEffect(() => {
     if (existingPod?.latitude === undefined || existingPod?.longitude === undefined) {
       captureCurrentGps();
+    } else {
+      void reverseGeocodeThaiCoords(existingPod.latitude, existingPod.longitude, 2500).then((label) => {
+        if (label) {
+          gpsLocationNameRef.current = label;
+          setGpsLocationName(label);
+        }
+      });
     }
   }, [existingPod?.latitude, existingPod?.longitude, captureCurrentGps]);
 
   const handleSelectPhoto = async (slot: PhotoSlotKey, file?: File | null) => {
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 960, 960, 0.68);
-      setPhotoDrafts((prev) => ({ ...prev, [slot]: compressed }));
-      setPhotoUploadState((prev) => ({ ...prev, [slot]: 'uploading' }));
-
-      const { driverName } = resolveOrderDriverMeta();
-      void preUploadOnlineDeliveryPhoto(compressed, {
+      const compressedRaw = await compressImageFile(file, 960, 960, 0.76);
+      rawPhotoDraftsRef.current[slot] = compressedRaw;
+      const nowMeta = getBangkokDateTimeDisplays(new Date());
+      const currentCoords = gpsCoordsRef.current;
+      const stampedPreview = await stampDeliveryPhotoWatermark(compressedRaw, {
+        dateDisplay: nowMeta.dateDisplay,
+        timeDisplay: nowMeta.timeDisplay,
+        latitude: currentCoords?.lat,
+        longitude: currentCoords?.lng,
+        locationName: gpsLocationNameRef.current,
         orderNumber: order.orderNumber,
-        planDate,
-        slot,
-        driverName,
-        customFolderId: sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
-      })
-        .then((res) => {
-          const uploadedUrl = res.webViewLink || res.thumbnailUrl;
-          if (uploadedUrl) {
-            setPhotoDrafts((prev) => (prev[slot] === compressed ? { ...prev, [slot]: uploadedUrl } : prev));
-            setPhotoUploadState((prev) => ({ ...prev, [slot]: 'done' }));
-          } else {
-            setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
-          }
-        })
-        .catch(() => {
-          setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
-        });
+        slotLabel: POD_SLOT_LABELS[slot],
+        quality: 0.72,
+      });
+      setPhotoDrafts((prev) => ({ ...prev, [slot]: stampedPreview }));
+      setPhotoUploadState((prev) => ({ ...prev, [slot]: 'idle' }));
     } catch {
       onShowToast?.('error', 'อ่านไฟล์รูปไม่สำเร็จ', 'กรุณาลองถ่ายรูปหรือเลือกรูปใหม่อีกครั้ง');
     }
@@ -328,12 +381,12 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
       return;
     }
 
-    const hasAnyPhoto = Boolean(photoDrafts.product || photoDrafts.receipt || photoDrafts.location);
+    const hasAnyPhoto = Boolean(photoDrafts.receipt || photoDrafts.product || photoDrafts.location);
     if (podStatus === 'completed' && !hasAnyPhoto) {
       onShowToast?.(
         'error',
         'กรุณาถ่ายรูปยืนยันอย่างน้อย 1 รูป',
-        'ถ่ายรูปสินค้า รูปใบส่งของ หรือรูปหน้างานก่อนกดยืนยันจัดส่งสำเร็จ'
+        'ถ่ายรูปใบส่งของ รูปสินค้า หรือรูปสถานที่ก่อนกดยืนยันจัดส่งสำเร็จ'
       );
       return;
     }
@@ -350,16 +403,69 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
     const { vehiclePlate, driverName, driverPhone } = resolveOrderDriverMeta();
 
     try {
-      // 1. Resolve any remaining photo uploads IN PARALLEL (0ms if pre-upload already finished!)
-      const slotKeys: PhotoSlotKey[] = ['product', 'receipt', 'location'];
-      const hasPendingUploads = slotKeys.some((k) => photoDrafts[k]?.startsWith('data:'));
+      setSubmitStepLabel('กำลังประทับวันที่ เวลา และโลเคชั่นลงบนรูป...');
+
+      let finalCoords = gpsCoordsRef.current;
+      if (!finalCoords && typeof navigator !== 'undefined' && navigator.geolocation) {
+        finalCoords = await new Promise<{ lat: number; lng: number; accuracy?: number } | null>(
+          (resolve) => {
+            navigator.geolocation.getCurrentPosition(
+              (pos) =>
+                resolve({
+                  lat: Number(pos.coords.latitude.toFixed(6)),
+                  lng: Number(pos.coords.longitude.toFixed(6)),
+                  accuracy: Math.round(pos.coords.accuracy || 0),
+                }),
+              () => resolve(null),
+              { enableHighAccuracy: true, timeout: 2500, maximumAge: 30000 }
+            );
+          }
+        );
+        if (finalCoords) {
+          gpsCoordsRef.current = finalCoords;
+          setGpsCoords(finalCoords);
+        }
+      }
+
+      let finalLocationName = gpsLocationNameRef.current;
+      if (finalCoords && !finalLocationName) {
+        finalLocationName = await reverseGeocodeThaiCoords(finalCoords.lat, finalCoords.lng, 1500);
+        if (finalLocationName) {
+          gpsLocationNameRef.current = finalLocationName;
+          setGpsLocationName(finalLocationName);
+        }
+      }
+
+      const nowMeta = getBangkokDateTimeDisplays(new Date());
+      const slotKeys: PhotoSlotKey[] = ['receipt', 'product', 'location'];
+      const stampedPhotoValues = await Promise.all(
+        slotKeys.map(async (slot) => {
+          const rawLocal = rawPhotoDraftsRef.current[slot];
+          if (rawLocal && rawLocal.startsWith('data:image')) {
+            return await stampDeliveryPhotoWatermark(rawLocal, {
+              dateDisplay: nowMeta.dateDisplay,
+              timeDisplay: nowMeta.timeDisplay,
+              latitude: finalCoords?.lat,
+              longitude: finalCoords?.lng,
+              locationName: finalLocationName,
+              orderNumber: order.orderNumber,
+              slotLabel: POD_SLOT_LABELS[slot],
+              quality: 0.72,
+            });
+          }
+          return photoDrafts[slot] || '';
+        })
+      );
+
+      // 1. Upload all newly stamped photos IN PARALLEL
+      const hasPendingUploads = stampedPhotoValues.some((v) => v.startsWith('data:'));
       if (hasPendingUploads) {
         setSubmitStepLabel('กำลังอัปโหลดรูปภาพขึ้น Google Drive...');
       }
 
       const resolvedPhotos = await Promise.all(
-        slotKeys.map(async (slot) => {
-          const val = photoDrafts[slot];
+        slotKeys.map(async (slot, idx) => {
+          const val = stampedPhotoValues[idx];
           if (!val || !val.startsWith('data:')) return val || '';
           return await resolveOnlineDeliveryPhotoUrl(val, {
             orderNumber: order.orderNumber,
@@ -372,12 +478,11 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
       );
 
       const uploadedUrls: PhotoDraftState = {
-        product: resolvedPhotos[0],
-        receipt: resolvedPhotos[1],
+        receipt: resolvedPhotos[0],
+        product: resolvedPhotos[1],
         location: resolvedPhotos[2],
       };
 
-      const nowMeta = getBangkokDateTimeDisplays(new Date());
       const productLookup = buildDriverProductSkuLookup(products);
       const waterBreakdown = computeWaterSizeBreakdown(order, productLookup);
       const needsTax = Boolean(needsTaxInvoice || order.noteFlags?.needsTaxInvoice);
@@ -389,8 +494,8 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
           ? 'ยกเลิก'
           : 'เลื่อนส่ง';
 
-      const locationText = gpsCoords
-        ? `${gpsCoords.lat}, ${gpsCoords.lng}`
+      const locationText = finalCoords
+        ? `${finalCoords.lat}, ${finalCoords.lng}`
         : existingPod?.locationText || '';
 
       const customerNoteParts = [
@@ -430,8 +535,8 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
         photoProductUrl: uploadedUrls.product,
         photoReceiptUrl: uploadedUrls.receipt,
         photoLocationUrl: uploadedUrls.location,
-        latitude: gpsCoords?.lat ?? existingPod?.latitude,
-        longitude: gpsCoords?.lng ?? existingPod?.longitude,
+        latitude: finalCoords?.lat ?? existingPod?.latitude,
+        longitude: finalCoords?.lng ?? existingPod?.longitude,
         locationText,
         deliveredAt: nowMeta.iso,
         deliveredDateDisplay: nowMeta.dateDisplay,
@@ -627,7 +732,7 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-bold text-slate-700">
-                รูปถ่ายยืนยันการจัดส่ง (อัปโหลดเข้า Google Drive อัตโนมัติ)
+                รูปถ่ายยืนยันการจัดส่ง (ประทับวันที่ เวลา และโลเคชั่นอัตโนมัติขณะบันทึก)
               </label>
               <span className="text-[11px] text-slate-500">
                 {podStatus === 'completed' ? 'อย่างน้อย 1 รูป' : 'แนบเพิ่มได้'}
@@ -637,13 +742,21 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {(
                 [
-                  { key: 'product' as PhotoSlotKey, title: 'รูปสินค้า', hint: 'น้ำดื่มที่จัดส่ง' },
                   {
                     key: 'receipt' as PhotoSlotKey,
-                    title: 'รูปใบส่งของ',
+                    title: '1. รูปใบส่งของ',
                     hint: 'ใบปะหน้า / ใบกำกับภาษี',
                   },
-                  { key: 'location' as PhotoSlotKey, title: 'รูปหน้างาน', hint: 'หน้าบ้าน / จุดวาง' },
+                  {
+                    key: 'product' as PhotoSlotKey,
+                    title: '2. รูปสินค้า',
+                    hint: 'น้ำดื่มที่จัดส่ง',
+                  },
+                  {
+                    key: 'location' as PhotoSlotKey,
+                    title: '3. รูปสถานที่',
+                    hint: 'หน้าบ้าน / จุดวางสินค้า',
+                  },
                 ]
               ).map((slot) => {
                 const currentVal = photoDrafts[slot.key];
@@ -662,6 +775,7 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            rawPhotoDraftsRef.current[slot.key] = '';
                             setPhotoDrafts((prev) => ({ ...prev, [slot.key]: '' }));
                             setPhotoUploadState((prev) => ({ ...prev, [slot.key]: 'idle' }));
                           }}
@@ -773,10 +887,15 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
                   กำลังจับพิกัดตำแหน่งปัจจุบัน...
                 </p>
               ) : gpsCoords ? (
-                <p className="text-xs font-mono text-emerald-700 mt-0.5">
-                  {gpsCoords.lat}, {gpsCoords.lng}
-                  {gpsCoords.accuracy ? ` (±${gpsCoords.accuracy} ม.)` : ''}
-                </p>
+                <div className="mt-0.5 space-y-0.5">
+                  <p className="text-xs font-mono text-emerald-700">
+                    {gpsCoords.lat}, {gpsCoords.lng}
+                    {gpsCoords.accuracy ? ` (±${gpsCoords.accuracy} ม.)` : ''}
+                  </p>
+                  {gpsLocationName && (
+                    <p className="text-[11px] text-slate-600 line-clamp-1">{gpsLocationName}</p>
+                  )}
+                </div>
               ) : (
                 <p className="text-xs text-slate-500 mt-0.5">
                   {gpsError || 'ยังไม่มีพิกัด GPS'}

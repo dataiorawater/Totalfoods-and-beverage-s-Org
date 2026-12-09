@@ -40,8 +40,7 @@ import {
   OnlineGroupedOrder,
   OnlineOrderRawRow,
   groupOnlineOrdersByPostalCode,
-  isPendingMcInboxRow,
-  isUnassignedStagingRow,
+  isSavedTruckPlanRow,
   loadSkuPackRules,
 } from '../utils/onlineOrderCsv';
 import {
@@ -266,12 +265,13 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
         }
 
         const todayIso = getTodayBangkokIso();
+        const savedPlanRowsOnly = planRows.filter((r) => isSavedTruckPlanRow(r));
         setSelectedDate((prevDate) => {
-          const hasRowsForPrev = planRows.some((r) => r.planDate === prevDate);
+          const hasRowsForPrev = savedPlanRowsOnly.some((r) => r.planDate === prevDate);
           if (hasRowsForPrev) return prevDate;
           const driverScoped = canViewAllDrivers
-            ? planRows
-            : planRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
+            ? savedPlanRowsOnly
+            : savedPlanRowsOnly.filter((r) => matchesCurrentDriver(r.assignedDriver));
           const availableDates = Array.from(
             new Set(driverScoped.map((r) => r.planDate).filter((d): d is string => Boolean(d)))
           ).sort((a, b) => b.localeCompare(a));
@@ -296,9 +296,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
   }, [loadData]);
 
   const availablePlanDates = useMemo(() => {
-    const dispatchedRows = allPlanRows.filter(
-      (r) => !isPendingMcInboxRow(r) && !isUnassignedStagingRow(r)
-    );
+    const dispatchedRows = allPlanRows.filter((r) => isSavedTruckPlanRow(r));
     const scoped = canViewAllDrivers
       ? dispatchedRows
       : dispatchedRows.filter((r) => matchesCurrentDriver(r.assignedDriver));
@@ -316,8 +314,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
   const dateRows = useMemo(
     () =>
       allPlanRows.filter(
-        (r) =>
-          r.planDate === selectedDate && !isPendingMcInboxRow(r) && !isUnassignedStagingRow(r)
+        (r) => r.planDate === selectedDate && isSavedTruckPlanRow(r)
       ),
     [allPlanRows, selectedDate]
   );
@@ -679,9 +676,9 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
       `สินค้า: ${ord.totalPacks} แพค`,
       pod?.deliveredTimeDisplay ? `เวลา: ${pod.deliveredDateDisplay} ${pod.deliveredTimeDisplay}` : '',
       pod?.driverNote ? `หมายเหตุ: ${pod.driverNote}` : '',
-      pod?.photoProductUrl ? `รูปสินค้า: ${pod.photoProductUrl}` : '',
-      pod?.photoReceiptUrl ? `รูปใบส่งของ: ${pod.photoReceiptUrl}` : '',
-      pod?.photoLocationUrl ? `รูปหน้างาน: ${pod.photoLocationUrl}` : '',
+      pod?.photoReceiptUrl ? `1. รูปใบส่งของ: ${pod.photoReceiptUrl}` : '',
+      pod?.photoProductUrl ? `2. รูปสินค้า: ${pod.photoProductUrl}` : '',
+      pod?.photoLocationUrl ? `3. รูปสถานที่: ${pod.photoLocationUrl}` : '',
     ].filter(Boolean);
 
     try {

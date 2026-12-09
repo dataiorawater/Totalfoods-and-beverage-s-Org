@@ -93,6 +93,33 @@ export function isUnassignedStagingRow(
   return row?.deliveryStatus === 'unassigned';
 }
 
+/**
+ * Returns true ONLY if an OnlineDeliveryPlan row belongs to a truck plan that has
+ * been explicitly saved/dispatched ("บันทึกแผนรถ") by the dispatcher.
+ * - Excludes pending / carryover (staged on truck draft but not yet clicked "บันทึกแผนรถ")
+ * - Excludes unassigned ("รอจัดแผน") and mc_inbox ("งานพ่วง") rows
+ * - Requires both assignedRoute and assignedDriver to be present
+ * - Keeps delivering, completed, deferred, and cancelled (for driver urgent-cancel alerts)
+ */
+export function isSavedTruckPlanRow(
+  row?: {
+    platform?: string;
+    orderNumber?: string;
+    deliveryStatus?: OnlineDeliveryStatus;
+    assignedRoute?: string;
+    assignedDriver?: string;
+    sellerNote?: string;
+  } | null
+): boolean {
+  if (!row) return false;
+  if (isPendingMcInboxRow(row) || isUnassignedStagingRow(row)) return false;
+  const status = row.deliveryStatus || 'pending';
+  if (status === 'pending' || status === 'carryover' || status === 'unassigned') return false;
+  const hasRoute = Boolean(String(row.assignedRoute || '').trim());
+  const hasDriver = Boolean(String(row.assignedDriver || '').trim());
+  return hasRoute && hasDriver;
+}
+
 export function extractThaiPostalCodeFromText(text?: string): string {
   if (!text) return '';
   const matches = String(text).match(/(?:^|\D)([1-9]\d{4})(?=\D|$)/g);
