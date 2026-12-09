@@ -4,10 +4,6 @@ import { parseDateRobust } from '../utils/dateUtils';
 import {
   X,
   Phone,
-  Navigation,
-  ExternalLink,
-  Printer,
-  Share2,
   Calendar,
   User,
   MapPin,
@@ -15,7 +11,6 @@ import {
   Clock,
   Truck,
   XCircle,
-  FileSpreadsheet,
   Pencil,
   Lock,
   Gift,
@@ -105,7 +100,7 @@ function formatPhoneNumber(phone: string): string {
 // Payment method label
 function getPaymentMethodLabel(method: string): string {
   const m = String(method || '').toLowerCase();
-  if (m === 'transfer' || m.includes('โอน')) return 'โอนเงินเข้าบัญชีธนาคาร';
+  if (m === 'transfer' || m.includes('โอน')) return 'โอนเงินเข้าบัญชี';
   if (m === 'credit' || m.includes('เครดิต')) return 'เครดิตเทอม 30 วัน';
   return 'เงินสด';
 }
@@ -211,28 +206,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     // If only mapsUrl exists
     const hasMapsUrl = order?.location?.mapsUrl || matchedCustomer?.mapsUrl;
     if (hasMapsUrl) {
-      return 'มีพิกัดแผนที่หมุดส่งของ (กดปุ่มนำทางด้านขวาเพื่อเปิดแผนที่)';
+      return 'มีพิกัดแผนที่หมุดส่งของ';
     }
     return 'ไม่ได้ระบุที่อยู่จัดส่ง';
-  }, [order?.location, matchedCustomer]);
-
-  // Google Maps URL resolution
-  const resolvedMapsUrl = useMemo(() => {
-    const orderMaps = order?.location?.mapsUrl?.trim();
-    if (orderMaps && (orderMaps.startsWith('http://') || orderMaps.startsWith('https://') || orderMaps.startsWith('maps.'))) {
-      return orderMaps;
-    }
-    const custMaps = matchedCustomer?.mapsUrl?.trim();
-    if (custMaps && (custMaps.startsWith('http://') || custMaps.startsWith('https://') || custMaps.startsWith('maps.'))) {
-      return custMaps;
-    }
-    if (matchedCustomer?.latitude && matchedCustomer?.longitude) {
-      return `https://www.google.com/maps/search/?api=1&query=${matchedCustomer.latitude},${matchedCustomer.longitude}`;
-    }
-    if (order?.location?.address && !order.location.address.startsWith('http')) {
-      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(order.location.address)}`;
-    }
-    return '';
   }, [order?.location, matchedCustomer]);
 
   // Route Name
@@ -361,53 +337,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
   if (!order) return null;
 
-  // 3. Status Badge Component with all 5 statuses
-  const getStatusBadge = (status: Order['status']) => {
-    switch (status) {
-      case 'pending':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-500 text-white shadow-xs border border-amber-600">
-            <Clock className="w-3.5 h-3.5 text-amber-50" />
-            <span>รอจัดส่ง</span>
-          </span>
-        );
-      case 'confirmed':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-blue-600 text-white shadow-xs border border-blue-700">
-            <CheckCircle2 className="w-3.5 h-3.5 text-blue-100" />
-            <span>ยืนยันแล้ว</span>
-          </span>
-        );
-      case 'delivering':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-indigo-600 text-white shadow-xs border border-indigo-700">
-            <Truck className="w-3.5 h-3.5 text-indigo-100 animate-pulse" />
-            <span>กำลังจัดส่ง</span>
-          </span>
-        );
-      case 'completed':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-600 text-white shadow-xs border border-emerald-700">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-100" />
-            <span>ส่งมอบสำเร็จ</span>
-          </span>
-        );
-      case 'cancelled':
-        return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-rose-600 text-white shadow-xs border border-rose-700">
-            <XCircle className="w-3.5 h-3.5 text-rose-100" />
-            <span>ยกเลิก</span>
-          </span>
-        );
-      default:
-        return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-500 text-white shadow-xs">
-            <span>{status}</span>
-          </span>
-        );
-    }
-  };
-
   const lineShareUrl = getLineShareUrl({
     ...order,
     items: resolvedItems,
@@ -421,10 +350,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     order.status !== 'delivering' &&
     order.status !== 'completed' &&
     order.status !== 'cancelled';
-
-  const handlePrint = () => {
-    window.print();
-  };
 
   const handleCopyTrackingLink = async () => {
     if (!order?.orderNumber || typeof window === 'undefined') return;
@@ -457,7 +382,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
                   {order.orderNumber}
                 </h2>
-                {getStatusBadge(order.status)}
                 {order.requireTaxInvoice && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 shadow-2xs">
                     <Receipt className="w-3.5 h-3.5 text-indigo-600" />
@@ -484,13 +408,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               </button>
             )}
             <button
-              onClick={handlePrint}
-              title="พิมพ์ใบสั่งสินค้า"
-              className="p-2 text-slate-500 hover:text-slate-800 hover:bg-slate-200/60 rounded-lg transition-colors cursor-pointer"
-            >
-              <Printer className="w-4 h-4" />
-            </button>
-            <button
               onClick={onClose}
               className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-lg transition-colors cursor-pointer"
             >
@@ -501,94 +418,148 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
 
         {/* Content Body */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-4 sm:space-y-5">
-          {/* Notice if order is completed or cancelled */}
+          {/* Notice if order is delivering, completed or cancelled */}
           {!isEditable && (
             <div className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium">
               <Lock className="w-4 h-4 text-slate-500 shrink-0" />
               <span>
-                ออเดอร์นี้อยู่ในสถานะ <strong>{order.status === 'completed' ? 'ส่งมอบสำเร็จ' : 'ยกเลิก'}</strong> แล้ว ข้อมูลถูกบันทึกสมบูรณ์
+                ออเดอร์นี้อยู่ในสถานะ{' '}
+                <strong>
+                  {order.status === 'delivering'
+                    ? 'กำลังจัดส่ง'
+                    : order.status === 'completed'
+                    ? 'จัดส่งแล้ว'
+                    : 'ยกเลิก'}
+                </strong>{' '}
+                แล้ว ข้อมูลถูกบันทึกสมบูรณ์
               </span>
             </div>
           )}
 
-          {/* Status Sync & Quick Control Bar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 gap-2 text-xs">
-            <span className="flex items-center gap-1.5 text-slate-600">
-              <BrandLogo brand="google-sheets" className="w-4 h-4 text-[#34A853] shrink-0" />
-              <span>สถานะฐานข้อมูล:</span>
-              <strong className={order.syncedToSheets ? 'text-emerald-700' : 'text-amber-700'}>
-                {order.syncedToSheets ? 'ซิงค์ลง Google Sheets เรียบร้อย' : 'บันทึกในเครื่อง (รอซิงค์ลง Sheets)'}
-              </strong>
-            </span>
+          {/* Order Status Progress Bar (รอจัดส่ง -> กำลังจัดส่ง -> จัดส่งแล้ว) */}
+          {(() => {
+            const isCancelled = order.status === 'cancelled';
+            const stepIndex =
+              order.status === 'completed'
+                ? 2
+                : order.status === 'delivering'
+                ? 1
+                : isCancelled
+                ? -1
+                : 0;
+            const steps = [
+              { key: 'pending', label: 'รอจัดส่ง', Icon: Clock },
+              { key: 'delivering', label: 'กำลังจัดส่ง', Icon: Truck },
+              { key: 'completed', label: 'จัดส่งแล้ว', Icon: CheckCircle2 },
+            ] as const;
 
-            {/* Quick Status Control Buttons */}
-            {canUpdateStatusPerm && (
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {order.status === 'pending' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateStatus(order.id, 'confirmed')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[11px] border border-blue-200 transition-colors cursor-pointer"
-                  >
-                    <Check className="w-3 h-3" />
-                    <span>ยืนยัน</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateStatus(order.id, 'delivering')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] border border-indigo-200 transition-colors cursor-pointer"
-                  >
-                    <Truck className="w-3 h-3" />
-                    <span>เริ่มจัดส่ง</span>
-                  </button>
-                </>
-              )}
+            return (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-700">สถานะออเดอร์</span>
+                    {isCancelled && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold">
+                        <XCircle className="w-3 h-3" />
+                        <span>ยกเลิก</span>
+                      </span>
+                    )}
+                  </div>
 
-              {order.status === 'confirmed' && (
-                <button
-                  type="button"
-                  onClick={() => onUpdateStatus(order.id, 'delivering')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] transition-colors cursor-pointer"
-                >
-                  <Truck className="w-3 h-3" />
-                  <span>เริ่มจัดส่งสินค้า</span>
-                </button>
-              )}
+                  {/* Quick Status Control Buttons (without เริ่มจัดส่ง) */}
+                  {canUpdateStatusPerm && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {order.status === 'pending' && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateStatus(order.id, 'confirmed')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[11px] border border-blue-200 transition-colors cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" />
+                          <span>ยืนยัน</span>
+                        </button>
+                      )}
 
-              {order.status === 'delivering' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateStatus(order.id, 'completed')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition-colors cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3 h-3" />
-                    <span>ส่งมอบสำเร็จ</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateStatus(order.id, 'pending')}
-                    title="ย้อนกลับไปรอจัดส่ง"
-                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-medium text-[11px] transition-colors cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                  </button>
-                </>
-              )}
+                      {order.status === 'delivering' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateStatus(order.id, 'completed')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition-colors cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>จัดส่งแล้ว</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateStatus(order.id, 'pending')}
+                            title="ย้อนกลับไปรอจัดส่ง"
+                            className="px-2 py-1 rounded-lg bg-slate-200/80 hover:bg-slate-300/80 text-slate-600 font-medium text-[11px] transition-colors cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
 
-              {order.status !== 'cancelled' && order.status !== 'completed' && (
-                <button
-                  type="button"
-                  onClick={() => onUpdateStatus(order.id, 'cancelled')}
-                  className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-medium text-[11px] border border-rose-200 transition-colors cursor-pointer"
-                >
-                  ยกเลิก
-                </button>
-              )}
-            </div>
-            )}
-          </div>
+                      {order.status !== 'cancelled' && order.status !== 'completed' && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateStatus(order.id, 'cancelled')}
+                          className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-medium text-[11px] border border-rose-200 transition-colors cursor-pointer"
+                        >
+                          ยกเลิก
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 3-Step Visual Status Bar */}
+                <div className="grid grid-cols-[auto_1fr_auto_1fr_auto] items-center gap-1.5 sm:gap-2">
+                  {steps.map((step, idx) => {
+                    const isDone = !isCancelled && stepIndex > idx;
+                    const isCurrent = !isCancelled && stepIndex === idx;
+                    const StepIcon = step.Icon;
+                    const pillClass = isCancelled
+                      ? 'bg-white text-slate-400 border-slate-200'
+                      : isCurrent
+                      ? idx === 0
+                        ? 'bg-amber-50 text-amber-800 border-amber-400 ring-2 ring-amber-200/70 font-bold'
+                        : idx === 1
+                        ? 'bg-indigo-50 text-indigo-800 border-indigo-400 ring-2 ring-indigo-200/70 font-bold'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-400 ring-2 ring-emerald-200/70 font-bold'
+                      : isDone
+                      ? 'bg-emerald-600 text-white border-emerald-600 font-bold'
+                      : 'bg-white text-slate-400 border-slate-200 font-medium';
+
+                    const connectorActive = !isCancelled && stepIndex > idx;
+
+                    return (
+                      <React.Fragment key={step.key}>
+                        <div
+                          className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-[11px] sm:text-xs transition-all whitespace-nowrap ${pillClass}`}
+                        >
+                          {isDone ? (
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <StepIcon className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{step.label}</span>
+                        </div>
+                        {idx < steps.length - 1 && (
+                          <div
+                            className={`h-1 rounded-full transition-colors ${
+                              connectorActive ? 'bg-emerald-500' : 'bg-slate-200'
+                            }`}
+                          />
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Customer & Location Info Card */}
           <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-3.5 shadow-2xs">
@@ -643,32 +614,15 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               </div>
             </div>
 
-            {/* Delivery Address & Navigation */}
-            <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-start gap-2 min-w-0 flex-1">
+            {/* Delivery Address */}
+            <div className="pt-3 border-t border-slate-100">
+              <div className="flex items-start gap-2 min-w-0">
                 <MapPin className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
                 <div className="text-xs text-slate-700 leading-relaxed break-words">
                   <span className="font-semibold text-slate-800">สถานที่ส่งของ: </span>
                   <span>{resolvedAddress}</span>
                 </div>
               </div>
-
-              {resolvedMapsUrl ? (
-                <a
-                  href={resolvedMapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs shrink-0 transition-all cursor-pointer hover:shadow-sm"
-                >
-                  <BrandLogo brand="google-maps" className="w-3.5 h-3.5 shrink-0" />
-                  <span>กดนำทาง Google Maps</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              ) : (
-                <span className="text-[11px] text-slate-400 italic shrink-0">
-                  ไม่มีลิงก์พิกัดแผนที่
-                </span>
-              )}
             </div>
           </div>
 
@@ -864,36 +818,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
         {/* Footer Actions */}
         <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
-            {onEditOrder && canEditOrderPerm && (
-              isEditable ? (
-                <button
-                  id="btn-edit-order-detail-footer"
-                  type="button"
-                  onClick={() => onEditOrder(order)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white text-xs sm:text-sm font-bold transition-all shadow-xs cursor-pointer active:scale-95"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>แก้ไขออเดอร์</span>
-                </button>
-              ) : (
-                <div
-                  title="ไม่สามารถแก้ไขออเดอร์ที่กำลังจัดส่ง จัดส่งสำเร็จ หรือยกเลิกแล้วได้"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 text-slate-400 text-xs sm:text-sm font-medium border border-slate-200 cursor-not-allowed select-none"
-                >
-                  <Lock className="w-3.5 h-3.5 text-slate-400" />
-                  <span>
-                    ล็อกการแก้ไข (
-                    {order.status === 'delivering'
-                      ? 'กำลังจัดส่ง'
-                      : order.status === 'completed'
-                      ? 'ส่งมอบสำเร็จ'
-                      : 'ยกเลิก'}
-                    )
-                  </span>
-                </div>
-              )
-            )}
-
             <button
               id="btn-copy-order-track-link"
               type="button"
@@ -928,17 +852,6 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </a>
 
             {/* Permission-based Delivery Status Controls */}
-            {canUpdateStatusPerm && order.status === 'pending' && (
-              <button
-                id="btn-update-delivering-footer"
-                onClick={() => onUpdateStatus(order.id, 'delivering')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors shadow-xs cursor-pointer"
-              >
-                <Truck className="w-3.5 h-3.5" />
-                <span>เริ่มจัดส่ง</span>
-              </button>
-            )}
-
             {canUpdateStatusPerm && order.status === 'delivering' && (
               <button
                 id="btn-update-completed-footer"
@@ -946,7 +859,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors shadow-xs cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>ส่งมอบสำเร็จ</span>
+                <span>จัดส่งแล้ว</span>
               </button>
             )}
 

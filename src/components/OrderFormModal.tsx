@@ -53,6 +53,19 @@ interface OrderFormModalProps {
 
 
 
+function stripPaymentNotePrefix(rawNote?: string): string {
+  return String(rawNote || '')
+    .trim()
+    .replace(/^(?:โอนเงินเข้าบัญชี|โอนเงินแล้ว|เก็บเงินสดหน้างาน|เงินสด)(?:\s*[·\-:|]\s*|\s+|$)/, '')
+    .trim();
+}
+
+function buildNoteWithPaymentLabel(rawNote: string, paymentMethod: 'transfer' | 'cash'): string {
+  const paymentLabel = paymentMethod === 'cash' ? 'เงินสด' : 'โอนเงินเข้าบัญชี';
+  const cleanedUserNote = stripPaymentNotePrefix(rawNote);
+  return cleanedUserNote ? `${paymentLabel} · ${cleanedUserNote}` : paymentLabel;
+}
+
 export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   isOpen,
   currentUser,
@@ -314,7 +327,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
         }
       }
 
-      setNote(editingOrder.note || '');
+      setNote(stripPaymentNotePrefix(editingOrder.note || ''));
       setPaymentMethod(editingOrder.paymentMethod === 'cash' ? 'cash' : 'transfer');
       setDiscount(editingOrder.discount || 0);
       const editAddr = editingOrder.location?.address || '';
@@ -745,7 +758,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       if (cleanCity && !rawAddress.includes(cleanCity)) addressParts.push(cleanCity);
       if (cleanZip && !rawAddress.includes(cleanZip)) addressParts.push(cleanZip);
       const cleanAddress = addressParts.filter(Boolean).join(' ').trim();
-      const cleanNote = String(note || '').trim();
+      const cleanNote = buildNoteWithPaymentLabel(note, paymentMethod);
 
       const cleanedItems: OrderItem[] = selectedItems.map((it) => {
         const qty = Math.max(1, Math.floor(it.quantity || 1));
@@ -2211,7 +2224,9 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
                 </div>
                 <div className="space-y-1">
                   <span className="text-xs font-semibold text-slate-500">รอบการจัดส่ง / หมายเหตุ</span>
-                  <p className="text-sm text-slate-800 line-clamp-2">{note.trim() || '-'}</p>
+                  <p className="text-sm text-slate-800 line-clamp-2">
+                    {buildNoteWithPaymentLabel(note, paymentMethod)}
+                  </p>
                 </div>
               </div>
 

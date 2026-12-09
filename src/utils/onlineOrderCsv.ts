@@ -99,8 +99,11 @@ export function extractThaiDistrictFromText(text?: string): string {
 
 export function extractCashOnDeliveryLabel(buyerNote?: string): string | null {
   if (!buyerNote) return null;
-  const match = String(buyerNote).match(/\[?(เก็บเงินสดหน้างาน[^\]]*)\]?/);
-  return match ? match[1].trim() : null;
+  const raw = String(buyerNote);
+  const bracketMatch = raw.match(/\[((?:เก็บเงินสดหน้างาน|เงินสด)[^\]]*)\]/);
+  if (bracketMatch?.[1]) return bracketMatch[1].trim();
+  const legacyMatch = raw.match(/(เก็บเงินสดหน้างาน[^\]]*)/);
+  return legacyMatch?.[1] ? legacyMatch[1].trim() : null;
 }
 
 export function mapSalesStatusToOnlineStatus(status?: Order['status']): OnlineDeliveryStatus {
@@ -2662,15 +2665,20 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
   const netAmt = Number(order.netAmount) || 0;
   const paymentTag =
     order.paymentMethod === 'cash'
-      ? `[เก็บเงินสดหน้างาน ฿${netAmt.toLocaleString()}]`
+      ? `[เงินสด ฿${netAmt.toLocaleString()}]`
       : order.paymentMethod === 'credit'
         ? `[เครดิต ฿${netAmt.toLocaleString()}]`
-        : `[โอนเงินแล้ว ฿${netAmt.toLocaleString()}]`;
+        : `[โอนเงินเข้าบัญชี ฿${netAmt.toLocaleString()}]`;
+
+  const cleanOrderNoteWithoutPaymentPrefix = String(order.note || '')
+    .trim()
+    .replace(/^(?:โอนเงินเข้าบัญชี|โอนเงินแล้ว|เก็บเงินสดหน้างาน|เงินสด)(?:\s*[·\-:|]\s*|\s+|$)/, '')
+    .trim();
 
   const buyerNoteParts = [
     paymentTag,
     timeSlotPart,
-    String(order.note || '').trim(),
+    cleanOrderNoteWithoutPaymentPrefix,
   ].filter(Boolean);
   const buyerNote = buyerNoteParts.join(' ');
 
@@ -2878,11 +2886,12 @@ function parsePaymentAndNoteFromBuyerNote(buyerNote?: string): {
   let paymentMethod: Order['paymentMethod'] = 'transfer';
   let taggedNetAmount = 0;
 
-  const paymentRegex = /\[(เก็บเงินสดหน้างาน|เครดิต|โอนเงินแล้ว)\s*฿?([\d,]+(?:\.\d+)?)\]/;
+  const paymentRegex =
+    /\[(เก็บเงินสดหน้างาน|เงินสด|เครดิต|โอนเงินเข้าบัญชี|โอนเงินแล้ว)(?:\s*฿?([\d,]+(?:\.\d+)?))?\]/;
   const payMatch = text.match(paymentRegex);
   if (payMatch) {
     const label = payMatch[1];
-    if (label === 'เก็บเงินสดหน้างาน') paymentMethod = 'cash';
+    if (label === 'เก็บเงินสดหน้างาน' || label === 'เงินสด') paymentMethod = 'cash';
     else if (label === 'เครดิต') paymentMethod = 'credit';
     else paymentMethod = 'transfer';
     taggedNetAmount = Number(String(payMatch[2] || '0').replace(/,/g, '')) || 0;
@@ -3140,7 +3149,18 @@ export function buildSalesOrdersFromOnlineDeliveryPlanRows(
       paymentMethod,
       requireTaxInvoice,
       requestedDeliveryDate,
-      note: cleanNote,
+      note: (() => {
+        const payWord =
+          paymentMethod === 'cash'
+            ? 'เงินสด'
+            : paymentMethod === 'credit'
+              ? 'เครดิต'
+              : 'โอนเงินเข้าบัญชี';
+        const trimmedClean = cleanNote
+          .replace(/^(?:โอนเงินเข้าบัญชี|โอนเงินแล้ว|เก็บเงินสดหน้างาน|เงินสด)(?:\s*[·\-:|]\s*|\s+|$)/, '')
+          .trim();
+        return trimmedClean ? `${payWord} · ${trimmedClean}` : payWord;
+      })(),
       status,
       deliveryVehicle: assignedRoute || undefined,
       deliveryDriverName: assignedDriver || undefined,

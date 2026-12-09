@@ -586,9 +586,9 @@ function extractMcPaymentTag(buyerNote?: string): {
   tone: 'amber' | 'emerald' | 'indigo' | 'slate';
 } | null {
   const raw = String(buyerNote || '');
-  const cashMatch = raw.match(/\[(เก็บเงินสดหน้างาน[^\]]*)\]/);
+  const cashMatch = raw.match(/\[((?:เก็บเงินสดหน้างาน|เงินสด)[^\]]*)\]/);
   if (cashMatch?.[1]) return { label: cashMatch[1].trim(), tone: 'amber' };
-  const transferMatch = raw.match(/\[(โอนเงินแล้ว[^\]]*)\]/);
+  const transferMatch = raw.match(/\[((?:โอนเงินเข้าบัญชี|โอนเงินแล้ว)[^\]]*)\]/);
   if (transferMatch?.[1]) return { label: transferMatch[1].trim(), tone: 'emerald' };
   const creditMatch = raw.match(/\[(เครดิต[^\]]*)\]/);
   if (creditMatch?.[1]) return { label: creditMatch[1].trim(), tone: 'indigo' };
