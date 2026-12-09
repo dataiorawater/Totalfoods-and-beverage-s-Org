@@ -1854,8 +1854,22 @@ export function groupOnlineOrdersByPostalCode(
         existing.orderTime = row.orderTime;
         existing.sla = evaluateOrderSla(existing.orderTime, planDateIso);
       }
-      if (!existing.assignedRoute && row.assignedRoute) existing.assignedRoute = row.assignedRoute;
-      if (!existing.assignedDriver && row.assignedDriver) existing.assignedDriver = row.assignedDriver;
+      const existingHasTripId = Boolean(existing.assignedRoute && existing.assignedRoute.includes(' · คันที่ '));
+      const rowHasTripId = Boolean(row.assignedRoute && row.assignedRoute.includes(' · คันที่ '));
+      if (
+        row.assignedRoute &&
+        (!existing.assignedRoute ||
+          (rowHasTripId && !existingHasTripId) ||
+          (row.deliveryStatus && nextRank > curRank))
+      ) {
+        existing.assignedRoute = row.assignedRoute;
+      }
+      if (
+        row.assignedDriver &&
+        (!existing.assignedDriver || (row.deliveryStatus && nextRank > curRank))
+      ) {
+        existing.assignedDriver = row.assignedDriver;
+      }
     }
 
     if (!isNonWater) {
@@ -2042,6 +2056,8 @@ export function autoPlanOnlineTruckTrips(params: {
   orderTripOverrides?: Record<string, string>;
   tripVehicleOverrides?: Record<string, string>;
   tripLimitOverrides?: Record<string, { maxStops?: number; maxPacks?: number }>;
+  /** When true, allows re-packing unsaved draft orders (never moves already-saved delivering/completed orders). */
+  ignorePersistedDraftAssignments?: boolean;
 }): PlannedTruckTrip[] {
   const {
     waterOrders,
@@ -2054,6 +2070,7 @@ export function autoPlanOnlineTruckTrips(params: {
     orderTripOverrides = {},
     tripVehicleOverrides = {},
     tripLimitOverrides = {},
+    ignorePersistedDraftAssignments = false,
   } = params;
 
   const unavailableSet = new Set(unavailableVehicleIds);
@@ -2069,6 +2086,9 @@ export function autoPlanOnlineTruckTrips(params: {
   const normalizeRouteKey = (name?: string): string =>
     String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
+  const normalizeVehicleMatchToken = (raw?: string): string =>
+    String(raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
   const vehicleMatchesZone = (vehicle: FleetVehicle, zone: string): boolean => {
     const routes = vehicle.assignedRoutes || [];
     if (routes.length === 0) return false;
@@ -2079,6 +2099,36 @@ export function autoPlanOnlineTruckTrips(params: {
       if (!rNorm) return false;
       return rNorm === zNorm || zNorm.includes(rNorm) || rNorm.includes(zNorm);
     });
+  };
+
+  const parseTripIdParts = (tripId: string, fallbackZone: string): { baseZone: string; tripIndex: number } => {
+    const clean = String(tripId || '').trim();
+    const parts = clean.split(' · คันที่ ');
+    const baseZone = (parts[0] || fallbackZone || 'สายออนไลน์').trim();
+    const parsedIdx = parts.length > 1 ? parseInt(parts[1], 10) : 1;
+    return {
+      baseZone,
+      tripIndex: Number.isFinite(parsedIdx) && parsedIdx > 0 ? parsedIdx : 1,
+    };
+  };
+
+  const resolvePersistedTripId = (ord: OnlineGroupedOrder): string | null => {
+    const rawRoute = String(ord.assignedRoute || '').trim();
+    const rawDriver = String(ord.assignedDriver || '').trim();
+    const isDispatchedOrDone =
+      ord.deliveryStatus === 'delivering' || ord.deliveryStatus === 'completed';
+
+    if (ignorePersistedDraftAssignments && !isDispatchedOrDone) {
+      return null;
+    }
+
+    if (!rawRoute) return null;
+    const hasExplicitTripSuffix = rawRoute.includes(' · คันที่ ');
+    if (hasExplicitTripSuffix) return rawRoute;
+    if (isDispatchedOrDone || rawDriver) {
+      return `${rawRoute} · คันที่ 1`;
+    }
+    return null;
   };
 
   const sortOrdersBySla = (list: OnlineGroupedOrder[]): OnlineGroupedOrder[] =>
@@ -2098,14 +2148,20 @@ export function autoPlanOnlineTruckTrips(params: {
       return a.orderNumber.localeCompare(b.orderNumber);
     });
 
-  // Separate manually moved orders first
+  // Partition orders into:
+  // 1) Locked orders (explicit in-session orderTripOverrides OR persisted truck assignment in Sheets/state)
+  // 2) Truly auto-plannable orders (no trip assignment yet)
+  // This guarantees already-assigned & already-saved orders NEVER get silently re-packed or scattered!
   const autoOrders: OnlineGroupedOrder[] = [];
-  const manuallyMovedOrders: Array<{ tripId: string; order: OnlineGroupedOrder }> = [];
+  const lockedOrdersByTripId = new Map<string, OnlineGroupedOrder[]>();
 
   for (const ord of waterOrders) {
     const manualTripId = orderTripOverrides[ord.orderGroupKey];
-    if (manualTripId) {
-      manuallyMovedOrders.push({ tripId: manualTripId, order: ord });
+    const targetLockedTripId = manualTripId || resolvePersistedTripId(ord);
+    if (targetLockedTripId) {
+      const list = lockedOrdersByTripId.get(targetLockedTripId) || [];
+      list.push(ord);
+      lockedOrdersByTripId.set(targetLockedTripId, list);
     } else {
       autoOrders.push(ord);
     }
@@ -2123,126 +2179,49 @@ export function autoPlanOnlineTruckTrips(params: {
     maxStops: number;
     maxPacks: number;
     orders: OnlineGroupedOrder[];
+    hasDispatchedOrders?: boolean;
   }
 
   const tripBuckets: RawTripBucket[] = [];
+  const bucketById = new Map<string, RawTripBucket>();
   const usedVehicleIds = new Set<string>();
   const zoneTripCounters = new Map<string, number>();
 
+  const reserveZoneTripIndex = (zone: string, idx: number) => {
+    const cur = zoneTripCounters.get(zone) || 0;
+    if (idx > cur) zoneTripCounters.set(zone, idx);
+  };
+
   const nextTripIndexForZone = (zone: string): number => {
-    const next = (zoneTripCounters.get(zone) || 0) + 1;
+    let next = (zoneTripCounters.get(zone) || 0) + 1;
+    while (bucketById.has(`${zone} · คันที่ ${next}`)) {
+      next++;
+    }
     zoneTripCounters.set(zone, next);
     return next;
   };
 
-  // =========================================================================
-  // STEP 1: Dedicated Postal Code Vehicles (assignedPostalCodes)
-  // Pull matching orders up to each dedicated vehicle's capacity first;
-  // any overflow orders stay in the regular zone pool.
-  // =========================================================================
-  const claimedOrderKeys = new Set<string>();
-
-  const postalDedicatedVehicles = availableVehicles
-    .filter(
-      (v) =>
-        Array.isArray(v.assignedPostalCodes) &&
-        v.assignedPostalCodes.length > 0 &&
-        !manuallyPinnedVehicleIds.has(v.id)
-    )
-    .sort((a, b) => {
-      const roleA = a.routeRole === 'backup' ? 1 : 0;
-      const roleB = b.routeRole === 'backup' ? 1 : 0;
-      if (roleA !== roleB) return roleA - roleB;
-      return (a.assignedPostalCodes?.length || 0) - (b.assignedPostalCodes?.length || 0);
-    });
-
-  for (const veh of postalDedicatedVehicles) {
-    const zipSet = new Set(veh.assignedPostalCodes || []);
-    const candidates = sortOrdersBySla(
-      autoOrders.filter((ord) => !claimedOrderKeys.has(ord.orderGroupKey) && zipSet.has(ord.postalCode))
+  // Helper to resolve a FleetVehicle matching a saved driverName or plateNumber
+  const findVehicleByDriverOrPlate = (driverOrPlate: string): FleetVehicle | undefined => {
+    const tok = normalizeVehicleMatchToken(driverOrPlate);
+    if (!tok) return undefined;
+    const matchesToken = (v: FleetVehicle): boolean => {
+      const d = normalizeVehicleMatchToken(v.driverName);
+      const p = normalizeVehicleMatchToken(v.plateNumber);
+      return (Boolean(d) && d === tok) || (Boolean(p) && p === tok);
+    };
+    return (
+      availableVehicles.find((v) => !usedVehicleIds.has(v.id) && matchesToken(v)) ||
+      fleetVehicles.find((v) => !usedVehicleIds.has(v.id) && matchesToken(v)) ||
+      fleetVehicles.find((v) => matchesToken(v))
     );
-    if (candidates.length === 0) continue;
+  };
 
-    const primaryZone = getZoneForPostalCode(candidates[0].postalCode);
-    const tripIdx = nextTripIndexForZone(primaryZone);
-    const tripId = `${primaryZone} · คันที่ ${tripIdx}`;
-
-    // Respect manual vehicle override on this tripId if dispatcher overrode it
-    const overrideVehId = tripVehicleOverrides[tripId];
-    const effectiveVehicle = overrideVehId
-      ? fleetVehicles.find((v) => v.id === overrideVehId) || veh
-      : veh;
-
-    const limitOverride = tripLimitOverrides[tripId];
-    const maxStops = Math.max(
-      1,
-      limitOverride?.maxStops ?? effectiveVehicle.maxStopsPerDay ?? defaultMaxStops
-    );
-    const maxPacks = Math.max(
-      1,
-      limitOverride?.maxPacks ?? effectiveVehicle.maxPacksPerDay ?? defaultMaxPacks
-    );
-
-    const packedOrders: OnlineGroupedOrder[] = [];
-    let currentPacks = 0;
-
-    for (const ord of candidates) {
-      const wouldExceedStops = packedOrders.length + 1 > maxStops;
-      const wouldExceedPacks = packedOrders.length > 0 && currentPacks + ord.totalPacks > maxPacks;
-      if (wouldExceedStops || wouldExceedPacks) break;
-      packedOrders.push(ord);
-      currentPacks += ord.totalPacks;
-      claimedOrderKeys.add(ord.orderGroupKey);
-    }
-
-    if (packedOrders.length > 0) {
-      usedVehicleIds.add(effectiveVehicle.id);
-      tripBuckets.push({
-        tripId,
-        baseZone: primaryZone,
-        tripIndex: tripIdx,
-        vehicleId: effectiveVehicle.id,
-        vehiclePlate: effectiveVehicle.plateNumber || '',
-        driverName: effectiveVehicle.driverName || '',
-        matchReason: overrideVehId ? 'manual' : 'postal_match',
-        matchLabel: overrideVehId ? 'เลือกเอง' : 'ตรงรหัส ปณ. ประจำ',
-        maxStops,
-        maxPacks,
-        orders: packedOrders,
-      });
-    }
-  }
-
-  // =========================================================================
-  // STEP 2: Group remaining orders by Base Zone
-  // =========================================================================
-  const zoneBuckets = new Map<string, OnlineGroupedOrder[]>();
+  // Pre-compute remaining zones needed by autoOrders so vehicle picker avoids stealing other zones' primaries
+  const remainingZoneNames = new Set<string>();
   for (const ord of autoOrders) {
-    if (claimedOrderKeys.has(ord.orderGroupKey)) continue;
-    const zone = getZoneForPostalCode(ord.postalCode);
-    const list = zoneBuckets.get(zone) || [];
-    list.push(ord);
-    zoneBuckets.set(zone, list);
+    remainingZoneNames.add(getZoneForPostalCode(ord.postalCode));
   }
-
-  // Sort zones by most repeated carryover & critical orders first, then carryover count, then total packs desc
-  const sortedZones = Array.from(zoneBuckets.entries()).sort((a, b) => {
-    const urgentA = a[1].filter(
-      (o) => o.carryoverMeta.isRepeated || o.sla.priority === 'critical'
-    ).length;
-    const urgentB = b[1].filter(
-      (o) => o.carryoverMeta.isRepeated || o.sla.priority === 'critical'
-    ).length;
-    if (urgentB !== urgentA) return urgentB - urgentA;
-    const carryA = a[1].filter((o) => o.carryoverMeta.isCarryover).length;
-    const carryB = b[1].filter((o) => o.carryoverMeta.isCarryover).length;
-    if (carryB !== carryA) return carryB - carryA;
-    const packsA = a[1].reduce((s, o) => s + o.totalPacks, 0);
-    const packsB = b[1].reduce((s, o) => s + o.totalPacks, 0);
-    return packsB - packsA;
-  });
-
-  const remainingZoneNames = new Set(sortedZones.map(([z]) => z));
 
   const pickVehicleForZoneTrip = (
     tripId: string,
@@ -2300,7 +2279,10 @@ export function autoPlanOnlineTruckTrips(params: {
     if (!vehicle && !overrideVehId && preferredDriver.trim()) {
       const lowerDriver = preferredDriver.trim().toLowerCase();
       const driverMatch = availableVehicles.find(
-        (v) => isFree(v) && (v.driverName || '').trim().toLowerCase() === lowerDriver
+        (v) =>
+          isFree(v) &&
+          ((v.driverName || '').trim().toLowerCase() === lowerDriver ||
+            (v.plateNumber || '').trim().toLowerCase() === lowerDriver)
       );
       if (driverMatch) {
         vehicle = driverMatch;
@@ -2364,8 +2346,251 @@ export function autoPlanOnlineTruckTrips(params: {
     return { vehicle, matchReason, matchLabel, maxStops, maxPacks };
   };
 
+  // =========================================================================
+  // STEP 0: Materialize ALL Locked / Already-Assigned Truck Trips FIRST
+  // Keeps every matched/saved order glued to its exact truck & reserves its vehicle.
+  // =========================================================================
+  const sortedLockedEntries = Array.from(lockedOrdersByTripId.entries()).sort(([idA], [idB]) => {
+    const pA = parseTripIdParts(idA, '');
+    const pB = parseTripIdParts(idB, '');
+    const zCmp = compareZoneNumberFirst(pA.baseZone, pB.baseZone);
+    if (zCmp !== 0) return zCmp;
+    return pA.tripIndex - pB.tripIndex;
+  });
+
+  // First pass: reserve all explicit trip indices so no collision can happen
+  for (const [tripId, orders] of sortedLockedEntries) {
+    const fallbackZone = orders[0] ? getZoneForPostalCode(orders[0].postalCode) : 'สายออนไลน์';
+    const { baseZone, tripIndex } = parseTripIdParts(tripId, fallbackZone);
+    reserveZoneTripIndex(baseZone, tripIndex);
+  }
+
+  for (const [tripId, orders] of sortedLockedEntries) {
+    const fallbackZone = orders[0] ? getZoneForPostalCode(orders[0].postalCode) : 'สายออนไลน์';
+    const { baseZone, tripIndex } = parseTripIdParts(tripId, fallbackZone);
+    const hasDispatchedOrders = orders.some(
+      (o) => o.deliveryStatus === 'delivering' || o.deliveryStatus === 'completed'
+    );
+
+    // Find the dominant persisted assignedDriver across locked orders on this trip
+    const driverFreq = new Map<string, number>();
+    for (const o of orders) {
+      const d = String(o.assignedDriver || '').trim();
+      if (d) driverFreq.set(d, (driverFreq.get(d) || 0) + 1);
+    }
+    let dominantDriver = '';
+    let bestCount = 0;
+    for (const [drv, cnt] of driverFreq.entries()) {
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        dominantDriver = drv;
+      }
+    }
+
+    const overrideVehId = tripVehicleOverrides[tripId];
+    let vehicle: FleetVehicle | undefined;
+    let matchReason: TripVehicleMatchReason = 'manual';
+    let matchLabel = 'ตามแผนที่จัด';
+    let maxStops = defaultMaxStops;
+    let maxPacks = defaultMaxPacks;
+
+    if (overrideVehId) {
+      vehicle = fleetVehicles.find((v) => v.id === overrideVehId);
+      if (vehicle) {
+        usedVehicleIds.add(vehicle.id);
+        matchReason = 'manual';
+        matchLabel = 'เลือกเอง';
+      }
+    }
+
+    if (!vehicle && dominantDriver) {
+      vehicle = findVehicleByDriverOrPlate(dominantDriver);
+      if (vehicle) {
+        usedVehicleIds.add(vehicle.id);
+        const vehZips = new Set(vehicle.assignedPostalCodes || []);
+        if (vehZips.size > 0 && orders.some((o) => vehZips.has(o.postalCode))) {
+          matchReason = 'postal_match';
+          matchLabel = 'ตรงรหัส ปณ. ประจำ';
+        } else if (vehicleMatchesZone(vehicle, baseZone)) {
+          matchReason = vehicle.routeRole === 'backup' ? 'route_backup' : 'route_primary';
+          matchLabel = vehicle.routeRole === 'backup' ? 'รถเสริมประจำสาย' : 'รถประจำสาย';
+        } else {
+          matchReason = 'manual';
+          matchLabel = 'ตามแผนที่จัด';
+        }
+      }
+    }
+
+    if (!vehicle && !dominantDriver) {
+      const picked = pickVehicleForZoneTrip(tripId, baseZone, '');
+      vehicle = picked.vehicle;
+      matchReason = picked.matchReason;
+      matchLabel = picked.matchLabel;
+      maxStops = picked.maxStops;
+      maxPacks = picked.maxPacks;
+    } else {
+      const limitOverride = tripLimitOverrides[tripId];
+      maxStops = Math.max(1, limitOverride?.maxStops ?? vehicle?.maxStopsPerDay ?? defaultMaxStops);
+      maxPacks = Math.max(1, limitOverride?.maxPacks ?? vehicle?.maxPacksPerDay ?? defaultMaxPacks);
+    }
+
+    const bucket: RawTripBucket = {
+      tripId,
+      baseZone,
+      tripIndex,
+      vehicleId: vehicle?.id || '',
+      vehiclePlate: vehicle?.plateNumber || '',
+      driverName: vehicle?.driverName || dominantDriver || '',
+      matchReason,
+      matchLabel,
+      maxStops,
+      maxPacks,
+      orders: [...orders],
+      hasDispatchedOrders,
+    };
+    tripBuckets.push(bucket);
+    bucketById.set(tripId, bucket);
+  }
+
+  // =========================================================================
+  // STEP 1: Dedicated Postal Code Vehicles (assignedPostalCodes) — ONLY for truly unassigned autoOrders
+  // Pull matching autoOrders up to each dedicated vehicle's capacity first;
+  // any overflow stays in the regular zone pool.
+  // =========================================================================
+  const claimedOrderKeys = new Set<string>();
+
+  const postalDedicatedVehicles = availableVehicles
+    .filter(
+      (v) =>
+        Array.isArray(v.assignedPostalCodes) &&
+        v.assignedPostalCodes.length > 0 &&
+        !manuallyPinnedVehicleIds.has(v.id)
+    )
+    .sort((a, b) => {
+      const roleA = a.routeRole === 'backup' ? 1 : 0;
+      const roleB = b.routeRole === 'backup' ? 1 : 0;
+      if (roleA !== roleB) return roleA - roleB;
+      return (a.assignedPostalCodes?.length || 0) - (b.assignedPostalCodes?.length || 0);
+    });
+
+  for (const veh of postalDedicatedVehicles) {
+    const zipSet = new Set(veh.assignedPostalCodes || []);
+    const candidates = sortOrdersBySla(
+      autoOrders.filter((ord) => !claimedOrderKeys.has(ord.orderGroupKey) && zipSet.has(ord.postalCode))
+    );
+    if (candidates.length === 0) continue;
+
+    // If this dedicated vehicle is ALREADY assigned to an existing unsaved draft bucket, top it up safely
+    const existingVehBucket = tripBuckets.find((b) => b.vehicleId === veh.id);
+    if (existingVehBucket) {
+      if (existingVehBucket.hasDispatchedOrders) {
+        // Never silently dump new autoOrders into an already-saved/dispatched truck!
+        continue;
+      }
+      let currentPacks = existingVehBucket.orders.reduce((s, o) => s + o.totalPacks, 0);
+      for (const ord of candidates) {
+        const wouldExceedStops = existingVehBucket.orders.length + 1 > existingVehBucket.maxStops;
+        const wouldExceedPacks =
+          existingVehBucket.orders.length > 0 &&
+          currentPacks + ord.totalPacks > existingVehBucket.maxPacks;
+        if (wouldExceedStops || wouldExceedPacks) break;
+        existingVehBucket.orders.push(ord);
+        currentPacks += ord.totalPacks;
+        claimedOrderKeys.add(ord.orderGroupKey);
+      }
+      continue;
+    }
+
+    if (usedVehicleIds.has(veh.id)) continue;
+
+    const primaryZone = getZoneForPostalCode(candidates[0].postalCode);
+    const tripIdx = nextTripIndexForZone(primaryZone);
+    const tripId = `${primaryZone} · คันที่ ${tripIdx}`;
+
+    const overrideVehId = tripVehicleOverrides[tripId];
+    const effectiveVehicle = overrideVehId
+      ? fleetVehicles.find((v) => v.id === overrideVehId) || veh
+      : veh;
+
+    const limitOverride = tripLimitOverrides[tripId];
+    const maxStops = Math.max(
+      1,
+      limitOverride?.maxStops ?? effectiveVehicle.maxStopsPerDay ?? defaultMaxStops
+    );
+    const maxPacks = Math.max(
+      1,
+      limitOverride?.maxPacks ?? effectiveVehicle.maxPacksPerDay ?? defaultMaxPacks
+    );
+
+    const packedOrders: OnlineGroupedOrder[] = [];
+    let currentPacks = 0;
+
+    for (const ord of candidates) {
+      const wouldExceedStops = packedOrders.length + 1 > maxStops;
+      const wouldExceedPacks = packedOrders.length > 0 && currentPacks + ord.totalPacks > maxPacks;
+      if (wouldExceedStops || wouldExceedPacks) break;
+      packedOrders.push(ord);
+      currentPacks += ord.totalPacks;
+      claimedOrderKeys.add(ord.orderGroupKey);
+    }
+
+    if (packedOrders.length > 0) {
+      usedVehicleIds.add(effectiveVehicle.id);
+      const bucket: RawTripBucket = {
+        tripId,
+        baseZone: primaryZone,
+        tripIndex: tripIdx,
+        vehicleId: effectiveVehicle.id,
+        vehiclePlate: effectiveVehicle.plateNumber || '',
+        driverName: effectiveVehicle.driverName || '',
+        matchReason: overrideVehId ? 'manual' : 'postal_match',
+        matchLabel: overrideVehId ? 'เลือกเอง' : 'ตรงรหัส ปณ. ประจำ',
+        maxStops,
+        maxPacks,
+        orders: packedOrders,
+        hasDispatchedOrders: false,
+      };
+      tripBuckets.push(bucket);
+      bucketById.set(tripId, bucket);
+    }
+  }
+
+  // =========================================================================
+  // STEP 2: Group remaining autoOrders by Base Zone
+  // Top up existing unsaved draft trips in the same zone if they fit, otherwise open new trips.
+  // =========================================================================
+  const zoneBuckets = new Map<string, OnlineGroupedOrder[]>();
+  for (const ord of autoOrders) {
+    if (claimedOrderKeys.has(ord.orderGroupKey)) continue;
+    const zone = getZoneForPostalCode(ord.postalCode);
+    const list = zoneBuckets.get(zone) || [];
+    list.push(ord);
+    zoneBuckets.set(zone, list);
+  }
+
+  const sortedZones = Array.from(zoneBuckets.entries()).sort((a, b) => {
+    const urgentA = a[1].filter(
+      (o) => o.carryoverMeta.isRepeated || o.sla.priority === 'critical'
+    ).length;
+    const urgentB = b[1].filter(
+      (o) => o.carryoverMeta.isRepeated || o.sla.priority === 'critical'
+    ).length;
+    if (urgentB !== urgentA) return urgentB - urgentA;
+    const carryA = a[1].filter((o) => o.carryoverMeta.isCarryover).length;
+    const carryB = b[1].filter((o) => o.carryoverMeta.isCarryover).length;
+    if (carryB !== carryA) return carryB - carryA;
+    const packsA = a[1].reduce((s, o) => s + o.totalPacks, 0);
+    const packsB = b[1].reduce((s, o) => s + o.totalPacks, 0);
+    return packsB - packsA;
+  });
+
   for (const [zone, orders] of sortedZones) {
     const sortedOrders = sortOrdersBySla(orders);
+
+    // Find existing unsaved draft trips in this same zone that still have capacity
+    const existingDraftZoneTrips = tripBuckets.filter(
+      (b) => normalizeRouteKey(b.baseZone) === normalizeRouteKey(zone) && !b.hasDispatchedOrders
+    );
 
     let currentTrip: RawTripBucket | null = null;
     let currentPacks = 0;
@@ -2394,12 +2619,27 @@ export function autoPlanOnlineTruckTrips(params: {
         maxStops,
         maxPacks,
         orders: [],
+        hasDispatchedOrders: false,
       };
       tripBuckets.push(bucket);
+      bucketById.set(tripId, bucket);
       return bucket;
     };
 
     for (const ord of sortedOrders) {
+      // First try topping up an existing unsaved draft trip in the same zone without moving existing orders
+      const fittingExisting = existingDraftZoneTrips.find((b) => {
+        const packs = b.orders.reduce((s, o) => s + o.totalPacks, 0);
+        return (
+          b.orders.length + 1 <= b.maxStops &&
+          (b.orders.length === 0 || packs + ord.totalPacks <= b.maxPacks)
+        );
+      });
+      if (fittingExisting) {
+        fittingExisting.orders.push(ord);
+        continue;
+      }
+
       if (!currentTrip) {
         currentTrip = startNewTrip(ord);
         currentPacks = 0;
@@ -2419,38 +2659,6 @@ export function autoPlanOnlineTruckTrips(params: {
     }
 
     remainingZoneNames.delete(zone);
-  }
-
-  // Place manually moved orders into their target trips (creating target trip if needed)
-  const bucketById = new Map<string, RawTripBucket>();
-  tripBuckets.forEach((b) => bucketById.set(b.tripId, b));
-
-  for (const { tripId, order } of manuallyMovedOrders) {
-    let target = bucketById.get(tripId);
-    if (!target) {
-      const baseZone = tripId.split(' · คันที่ ')[0] || getZoneForPostalCode(order.postalCode);
-      const { vehicle, matchReason, matchLabel, maxStops, maxPacks } = pickVehicleForZoneTrip(
-        tripId,
-        baseZone,
-        order.assignedDriver || ''
-      );
-      target = {
-        tripId,
-        baseZone,
-        tripIndex: tripBuckets.length + 1,
-        vehicleId: vehicle?.id || '',
-        vehiclePlate: vehicle?.plateNumber || '',
-        driverName: vehicle?.driverName || order.assignedDriver || '',
-        matchReason,
-        matchLabel,
-        maxStops,
-        maxPacks,
-        orders: [],
-      };
-      tripBuckets.push(target);
-      bucketById.set(tripId, target);
-    }
-    target.orders.push(order);
   }
 
   // Finalize trip summaries & metrics

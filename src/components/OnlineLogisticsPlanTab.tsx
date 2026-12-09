@@ -1578,21 +1578,21 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       const zip = r.postalCode;
       if (!nextRoutes[zip]) {
         const savedMapping = postalMappingMap.get(zip);
-        if (r.source === 'sheets' && r.assignedRoute) {
+        if (savedMapping?.routeName) {
+          nextRoutes[zip] = savedMapping.routeName;
+        } else if (r.source === 'sheets' && r.assignedRoute) {
           // Strip " · คันที่ N" suffix if it was previously saved from auto-plan
           nextRoutes[zip] = r.assignedRoute.split(' · คันที่ ')[0];
-        } else if (savedMapping?.routeName) {
-          nextRoutes[zip] = savedMapping.routeName;
         } else {
           nextRoutes[zip] = getDefaultTruckAssignment(zip);
         }
       }
       if (nextDrivers[zip] === undefined) {
         const savedMapping = postalMappingMap.get(zip);
-        if (r.source === 'sheets' && r.assignedDriver) {
-          nextDrivers[zip] = r.assignedDriver;
-        } else if (savedMapping?.driverName) {
+        if (savedMapping?.driverName) {
           nextDrivers[zip] = savedMapping.driverName;
+        } else if (r.source === 'sheets' && r.assignedDriver) {
+          nextDrivers[zip] = r.assignedDriver;
         } else {
           nextDrivers[zip] = '';
         }
@@ -2771,7 +2771,76 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return Array.from(map.values()).sort((a, b) => b.totalUnits - a.totalUnits);
   }, [isSkuModalOpen, activeRows]);
 
-  // Auto-Route action: resets manual overrides and re-matches trucks by regular routes, postal codes, and today's available fleet
+  // Helper to persist per-order truck/driver reassignments immediately so reload/poll never scatters orders
+  const persistTripReassignments = useCallback(
+    async (
+      assignmentsByGroupKey: Map<string, { assignedRoute?: string; assignedDriver?: string }>,
+      options?: { silentError?: boolean }
+    ) => {
+      if (assignmentsByGroupKey.size === 0) return;
+      const nowStr = new Date().toLocaleString('th-TH');
+      const applyUpdate = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
+        if (row.planDate !== selectedPlanDate) return row;
+        if (row.deliveryStatus === 'cancelled' || row.deliveryStatus === 'deferred' || row.deliveryStatus === 'unassigned') {
+          return row;
+        }
+        const gk = row.orderGroupKey || buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+        const upd = gk ? assignmentsByGroupKey.get(gk) : undefined;
+        if (!upd) return row;
+        const nextRoute = upd.assignedRoute !== undefined ? upd.assignedRoute : row.assignedRoute;
+        const nextDriver = upd.assignedDriver !== undefined ? upd.assignedDriver : row.assignedDriver;
+        if (nextRoute === row.assignedRoute && nextDriver === row.assignedDriver) return row;
+        return {
+          ...row,
+          assignedRoute: nextRoute,
+          assignedDriver: nextDriver,
+          updatedAt: nowStr,
+        };
+      };
+
+      setPendingRows((prev) => prev.map(applyUpdate));
+
+      if (!canUseSheets || !spreadsheetId) {
+        const nextLocal = localCarryoverRows.map(applyUpdate);
+        setLocalCarryoverRows(nextLocal);
+        saveLocalCarryoverRows(nextLocal);
+        return;
+      }
+
+      const affectedRows: OnlineOrderRawRow[] = [];
+      for (const r of sheetAllRows) {
+        const updated = applyUpdate(r);
+        if (updated !== r) affectedRows.push(updated);
+      }
+      if (affectedRows.length === 0) return;
+
+      setSheetAllRows((prev) => prev.map(applyUpdate));
+      activeMutationCountRef.current += 1;
+      mutationEpochRef.current += 1;
+      try {
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+      } catch (err: any) {
+        if (!options?.silentError) {
+          onShowToast?.('error', 'บันทึกการปรับคันรถไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+        }
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+      } finally {
+        activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
+      }
+    },
+    [
+      selectedPlanDate,
+      canUseSheets,
+      spreadsheetId,
+      localCarryoverRows,
+      sheetAllRows,
+      loadFromGoogleSheets,
+      onShowToast,
+    ]
+  );
+
+  // Auto-Route action: re-matches ONLY unsaved draft orders by regular routes & postal codes (NEVER moves already-saved delivering/completed trucks)
   const handleRunAutoRoute = () => {
     setOrderTripOverrides({});
     setTripVehicleOverrides({});
@@ -2786,7 +2855,25 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       unavailableVehicleIds: todayUnavailableVehicleIds,
       defaultMaxStops: DEFAULT_VEHICLE_MAX_STOPS,
       defaultMaxPacks: DEFAULT_VEHICLE_MAX_PACKS,
+      ignorePersistedDraftAssignments: true,
     });
+
+    // Lock the newly auto-routed draft assignments so they persist cleanly across reloads
+    const draftUpdates = new Map<string, { assignedRoute: string; assignedDriver: string }>();
+    for (const trip of freshTrips) {
+      const drv = trip.driverName || trip.vehiclePlate || '';
+      for (const ord of trip.orders) {
+        if (ord.deliveryStatus === 'delivering' || ord.deliveryStatus === 'completed') continue;
+        draftUpdates.set(ord.orderGroupKey, {
+          assignedRoute: trip.tripId,
+          assignedDriver: drv,
+        });
+      }
+    }
+    if (draftUpdates.size > 0) {
+      void persistTripReassignments(draftUpdates, { silentError: true });
+    }
+
     const matchedRegularCount = freshTrips.filter(
       (t) => t.matchReason === 'postal_match' || t.matchReason === 'route_primary'
     ).length;
@@ -2807,9 +2894,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     );
   };
 
-  // Split an overloaded truck trip automatically into overflow trip
+  // Split an overloaded truck trip automatically into overflow trip (persisted so split stays locked!)
   const handleSplitOverloadedTrip = (trip: PlannedTruckTrip) => {
     const nextOverrides: Record<string, string> = { ...orderTripOverrides };
+    const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
     let stopsAcc = 0;
     let packsAcc = 0;
     let splitIdx = trip.tripIndex + 1;
@@ -2847,6 +2935,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           overflowPacks = 0;
         }
         nextOverrides[ord.orderGroupKey] = overflowTripId;
+        persistMap.set(ord.orderGroupKey, {
+          assignedRoute: overflowTripId,
+          assignedDriver: '',
+        });
         overflowStops++;
         overflowPacks += ord.totalPacks;
         movedCount++;
@@ -2855,6 +2947,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     setOrderTripOverrides(nextOverrides);
     if (movedCount > 0) {
+      void persistTripReassignments(persistMap);
       onShowToast?.(
         'success',
         'แตกคันอัตโนมัติสำเร็จ',
@@ -2883,15 +2976,38 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
       const freshTripId = `${zone} · คันที่ ${idx}`;
       setOrderTripOverrides((prev) => ({ ...prev, [order.orderGroupKey]: freshTripId }));
+      const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
+      persistMap.set(order.orderGroupKey, { assignedRoute: freshTripId, assignedDriver: '' });
+      void persistTripReassignments(persistMap);
       onShowToast?.('info', 'สร้างคันใหม่แล้ว', `ย้ายออเดอร์ ${order.orderNumber} ไปยัง ${freshTripId}`);
       return;
     }
+    const targetTrip = plannedTrips.find((t) => t.tripId === targetTripId);
+    const targetDriver = targetTrip?.driverName || targetTrip?.vehiclePlate || '';
     setOrderTripOverrides((prev) => ({ ...prev, [order.orderGroupKey]: targetTripId }));
+    const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
+    persistMap.set(order.orderGroupKey, {
+      assignedRoute: targetTripId,
+      assignedDriver: targetDriver,
+    });
+    void persistTripReassignments(persistMap);
   };
 
-  // Change assigned FleetVehicle on a trip (vehicle's stop/pack limits from FleetVehicle are applied automatically)
+  // Change assigned FleetVehicle on a trip (persists driver/plate immediately so vehicle stays locked on reload)
   const handleChangeTripVehicle = (tripId: string, vehicleId: string) => {
     setTripVehicleOverrides((prev) => ({ ...prev, [tripId]: vehicleId }));
+    const trip = plannedTrips.find((t) => t.tripId === tripId);
+    if (!trip || trip.orders.length === 0) return;
+    const selectedVeh = fleetVehicles.find((v) => v.id === vehicleId);
+    const nextDriver = selectedVeh?.driverName || selectedVeh?.plateNumber || '';
+    const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
+    for (const ord of trip.orders) {
+      persistMap.set(ord.orderGroupKey, {
+        assignedRoute: tripId,
+        assignedDriver: nextDriver,
+      });
+    }
+    void persistTripReassignments(persistMap);
   };
 
   // Save a single truck trip (route + driver + any pending uploaded rows on that truck) to Google Sheets
@@ -3928,18 +4044,22 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         tripOverride = resolvedVehicleTripId;
       } else if (targetTripByOverride) {
         resolvedRoute = targetTripByOverride.tripId;
-        resolvedDriver = targetTripByOverride.driverName || '';
+        resolvedDriver = targetTripByOverride.driverName || targetTripByOverride.vehiclePlate || '';
         tripOverride = targetTripByOverride.tripId;
       } else if (overrideTarget) {
-        resolvedRoute = simTrip?.tripId || overrideTarget;
+        resolvedRoute = simTrip?.tripId || (overrideTarget.includes(' · คันที่ ') ? overrideTarget : `${overrideTarget} · คันที่ 1`);
         const matchedMapping = postalMappings.find(
           (m) => m.routeName === overrideTarget && m.driverName
         );
-        resolvedDriver = simTrip?.driverName || matchedMapping?.driverName || '';
-        if (simTrip?.tripId) tripOverride = simTrip.tripId;
+        resolvedDriver = simTrip?.driverName || simTrip?.vehiclePlate || matchedMapping?.driverName || '';
+        tripOverride = resolvedRoute;
       } else {
-        resolvedRoute = simTrip?.tripId || getZoneForPostal(ord.postalCode);
-        resolvedDriver = simTrip?.driverName || getDriverForPostal(ord.postalCode) || '';
+        const fallbackZone = getZoneForPostal(ord.postalCode);
+        resolvedRoute =
+          simTrip?.tripId ||
+          (fallbackZone.includes(' · คันที่ ') ? fallbackZone : `${fallbackZone} · คันที่ 1`);
+        resolvedDriver = simTrip?.driverName || simTrip?.vehiclePlate || getDriverForPostal(ord.postalCode) || '';
+        tripOverride = resolvedRoute;
       }
 
       assignByGroupKey.set(gk, {
@@ -3981,19 +4101,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }));
     }
 
-    if ((selectedVehicle && resolvedVehicleTripId) || overrideTarget) {
-      setOrderTripOverrides((prev) => {
-        const next = { ...prev };
-        for (const ord of orders) {
-          const gk = ord.orderGroupKey || buildOrderGroupKey(ord.orderNumber, ord.recipientName, ord.postalCode);
-          const assign = gk ? assignByGroupKey.get(gk) : undefined;
-          if (assign?.tripOverride) {
-            next[ord.orderGroupKey] = assign.tripOverride;
-          }
+    // Lock EVERY matched order to its resolved tripId immediately so it can never be re-shuffled
+    setOrderTripOverrides((prev) => {
+      const next = { ...prev };
+      for (const ord of orders) {
+        const gk = ord.orderGroupKey || buildOrderGroupKey(ord.orderNumber, ord.recipientName, ord.postalCode);
+        const assign = gk ? assignByGroupKey.get(gk) : undefined;
+        if (assign?.tripOverride) {
+          next[ord.orderGroupKey] = assign.tripOverride;
         }
-        return next;
-      });
-    }
+      }
+      return next;
+    });
 
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map(applyMatchToRow);
