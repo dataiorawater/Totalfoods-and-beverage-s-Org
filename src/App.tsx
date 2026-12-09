@@ -4089,84 +4089,95 @@ export default function App() {
         }`}
       >
         {/* Top Header Bar (Mobile: Dark Obsidian #0F172A matching bottom menubar | Desktop: Crisp White) */}
-        <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-3 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-3 w-full max-w-full">
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <button
-              id="mobile-header-menu-btn"
-              type="button"
-              onClick={() => setIsMobileMenuOpen(true)}
-              aria-label="เปิดเมนูเพิ่มเติม"
-              title="เมนูทั้งหมด"
-              className="lg:hidden w-9 h-9 rounded-xl flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors cursor-pointer shrink-0"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
+        {(() => {
+          const isDriverTab =
+            activeTab === 'driver_jobs' ||
+            activeTab === 'driver_map' ||
+            activeTab === 'driver_summary' ||
+            activeTab === 'driver_expenses';
+          const driverTabTitleMap: Partial<Record<typeof activeTab, string>> = {
+            driver_jobs: 'งานจัดส่งของฉัน',
+            driver_map: 'แผนที่ลูกค้า',
+            driver_summary: 'สรุปผลการจัดส่ง',
+            driver_expenses: 'บันทึกค่าใช้จ่าย',
+          };
+          const mobileHeaderTitle = (isDriverTab && driverTabTitleMap[activeTab]) || 'Total solution';
 
-            {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
-            <div className="flex lg:hidden items-center shrink-0">
-              <div className="w-9 h-9 rounded-xl bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
-                <TotalEmblem className="w-full h-full" />
+          return (
+            <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-3 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2.5 w-full max-w-full">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
+                <div className="flex lg:hidden items-center shrink-0">
+                  <div className="w-8 h-8 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
+                    <TotalEmblem className="w-full h-full" />
+                  </div>
+                </div>
+
+                <h1 className="font-bold text-[15px] sm:text-base text-white lg:text-[#0F172A] tracking-tight truncate">
+                  <span className="lg:hidden">{mobileHeaderTitle}</span>
+                  <span className="hidden lg:inline">Total solution</span>
+                </h1>
               </div>
-            </div>
 
-            <h1 className="font-semibold text-[15px] sm:text-base text-white lg:text-[#0F172A] tracking-tight truncate">
-              Total solution
-            </h1>
-          </div>
+              <div className="flex items-center justify-end gap-1 sm:gap-2 shrink-0 min-w-0">
+                <NotificationBellPanel
+                  subscriptions={realtimeNotifications.subscriptions}
+                  items={realtimeNotifications.items}
+                  unreadCount={realtimeNotifications.unreadCount}
+                  prefs={realtimeNotifications.prefs}
+                  browserPermission={realtimeNotifications.browserPermission}
+                  isChecking={realtimeNotifications.isChecking}
+                  lastCheckedAt={realtimeNotifications.lastCheckedAt}
+                  onCheckNow={() => {
+                    void realtimeNotifications.checkNow();
+                  }}
+                  onSelectNotification={handleSelectNotification}
+                  onMarkAllAsRead={realtimeNotifications.markAllAsRead}
+                  onClearAll={realtimeNotifications.clearAll}
+                  onToggleSound={realtimeNotifications.toggleSound}
+                  onToggleAutoSync={realtimeNotifications.toggleAutoSync}
+                  onToggleBrowserNotif={() => {
+                    void realtimeNotifications.toggleBrowserNotif();
+                  }}
+                />
 
-          <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 min-w-0">
-            <NotificationBellPanel
-              subscriptions={realtimeNotifications.subscriptions}
-              items={realtimeNotifications.items}
-              unreadCount={realtimeNotifications.unreadCount}
-              prefs={realtimeNotifications.prefs}
-              browserPermission={realtimeNotifications.browserPermission}
-              isChecking={realtimeNotifications.isChecking}
-              lastCheckedAt={realtimeNotifications.lastCheckedAt}
-              onCheckNow={() => {
-                void realtimeNotifications.checkNow();
-              }}
-              onSelectNotification={handleSelectNotification}
-              onMarkAllAsRead={realtimeNotifications.markAllAsRead}
-              onClearAll={realtimeNotifications.clearAll}
-              onToggleSound={realtimeNotifications.toggleSound}
-              onToggleAutoSync={realtimeNotifications.toggleAutoSync}
-              onToggleBrowserNotif={() => {
-                void realtimeNotifications.toggleBrowserNotif();
-              }}
-            />
-
-            <button
-              id="desktop-header-user-badge"
-              onClick={handleOpenRoleSwitcherModal}
-              className="flex items-center gap-2.5 px-2 sm:px-2.5 py-1.5 rounded-xl hover:bg-white/[0.08] lg:hover:bg-[#F1F5F9] active:bg-white/[0.12] lg:active:bg-slate-200/60 transition-colors text-left cursor-pointer min-w-0"
-              title={`โปรไฟล์ของ ${currentUser.name} — คลิกเพื่อดูหรือแก้ไขข้อมูลส่วนตัว`}
-            >
-              <UserAvatar
-                name={currentUser.name}
-                avatar={currentUser.avatar}
-                size="sm"
-                className="ring-1 ring-white/20 lg:ring-slate-200"
-              />
-              <div className="hidden sm:flex flex-col min-w-0">
-                <span className="text-[13px] font-semibold text-white lg:text-[#0F172A] leading-tight truncate max-w-[160px]">
-                  {currentUser.name}
-                </span>
-                <span className="text-[11px] text-slate-400 leading-tight truncate max-w-[160px]">
-                  {currentUser.position?.trim() || getRoleShortLabel(currentUser.role)}
-                </span>
+                <button
+                  id="desktop-header-user-badge"
+                  onClick={handleOpenRoleSwitcherModal}
+                  className="min-h-[40px] flex items-center gap-2 px-1.5 sm:px-2.5 py-1 rounded-xl hover:bg-white/[0.08] lg:hover:bg-[#F1F5F9] active:bg-white/[0.12] lg:active:bg-slate-200/60 transition-colors text-left cursor-pointer min-w-0"
+                  title={`โปรไฟล์ของ ${currentUser.name} — คลิกเพื่อดูหรือแก้ไขข้อมูลส่วนตัว`}
+                >
+                  <UserAvatar
+                    name={currentUser.name}
+                    avatar={currentUser.avatar}
+                    size="sm"
+                    className="ring-1 ring-white/20 lg:ring-slate-200"
+                  />
+                  <div className="hidden sm:flex flex-col min-w-0">
+                    <span className="text-[13px] font-semibold text-white lg:text-[#0F172A] leading-tight truncate max-w-[160px]">
+                      {currentUser.name}
+                    </span>
+                    <span className="text-[11px] text-slate-400 leading-tight truncate max-w-[160px]">
+                      {currentUser.position?.trim() || getRoleShortLabel(currentUser.role)}
+                    </span>
+                  </div>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                </button>
               </div>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            </button>
-          </div>
-        </header>
+            </header>
+          );
+        })()}
 
         <main
           ref={mainContentRef}
           className={
             isFullViewportMapTab
-              ? 'flex-1 min-h-0 flex flex-col w-full max-w-[1600px] mx-auto px-2.5 sm:px-4 lg:px-6 py-2 sm:py-2.5 overflow-hidden'
-              : 'flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-7'
+              ? 'flex-1 min-h-0 flex flex-col w-full max-w-[1600px] mx-auto px-2 sm:px-4 lg:px-6 pt-2 pb-[68px] lg:py-2.5 overflow-hidden'
+              : activeTab === 'driver_jobs' ||
+                activeTab === 'driver_summary' ||
+                activeTab === 'driver_expenses'
+              ? 'flex-1 w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-6 pb-24 lg:pb-8'
+              : 'flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-24 sm:py-7 lg:pb-8'
           }
         >
           <Suspense fallback={<ViewLoadingFallback />}>

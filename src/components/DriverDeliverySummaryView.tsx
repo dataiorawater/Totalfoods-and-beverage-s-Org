@@ -707,31 +707,36 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
               <BarChart3 className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
+              <h1 className="hidden lg:block text-lg font-extrabold text-slate-900 leading-tight truncate">
                 สรุปผลการจัดส่ง
               </h1>
-              <p className="text-xs text-slate-500 mt-0.5 truncate">
+              <p className="text-xs sm:text-sm lg:text-xs font-bold lg:font-normal text-slate-900 lg:text-slate-500 lg:mt-0.5 truncate">
                 {canViewAllDrivers
-                  ? `ผู้ตรวจสอบ: ${currentUser.name} · เลือกดูสรุปรายสายรถได้`
-                  : `พนักงานขับรถ: ${currentUser.name}${
+                  ? `ผู้ตรวจสอบ: ${currentUser.name}`
+                  : `${currentUser.name}${
                       driverIdentity.primaryPlate ? ` · ทะเบียน ${driverIdentity.primaryPlate}` : ''
                     }`}
-                {lastRefreshedAt ? ` · อัปเดต ${lastRefreshedAt}` : ''}
               </p>
+              {lastRefreshedAt && (
+                <p className="text-[11px] text-slate-500 mt-0.5 truncate tabular-nums">
+                  อัปเดตล่าสุด {lastRefreshedAt}
+                  {canViewAllDrivers ? ' · เลือกดูสรุปรายสายรถได้' : ''}
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 overflow-x-auto">
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleCopyDaySummaryForLine}
               disabled={groupedStops.length === 0}
-              className="h-9 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              className="h-11 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.98] disabled:opacity-50 text-slate-700 text-xs font-bold sm:font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer"
             >
               {copiedFlag === 'summary' ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-600" />
               ) : (
-                <Share2 className="w-3.5 h-3.5 text-slate-500" />
+                <Share2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-500" />
               )}
               <span>{copiedFlag === 'summary' ? 'คัดลอกแล้ว' : 'สรุปส่ง LINE'}</span>
             </button>
@@ -740,7 +745,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
               <button
                 type="button"
                 onClick={onNavigateToDriverJobs}
-                className="h-9 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                className="hidden lg:inline-flex h-10 items-center justify-center gap-1.5 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
               >
                 <ClipboardCheck className="w-3.5 h-3.5 text-blue-600" />
                 <span>งานของฉัน</span>
@@ -762,9 +767,9 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
               type="button"
               onClick={() => loadData(false)}
               disabled={isLoading}
-              className="h-9 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap shrink-0 shadow-sm shadow-blue-600/20 transition-colors cursor-pointer"
+              className="h-11 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap shrink-0 shadow-sm shadow-blue-600/20 transition-all cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
               <span>รีเฟรช</span>
             </button>
           </div>
@@ -773,14 +778,14 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
         {/* Date Selector & Admin Driver Switcher */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pt-3 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="relative inline-flex items-center">
+            <label className="relative inline-flex items-center flex-1 sm:flex-initial">
               <Calendar className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
               <input
                 type="date"
                 value={selectedDate}
                 onChange={(e) => setSelectedDate(e.target.value)}
                 aria-label="เลือกวันที่สรุปผลการจัดส่ง"
-                className="min-h-[40px] pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50/70 text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                className="w-full sm:w-auto h-11 sm:h-10 pl-9 pr-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50/70 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
               />
             </label>
 
@@ -793,7 +798,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
                       key={d.date}
                       type="button"
                       onClick={() => setSelectedDate(d.date)}
-                      className={`h-9 px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                      className={`h-10 sm:h-9 px-3 rounded-xl text-xs font-bold whitespace-nowrap transition-colors active:scale-[0.97] cursor-pointer ${
                         active
                           ? 'bg-slate-900 text-white'
                           : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -817,7 +822,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
                 value={adminDriverFilter}
                 onChange={(e) => setAdminDriverFilter(e.target.value)}
                 aria-label="เลือกดูสรุปผลของคนขับ"
-                className="min-h-[40px] flex-1 sm:w-60 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                className="h-11 sm:h-10 flex-1 sm:w-60 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
               >
                 <option value="__all__">
                   ทุกสายรถ ({dateDriverOptions.reduce((s, d) => s + d.stopCount, 0)} จุด)

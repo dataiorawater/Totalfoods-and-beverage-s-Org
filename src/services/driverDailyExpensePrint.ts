@@ -91,18 +91,18 @@ export function buildDriverDailyExpensePrintHtml(record: DriverDailyExpenseLogRe
       const seqCell = row ? String(idx + 1) : '';
       const signatureCell =
         idx === 0
-          ? `<td class="sig-cell" rowspan="7"><div class="sig-space"></div></td>`
+          ? `<td class="sig-cell" rowspan="7">&nbsp;</td>`
           : '';
       return `
         <tr class="data-row">
-          <td class="col-seq center">${escapeHtml(seqCell)}</td>
-          <td class="col-mile center num">${escapeHtml(row?.startMileage || '')}</td>
-          <td class="col-mile center num">${escapeHtml(row?.endMileage || '')}</td>
-          <td class="col-doc center">${escapeHtml(row?.docNo || '')}</td>
-          <td class="col-customer left">${escapeHtml(row?.customerRoute || '')}</td>
-          <td class="col-pack center num">${escapeHtml(formatPackOrBlank(row?.qty350ml))}</td>
-          <td class="col-pack center num">${escapeHtml(formatPackOrBlank(row?.qty600ml))}</td>
-          <td class="col-pack center num">${escapeHtml(formatPackOrBlank(row?.qty1500ml))}</td>
+          <td class="center">${escapeHtml(seqCell)}</td>
+          <td class="center num">${escapeHtml(row?.startMileage || '')}</td>
+          <td class="center num">${escapeHtml(row?.endMileage || '')}</td>
+          <td class="center">${escapeHtml(row?.docNo || '')}</td>
+          <td class="left" colspan="2">${escapeHtml(row?.customerRoute || '')}</td>
+          <td class="center num">${escapeHtml(formatPackOrBlank(row?.qty350ml))}</td>
+          <td class="center num">${escapeHtml(formatPackOrBlank(row?.qty600ml))}</td>
+          <td class="center num">${escapeHtml(formatPackOrBlank(row?.qty1500ml))}</td>
           ${signatureCell}
         </tr>
       `;
@@ -154,7 +154,6 @@ export function buildDriverDailyExpensePrintHtml(record: DriverDailyExpenseLogRe
       display: flex;
       flex-direction: column;
       justify-content: flex-start;
-      overflow: hidden;
     }
 
     /* Screen-only subtle midpoint guide showing exact half of A4 (148.5mm); hidden when printing */
@@ -162,7 +161,7 @@ export function buildDriverDailyExpensePrintHtml(record: DriverDailyExpenseLogRe
       display: none;
     }
 
-    /* Official Company Header (~25mm height) */
+    /* Official Company Header (~24.5mm height) */
     .company-header {
       display: flex;
       align-items: center;
@@ -239,29 +238,41 @@ export function buildDriverDailyExpensePrintHtml(record: DriverDailyExpenseLogRe
       flex-shrink: 0;
     }
 
-    /* Outer Box matching original printed sheet (~110mm height) */
-    .form-frame {
-      border: 1.5px solid #111827;
+    /* Single Unified 10-Column Table: guarantees 100% continuous straight vertical & horizontal lines with zero breaks */
+    table.unified-form-table {
       width: 100%;
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
+      height: 110mm;
+      border-collapse: collapse;
+      table-layout: fixed;
+      border: 1.5px solid #111827;
+      background: #ffffff;
     }
 
-    /* Top Title & Vehicle/Driver/Date Strip */
+    table.unified-form-table th,
+    table.unified-form-table td {
+      border: 1px solid #111827;
+      padding: 1.5px 4px;
+      vertical-align: middle;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Row 0: Form Title & Vehicle/Driver/Date Strip */
+    table.unified-form-table tr.meta-row td {
+      height: 9mm;
+      padding: 0 8px 3px 8px;
+      vertical-align: bottom;
+    }
+
     .form-meta-bar {
       display: flex;
       align-items: flex-end;
       justify-content: space-between;
       gap: 6px;
-      height: 9mm;
-      padding: 0 8px 4px 8px;
-      border-bottom: 1.2px solid #111827;
+      width: 100%;
       font-size: 11.5px;
       font-weight: 700;
       white-space: nowrap;
-      flex-shrink: 0;
     }
 
     .form-title-text {
@@ -308,31 +319,9 @@ export function buildDriverDailyExpensePrintHtml(record: DriverDailyExpenseLogRe
       padding: 0 2px 1px 2px;
     }
 
-    /* Main Delivery Table (~76.5mm height: 7.5mm header + 7 rows x ~9.8mm) */
-    table.delivery-table {
-      width: 100%;
-      flex: 1;
-      border-collapse: collapse;
-      table-layout: fixed;
-    }
-
-    table.delivery-table th,
-    table.delivery-table td {
-      border-right: 1px solid #111827;
-      border-bottom: 1px solid #111827;
-      padding: 1.5px 4px;
-      vertical-align: middle;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    table.delivery-table th:last-child,
-    table.delivery-table td:last-child {
-      border-right: none;
-    }
-
-    table.delivery-table thead th {
-      height: 7.5mm;
+    /* Row 1: Column Headers */
+    table.unified-form-table tr.header-row th {
+      height: 8mm;
       font-size: 11px;
       font-weight: 800;
       text-align: center;
@@ -341,85 +330,52 @@ export function buildDriverDailyExpensePrintHtml(record: DriverDailyExpenseLogRe
       padding: 1px 2px;
     }
 
-    table.delivery-table thead th.pack-hdr {
+    table.unified-form-table tr.header-row th.pack-hdr {
       font-size: 9.2px;
       letter-spacing: -0.2px;
     }
 
-    table.delivery-table tbody tr.data-row td {
-      height: 9.75mm;
+    /* Rows 2..8: 7 Delivery Rows (7 x 9.85mm = ~69mm) */
+    table.unified-form-table tr.data-row td {
+      height: 9.85mm;
       font-size: 11.2px;
       font-weight: 600;
     }
-
-    .col-seq { width: 5.5%; }
-    .col-mile { width: 10%; }
-    .col-doc { width: 11%; }
-    .col-customer { width: 25.5%; }
-    .col-pack { width: 8.5%; }
-    .col-sig { width: 12.5%; }
 
     .center { text-align: center; }
     .left { text-align: left; }
     .num { font-variant-numeric: tabular-nums; }
 
-    .sig-cell {
-      vertical-align: bottom !important;
+    table.unified-form-table td.sig-cell {
+      vertical-align: bottom;
       text-align: center;
-      padding: 4px !important;
+      padding: 4px;
     }
 
-    .sig-space {
-      height: 100%;
-    }
-
-    /* Bottom Expense Table (~24mm height: 8.5mm header + 15.5mm value) */
-    table.expense-table {
-      width: 100%;
-      height: 24mm;
-      border-collapse: collapse;
-      table-layout: fixed;
-      flex-shrink: 0;
-    }
-
-    table.expense-table th,
-    table.expense-table td {
-      border-right: 1px solid #111827;
-      border-bottom: 1px solid #111827;
-      padding: 2px 4px;
-      vertical-align: middle;
-      text-align: center;
-    }
-
-    table.expense-table tr:last-child td,
-    table.expense-table tr:last-child th {
-      border-bottom: none;
-    }
-
-    table.expense-table th:last-child,
-    table.expense-table td:last-child {
-      border-right: none;
-    }
-
-    .exp-title-cell {
-      width: 15.5%;
-      font-size: 11px;
+    /* Rows 9..10: Transport Expense Section (8.5mm header + 15.5mm values = 24mm) */
+    table.unified-form-table th.exp-title-cell {
+      font-size: 10.5px;
       font-weight: 800;
       text-align: center;
-      border-bottom: none !important;
+      line-height: 1.25;
+      padding: 2px 3px;
+      white-space: normal;
     }
 
-    .exp-hdr {
+    table.unified-form-table tr.exp-header-row th.exp-hdr {
       height: 8.5mm;
       font-size: 10.6px;
       font-weight: 800;
+      text-align: center;
       white-space: nowrap;
+      padding: 1px 2px;
     }
 
-    .exp-val {
+    table.unified-form-table tr.exp-value-row td.exp-val {
       height: 15.5mm;
       font-size: 12px;
       font-weight: 700;
+      text-align: center;
       font-variant-numeric: tabular-nums;
     }
 
@@ -488,76 +444,86 @@ export function buildDriverDailyExpensePrintHtml(record: DriverDailyExpenseLogRe
         </div>
       </div>
 
-      <!-- Bordered Form Frame -->
-      <div class="form-frame">
-        <!-- Title & Metadata Row -->
-        <div class="form-meta-bar">
-          <span class="form-title-text">ใบตรวจสอบการรับ-ส่งสินค้าประจำวัน</span>
-          <span class="meta-field">
-            <span>ทะเบียนรถ</span>
-            <span class="meta-line plate">${escapeHtml(record.vehiclePlate || '')}</span>
-          </span>
-          <span class="meta-field">
-            <span>พนักงานขับรถ/เด็กติดรถ</span>
-            <span class="meta-line driver">${escapeHtml(driverAndHelper)}</span>
-          </span>
-          <span class="meta-field">
-            <span>วันที่</span>
-            <span class="meta-line date-seg">${escapeHtml(dateParts.day)}</span>
-            <span>/</span>
-            <span class="meta-line date-seg">${escapeHtml(dateParts.month)}</span>
-            <span>/</span>
-            <span class="meta-line date-year">${escapeHtml(dateParts.yearBeShort)}</span>
-          </span>
-        </div>
+      <!-- Unified 10-Column Table (exact column alignment between delivery rows and expense rows) -->
+      <table class="unified-form-table">
+        <colgroup>
+          <col style="width: 11%;" />
+          <col style="width: 9.5%;" />
+          <col style="width: 9.5%;" />
+          <col style="width: 10%;" />
+          <col style="width: 10.5%;" />
+          <col style="width: 10.5%;" />
+          <col style="width: 9%;" />
+          <col style="width: 9%;" />
+          <col style="width: 9%;" />
+          <col style="width: 12%;" />
+        </colgroup>
+        <tbody>
+          <!-- Title & Metadata Row -->
+          <tr class="meta-row">
+            <td colspan="10">
+              <div class="form-meta-bar">
+                <span class="form-title-text">ใบตรวจสอบการรับ-ส่งสินค้าประจำวัน</span>
+                <span class="meta-field">
+                  <span>ทะเบียนรถ</span>
+                  <span class="meta-line plate">${escapeHtml(record.vehiclePlate || '')}</span>
+                </span>
+                <span class="meta-field">
+                  <span>พนักงานขับรถ/เด็กติดรถ</span>
+                  <span class="meta-line driver">${escapeHtml(driverAndHelper)}</span>
+                </span>
+                <span class="meta-field">
+                  <span>วันที่</span>
+                  <span class="meta-line date-seg">${escapeHtml(dateParts.day)}</span>
+                  <span>/</span>
+                  <span class="meta-line date-seg">${escapeHtml(dateParts.month)}</span>
+                  <span>/</span>
+                  <span class="meta-line date-year">${escapeHtml(dateParts.yearBeShort)}</span>
+                </span>
+              </div>
+            </td>
+          </tr>
 
-        <!-- Main 7-Row Delivery Table -->
-        <table class="delivery-table">
-          <thead>
-            <tr>
-              <th class="col-seq">ลำดับ</th>
-              <th class="col-mile">เลขไมล์ไป</th>
-              <th class="col-mile">เลขไมล์กลับ</th>
-              <th class="col-doc">เลขที่เอกสาร</th>
-              <th class="col-customer">ชื่อลูกค้า</th>
-              <th class="col-pack pack-hdr">IORA350 ML</th>
-              <th class="col-pack pack-hdr">IORA600 ML</th>
-              <th class="col-pack pack-hdr">IORA1500 ML</th>
-              <th class="col-sig">พนักงานจัดส่ง</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${deliveryRowsHtml}
-          </tbody>
-        </table>
+          <!-- Delivery Table Headers -->
+          <tr class="header-row">
+            <th>ลำดับ</th>
+            <th>เลขไมล์ไป</th>
+            <th>เลขไมล์กลับ</th>
+            <th>เลขที่เอกสาร</th>
+            <th colspan="2">ชื่อลูกค้า</th>
+            <th class="pack-hdr">IORA350 ML</th>
+            <th class="pack-hdr">IORA600 ML</th>
+            <th class="pack-hdr">IORA1500 ML</th>
+            <th>พนักงานจัดส่ง</th>
+          </tr>
 
-        <!-- Bottom 8-Column Transport Expenses Table -->
-        <table class="expense-table">
-          <tbody>
-            <tr>
-              <th class="exp-title-cell" rowspan="2">คิดค่าใช้จ่ายขนส่ง</th>
-              <th class="exp-hdr" style="width:10.5%;">เบิกเงินไป</th>
-              <th class="exp-hdr" style="width:10.5%;">เติมน้ำมัน</th>
-              <th class="exp-hdr" style="width:11%;">เลขไมล์เติม</th>
-              <th class="exp-hdr" style="width:10.5%;">ค่าทางด่วน</th>
-              <th class="exp-hdr" style="width:10.5%;">ค่าที่จอดรถ</th>
-              <th class="exp-hdr" style="width:10%;">เบี้ยเลี้ยง</th>
-              <th class="exp-hdr" style="width:10%;">เบิกเพิ่ม</th>
-              <th class="exp-hdr" style="width:11.5%;">อื่นๆ</th>
-            </tr>
-            <tr>
-              <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.cashAdvance))}</td>
-              <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.fuelCost))}</td>
-              <td class="exp-val">${escapeHtml(record.fuelMileage || '')}</td>
-              <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.tollFee))}</td>
-              <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.parkingFee))}</td>
-              <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.allowanceFee))}</td>
-              <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.extraAdvance))}</td>
-              <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.otherExpense))}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+          <!-- 7 Delivery Data Rows -->
+          ${deliveryRowsHtml}
+
+          <!-- Bottom 8-Column Transport Expenses Section (aligned straight with upper grid lines) -->
+          <tr class="exp-header-row">
+            <th class="exp-title-cell" rowspan="2">คิดค่าใช้จ่าย<br/>ขนส่ง</th>
+            <th class="exp-hdr">เบิกเงินไป</th>
+            <th class="exp-hdr">เติมน้ำมัน</th>
+            <th class="exp-hdr">เลขไมล์เติม</th>
+            <th class="exp-hdr">ค่าทางด่วน</th>
+            <th class="exp-hdr">ค่าที่จอดรถ</th>
+            <th class="exp-hdr">เบี้ยเลี้ยง</th>
+            <th class="exp-hdr">เบิกเพิ่ม</th>
+            <th class="exp-hdr" colspan="2">อื่นๆ</th>
+          </tr>
+          <tr class="exp-value-row">
+            <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.cashAdvance))}</td>
+            <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.fuelCost))}</td>
+            <td class="exp-val">${escapeHtml(record.fuelMileage || '')}</td>
+            <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.tollFee))}</td>
+            <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.parkingFee))}</td>
+            <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.allowanceFee))}</td>
+            <td class="exp-val">${escapeHtml(formatNumberOrBlank(record.extraAdvance))}</td>
+            <td class="exp-val" colspan="2">${escapeHtml(formatNumberOrBlank(record.otherExpense))}</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
     <div class="a4-half-guide">เส้นแบ่งกึ่งกลางกระดาษ A4 (148.5 มม. · ไม่แสดงขณะพิมพ์)</div>
   </div>

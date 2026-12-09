@@ -1815,35 +1815,40 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 sm:p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 shrink-0">
-              <Truck className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 shrink-0">
+              <Truck className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
+              <h1 className="hidden lg:block text-lg font-extrabold text-slate-900 leading-tight truncate">
                 งานจัดส่งของฉัน (ออนไลน์)
               </h1>
-              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+              <p className="text-xs sm:text-sm lg:text-xs font-bold lg:font-normal text-slate-900 lg:text-slate-500 lg:mt-0.5 truncate">
                 {canViewAllDrivers
-                  ? `ผู้ตรวจสอบ: ${currentUser.name} · เลือกดูงานรายสายคนขับได้`
-                  : `พนักงานขับรถ: ${currentUser.name}${
+                  ? `ผู้ตรวจสอบ: ${currentUser.name}`
+                  : `${currentUser.name}${
                       driverIdentity.primaryPlate ? ` · ทะเบียน ${driverIdentity.primaryPlate}` : ''
                     }`}
-                {lastRefreshedAt ? ` · อัปเดต ${lastRefreshedAt}` : ''}
               </p>
+              {lastRefreshedAt && (
+                <p className="text-[11px] text-slate-500 mt-0.5 truncate tabular-nums">
+                  อัปเดตล่าสุด {lastRefreshedAt}
+                  {canViewAllDrivers ? ' · เลือกดูงานรายสายคนขับได้' : ''}
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 overflow-x-auto">
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-1.5 shrink-0">
             <button
               type="button"
               onClick={handleCopyDaySummaryForLine}
               disabled={groupedStops.length === 0}
-              className="h-8 sm:h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              className="h-11 sm:h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.98] disabled:opacity-50 text-slate-700 text-xs font-bold sm:font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer"
             >
               {copiedTextFlag === 'summary' ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-600" />
               ) : (
-                <Share2 className="w-3.5 h-3.5 text-slate-500" />
+                <Share2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-500" />
               )}
               <span>{copiedTextFlag === 'summary' ? 'คัดลอกแล้ว' : 'ส่ง LINE'}</span>
             </button>
@@ -1852,7 +1857,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
               <button
                 type="button"
                 onClick={onNavigateToOnlineDelivery}
-                className="h-8 sm:h-9 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                className="hidden sm:inline-flex h-9 items-center justify-center gap-1.5 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
               >
                 <Package className="w-3.5 h-3.5 text-blue-600" />
                 <span>ข้อมูลส่ง</span>
@@ -1863,25 +1868,25 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
               type="button"
               onClick={() => loadData(false)}
               disabled={isLoading}
-              className="h-8 sm:h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap shrink-0 shadow-xs shadow-blue-600/20 transition-colors cursor-pointer"
+              className="h-11 sm:h-9 inline-flex items-center justify-center gap-1.5 px-3.5 rounded-xl sm:rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap shrink-0 shadow-xs shadow-blue-600/20 transition-all cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
               <span>รีเฟรช</span>
             </button>
           </div>
         </div>
 
         {/* Date Selector + Admin Driver Switcher Row */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <label className="relative inline-flex items-center">
-              <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="relative inline-flex items-center flex-1 sm:flex-initial">
+              <Calendar className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-400 absolute left-3 sm:left-2.5 pointer-events-none" />
               <input
                 type="date"
                 value={selectedDate}
                 onChange={(e) => setSelectedDate(e.target.value)}
                 aria-label="เลือกวันที่จัดส่ง"
-                className="h-9 pl-8 pr-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                className="w-full sm:w-auto h-11 sm:h-9 pl-9 sm:pl-8 pr-3 sm:pr-2.5 rounded-xl sm:rounded-lg border border-slate-200 bg-slate-50/70 text-sm sm:text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
               />
             </label>
 
@@ -1894,7 +1899,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                       key={d.date}
                       type="button"
                       onClick={() => setSelectedDate(d.date)}
-                      className={`h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                      className={`h-10 sm:h-9 px-3 rounded-xl sm:rounded-lg text-xs font-bold whitespace-nowrap transition-colors active:scale-[0.97] cursor-pointer ${
                         active
                           ? 'bg-slate-900 text-white'
                           : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -1918,7 +1923,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                 value={adminDriverFilter}
                 onChange={(e) => setAdminDriverFilter(e.target.value)}
                 aria-label="เลือกดูงานของคนขับ"
-                className="h-9 flex-1 sm:w-60 px-2.5 rounded-lg border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                className="h-11 sm:h-9 flex-1 sm:w-60 px-3 sm:px-2.5 rounded-xl sm:rounded-lg border border-slate-200 bg-white text-sm sm:text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
               >
                 <option value="__all__">
                   ทุกสายรถ ({dateDriverOptions.reduce((s, d) => s + d.stopCount, 0)} จุด)
@@ -1971,8 +1976,8 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
 
         {/* 1C: Shift-End Bulk Defer Action Row (shown only when driver has remaining pending stops) */}
         {canSubmitPod && pendingStops.length > 0 && (
-          <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100">
-            <span className="text-[11px] sm:text-xs text-slate-500 tabular-nums">
+          <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-slate-100">
+            <span className="text-xs text-slate-500 tabular-nums">
               คงเหลือรอส่ง{' '}
               <strong className="text-slate-800">{pendingStops.length} จุด</strong> (
               {pendingPacksTotal.toLocaleString()} แพค)
@@ -1984,9 +1989,9 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                 setBulkDeferCustomNote('');
                 setIsBulkDeferOpen(true);
               }}
-              className="min-h-[36px] px-3 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 active:bg-amber-200/70 text-amber-900 border border-amber-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+              className="w-full sm:w-auto min-h-[44px] sm:min-h-[36px] px-3.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 active:scale-[0.98] text-amber-900 border border-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
             >
-              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <Clock className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
               <span>ปิดรอบ / เลื่อนที่เหลือ ({pendingStops.length})</span>
             </button>
           </div>
@@ -2000,7 +2005,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       />
 
       {/* Filter Segmented Bar + Search */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-2.5 sm:p-3 flex flex-col md:flex-row items-stretch md:items-center gap-2">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-2.5 sm:p-3 flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
         <div
           role="tablist"
           aria-label="กรองสถานะจุดส่ง"
@@ -2008,11 +2013,11 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         >
           {(
             [
-              { id: 'all', label: `ทั้งหมด (${stats.totalStops})` },
-              { id: 'pending', label: `รอส่ง (${stats.pending})` },
-              { id: 'completed', label: `สำเร็จ (${stats.completed})` },
-              { id: 'issue', label: `ปัญหา (${stats.issues})` },
-            ] as Array<{ id: FilterMode; label: string }>
+              { id: 'all', label: `ทั้งหมด (${stats.totalStops})`, mobileLabel: `ทั้งหมด ${stats.totalStops}` },
+              { id: 'pending', label: `รอส่ง (${stats.pending})`, mobileLabel: `รอส่ง ${stats.pending}` },
+              { id: 'completed', label: `สำเร็จ (${stats.completed})`, mobileLabel: `สำเร็จ ${stats.completed}` },
+              { id: 'issue', label: `ปัญหา (${stats.issues})`, mobileLabel: `ปัญหา ${stats.issues}` },
+            ] as Array<{ id: FilterMode; label: string; mobileLabel: string }>
           ).map((tab) => {
             const active = filterMode === tab.id;
             return (
@@ -2022,35 +2027,36 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                 role="tab"
                 aria-selected={active}
                 onClick={() => setFilterMode(tab.id)}
-                className={`h-8 sm:h-9 px-1.5 sm:px-3 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                className={`h-11 sm:h-9 px-1.5 sm:px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-all active:scale-[0.98] cursor-pointer tabular-nums ${
                   active
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {tab.label}
+                <span className="sm:hidden">{tab.mobileLabel}</span>
+                <span className="hidden sm:inline">{tab.label}</span>
               </button>
             );
           })}
         </div>
 
         <div className="relative flex-1 min-w-0">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-slate-400 absolute left-3.5 sm:left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="ค้นหาเลขออเดอร์ ชื่อลูกค้า เบอร์โทร ที่อยู่ หรือรหัสไปรษณีย์..."
-            className="w-full h-9 sm:h-10 pl-9 pr-8 rounded-xl border border-slate-200 bg-slate-50/60 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+            className="w-full h-11 sm:h-10 pl-10 sm:pl-9 pr-9 rounded-xl border border-slate-200 bg-slate-50/60 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
               aria-label="ล้างคำค้นหา"
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           )}
         </div>
@@ -2476,19 +2482,19 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                   })()}
                 </div>
 
-                {/* Compact Mobile-Friendly Action Bar */}
-                <div className="flex items-center gap-1.5 pt-2 border-t border-slate-200/70">
+                {/* Mobile-Friendly Thumb-Zone Action Bar */}
+                <div className="flex items-center gap-2 sm:gap-1.5 pt-2.5 border-t border-slate-200/70">
                   {telHref ? (
                     <a
                       href={telHref}
-                      className="h-9 sm:h-10 inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+                      className="h-11 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-3 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.97] text-slate-800 text-sm sm:text-xs font-bold whitespace-nowrap shrink-0 transition-all"
                     >
-                      <Phone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <Phone className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-600 shrink-0" />
                       <span>โทร</span>
                     </a>
                   ) : (
-                    <span className="h-9 sm:h-10 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg border border-slate-200/60 bg-slate-100/70 text-slate-400 text-[11px] font-semibold whitespace-nowrap shrink-0 select-none">
-                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                    <span className="h-11 sm:h-10 inline-flex items-center justify-center gap-1 px-3 sm:px-2.5 rounded-xl sm:rounded-lg border border-slate-200/60 bg-slate-100/70 text-slate-400 text-xs sm:text-[11px] font-semibold whitespace-nowrap shrink-0 select-none">
+                      <Phone className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                       <span>ไม่มีเบอร์</span>
                     </span>
                   )}
@@ -2497,23 +2503,23 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                     href={mapsHref}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="h-9 sm:h-10 inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+                    className="h-11 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-3 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.97] text-slate-800 text-sm sm:text-xs font-bold whitespace-nowrap shrink-0 transition-all"
                   >
-                    <Navigation className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                    <Navigation className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-blue-600 shrink-0" />
                     <span>นำทาง</span>
                   </a>
 
                   {effectiveStatus === 'cancelled' ? (
-                    <div className="flex-1 h-9 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold whitespace-nowrap">
-                      <XCircle className="w-3.5 h-3.5 shrink-0" />
-                      <span>ยกเลิกด่วน · ห้ามนำส่ง (คืนคลัง)</span>
+                    <div className="flex-1 h-11 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl sm:rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold whitespace-nowrap">
+                      <XCircle className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                      <span>ยกเลิกด่วน · ห้ามนำส่ง</span>
                     </div>
                   ) : (
                     <button
                       type="button"
                       onClick={() => openPodModal(ord)}
                       disabled={!canSubmitPod}
-                      className={`flex-1 h-9 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50 ${
+                      className={`flex-1 h-11 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-3 rounded-xl sm:rounded-lg text-sm sm:text-xs font-bold whitespace-nowrap transition-all active:scale-[0.98] cursor-pointer disabled:opacity-50 ${
                         effectiveStatus === 'completed'
                           ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                           : effectiveStatus === 'deferred'
@@ -2521,7 +2527,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                           : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs shadow-blue-600/20'
                       }`}
                     >
-                      <Camera className="w-3.5 h-3.5 shrink-0" />
+                      <Camera className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                       <span>{pod ? 'แก้ไขผล' : 'ส่งงาน'}</span>
                       <ChevronRight className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
                     </button>

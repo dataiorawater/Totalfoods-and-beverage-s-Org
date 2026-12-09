@@ -1020,56 +1020,71 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
   return (
     <div className="w-full max-w-[1440px] mx-auto space-y-4 pb-8">
       {/* Operational Header Bar */}
-      <div className="bg-white rounded-xl border border-slate-200 px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-start sm:items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
-            <Wallet className="w-5 h-5" />
+      <div className="bg-white rounded-2xl sm:rounded-xl border border-slate-200 px-3.5 py-3 sm:px-4 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-2.5 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+              <Wallet className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="hidden lg:block text-lg font-bold text-slate-900 leading-tight truncate">
+                บันทึกค่าใช้จ่ายและใบตรวจสอบรับ-ส่งสินค้าประจำวัน
+              </h1>
+              <p className="text-xs sm:text-sm lg:hidden font-bold text-slate-900 leading-tight truncate">
+                ใบตรวจสอบรับ-ส่งสินค้าประจำวัน
+              </p>
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+                <span className="hidden sm:inline">ฐานข้อมูล Total_DB_Online · ชีท DriverDailyExpenseLog · </span>
+                {existingSavedLog ? `บันทึกล่าสุด ${existingSavedLog.updatedBy || '-'}` : 'ยังไม่บันทึกวันนี้'}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight truncate">
-              บันทึกค่าใช้จ่ายและใบตรวจสอบรับ-ส่งสินค้าประจำวัน
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5 truncate">
-              ฐานข้อมูล Total_DB_Online · ชีท DriverDailyExpenseLog
-              {existingSavedLog ? ` · บันทึกล่าสุด ${existingSavedLog.updatedBy || '-'}` : ' · ยังไม่บันทึกวันนี้'}
-            </p>
-          </div>
+
+          <button
+            type="button"
+            onClick={() => loadData(false)}
+            disabled={isLoading}
+            aria-label="รีเฟรชข้อมูล"
+            className="lg:hidden w-10 h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-95 text-slate-700 inline-flex items-center justify-center shrink-0 transition-all cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+          </button>
         </div>
 
-        {/* Controls: Sub-tabs + Refresh */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {/* Controls: Sub-tabs + Desktop Refresh */}
+        <div className="flex items-center gap-2 shrink-0 w-full lg:w-auto">
           <div
             role="tablist"
             aria-label="มุมมองเมนูบันทึกค่าใช้จ่าย"
-            className="inline-flex items-center bg-slate-100 p-1 rounded-lg gap-1"
+            className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex items-center bg-slate-100 p-1 rounded-xl sm:rounded-lg gap-1"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeSubTab === 'form'}
               onClick={() => setActiveSubTab('form')}
-              className={`h-9 px-3.5 rounded-md text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+              className={`h-11 sm:h-9 px-3 sm:px-3.5 rounded-lg sm:rounded-md text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all active:scale-[0.98] cursor-pointer ${
                 activeSubTab === 'form'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <ClipboardList className="w-3.5 h-3.5" />
-              <span>ฟอร์มบันทึกประจำวัน</span>
+              <ClipboardList className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <span>ฟอร์มประจำวัน</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={activeSubTab === 'history'}
               onClick={() => setActiveSubTab('history')}
-              className={`h-9 px-3.5 rounded-md text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer tabular-nums ${
+              className={`h-11 sm:h-9 px-3 sm:px-3.5 rounded-lg sm:rounded-md text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all active:scale-[0.98] cursor-pointer tabular-nums ${
                 activeSubTab === 'history'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <History className="w-3.5 h-3.5" />
-              <span>ประวัติย้อนหลัง ({visibleHistoryLogs.length})</span>
+              <History className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <span>ประวัติ ({visibleHistoryLogs.length})</span>
             </button>
           </div>
 
@@ -1077,7 +1092,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
             type="button"
             onClick={() => loadData(false)}
             disabled={isLoading}
-            className="h-10 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+            className="hidden lg:inline-flex h-10 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             <span>รีเฟรช</span>
@@ -1145,9 +1160,9 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                   <button
                     type="button"
                     onClick={handleSyncLatestDeliveryData}
-                    className="h-11 px-3.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                    className="w-full sm:w-auto h-11 px-3.5 rounded-xl sm:rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 active:scale-[0.98] text-blue-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all cursor-pointer"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
+                    <RefreshCw className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                     <span>ดึงสายวิ่งและยอดส่งจริงล่าสุด</span>
                   </button>
                 </div>
@@ -1306,7 +1321,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                 type="button"
                 onClick={handleAddDeliveryRow}
                 disabled={formState.deliveryRows.length >= MAX_DELIVERY_ROWS}
-                className="h-10 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer shrink-0"
+                className="w-full sm:w-auto h-11 sm:h-10 px-3.5 rounded-xl sm:rounded-lg bg-slate-900 hover:bg-slate-800 active:scale-[0.98] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all cursor-pointer shrink-0"
               >
                 <Plus className="w-4 h-4" />
                 <span>เพิ่มแถวรายการ</span>
@@ -1707,14 +1722,14 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                 ขนาดเอกสารพิมพ์: <strong className="text-slate-700">A4 แนวตั้ง (ครึ่งบนของหน้ากระดาษ)</strong>
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setPreviewRecord(buildRecordFromForm())}
-                  className="h-11 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer"
+                  className="h-11 px-3 sm:px-4 rounded-xl sm:rounded-lg border border-slate-300 bg-white hover:bg-slate-50 active:scale-[0.98] text-slate-800 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap transition-all cursor-pointer"
                 >
-                  <Eye className="w-4 h-4" />
-                  <span>ดูตัวอย่างใบพิมพ์</span>
+                  <Eye className="w-4 h-4 shrink-0" />
+                  <span>ดูตัวอย่าง</span>
                 </button>
 
                 <button
@@ -1724,17 +1739,17 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                     if (saved) await handlePrintRecord(saved);
                   }}
                   disabled={isSaving}
-                  className="h-11 px-4 rounded-lg border border-slate-900 bg-white hover:bg-slate-100 text-slate-900 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-50"
+                  className="h-11 px-3 sm:px-4 rounded-xl sm:rounded-lg border border-slate-900 bg-white hover:bg-slate-100 active:scale-[0.98] text-slate-900 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap transition-all cursor-pointer disabled:opacity-50"
                 >
-                  <Printer className="w-4 h-4" />
-                  <span>บันทึกและสั่งพิมพ์</span>
+                  <Printer className="w-4 h-4 shrink-0" />
+                  <span>บันทึกและพิมพ์</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void handleSaveRecord()}
                   disabled={isSaving}
-                  className="h-11 px-5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer"
+                  className="col-span-2 sm:col-span-1 h-12 sm:h-11 px-5 rounded-xl sm:rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-[0.98] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap shadow-sm shadow-blue-600/20 transition-all cursor-pointer"
                 >
                   {isSaving ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -1748,9 +1763,9 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           </div>
         </div>
       ) : (
-        /* Tab 2: History Table */
-        <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        /* Tab 2: History List (Mobile Cards + Desktop Table) */
+        <div className="bg-white rounded-2xl sm:rounded-xl border border-slate-200 p-3.5 sm:p-5 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-3">
             <div className="relative flex-1 max-w-md">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -1758,7 +1773,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
                 placeholder="ค้นหาทะเบียนรถ, ชื่อคนขับ, เด็กติดรถ, สายวิ่ง..."
-                className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                className="w-full h-11 sm:h-10 pl-9 pr-3 rounded-xl sm:rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
               />
             </div>
 
@@ -1768,13 +1783,13 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                 value={historyDateFilter}
                 onChange={(e) => setHistoryDateFilter(e.target.value)}
                 aria-label="กรองตามวันที่"
-                className="h-10 px-3 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800"
+                className="h-11 sm:h-10 flex-1 sm:flex-initial px-3 rounded-xl sm:rounded-lg border border-slate-300 text-sm sm:text-xs font-semibold text-slate-800"
               />
               {historyDateFilter && (
                 <button
                   type="button"
                   onClick={() => setHistoryDateFilter('')}
-                  className="h-10 px-2.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                  className="h-11 sm:h-10 px-3 rounded-xl sm:rounded-lg border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
                   ทุกวัน
                 </button>
@@ -1785,7 +1800,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                   value={historyDriverFilter}
                   onChange={(e) => setHistoryDriverFilter(e.target.value)}
                   aria-label="กรองตามพนักงานขับรถ"
-                  className="h-10 px-3 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 bg-white"
+                  className="h-11 sm:h-10 w-full sm:w-auto px-3 rounded-xl sm:rounded-lg border border-slate-300 text-sm sm:text-xs font-semibold text-slate-800 bg-white"
                 >
                   <option value="__all__">พนักงานขับรถทุกคน</option>
                   {driverOptions.map((opt) => (
@@ -1799,7 +1814,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           </div>
 
           {visibleHistoryLogs.length === 0 ? (
-            <div className="py-14 text-center space-y-2 border border-dashed border-slate-200 rounded-xl">
+            <div className="py-12 sm:py-14 text-center space-y-2 border border-dashed border-slate-200 rounded-xl px-4">
               <FileText className="w-8 h-8 text-slate-300 mx-auto" />
               <div className="text-sm font-bold text-slate-700">ยังไม่มีประวัติการบันทึก</div>
               <p className="text-xs text-slate-500">
@@ -1808,116 +1823,225 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveSubTab('form')}
-                className="mt-2 h-10 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                className="mt-2 h-11 sm:h-10 px-4 rounded-xl sm:rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
               >
                 ไปหน้าบันทึกข้อมูลวันนี้
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto border border-slate-200 rounded-lg">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-700">
-                    <th className="py-2.5 px-3 whitespace-nowrap">วันที่</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">ทะเบียนรถ</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">พนักงานขับรถ / เด็กติดรถ</th>
-                    <th className="py-2.5 px-3">สายวิ่งงาน</th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">350 / 600 / 1500</th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">เลขไมล์ (กม.)</th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">ค่าใช้จ่ายรวม</th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">จัดการ</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 text-xs sm:text-sm">
-                  {visibleHistoryLogs.map((rec) => (
-                    <tr key={rec.logId} className="hover:bg-slate-50/80">
-                      <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap tabular-nums">
-                        {formatThaiShortDate(rec.logDate)}
-                      </td>
-                      <td className="py-2.5 px-3 font-bold text-slate-800 whitespace-nowrap">
-                        {rec.vehiclePlate || '-'}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-800">
-                        <div className="font-semibold">{rec.driverName || '-'}</div>
-                        {rec.helperName && (
-                          <div className="text-[11px] text-slate-500">เด็กติดรถ: {rec.helperName}</div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-700 max-w-[240px] truncate">
-                        {rec.assignedRoutesSummary || '-'}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-semibold tabular-nums whitespace-nowrap text-slate-800">
-                        {rec.total350ml} / {rec.total600ml} / {rec.total1500ml}
-                      </td>
-                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap text-slate-700">
-                        {rec.startMileage || rec.endMileage ? (
-                          <div>
-                            <span className="font-semibold">
-                              {rec.startMileage || '-'} → {rec.endMileage || '-'}
+            <>
+              {/* Mobile Stacked History Cards */}
+              <div className="lg:hidden space-y-3">
+                {visibleHistoryLogs.map((rec) => (
+                  <article
+                    key={rec.logId}
+                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                          <span className="text-xs font-extrabold text-slate-900">
+                            {formatThaiShortDate(rec.logDate)}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-xs font-bold text-blue-700">
+                            {rec.vehiclePlate || '-'}
+                          </span>
+                        </div>
+                        <p className="text-sm font-bold text-slate-900 mt-0.5 truncate">
+                          {rec.driverName || '-'}
+                          {rec.helperName ? (
+                            <span className="text-xs font-normal text-slate-500">
+                              {' '}· เด็กติดรถ {rec.helperName}
                             </span>
-                            {rec.totalDistanceKm > 0 && (
-                              <div className="text-[11px] text-slate-500">
-                                ({rec.totalDistanceKm.toLocaleString('th-TH')} กม.)
-                              </div>
+                          ) : null}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0 tabular-nums">
+                        <div className="text-[11px] font-semibold text-slate-500">ค่าใช้จ่ายรวม</div>
+                        <div className="text-base font-extrabold text-slate-900">
+                          {rec.totalExpenseAmount.toLocaleString('th-TH', { maximumFractionDigits: 2 })} ฿
+                        </div>
+                      </div>
+                    </div>
+
+                    {rec.assignedRoutesSummary && (
+                      <p className="text-xs text-slate-700 bg-white rounded-lg border border-slate-200/80 px-2.5 py-2 leading-snug">
+                        <span className="font-bold text-slate-500">สายวิ่ง: </span>
+                        {rec.assignedRoutesSummary}
+                      </p>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                      <div className="rounded-lg bg-white border border-slate-200/80 px-2.5 py-2">
+                        <div className="text-[10px] font-semibold text-slate-500">แพ็ค (350/600/1500)</div>
+                        <div className="font-extrabold text-slate-900 mt-0.5">
+                          {rec.total350ml} / {rec.total600ml} / {rec.total1500ml}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white border border-slate-200/80 px-2.5 py-2">
+                        <div className="text-[10px] font-semibold text-slate-500">เลขไมล์ (กม.)</div>
+                        <div className="font-extrabold text-slate-900 mt-0.5 truncate">
+                          {rec.startMileage || rec.endMileage
+                            ? `${rec.startMileage || '-'} → ${rec.endMileage || '-'}`
+                            : '-'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-1">
+                      {isOwnTodayRecord(rec) && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenHistoryForEdit(rec)}
+                          className="h-11 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.98] text-slate-800 text-xs font-bold transition-all cursor-pointer"
+                        >
+                          แก้ไข
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setPreviewRecord(rec)}
+                        className="flex-1 h-11 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.98] text-slate-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                      >
+                        <Eye className="w-4 h-4" />
+                        <span>ดูตัวอย่าง</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePrintRecord(rec)}
+                        className="flex-1 h-11 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.98] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                      >
+                        <Printer className="w-4 h-4" />
+                        <span>สั่งพิมพ์</span>
+                      </button>
+                      {canViewAllDrivers && (
+                        <button
+                          type="button"
+                          disabled={deletingLogId === rec.logId}
+                          onClick={() => void handleDeleteLog(rec)}
+                          title="ลบรายการ"
+                          aria-label="ลบรายการ"
+                          className="w-11 h-11 rounded-xl border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 active:scale-95 inline-flex items-center justify-center shrink-0 transition-all cursor-pointer disabled:opacity-40"
+                        >
+                          {deletingLogId === rec.logId ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+
+              {/* Desktop History Table */}
+              <div className="hidden lg:block overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-700">
+                      <th className="py-2.5 px-3 whitespace-nowrap">วันที่</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">ทะเบียนรถ</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">พนักงานขับรถ / เด็กติดรถ</th>
+                      <th className="py-2.5 px-3">สายวิ่งงาน</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">350 / 600 / 1500</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">เลขไมล์ (กม.)</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">ค่าใช้จ่ายรวม</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">จัดการ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 text-xs sm:text-sm">
+                    {visibleHistoryLogs.map((rec) => (
+                      <tr key={rec.logId} className="hover:bg-slate-50/80">
+                        <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                          {formatThaiShortDate(rec.logDate)}
+                        </td>
+                        <td className="py-2.5 px-3 font-bold text-slate-800 whitespace-nowrap">
+                          {rec.vehiclePlate || '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-800">
+                          <div className="font-semibold">{rec.driverName || '-'}</div>
+                          {rec.helperName && (
+                            <div className="text-[11px] text-slate-500">เด็กติดรถ: {rec.helperName}</div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-700 max-w-[240px] truncate">
+                          {rec.assignedRoutesSummary || '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-semibold tabular-nums whitespace-nowrap text-slate-800">
+                          {rec.total350ml} / {rec.total600ml} / {rec.total1500ml}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap text-slate-700">
+                          {rec.startMileage || rec.endMileage ? (
+                            <div>
+                              <span className="font-semibold">
+                                {rec.startMileage || '-'} → {rec.endMileage || '-'}
+                              </span>
+                              {rec.totalDistanceKm > 0 && (
+                                <div className="text-[11px] text-slate-500">
+                                  ({rec.totalDistanceKm.toLocaleString('th-TH')} กม.)
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            '-'
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold tabular-nums whitespace-nowrap text-slate-900">
+                          {rec.totalExpenseAmount.toLocaleString('th-TH', { maximumFractionDigits: 2 })} บาท
+                        </td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {isOwnTodayRecord(rec) && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenHistoryForEdit(rec)}
+                                className="h-8 px-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                              >
+                                แก้ไข
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setPreviewRecord(rec)}
+                              className="h-8 px-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>ดู</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handlePrintRecord(rec)}
+                              className="h-8 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>พิมพ์</span>
+                            </button>
+                            {canViewAllDrivers && (
+                              <button
+                                type="button"
+                                disabled={deletingLogId === rec.logId}
+                                onClick={() => void handleDeleteLog(rec)}
+                                title="ลบรายการ"
+                                aria-label="ลบรายการ"
+                                className="w-8 h-8 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
+                              >
+                                {deletingLogId === rec.logId ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                              </button>
                             )}
                           </div>
-                        ) : (
-                          '-'
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-bold tabular-nums whitespace-nowrap text-slate-900">
-                        {rec.totalExpenseAmount.toLocaleString('th-TH', { maximumFractionDigits: 2 })} บาท
-                      </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          {isOwnTodayRecord(rec) && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenHistoryForEdit(rec)}
-                              className="h-8 px-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
-                            >
-                              แก้ไข
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setPreviewRecord(rec)}
-                            className="h-8 px-2.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>ดู</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handlePrintRecord(rec)}
-                            className="h-8 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            <span>พิมพ์</span>
-                          </button>
-                          {canViewAllDrivers && (
-                            <button
-                              type="button"
-                              disabled={deletingLogId === rec.logId}
-                              onClick={() => void handleDeleteLog(rec)}
-                              title="ลบรายการ"
-                              aria-label="ลบรายการ"
-                              className="w-8 h-8 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer disabled:opacity-40"
-                            >
-                              {deletingLogId === rec.logId ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Trash2 className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       )}

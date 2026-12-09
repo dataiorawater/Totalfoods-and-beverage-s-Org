@@ -1706,24 +1706,24 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                 </button>
 
                 {/* Manual Up/Down Sequence Reorder Buttons */}
-                <div className="flex flex-col gap-1 shrink-0">
+                <div className="flex flex-col gap-1.5 sm:gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => handleMoveStop(s.order.orderGroupKey, 'up')}
                     disabled={fullIdx <= 0}
                     aria-label="เลื่อนลำดับขึ้น"
-                    className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-30 flex items-center justify-center text-slate-600 cursor-pointer"
+                    className="w-10 h-10 sm:w-8 sm:h-8 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-30 flex items-center justify-center text-slate-600 transition-all cursor-pointer"
                   >
-                    <ArrowUp className="w-3.5 h-3.5" />
+                    <ArrowUp className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => handleMoveStop(s.order.orderGroupKey, 'down')}
                     disabled={fullIdx === -1 || fullIdx >= decoratedStops.length - 1}
                     aria-label="เลื่อนลำดับลง"
-                    className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-30 flex items-center justify-center text-slate-600 cursor-pointer"
+                    className="w-10 h-10 sm:w-8 sm:h-8 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-100 active:scale-95 disabled:opacity-30 flex items-center justify-center text-slate-600 transition-all cursor-pointer"
                   >
-                    <ArrowDown className="w-3.5 h-3.5" />
+                    <ArrowDown className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                   </button>
                 </div>
               </div>
@@ -1748,35 +1748,35 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       className="w-full h-full min-h-0 flex flex-col gap-2 overflow-hidden"
     >
       {/* Ultra-Compact Top Operational Control Bar */}
-      <div className="bg-white rounded-xl border border-slate-200/80 shadow-xs px-2.5 py-2 sm:px-3 sm:py-2 flex flex-col lg:flex-row lg:items-center justify-between gap-1.5 sm:gap-2 shrink-0">
-        {/* Row 1 on mobile: Title + Quick Actions (on desktop, title stays left and actions move right) */}
+      <div className="bg-white rounded-2xl sm:rounded-xl border border-slate-200/80 shadow-xs px-2.5 py-2 sm:px-3 sm:py-2 flex flex-col lg:flex-row lg:items-center justify-between gap-2 shrink-0">
+        {/* Row 1 on mobile: Status Summary + Touch-Friendly Quick Actions */}
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
-              <MapIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+              <MapIcon className="w-4 h-4" />
             </div>
-            <div className="flex items-baseline gap-1.5 min-w-0">
-              <h1 className="text-xs sm:text-sm font-extrabold text-slate-900 leading-none whitespace-nowrap">
+            <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 min-w-0">
+              <h1 className="hidden lg:block text-sm font-extrabold text-slate-900 leading-none whitespace-nowrap">
                 แผนที่จัดส่ง
               </h1>
-              <span className="text-[11px] text-slate-500 truncate tabular-nums">
+              <span className="text-xs sm:text-[11px] font-bold lg:font-normal text-slate-900 lg:text-slate-500 truncate tabular-nums">
                 เหลือ {counts.pending}/{counts.total} จุด
               </span>
             </div>
           </div>
 
-          {/* Mobile-only compact action buttons on Row 1 */}
+          {/* Mobile-only touch-sized action buttons on Row 1 */}
           <div className="flex lg:hidden items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={handleOptimizeRoute}
               disabled={isOptimizing || counts.pinned < 2}
-              className="h-8 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer"
+              className="h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.97] disabled:opacity-50 text-white text-xs font-bold whitespace-nowrap transition-all cursor-pointer"
             >
               {isOptimizing ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
-                <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                <Sparkles className="w-4 h-4 text-amber-300" />
               )}
               <span>เรียงใกล้สุด</span>
             </button>
@@ -1787,9 +1787,9 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
               disabled={isLoading}
               aria-label="รีเฟรชแผนที่"
               title="รีเฟรชแผนที่"
-              className="w-8 h-8 inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer shrink-0"
+              className="w-10 h-10 inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.97] text-slate-700 transition-all cursor-pointer shrink-0"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
@@ -1797,13 +1797,13 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
         {/* Row 2 on mobile / Right cluster on desktop: Date + Filter + Driver Switcher + Desktop Actions */}
         <div className="flex items-center gap-1.5 overflow-x-auto lg:overflow-visible shrink-0">
           <label className="relative inline-flex items-center shrink-0">
-            <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2 pointer-events-none" />
+            <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 lg:left-2 pointer-events-none" />
             <input
               type="date"
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
               aria-label="เลือกวันที่จัดส่ง"
-              className="h-8 pl-7 pr-2 rounded-lg border border-slate-200 bg-slate-50 text-[11px] sm:text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              className="h-10 lg:h-8 pl-8 lg:pl-7 pr-2 rounded-xl lg:rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
             />
           </label>
 
@@ -1811,14 +1811,14 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
           <div
             role="tablist"
             aria-label="กรองหมุดบนแผนที่"
-            className="h-8 inline-flex items-center bg-slate-100 p-0.5 rounded-lg gap-0.5 shrink-0"
+            className="h-10 lg:h-8 inline-flex items-center bg-slate-100 p-1 lg:p-0.5 rounded-xl lg:rounded-lg gap-0.5 shrink-0"
           >
             <button
               type="button"
               role="tab"
               aria-selected={stopFilter === 'pending'}
               onClick={() => setStopFilter('pending')}
-              className={`h-7 px-2 sm:px-2.5 rounded-md text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer tabular-nums ${
+              className={`h-8 lg:h-7 px-2.5 rounded-lg lg:rounded-md text-xs lg:text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer tabular-nums ${
                 stopFilter === 'pending'
                   ? 'bg-white text-blue-700 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -1831,7 +1831,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
               role="tab"
               aria-selected={stopFilter === 'all'}
               onClick={() => setStopFilter('all')}
-              className={`h-7 px-2 sm:px-2.5 rounded-md text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer tabular-nums ${
+              className={`h-8 lg:h-7 px-2.5 rounded-lg lg:rounded-md text-xs lg:text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer tabular-nums ${
                 stopFilter === 'all'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -1848,7 +1848,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                 value={adminDriverFilter}
                 onChange={(e) => setAdminDriverFilter(e.target.value)}
                 aria-label="เลือกสายคนขับ"
-                className="h-8 min-w-[110px] w-full lg:w-44 xl:w-48 px-2 rounded-lg border border-slate-200 bg-white text-[11px] sm:text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 truncate"
+                className="h-10 lg:h-8 min-w-[115px] w-full lg:w-44 xl:w-48 px-2.5 lg:px-2 rounded-xl lg:rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 truncate"
               >
                 <option value="__all__">
                   ทุกสาย ({dateDriverOptions.reduce((sum, d) => sum + d.stopCount, 0)})
@@ -1949,19 +1949,19 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
             )}
           </div>
 
-          {/* Floating Right Compact Map Controls */}
-          <div className="absolute top-2.5 right-2.5 z-[450] flex flex-col gap-1.5">
+          {/* Floating Right Touch-Friendly Map Controls */}
+          <div className="absolute top-2.5 right-2.5 z-[450] flex flex-col gap-2 sm:gap-1.5">
             <button
               type="button"
               onClick={() => locateDriverGps(true)}
               title="ตำแหน่งปัจจุบัน (GPS)"
               aria-label="ตำแหน่งปัจจุบัน (GPS)"
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 shadow-md flex items-center justify-center text-sky-600 hover:bg-sky-50 active:scale-95 transition-all cursor-pointer"
+              className="w-11 h-11 sm:w-10 sm:h-10 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 shadow-md flex items-center justify-center text-sky-600 hover:bg-sky-50 active:scale-95 transition-all cursor-pointer"
             >
               {isLocatingGps ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-4.5 h-4.5 sm:w-4 sm:h-4 animate-spin" />
               ) : (
-                <Crosshair className="w-4 h-4" />
+                <Crosshair className="w-4.5 h-4.5 sm:w-4 sm:h-4" />
               )}
             </button>
 
@@ -1970,9 +1970,9 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
               onClick={fitMapToStops}
               title="ซูมให้เห็นทุกหมุด"
               aria-label="ซูมให้เห็นทุกหมุด"
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 shadow-md flex items-center justify-center text-slate-700 hover:bg-slate-50 active:scale-95 transition-all cursor-pointer"
+              className="w-11 h-11 sm:w-10 sm:h-10 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 shadow-md flex items-center justify-center text-slate-700 hover:bg-slate-50 active:scale-95 transition-all cursor-pointer"
             >
-              <Maximize2 className="w-3.5 h-3.5" />
+              <Maximize2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             </button>
 
             <button
@@ -1980,10 +1980,10 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
               onClick={handleCycleTileStyle}
               title={`สลับแผนที่ (${TILE_LAYERS[tileStyle].label})`}
               aria-label="สลับรูปแบบแผนที่"
-              className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 shadow-md flex flex-col items-center justify-center text-slate-700 hover:bg-slate-50 active:scale-95 transition-all cursor-pointer"
+              className="w-11 h-11 sm:w-10 sm:h-10 rounded-xl bg-white/95 backdrop-blur-md border border-slate-200 shadow-md flex flex-col items-center justify-center text-slate-700 hover:bg-slate-50 active:scale-95 transition-all cursor-pointer"
             >
-              <Layers className="w-3.5 h-3.5" />
-              <span className="text-[8px] font-bold leading-none mt-0.5">
+              <Layers className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              <span className="text-[9px] sm:text-[8px] font-bold leading-none mt-0.5">
                 {TILE_LAYERS[tileStyle].shortLabel}
               </span>
             </button>
@@ -1994,10 +1994,10 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
               onClick={() => setIsSequenceDrawerOpen(true)}
               title="ดูรายการลำดับทั้งหมด"
               aria-label="ดูรายการลำดับทั้งหมด"
-              className="lg:hidden w-9 h-9 rounded-xl bg-blue-600 text-white shadow-md flex flex-col items-center justify-center hover:bg-blue-700 active:scale-95 transition-all cursor-pointer"
+              className="lg:hidden w-11 h-11 rounded-xl bg-blue-600 text-white shadow-md flex flex-col items-center justify-center hover:bg-blue-700 active:scale-95 transition-all cursor-pointer"
             >
-              <ListOrdered className="w-3.5 h-3.5" />
-              <span className="text-[8px] font-extrabold leading-none mt-0.5 tabular-nums">
+              <ListOrdered className="w-4 h-4" />
+              <span className="text-[9px] font-extrabold leading-none mt-0.5 tabular-nums">
                 {visibleStops.length}
               </span>
             </button>
@@ -2036,8 +2036,8 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Compact Prev / Next Stop + Close/Hide Card Buttons */}
-                  <div className="flex items-center gap-1 shrink-0">
+                  {/* Touch-Sized Prev / Next Stop + Close/Hide Card Buttons */}
+                  <div className="flex items-center gap-1.5 sm:gap-1 shrink-0">
                     {visibleStops.length > 1 && (
                       <>
                         <button
@@ -2048,9 +2048,9 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                             focusStopOnMap(visibleStops[prevIdx].order.orderGroupKey);
                           }}
                           aria-label="จุดก่อนหน้า"
-                          className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center text-slate-700 cursor-pointer"
+                          className="w-10 h-10 sm:w-9 sm:h-9 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 active:scale-95 flex items-center justify-center text-slate-700 transition-all cursor-pointer"
                         >
-                          <ChevronLeft className="w-4 h-4" />
+                          <ChevronLeft className="w-4.5 h-4.5 sm:w-4 sm:h-4" />
                         </button>
                         <button
                           type="button"
@@ -2059,9 +2059,9 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                             focusStopOnMap(visibleStops[nextIdx].order.orderGroupKey);
                           }}
                           aria-label="จุดถัดไป"
-                          className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center text-slate-700 cursor-pointer"
+                          className="w-10 h-10 sm:w-9 sm:h-9 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 active:scale-95 flex items-center justify-center text-slate-700 transition-all cursor-pointer"
                         >
-                          <ChevronRight className="w-4 h-4" />
+                          <ChevronRight className="w-4.5 h-4.5 sm:w-4 sm:h-4" />
                         </button>
                       </>
                     )}
@@ -2070,9 +2070,9 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                       onClick={() => setIsStopCardVisible(false)}
                       title="ซ่อนการ์ดข้อมูลจุดส่ง"
                       aria-label="ซ่อนการ์ดข้อมูลจุดส่ง"
-                      className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 flex items-center justify-center text-slate-500 hover:text-slate-800 cursor-pointer"
+                      className="w-10 h-10 sm:w-9 sm:h-9 rounded-xl sm:rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 active:scale-95 flex items-center justify-center text-slate-500 hover:text-slate-800 transition-all cursor-pointer"
                     >
-                      <X className="w-4 h-4" />
+                      <X className="w-4.5 h-4.5 sm:w-4 sm:h-4" />
                     </button>
                   </div>
                 </div>
@@ -2125,29 +2125,29 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                   )}
                 </div>
 
-                {/* 3 Compact Single-Line Primary CTAs */}
-                <div className="flex items-center gap-1.5">
+                {/* 3 Thumb-Zone Single-Line Primary CTAs */}
+                <div className="flex items-center gap-2 sm:gap-1.5 pt-0.5">
                   <a
                     href={getSingleStopNavHref(activeStop)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="h-9 sm:h-10 inline-flex items-center justify-center gap-1 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold whitespace-nowrap shrink-0 shadow-xs transition-colors"
+                    className="h-11 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-3 rounded-xl sm:rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-[0.97] text-white text-sm sm:text-xs font-bold whitespace-nowrap shrink-0 shadow-xs transition-all"
                   >
-                    <Navigation className="w-3.5 h-3.5 shrink-0" />
+                    <Navigation className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                     <span>นำทาง</span>
                   </a>
 
                   {activeTelHref ? (
                     <a
                       href={activeTelHref}
-                      className="h-9 sm:h-10 inline-flex items-center justify-center gap-1 px-3 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+                      className="h-11 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-3 rounded-xl sm:rounded-lg border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.97] text-slate-800 text-sm sm:text-xs font-bold whitespace-nowrap shrink-0 transition-all"
                     >
-                      <Phone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <Phone className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-600 shrink-0" />
                       <span>โทร</span>
                     </a>
                   ) : (
-                    <span className="h-9 sm:h-10 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg border border-slate-200/70 bg-slate-100 text-slate-400 text-[11px] font-semibold whitespace-nowrap shrink-0 select-none">
-                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                    <span className="h-11 sm:h-10 inline-flex items-center justify-center gap-1 px-3 sm:px-2.5 rounded-xl sm:rounded-lg border border-slate-200/70 bg-slate-100 text-slate-400 text-xs sm:text-[11px] font-semibold whitespace-nowrap shrink-0 select-none">
+                      <Phone className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                       <span>ไม่มีเบอร์</span>
                     </span>
                   )}
@@ -2166,7 +2166,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                       setPodModalOrder(activeStop.order);
                     }}
                     disabled={!canSubmitPod || activeStop.status === 'cancelled'}
-                    className={`flex-1 h-9 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg text-white text-xs font-bold whitespace-nowrap shadow-xs transition-colors cursor-pointer disabled:opacity-50 ${
+                    className={`flex-1 h-11 sm:h-10 inline-flex items-center justify-center gap-1.5 px-3.5 sm:px-3 rounded-xl sm:rounded-lg text-white text-sm sm:text-xs font-bold whitespace-nowrap shadow-xs transition-all active:scale-[0.98] cursor-pointer disabled:opacity-50 ${
                       activeStop.status === 'cancelled'
                         ? 'bg-rose-600'
                         : activeStop.status === 'completed'
@@ -2175,9 +2175,9 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
                     }`}
                   >
                     {activeStop.status === 'completed' ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <CheckCircle2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                     ) : (
-                      <Camera className="w-3.5 h-3.5 shrink-0" />
+                      <Camera className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
                     )}
                     <span>{activeStop.pod ? 'แก้ไขผล' : 'ส่งงาน'}</span>
                   </button>
@@ -2192,7 +2192,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
               <button
                 type="button"
                 onClick={() => setIsStopCardVisible(true)}
-                className="pointer-events-auto h-9 sm:h-10 max-w-full inline-flex items-center gap-2 px-3.5 rounded-xl bg-white/96 backdrop-blur-md border border-slate-200 shadow-lg hover:bg-slate-50 active:scale-[0.98] transition-all cursor-pointer"
+                className="pointer-events-auto h-11 sm:h-10 max-w-full inline-flex items-center gap-2 px-4 sm:px-3.5 rounded-xl bg-white/96 backdrop-blur-md border border-slate-200 shadow-lg hover:bg-slate-50 active:scale-[0.98] transition-all cursor-pointer"
               >
                 <span
                   className="w-5 h-5 rounded-full text-white text-[10px] font-extrabold flex items-center justify-center shrink-0 tabular-nums"

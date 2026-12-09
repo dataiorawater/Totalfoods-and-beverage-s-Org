@@ -481,18 +481,25 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     [currentUser, effectiveRoles]
   );
 
+  const DRIVER_TAB_KEYS: NavTabId[] = ['driver_jobs', 'driver_map', 'driver_summary', 'driver_expenses'];
+  const isDriverActiveTab = DRIVER_TAB_KEYS.includes(activeTab);
+
+  const driverMobileBottomItems = useMemo(() => {
+    const driverGroup = navGroups.find((g) => g.key === 'driver');
+    return driverGroup ? driverGroup.items.filter((i) => Boolean(i.tab)) : [];
+  }, [navGroups]);
+
+  const useDriverMobileBar =
+    driverMobileBottomItems.length > 0 &&
+    (isDriverActiveTab ||
+      navGroups.every((g) => g.key === 'driver'));
+
   const dynamicMobileBottomItems = useMemo(() => {
+    if (useDriverMobileBar) return driverMobileBottomItems.slice(0, 4);
     if (hasFullSalesMobileBar) return [] as NavItemConfig[];
     const flatTabItems = navGroups.flatMap((g) => g.items).filter((i) => Boolean(i.tab));
-    return flatTabItems.slice(0, 4);
-  }, [hasFullSalesMobileBar, navGroups]);
-
-  const bottomBarTabSet = useMemo(() => {
-    if (hasFullSalesMobileBar) {
-      return new Set<string>(['dashboard', 'orders', 'checkin', 'customers', 'expenses']);
-    }
-    return new Set<string>(dynamicMobileBottomItems.map((i) => i.key));
-  }, [hasFullSalesMobileBar, dynamicMobileBottomItems]);
+    return flatTabItems.slice(0, 5);
+  }, [useDriverMobileBar, driverMobileBottomItems, hasFullSalesMobileBar, navGroups]);
 
   const mobileShortLabelMap: Record<string, string> = {
     dashboard: 'ยอดขาย',
@@ -503,7 +510,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     logistics_dashboard: 'สรุปจัดส่ง',
     logistics: 'แผนจัดส่ง',
     driver_jobs: 'งานของฉัน',
-    driver_map: 'แผนที่ลูกค้า',
+    driver_map: 'แผนที่',
     driver_summary: 'สรุปผล',
     driver_expenses: 'ค่าใช้จ่าย',
     store_daily_stock: 'นับสต๊อค',
@@ -751,15 +758,18 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       </aside>
 
       {/* =========================================================================
-          2. MOBILE BOTTOM NAVIGATION BAR (Style 3 Dark Obsidian Bar)
+          2. MOBILE BOTTOM NAVIGATION BAR (Thumb-Friendly Dark Obsidian Bar — No "เพิ่มเติม" Button)
          ========================================================================= */}
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0F172A] gpu-layer border-t border-slate-800 px-2 py-1.5 shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.35)]">
-        {hasFullSalesMobileBar ? (
+      <nav
+        aria-label="แถบเมนูหลักด้านล่าง"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0F172A]/95 backdrop-blur-md gpu-layer border-t border-slate-800 px-1.5 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.35)]"
+      >
+        {hasFullSalesMobileBar && !useDriverMobileBar ? (
           <div className="grid grid-cols-5 items-center">
             <button
               id="mobile-tab-dashboard"
               onClick={() => setActiveTab('dashboard')}
-              className={`flex flex-col items-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
                 activeTab === 'dashboard' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
               }`}
             >
@@ -770,7 +780,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
             <button
               id="mobile-tab-orders"
               onClick={() => setActiveTab('orders')}
-              className={`flex flex-col items-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
                 activeTab === 'orders' || activeTab === 'new_order'
                   ? 'text-white font-semibold'
                   : 'text-slate-400 font-medium'
@@ -810,7 +820,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
             <button
               id="mobile-tab-customers"
               onClick={() => setActiveTab('customers')}
-              className={`flex flex-col items-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
                 activeTab === 'customers' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
               }`}
             >
@@ -821,7 +831,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
             <button
               id="mobile-tab-expenses"
               onClick={() => setActiveTab('expenses')}
-              className={`flex flex-col items-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
                 activeTab === 'expenses' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
               }`}
             >
@@ -830,7 +840,19 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
             </button>
           </div>
         ) : (
-          <div className="flex items-center justify-around">
+          <div
+            className={`grid items-center gap-0.5 ${
+              dynamicMobileBottomItems.length === 1
+                ? 'grid-cols-1'
+                : dynamicMobileBottomItems.length === 2
+                ? 'grid-cols-2'
+                : dynamicMobileBottomItems.length === 3
+                ? 'grid-cols-3'
+                : dynamicMobileBottomItems.length === 5
+                ? 'grid-cols-5'
+                : 'grid-cols-4'
+            }`}
+          >
             {dynamicMobileBottomItems.map((item) => {
               const Icon = item.icon;
               const isActive =
@@ -841,17 +863,22 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
                   key={item.key}
                   id={`mobile-tab-${item.key}`}
                   onClick={() => item.tab && setActiveTab(item.tab)}
-                  className={`relative flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                    isActive ? 'text-white font-semibold' : 'text-slate-400 font-medium'
+                  className={`relative min-h-[52px] flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-xl text-[11px] leading-none transition-colors active:scale-[0.97] cursor-pointer ${
+                    isActive
+                      ? 'text-white font-bold bg-white/[0.08]'
+                      : 'text-slate-400 hover:text-slate-200 font-medium'
                   }`}
                 >
-                  <Icon className={`w-4.5 h-4.5 ${isActive ? 'text-[#3B82F6]' : ''}`} />
-                  <span className="truncate max-w-[68px]">
+                  {isActive && (
+                    <span className="absolute top-0 left-1/2 -translate-x-1/2 w-7 h-[2.5px] rounded-full bg-[#3B82F6]" />
+                  )}
+                  <Icon className={`w-5 h-5 shrink-0 ${isActive ? 'text-[#3B82F6]' : ''}`} />
+                  <span className="truncate max-w-full">
                     {mobileShortLabelMap[item.key] || item.label}
                   </span>
                   {item.badgeCount !== undefined && item.badgeCount > 0 && item.alertTone !== 'neutral' && (
                     <span
-                      className={`absolute top-0 right-1 min-w-[15px] h-[15px] px-1 rounded-full text-white text-[9px] font-semibold flex items-center justify-center leading-none ${
+                      className={`absolute top-1 right-2 min-w-[15px] h-[15px] px-1 rounded-full text-white text-[9px] font-semibold flex items-center justify-center leading-none ${
                         item.alertTone === 'rose' ? 'bg-rose-500' : 'bg-amber-500'
                       }`}
                     >
@@ -861,22 +888,9 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
                 </button>
               );
             })}
-
-            <button
-              id="mobile-tab-more"
-              onClick={() => setIsMobileMenuOpen(true)}
-              className={`flex flex-col items-center gap-1 py-1 px-2 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                isMobileMenuOpen || !bottomBarTabSet.has(activeTab)
-                  ? 'text-white font-semibold'
-                  : 'text-slate-400 font-medium'
-              }`}
-            >
-              <Menu className="w-4.5 h-4.5" />
-              <span>เพิ่มเติม</span>
-            </button>
           </div>
         )}
-      </div>
+      </nav>
 
       {/* MOBILE MORE MENU OVERLAY (Style 3 Dark Obsidian Left Drawer) */}
       {isMobileMenuOpen && (
