@@ -38,6 +38,7 @@ import {
   formatThaiCurrentDate,
   printCompletedJobsHiredDocument,
   printCoverSummaryVoucher,
+  resolveCompletedJobPlatform,
   splitBahtSatang,
 } from '../services/hiredVehicleDocumentExport';
 import {
@@ -1632,6 +1633,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         viewMode,
         skuMap: resolvedSkuMap,
         products: effectiveProducts,
+        globalWhtPercent: rateConfig.globalWhtPercent,
         totals: targetTotals,
       };
     },
@@ -1646,6 +1648,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       viewMode,
       resolvedSkuMap,
       effectiveProducts,
+      rateConfig.globalWhtPercent,
     ]
   );
 
@@ -3989,49 +3992,51 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
             {/* Printable Sheet Content */}
             <div className="p-6 overflow-y-auto print:overflow-visible print:p-2 space-y-4">
               {/* Document Header */}
-              <div className="flex items-start justify-between border-b-2 border-slate-900 pb-3">
-                <div className="flex items-center gap-3">
-                  <TotalEmblem className="w-10 h-10" />
-                  <div>
-                    <h2 className="text-base font-bold text-slate-900">
-                      {printTarget === 'all'
-                        ? isAccountingView
-                          ? 'รายงานสรุปค่าใช้จ่ายรถเงินสด — รูปแบบบัญชี'
-                          : 'รายงานสรุปค่าใช้จ่ายรถเงินสด (Completed_Jobs)'
-                        : 'ใบสำคัญจ่าย / สรุปค่าขนส่งรถเงินสด'}
-                    </h2>
-                    <p className="text-xs font-medium text-slate-700">
-                      บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด
-                    </p>
-                    <p className="text-xs text-slate-600">
-                      ช่วงข้อมูล: {activePeriodLabel} · สถานะตรวจสอบ: {checkedFilterLabel} · สถานะจัดส่ง: {deliveryStatusFilterLabel}
-                    </p>
+              <div className="border-b-2 border-slate-900 pb-2.5">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <TotalEmblem className="w-10 h-10" />
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">
+                        {printTarget === 'all'
+                          ? isAccountingView
+                            ? 'รายงานสรุปค่าใช้จ่ายรถเงินสด — รูปแบบบัญชี'
+                            : 'รายงานสรุปค่าใช้จ่ายรถเงินสด (Completed_Jobs)'
+                          : 'ใบสำคัญจ่าย / สรุปค่าขนส่งรถเงินสด'}
+                      </h2>
+                      <p className="text-xs font-medium text-slate-700">
+                        บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        ช่วงข้อมูล: {activePeriodLabel} · สถานะตรวจสอบ: {checkedFilterLabel} · สถานะจัดส่ง: {deliveryStatusFilterLabel}
+                      </p>
+                    </div>
                   </div>
-                </div>
-                <div className="text-right text-xs text-slate-600 space-y-0.5">
-                  <div>วันที่พิมพ์: {new Date().toLocaleDateString('th-TH')}</div>
-                  {printTarget !== 'all' && (
-                    <>
-                      <div className="font-bold text-slate-900 mt-0.5">
-                        ผู้รับงาน: {printTarget.assigneeName}
-                        {printTarget.driverPlate && printTarget.driverPlate !== printTarget.assigneeName
-                          ? ` (${printTarget.driverPlate})`
-                          : ''}
-                      </div>
-                      <div className="text-slate-700">
-                        ธนาคาร:{' '}
-                        <span className="font-semibold text-slate-900">
-                          {printTargetBankInfo?.bankName || '-'}
-                        </span>
-                      </div>
-                      <div className="text-slate-700">
-                        เลขที่บัญชี:{' '}
-                        <span className="font-mono font-semibold text-slate-900">
-                          {printTargetBankInfo?.bankAccountNumber || '-'}
-                        </span>
-                      </div>
-                    </>
-                  )}
+                  <div className="text-right text-xs text-slate-600 space-y-0.5 shrink-0">
+                    <div>วันที่พิมพ์: {new Date().toLocaleDateString('th-TH')}</div>
+                    {printTarget !== 'all' && (
+                      <>
+                        <div className="font-bold text-slate-900 mt-0.5">
+                          ผู้รับงาน: {printTarget.assigneeName}
+                          {printTarget.driverPlate && printTarget.driverPlate !== printTarget.assigneeName
+                            ? ` (${printTarget.driverPlate})`
+                            : ''}
+                        </div>
+                        <div className="text-slate-700">
+                          ธนาคาร:{' '}
+                          <span className="font-semibold text-slate-900">
+                            {printTargetBankInfo?.bankName || '-'}
+                          </span>
+                        </div>
+                        <div className="text-slate-700">
+                          เลขที่บัญชี:{' '}
+                          <span className="font-mono font-semibold text-slate-900">
+                            {printTargetBankInfo?.bankAccountNumber || '-'}
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -4040,20 +4045,20 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                 <table className="w-full min-w-[1040px] table-fixed text-[10px] leading-tight border-collapse border border-slate-300">
                   {isAccountingView ? (
                     <colgroup>
-                      <col style={{ width: '2.8%' }} />
-                      <col style={{ width: '6.2%' }} />
-                      <col style={{ width: '8.8%' }} />
-                      <col style={{ width: '8.6%' }} />
-                      <col style={{ width: '10.2%' }} />
-                      <col style={{ width: '10.0%' }} />
-                      <col style={{ width: '7.2%' }} />
-                      <col style={{ width: '12.6%' }} />
+                      <col style={{ width: '2.6%' }} />
+                      <col style={{ width: '6.0%' }} />
+                      <col style={{ width: '8.4%' }} />
+                      <col style={{ width: '6.0%' }} />
+                      <col style={{ width: '8.4%' }} />
+                      <col style={{ width: '9.8%' }} />
+                      <col style={{ width: '9.4%' }} />
+                      <col style={{ width: '7.0%' }} />
+                      <col style={{ width: '12.2%' }} />
                       <col style={{ width: '4.6%' }} />
-                      <col style={{ width: '4.8%' }} />
-                      <col style={{ width: '5.4%' }} />
+                      <col style={{ width: '5.6%' }} />
+                      <col style={{ width: '6.6%' }} />
                       <col style={{ width: '6.2%' }} />
-                      <col style={{ width: '5.8%' }} />
-                      <col style={{ width: '6.8%' }} />
+                      <col style={{ width: '7.2%' }} />
                     </colgroup>
                   ) : (
                     <colgroup>
@@ -4078,6 +4083,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                       <th className="border border-slate-700 py-1 px-1 text-center whitespace-nowrap">ลำดับ</th>
                       <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">วันที่จัดส่ง</th>
                       <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">ชื่อผู้รับงาน</th>
+                      {isAccountingView && (
+                        <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">แพลตฟอร์ม</th>
+                      )}
                       <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">หมายเลขคำสั่งซื้อ</th>
                       <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">ชื่อลูกค้า</th>
                       <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">สถานที่</th>
@@ -4092,9 +4100,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                           <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">350ML</th>
                           <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">600ml</th>
                           <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">1500 ml</th>
+                          <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">รวมแพ็ค</th>
                         </>
                       )}
-                      <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">รวมแพ็ค</th>
                       <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">ค่าขนส่ง/แพ็ค</th>
                       <th className="border border-slate-700 py-1 px-1.5 text-right whitespace-nowrap">รวมค่าขนส่ง</th>
                       <th className="border border-slate-700 py-1 px-1.5 text-right whitespace-nowrap">หัก ณ ที่จ่าย</th>
@@ -4107,6 +4115,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                           const lines = expandRowToAccountingLines(r, resolvedSkuMap, effectiveProducts);
                           const rs = lines.length > 1 ? lines.length : undefined;
                           const rowBg = orderIdx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white';
+                          const platformLabel = resolveCompletedJobPlatform(r);
                           return (
                             <React.Fragment key={r.record.uid}>
                               {lines.map((line) => (
@@ -4128,6 +4137,14 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                                       <td rowSpan={rs} className="border border-slate-300 py-0.5 px-1.5 align-middle">
                                         <div className="truncate" title={r.assigneeName}>
                                           {r.assigneeName}
+                                        </div>
+                                      </td>
+                                      <td
+                                        rowSpan={rs}
+                                        className="border border-slate-300 py-0.5 px-1.5 font-semibold text-slate-800 align-middle"
+                                      >
+                                        <div className="truncate" title={platformLabel}>
+                                          {platformLabel}
                                         </div>
                                       </td>
                                       <td
@@ -4165,12 +4182,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                                   </td>
                                   {line.isFirstLine && (
                                     <>
-                                      <td
-                                        rowSpan={rs}
-                                        className="border border-slate-300 py-0.5 px-1 text-right font-bold tabular-nums whitespace-nowrap align-middle"
-                                      >
-                                        {formatInt(r.totalPacks)}
-                                      </td>
                                       <td
                                         rowSpan={rs}
                                         className="border border-slate-300 py-0.5 px-1 text-right tabular-nums whitespace-nowrap align-middle"
@@ -4260,11 +4271,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   <tfoot>
                     {isAccountingView ? (
                       <tr className="bg-slate-100 font-bold">
-                        <td colSpan={8} className="border border-slate-300 py-1 px-2 text-right whitespace-nowrap">
+                        <td colSpan={9} className="border border-slate-300 py-1 px-2 text-right whitespace-nowrap">
                           รวมทั้งสิ้น ({formatInt(printRows.length)} รายการ)
-                        </td>
-                        <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
-                          {formatInt(printTotals.totalPacks)}
                         </td>
                         <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
                           {formatInt(printTotals.totalPacks)}

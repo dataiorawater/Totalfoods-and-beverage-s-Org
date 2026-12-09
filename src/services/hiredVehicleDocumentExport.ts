@@ -1,6 +1,7 @@
 import {
   CompletedJobDriverSummary,
   CompletedJobExpenseRow,
+  CompletedJobWhtPercent,
   FleetVehicle,
   HiredVehicleTripRecord,
   Product,
@@ -154,6 +155,7 @@ export interface CompletedJobsDocumentParams {
   viewMode?: HiredTableViewMode;
   skuMap?: ResolvedHiredSkuMap;
   products?: Product[];
+  globalWhtPercent?: CompletedJobWhtPercent;
   totals: {
     qty350ml: number;
     qty600ml: number;
@@ -163,6 +165,11 @@ export interface CompletedJobsDocumentParams {
     whtAmount: number;
     netPayable: number;
   };
+}
+
+export function resolveCompletedJobPlatform(row: CompletedJobExpenseRow): string {
+  const raw = String(row.record?.jobType || '').trim();
+  return raw || '-';
 }
 
 export interface LegacyHiredDocumentParams {
@@ -379,20 +386,20 @@ const COMPLETED_JOBS_14_COL_WIDTHS = [
 ] as const;
 
 const COMPLETED_JOBS_14_COL_WIDTHS_ACCOUNTING = [
-  '2.8%',  // 1. ลำดับ
-  '6.2%',  // 2. วันที่จัดส่ง
-  '8.8%',  // 3. ชื่อผู้รับงาน
-  '8.6%',  // 4. หมายเลขคำสั่งซื้อ
-  '10.2%', // 5. ชื่อลูกค้า
-  '10.0%', // 6. สถานที่
-  '7.2%',  // 7. รหัสสินค้า (SKU)
-  '12.6%', // 8. ชื่อสินค้า
-  '4.6%',  // 9. จำนวน
-  '4.8%',  // 10. รวมแพ็ค
-  '5.4%',  // 11. ค่าขนส่ง/แพ็ค
-  '6.2%',  // 12. รวมค่าขนส่ง
-  '5.8%',  // 13. หัก ณ ที่จ่าย
-  '6.8%',  // 14. คงเหลือยอดจ่าย
+  '2.6%',  // 1. ลำดับ
+  '6.0%',  // 2. วันที่จัดส่ง
+  '8.4%',  // 3. ชื่อผู้รับงาน
+  '6.0%',  // 4. แพลตฟอร์ม
+  '8.4%',  // 5. หมายเลขคำสั่งซื้อ
+  '9.8%',  // 6. ชื่อลูกค้า
+  '9.4%',  // 7. สถานที่
+  '7.0%',  // 8. รหัสสินค้า (SKU)
+  '12.2%', // 9. ชื่อสินค้า
+  '4.6%',  // 10. จำนวน
+  '5.6%',  // 11. ค่าขนส่ง/แพ็ค
+  '6.6%',  // 12. รวมค่าขนส่ง
+  '6.2%',  // 13. หัก ณ ที่จ่าย
+  '7.2%',  // 14. คงเหลือยอดจ่าย
 ] as const;
 
 function buildColGroupHtml(viewMode: HiredTableViewMode = 'size_columns'): string {
@@ -578,6 +585,7 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
           const lines = expandRowToAccountingLines(r, effectiveSkuMap, products);
           const rowBgClass = orderIdx % 2 === 1 ? 'order-even' : 'order-odd';
           const rs = lines.length > 1 ? ` rowspan="${lines.length}"` : '';
+          const platformLabel = resolveCompletedJobPlatform(r);
           return lines
             .map((line) => {
               if (line.isFirstLine) {
@@ -586,13 +594,13 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
         <td${rs} class="c num">${r.seq}</td>
         <td${rs} class="l nowrap num">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
         <td${rs} class="l"><div class="one-line">${escapeHtml(r.assigneeName)}</div></td>
+        <td${rs} class="l"><div class="one-line">${escapeHtml(platformLabel)}</div></td>
         <td${rs} class="l mono"><div class="one-line">${escapeHtml(r.orderNumber)}</div></td>
         <td${rs} class="l"><div class="one-line">${escapeHtml(r.customerName)}</div></td>
         <td${rs} class="l"><div class="one-line">${escapeHtml(r.locationText)}</div></td>
         <td class="l mono bold"><div class="one-line">${escapeHtml(line.sku)}</div></td>
         <td class="l"><div class="one-line">${escapeHtml(line.productName)}</div></td>
         <td class="r num">${fmtInt(line.qty)}</td>
-        <td${rs} class="r num bold">${fmtInt(r.totalPacks)}</td>
         <td${rs} class="r num">${fmtMoney(r.ratePerPack)}</td>
         <td${rs} class="r num">${fmtMoney(r.totalFreight)}</td>
         <td${rs} class="r num amber">${fmtMoney(r.whtAmount)}</td>
@@ -662,12 +670,26 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
       line-height: 1.15;
     }
     .header {
+      border-bottom: 1.5px solid #0F172A;
+      padding-bottom: 4px;
+      margin-bottom: 0;
+    }
+    .header-top {
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      border-bottom: 1.5px solid #0F172A;
-      padding-bottom: 4px;
-      margin-bottom: 5px;
+      gap: 10px;
+    }
+    th.doc-header-cell {
+      background: #FFFFFF;
+      color: #0F172A;
+      border: none;
+      padding: 0 0 5px 0;
+      text-align: left;
+      font-weight: 400;
+      white-space: normal;
+      overflow: visible;
+      text-overflow: clip;
     }
     .brand-title {
       font-family: 'Prompt', 'Sarabun', sans-serif;
@@ -841,49 +863,55 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
   </style>
 </head>
 <body>
-  <div class="header">
-    <div style="display:flex;align-items:center;gap:10px;">
-      ${buildTotalEmblemHtml(34, 'svg', 'totalEmblemCompletedPrintClip')}
-      <div>
-        <h1 class="brand-title">${escapeHtml(docTitle)}</h1>
-        <p class="brand-sub">
-          บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · แหล่งข้อมูล: Completed_Jobs
-        </p>
-        <p class="brand-sub">
-          ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะตรวจสอบ: ${escapeHtml(checkedFilterLabel)} · ทั้งหมด ${fmtInt(rows.length)} รายการ
-        </p>
-      </div>
-    </div>
-    <div class="meta-right">
-      <div class="meta-code">${escapeHtml(docCode)}</div>
-      <div>พิมพ์เมื่อ: ${escapeHtml(formatThaiNow())}</div>
-      ${
-        driverTarget
-          ? `<div style="font-weight:700;color:#0F172A;margin-top:1px;">ผู้รับงาน: ${escapeHtml(
-              driverTarget.assigneeName
-            )}${
-              driverTarget.driverPlate && driverTarget.driverPlate !== driverTarget.assigneeName
-                ? ` (${escapeHtml(driverTarget.driverPlate)})`
-                : ''
-            }</div>
-            <div style="color:#1E293B;">ธนาคาร: <strong style="color:#0F172A;">${escapeHtml(
-              driverBankInfo?.bankName || '-'
-            )}</strong></div>
-            <div style="color:#1E293B;">เลขที่บัญชี: <strong style="color:#0F172A;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHtml(
-              driverBankInfo?.bankAccountNumber || '-'
-            )}</strong></div>`
-          : ''
-      }
-    </div>
-  </div>
-
   <table>
     ${buildColGroupHtml(viewMode)}
     <thead>
       <tr>
+        <th colspan="14" class="doc-header-cell">
+          <div class="header">
+            <div class="header-top">
+              <div style="display:flex;align-items:center;gap:10px;">
+                ${buildTotalEmblemHtml(34, 'svg', 'totalEmblemCompletedPrintClip')}
+                <div>
+                  <h1 class="brand-title">${escapeHtml(docTitle)}</h1>
+                  <p class="brand-sub">
+                    บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · แหล่งข้อมูล: Completed_Jobs
+                  </p>
+                  <p class="brand-sub">
+                    ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะตรวจสอบ: ${escapeHtml(checkedFilterLabel)} · ทั้งหมด ${fmtInt(rows.length)} รายการ
+                  </p>
+                </div>
+              </div>
+              <div class="meta-right">
+                <div class="meta-code">${escapeHtml(docCode)}</div>
+                <div>พิมพ์เมื่อ: ${escapeHtml(formatThaiNow())}</div>
+                ${
+                  driverTarget
+                    ? `<div style="font-weight:700;color:#0F172A;margin-top:1px;">ผู้รับงาน: ${escapeHtml(
+                        driverTarget.assigneeName
+                      )}${
+                        driverTarget.driverPlate && driverTarget.driverPlate !== driverTarget.assigneeName
+                          ? ` (${escapeHtml(driverTarget.driverPlate)})`
+                          : ''
+                      }</div>
+                      <div style="color:#1E293B;">ธนาคาร: <strong style="color:#0F172A;">${escapeHtml(
+                        driverBankInfo?.bankName || '-'
+                      )}</strong></div>
+                      <div style="color:#1E293B;">เลขที่บัญชี: <strong style="color:#0F172A;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${escapeHtml(
+                        driverBankInfo?.bankAccountNumber || '-'
+                      )}</strong></div>`
+                    : ''
+                }
+              </div>
+            </div>
+          </div>
+        </th>
+      </tr>
+      <tr>
         <th class="c">ลำดับ</th>
         <th class="l">วันที่จัดส่ง</th>
         <th class="l">ชื่อผู้รับงาน</th>
+        ${isAccounting ? `<th class="l">แพลตฟอร์ม</th>` : ''}
         <th class="l">หมายเลขคำสั่งซื้อ</th>
         <th class="l">ชื่อลูกค้า</th>
         <th class="l">สถานที่</th>
@@ -894,9 +922,9 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
         <th class="r">จำนวน</th>`
             : `<th class="r">350ML</th>
         <th class="r">600ml</th>
-        <th class="r">1500 ml</th>`
+        <th class="r">1500 ml</th>
+        <th class="r">รวมแพ็ค</th>`
         }
-        <th class="r">รวมแพ็ค</th>
         <th class="r">ค่าขนส่ง/แพ็ค</th>
         <th class="r">รวมค่าขนส่ง</th>
         <th class="r">หัก ณ ที่จ่าย</th>
@@ -910,8 +938,7 @@ function buildCompletedJobsPrintHtml(params: CompletedJobsDocumentParams): strin
       ${
         isAccounting
           ? `<tr>
-        <td colspan="8" class="r">รวมทั้งสิ้น (${fmtInt(rows.length)} รายการ)</td>
-        <td class="r num">${fmtInt(totals.totalPacks)}</td>
+        <td colspan="9" class="r">รวมทั้งสิ้น (${fmtInt(rows.length)} รายการ)</td>
         <td class="r num">${fmtInt(totals.totalPacks)}</td>
         <td class="r">-</td>
         <td class="r num">${fmtMoney(totals.totalFreight)}</td>
@@ -1130,29 +1157,30 @@ export async function exportCompletedJobsHiredDocumentPdf(
         ? chunk
             .map(({ row: r, lines }, orderIdx) => {
               const bg = orderIdx % 2 === 1 ? '#F8FAFC' : '#FFFFFF';
-              const safeAssignee = truncateSingleLineVisual(r.assigneeName, 17);
-              const safeCustomer = truncateSingleLineVisual(r.customerName, 20);
+              const safeAssignee = truncateSingleLineVisual(r.assigneeName, 16);
+              const safeCustomer = truncateSingleLineVisual(r.customerName, 19);
               const safeOrder = truncateSingleLineVisual(r.orderNumber, 17);
-              const safeLocation = truncateSingleLineVisual(r.locationText, 20);
+              const safePlatform = truncateSingleLineVisual(resolveCompletedJobPlatform(r), 12);
+              const safeLocation = truncateSingleLineVisual(r.locationText, 19);
               const rs = lines.length > 1 ? ` rowspan="${lines.length}"` : '';
 
               return lines
                 .map((line) => {
                   const safeSku = truncateSingleLineVisual(line.sku, 14);
-                  const safeProduct = truncateSingleLineVisual(line.productName, 25);
+                  const safeProduct = truncateSingleLineVisual(line.productName, 24);
                   if (line.isFirstLine) {
                     return `
           <tr style="background-color:${bg};height:15px;">
             <td${rs} style="border:1px solid #CBD5E1;padding:1px 2px;text-align:center;color:#475569;white-space:nowrap;line-height:12px;vertical-align:middle;">${r.seq}</td>
             <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;white-space:nowrap;line-height:12px;vertical-align:middle;">${escapeHtml(r.deliveredDateDisplay || '-')}</td>
             <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;font-weight:600;color:#0F172A;overflow:hidden;vertical-align:middle;"><div style="${oneLineStyle}">${escapeHtml(safeAssignee)}</div></td>
+            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;font-weight:600;color:#1E293B;overflow:hidden;vertical-align:middle;"><div style="${oneLineStyle}">${escapeHtml(safePlatform)}</div></td>
             <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;font-family:monospace;font-size:8px;color:#334155;overflow:hidden;vertical-align:middle;"><div style="${oneLineStyle}">${escapeHtml(safeOrder)}</div></td>
             <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;color:#1E293B;overflow:hidden;vertical-align:middle;"><div style="${oneLineStyle}">${escapeHtml(safeCustomer)}</div></td>
             <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;color:#475569;overflow:hidden;vertical-align:middle;"><div style="${oneLineStyle}">${escapeHtml(safeLocation)}</div></td>
             <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;font-family:monospace;font-size:8px;font-weight:700;color:#1E293B;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeSku)}</div></td>
             <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:left;color:#0F172A;overflow:hidden;"><div style="${oneLineStyle}">${escapeHtml(safeProduct)}</div></td>
             <td style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#0F172A;white-space:nowrap;line-height:12px;">${fmtInt(line.qty)}</td>
-            <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;font-weight:700;color:#0F172A;white-space:nowrap;line-height:12px;vertical-align:middle;">${fmtInt(r.totalPacks)}</td>
             <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#334155;white-space:nowrap;line-height:12px;vertical-align:middle;">${fmtMoney(r.ratePerPack)}</td>
             <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;font-weight:600;color:#0F172A;white-space:nowrap;line-height:12px;vertical-align:middle;">${fmtMoney(r.totalFreight)}</td>
             <td${rs} style="border:1px solid #CBD5E1;padding:1px 3px;text-align:right;color:#B45309;white-space:nowrap;line-height:12px;vertical-align:middle;">${fmtMoney(r.whtAmount)}</td>
@@ -1201,10 +1229,9 @@ export async function exportCompletedJobsHiredDocumentPdf(
           ? `
           <tfoot>
             <tr style="background-color:#F1F5F9;font-weight:700;height:20px;">
-              <td colspan="8" style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 5px;text-align:right;color:#0F172A;white-space:nowrap;">
+              <td colspan="9" style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 5px;text-align:right;color:#0F172A;white-space:nowrap;">
                 รวมทั้งสิ้น (${fmtInt(rows.length)} รายการ)
               </td>
-              <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.totalPacks)}</td>
               <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtInt(totals.totalPacks)}</td>
               <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#64748B;white-space:nowrap;">-</td>
               <td style="border:1px solid #94A3B8;border-top:1.5px solid #0F172A;padding:2.5px 3px;text-align:right;color:#0F172A;white-space:nowrap;">${fmtMoney(totals.totalFreight)}</td>
@@ -1271,38 +1298,40 @@ export async function exportCompletedJobsHiredDocumentPdf(
         : '';
 
       pageEl.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1.5px solid #0F172A;padding-bottom:4px;margin-bottom:5px;">
-          <div style="display:flex;align-items:center;gap:10px;">
-            ${buildTotalEmblemHtml(34, 'img')}
-            <div>
-              <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:13.5px;font-weight:700;color:#0F172A;line-height:1.2;">
-                ${escapeHtml(docTitle)}
-              </div>
-              <div style="font-size:9.5px;color:#475569;margin-top:1px;line-height:1.2;">
-                บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะเช็ค: ${escapeHtml(checkedFilterLabel)}
+        <div style="border-bottom:1.5px solid #0F172A;padding-bottom:4px;margin-bottom:5px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              ${buildTotalEmblemHtml(34, 'img')}
+              <div>
+                <div style="font-family:'Prompt','Sarabun',sans-serif;font-size:13.5px;font-weight:700;color:#0F172A;line-height:1.2;">
+                  ${escapeHtml(docTitle)}
+                </div>
+                <div style="font-size:9.5px;color:#475569;margin-top:1px;line-height:1.2;">
+                  บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · ช่วงข้อมูล: ${escapeHtml(periodLabel)} · สถานะเช็ค: ${escapeHtml(checkedFilterLabel)}
+                </div>
               </div>
             </div>
-          </div>
-          <div style="text-align:right;font-size:8.5px;line-height:1.2;color:#334155;white-space:nowrap;">
-            <div style="font-weight:700;color:#1D4ED8;">หน้า ${pIdx + 1} / ${totalPages}</div>
-            <div>วันที่ออกเอกสาร: ${escapeHtml(printedAt)}</div>
-            ${
-              driverTarget
-                ? `<div style="font-weight:700;color:#0F172A;">ผู้รับงาน: ${escapeHtml(
-                    driverTarget.assigneeName
-                  )}${
-                    driverTarget.driverPlate && driverTarget.driverPlate !== driverTarget.assigneeName
-                      ? ` (${escapeHtml(driverTarget.driverPlate)})`
-                      : ''
-                  }</div>
-                  <div style="color:#1E293B;">ธนาคาร: <strong style="color:#0F172A;">${escapeHtml(
-                    driverBankInfo?.bankName || '-'
-                  )}</strong></div>
-                  <div style="color:#1E293B;">เลขที่บัญชี: <strong style="color:#0F172A;font-family:monospace;">${escapeHtml(
-                    driverBankInfo?.bankAccountNumber || '-'
-                  )}</strong></div>`
-                : `<div style="color:#475569;">จำนวนรายการทั้งหมด: ${fmtInt(rows.length)} รายการ</div>`
-            }
+            <div style="text-align:right;font-size:8.5px;line-height:1.2;color:#334155;white-space:nowrap;">
+              <div style="font-weight:700;color:#1D4ED8;">หน้า ${pIdx + 1} / ${totalPages}</div>
+              <div>วันที่ออกเอกสาร: ${escapeHtml(printedAt)}</div>
+              ${
+                driverTarget
+                  ? `<div style="font-weight:700;color:#0F172A;">ผู้รับงาน: ${escapeHtml(
+                      driverTarget.assigneeName
+                    )}${
+                      driverTarget.driverPlate && driverTarget.driverPlate !== driverTarget.assigneeName
+                        ? ` (${escapeHtml(driverTarget.driverPlate)})`
+                        : ''
+                    }</div>
+                    <div style="color:#1E293B;">ธนาคาร: <strong style="color:#0F172A;">${escapeHtml(
+                      driverBankInfo?.bankName || '-'
+                    )}</strong></div>
+                    <div style="color:#1E293B;">เลขที่บัญชี: <strong style="color:#0F172A;font-family:monospace;">${escapeHtml(
+                      driverBankInfo?.bankAccountNumber || '-'
+                    )}</strong></div>`
+                  : `<div style="color:#475569;">จำนวนรายการทั้งหมด: ${fmtInt(rows.length)} รายการ</div>`
+              }
+            </div>
           </div>
         </div>
 
@@ -1313,6 +1342,11 @@ export async function exportCompletedJobsHiredDocumentPdf(
               <th style="border:1px solid #334155;padding:2px 2px;text-align:center;font-weight:600;white-space:nowrap;">ลำดับ</th>
               <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">วันที่จัดส่ง</th>
               <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อผู้รับงาน</th>
+              ${
+                isAccounting
+                  ? `<th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">แพลตฟอร์ม</th>`
+                  : ''
+              }
               <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">หมายเลขคำสั่งซื้อ</th>
               <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">ชื่อลูกค้า</th>
               <th style="border:1px solid #334155;padding:2px 3px;text-align:left;font-weight:600;white-space:nowrap;">สถานที่</th>
@@ -1323,9 +1357,9 @@ export async function exportCompletedJobsHiredDocumentPdf(
               <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">จำนวน</th>`
                   : `<th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">350ML</th>
               <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">600ml</th>
-              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">1500 ml</th>`
+              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">1500 ml</th>
+              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">รวมแพ็ค</th>`
               }
-              <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">รวมแพ็ค</th>
               <th style="border:1px solid #334155;padding:2px 2px;text-align:right;font-weight:600;white-space:nowrap;">ค่าขนส่ง/แพ็ค</th>
               <th style="border:1px solid #334155;padding:2px 3px;text-align:right;font-weight:600;white-space:nowrap;">รวมค่าขนส่ง</th>
               <th style="border:1px solid #334155;padding:2px 3px;text-align:right;font-weight:600;white-space:nowrap;">หัก ณ ที่จ่าย</th>
