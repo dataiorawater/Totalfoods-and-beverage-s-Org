@@ -26,6 +26,7 @@ import {
   Receipt,
   Warehouse,
   Store,
+  Layers,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
 import {
@@ -52,6 +53,7 @@ export type NavTabId =
   | 'driver_expenses'
   | 'store_daily_stock'
   | 'store_warehouse_sales'
+  | 'store_paper_purchase'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -447,6 +449,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         title: 'ขายหน้าโกดัง',
         label: 'ขายหน้าโกดัง',
       },
+      {
+        key: 'store_paper_purchase',
+        sidebarId: 'sidebar-tab-store-paper-purchase',
+        tab: 'store_paper_purchase',
+        icon: Layers,
+        title: 'รับซื้อกระดาษรองน้ำ',
+        label: 'รับซื้อกระดาษรองน้ำ',
+      },
     ];
 
     const isItemPermitted = (item: NavItemConfig): boolean => {
@@ -542,6 +552,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     driver_expenses: 'ค่าใช้จ่าย',
     store_daily_stock: 'นับสต๊อค',
     store_warehouse_sales: 'ขายโกดัง',
+    store_paper_purchase: 'กระดาษรองน้ำ',
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',
     hired_vehicles: 'รถจ้าง',

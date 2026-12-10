@@ -249,6 +249,8 @@ export type PermissionKey =
   | 'store_daily_stock:edit'
   | 'store_warehouse_sales:view'
   | 'store_warehouse_sales:edit'
+  | 'store_paper_purchase:view'
+  | 'store_paper_purchase:edit'
   // 6. การจัดการ (System & Tools)
   | 'users:manage'
   | 'routes:manage'
@@ -887,3 +889,23 @@ export interface DriverDailyExpenseLogRecord {
   updatedBy: string;
   sheetsRowIndex?: number;
 }
+
+export interface WaterPaperPurchaseRecord {
+  id: string;
+  purchaseDate: string; // YYYY-MM-DD
+  vehicleId?: string;
+  plateNumber?: string;
+  sellerName: string; // ชื่อผู้ขายกระดาษ (จากฐานข้อมูลรถ)
+  bankName: string; // บัญชีธนาคาร (จากฐานข้อมูลรถ)
+  bankAccountNumber: string; // เลขที่บัญชี (จากฐานข้อมูลรถ)
+  sheetCount: number; // จำนวนแผ่น
+  pricePerSheet: number; // ราคา / แผ่น (ค่าเริ่มต้น 3 บาท)
+  totalAmount: number; // ยอดที่ต้องจ่าย (sheetCount * pricePerSheet)
+  note?: string;
+  recordedBy: string;
+  recordedById?: string;
+  createdAt: string;
+  updatedAt: string;
+  sheetsRowIndex?: number;
+}
+

@@ -25,7 +25,6 @@ import {
   ArrowRightCircle,
   Check,
   Copy,
-  CornerUpLeft,
   Download,
   Edit2,
   Loader2,
@@ -61,6 +60,22 @@ const CASE_STATUSES: readonly OnlineCustomerCaseStatus[] = [
   'ขนส่งไม่โทร',
   'ลูกค้าไม่พอใจ',
 ] as const;
+
+const ALL_CASE_TABS: readonly OnlineCustomerCaseTabType[] = [
+  'daily',
+  'pending_fix',
+  'complaint',
+] as const;
+
+const CASE_TAB_LABELS: Record<OnlineCustomerCaseTabType, string> = {
+  daily: 'ปัญหารายวัน',
+  pending_fix: 'ปัญหาที่ต้องแก้',
+  complaint: 'เรื่องร้องเรียน',
+};
+
+function hasCaseStatusColumn(tabType: OnlineCustomerCaseTabType): boolean {
+  return tabType === 'pending_fix' || tabType === 'complaint';
+}
 
 function getTodayBangkokIso(): string {
   try {
@@ -208,12 +223,11 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Quick-Add Bar state (remembers date, platform, and Tab 2 status across saves)
+  // Quick-Add Bar state (Daily tab only; remembers date and platform across saves)
   const [quickDate, setQuickDate] = useState<string>(() => getTodayBangkokIso());
   const [quickPlatform, setQuickPlatform] = useState<OnlineCustomerCasePlatform>('Shopee');
   const [quickOrderNumber, setQuickOrderNumber] = useState<string>('');
   const [quickNote, setQuickNote] = useState<string>('');
-  const [quickStatus, setQuickStatus] = useState<OnlineCustomerCaseStatus>('กำลังแก้ไข');
   const quickOrderInputRef = useRef<HTMLInputElement | null>(null);
 
   // Background FIFO sync queue & per-row sync state
@@ -284,8 +298,9 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   const [formNote, setFormNote] = useState<string>('');
   const [formStatus, setFormStatus] = useState<OnlineCustomerCaseStatus>('กำลังแก้ไข');
 
-  // Move Case Modal state (Daily -> Pending Fix or Pending Fix -> Daily)
+  // Move / Forward Case Modal state (between Daily, Pending Fix, and Complaint)
   const [movingCase, setMovingCase] = useState<OnlineCustomerCase | null>(null);
+  const [moveTargetTab, setMoveTargetTab] = useState<OnlineCustomerCaseTabType>('pending_fix');
   const [moveTargetStatus, setMoveTargetStatus] = useState<OnlineCustomerCaseStatus>('กำลังแก้ไข');
   const [moveExtraNote, setMoveExtraNote] = useState<string>('');
 
@@ -352,20 +367,33 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   const tabCounts = useMemo(() => {
     let daily = 0;
     let pendingFix = 0;
-    let pendingOpen = 0;
-    let pendingResolved = 0;
+    let complaint = 0;
+    let openCount = 0;
+    let resolvedCount = 0;
 
     for (const c of cases) {
       if (c.tabType === 'pending_fix') {
         pendingFix += 1;
-        if (c.status === 'แก้ไขสำเร็จ') pendingResolved += 1;
-        else pendingOpen += 1;
+        if (c.status === 'แก้ไขสำเร็จ') resolvedCount += 1;
+        else openCount += 1;
+      } else if (c.tabType === 'complaint') {
+        complaint += 1;
+        if (c.status === 'แก้ไขสำเร็จ') resolvedCount += 1;
+        else openCount += 1;
       } else {
         daily += 1;
       }
     }
-    return { daily, pendingFix, pendingOpen, pendingResolved };
+    return { daily, pendingFix, complaint, openCount, resolvedCount };
   }, [cases]);
+
+  const isActionableTab = hasCaseStatusColumn(activeSubTab);
+  const activeTabTotalCount =
+    activeSubTab === 'daily'
+      ? tabCounts.daily
+      : activeSubTab === 'pending_fix'
+      ? tabCounts.pendingFix
+      : tabCounts.complaint;
 
   // Shared filter matcher
   const matchesCommonFilters = useCallback(
@@ -388,18 +416,18 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     return cases.filter((c) => {
       if (c.tabType !== activeSubTab) return false;
       if (!matchesCommonFilters(c)) return false;
-      if (activeSubTab === 'pending_fix' && statusFilter !== 'all' && c.status !== statusFilter) {
+      if (isActionableTab && statusFilter !== 'all' && c.status !== statusFilter) {
         return false;
       }
       return true;
     });
-  }, [cases, activeSubTab, matchesCommonFilters, statusFilter]);
+  }, [cases, activeSubTab, isActionableTab, matchesCommonFilters, statusFilter]);
 
   const isTodayOnlyFilter = startDate === todayIso && endDate === todayIso;
   const isAllDatesFilter = !startDate && !endDate;
   const hasSecondaryFilters = Boolean(
     platformFilter !== 'all' ||
-      (activeSubTab === 'pending_fix' && statusFilter !== 'all') ||
+      (isActionableTab && statusFilter !== 'all') ||
       searchQuery.trim()
   );
   const hasActiveFilters = Boolean(hasSecondaryFilters || !isTodayOnlyFilter);
@@ -462,12 +490,12 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     const created: OnlineCustomerCase = {
       id: createCaseRecordId(),
       caseNumber: nextCaseNumber,
-      tabType: activeSubTab,
+      tabType: 'daily',
       caseDate: cleanDate,
       platform: quickPlatform,
       orderNumber: cleanOrder,
       note: cleanNote,
-      status: activeSubTab === 'pending_fix' ? quickStatus : '',
+      status: '',
       createdAt: nowIso,
       createdBy: actorName,
       updatedAt: nowIso,
@@ -481,7 +509,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     if (startDate && cleanDate < startDate) setStartDate(cleanDate);
     if (endDate && cleanDate > endDate) setEndDate(cleanDate);
 
-    // 2. Keep quickDate, quickPlatform, quickStatus; clear only orderNumber & note, refocus
+    // 2. Keep quickDate and quickPlatform; clear only orderNumber & note, refocus
     setQuickOrderNumber('');
     setQuickNote('');
     focusQuickAddInput();
@@ -560,7 +588,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       platform: formPlatform,
       orderNumber: cleanOrder,
       note: cleanNote,
-      status: formTabType === 'pending_fix' ? formStatus : '',
+      status: hasCaseStatusColumn(formTabType) ? formStatus : '',
       updatedAt: nowIso,
       updatedBy: actorName,
     };
@@ -629,19 +657,30 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     });
   };
 
-  // Open Move Case Modal
+  // Open Move / Forward Case Modal
   const handleOpenMoveModal = (item: OnlineCustomerCase) => {
+    const defaultTarget: OnlineCustomerCaseTabType =
+      item.tabType === 'daily'
+        ? 'pending_fix'
+        : item.tabType === 'pending_fix'
+        ? 'complaint'
+        : 'pending_fix';
     setMovingCase(item);
+    setMoveTargetTab(defaultTarget);
     setMoveTargetStatus((item.status as OnlineCustomerCaseStatus) || 'กำลังแก้ไข');
     setMoveExtraNote('');
   };
 
-  // Confirm Move Case (Daily <-> Pending Fix, Optimistic + FIFO background sync)
+  // Confirm Move / Forward Case (Optimistic + FIFO background sync)
   const handleConfirmMoveCase = () => {
     if (!canEdit || !movingCase) return;
 
-    const targetTab: OnlineCustomerCaseTabType =
-      movingCase.tabType === 'daily' ? 'pending_fix' : 'daily';
+    const targetTab: OnlineCustomerCaseTabType = moveTargetTab;
+    if (targetTab === movingCase.tabType) {
+      setMovingCase(null);
+      return;
+    }
+
     const extra = moveExtraNote.trim();
     const combinedNote = extra
       ? movingCase.note
@@ -652,7 +691,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     const updated: OnlineCustomerCase = {
       ...movingCase,
       tabType: targetTab,
-      status: targetTab === 'pending_fix' ? moveTargetStatus : '',
+      status: hasCaseStatusColumn(targetTab) ? moveTargetStatus : '',
       note: combinedNote,
       updatedAt: new Date().toISOString(),
       updatedBy: currentUser?.name || 'เจ้าหน้าที่',
@@ -664,7 +703,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     setActiveSubTab(targetTab);
     onShowToast?.(
       'success',
-      targetTab === 'pending_fix' ? 'ส่งต่อไปแท็บปัญหาที่ต้องแก้แล้ว' : 'ย้ายกลับแท็บปัญหารายวันแล้ว',
+      `ส่งต่อไปแท็บ "${CASE_TAB_LABELS[targetTab]}" แล้ว`,
       `เคส ${updated.caseNumber} ย้ายเรียบร้อยโดยคงเลขที่เคสเดิม`
     );
 
@@ -729,7 +768,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     }
   };
 
-  // Export Excel (.xlsx) with 2 worksheets (active tab first)
+  // Export Excel (.xlsx) with 3 worksheets (active tab first)
   const handleExportExcel = async () => {
     if (isExportingExcel) return;
     setIsExportingExcel(true);
@@ -745,8 +784,18 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           matchesCommonFilters(c) &&
           (statusFilter === 'all' || c.status === statusFilter)
       );
+      const complaintExportList = cases.filter(
+        (c) =>
+          c.tabType === 'complaint' &&
+          matchesCommonFilters(c) &&
+          (statusFilter === 'all' || c.status === statusFilter)
+      );
 
-      if (dailyExportList.length === 0 && pendingExportList.length === 0) {
+      if (
+        dailyExportList.length === 0 &&
+        pendingExportList.length === 0 &&
+        complaintExportList.length === 0
+      ) {
         onShowToast?.('info', 'ไม่มีข้อมูลสำหรับส่งออก', 'ไม่พบเคสที่ตรงกับเงื่อนไขฟิลเตอร์ปัจจุบัน');
         return;
       }
@@ -761,16 +810,17 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         'ผู้บันทึก': c.createdBy || '-',
       }));
 
-      const pendingSheetRows = pendingExportList.map((c, idx) => ({
-        'ลำดับ': idx + 1,
-        'เลขที่เคส': c.caseNumber,
-        'วันที่': formatThaiWorkDate(c.caseDate),
-        'แพลตฟอร์ม': c.platform,
-        'เลขคำสั่งซื้อ': c.orderNumber || '-',
-        'โน๊ต': c.note || '-',
-        'สถานะการดำเนินการ': c.status || 'กำลังแก้ไข',
-        'ผู้บันทึก': c.createdBy || '-',
-      }));
+      const mapActionableRows = (list: OnlineCustomerCase[]) =>
+        list.map((c, idx) => ({
+          'ลำดับ': idx + 1,
+          'เลขที่เคส': c.caseNumber,
+          'วันที่': formatThaiWorkDate(c.caseDate),
+          'แพลตฟอร์ม': c.platform,
+          'เลขคำสั่งซื้อ': c.orderNumber || '-',
+          'โน๊ต': c.note || '-',
+          'สถานะการดำเนินการ': c.status || 'กำลังแก้ไข',
+          'ผู้บันทึก': c.createdBy || '-',
+        }));
 
       const wb = XLSX.utils.book_new();
 
@@ -792,10 +842,11 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         return ws;
       };
 
-      const buildPendingWs = () => {
+      const buildActionableWs = (list: OnlineCustomerCase[]) => {
+        const rows = mapActionableRows(list);
         const ws = XLSX.utils.json_to_sheet(
-          pendingSheetRows.length > 0
-            ? pendingSheetRows
+          rows.length > 0
+            ? rows
             : [{ 'ลำดับ': '', 'เลขที่เคส': '', 'วันที่': '', 'แพลตฟอร์ม': '', 'เลขคำสั่งซื้อ': '', 'โน๊ต': '', 'สถานะการดำเนินการ': '', 'ผู้บันทึก': '' }]
         );
         ws['!cols'] = [
@@ -811,13 +862,19 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         return ws;
       };
 
+      const sheetEntries: Array<{ key: OnlineCustomerCaseTabType; name: string; build: () => any }> = [
+        { key: 'daily', name: 'ปัญหารายวัน', build: buildDailyWs },
+        { key: 'pending_fix', name: 'ปัญหาที่ต้องแก้', build: () => buildActionableWs(pendingExportList) },
+        { key: 'complaint', name: 'เรื่องร้องเรียน', build: () => buildActionableWs(complaintExportList) },
+      ];
+
       // Put currently active tab first in workbook
-      if (activeSubTab === 'pending_fix') {
-        XLSX.utils.book_append_sheet(wb, buildPendingWs(), 'ปัญหาที่ต้องแก้');
-        XLSX.utils.book_append_sheet(wb, buildDailyWs(), 'ปัญหารายวัน');
-      } else {
-        XLSX.utils.book_append_sheet(wb, buildDailyWs(), 'ปัญหารายวัน');
-        XLSX.utils.book_append_sheet(wb, buildPendingWs(), 'ปัญหาที่ต้องแก้');
+      const orderedSheets = [
+        ...sheetEntries.filter((s) => s.key === activeSubTab),
+        ...sheetEntries.filter((s) => s.key !== activeSubTab),
+      ];
+      for (const sheet of orderedSheets) {
+        XLSX.utils.book_append_sheet(wb, sheet.build(), sheet.name);
       }
 
       const todayStr = getTodayBangkokIso();
@@ -825,7 +882,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       onShowToast?.(
         'success',
         'ส่งออก Excel สำเร็จ',
-        `ส่งออก ปัญหารายวัน ${dailyExportList.length} เคส และ ปัญหาที่ต้องแก้ ${pendingExportList.length} เคส`
+        `ส่งออก ปัญหารายวัน ${dailyExportList.length} · ปัญหาที่ต้องแก้ ${pendingExportList.length} · เรื่องร้องเรียน ${complaintExportList.length} เคส`
       );
     } catch (err: any) {
       onShowToast?.(
@@ -852,12 +909,14 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               <span aria-hidden="true">·</span>
               <span>ปัญหาที่ต้องแก้ {tabCounts.pendingFix.toLocaleString('th-TH')}</span>
               <span aria-hidden="true">·</span>
+              <span>เรื่องร้องเรียน {tabCounts.complaint.toLocaleString('th-TH')}</span>
+              <span aria-hidden="true">·</span>
               <span className="text-amber-700 font-medium">
-                ค้างดำเนินการ {tabCounts.pendingOpen.toLocaleString('th-TH')}
+                ค้างดำเนินการ {tabCounts.openCount.toLocaleString('th-TH')}
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-emerald-700 font-medium">
-                แก้ไขสำเร็จ {tabCounts.pendingResolved.toLocaleString('th-TH')}
+                แก้ไขสำเร็จ {tabCounts.resolvedCount.toLocaleString('th-TH')}
               </span>
             </p>
           </div>
@@ -915,14 +974,14 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           <div
             role="tablist"
             aria-label="ประเภทเคสลูกค้า"
-            className="inline-flex items-center p-1 bg-slate-100 rounded-xl w-full sm:w-auto"
+            className="grid grid-cols-3 sm:inline-flex items-center p-1 bg-slate-100 rounded-xl w-full sm:w-auto gap-0.5"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeSubTab === 'daily'}
               onClick={() => setActiveSubTab('daily')}
-              className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+              className={`px-2.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                 activeSubTab === 'daily'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -935,13 +994,26 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               role="tab"
               aria-selected={activeSubTab === 'pending_fix'}
               onClick={() => setActiveSubTab('pending_fix')}
-              className={`flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+              className={`px-2.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                 activeSubTab === 'pending_fix'
                   ? 'bg-white text-slate-900 shadow-2xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               ปัญหาที่ต้องแก้ ({tabCounts.pendingFix.toLocaleString('th-TH')})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === 'complaint'}
+              onClick={() => setActiveSubTab('complaint')}
+              className={`px-2.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                activeSubTab === 'complaint'
+                  ? 'bg-white text-rose-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              เรื่องร้องเรียน ({tabCounts.complaint.toLocaleString('th-TH')})
             </button>
           </div>
 
@@ -967,42 +1039,28 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           </div>
         </div>
 
-        {/* Prominent Instant Quick-Add Zone (Primary Entry Area) */}
-        {canEdit && (
+        {/* Prominent Instant Quick-Add Zone (Daily Tab Only) */}
+        {canEdit && activeSubTab === 'daily' && (
           <form
             onSubmit={handleQuickAddSubmit}
-            className={`px-4 py-4 lg:px-5 border-b space-y-3 ${
-              activeSubTab === 'daily'
-                ? 'bg-blue-50/70 border-blue-200'
-                : 'bg-amber-50/60 border-amber-200'
-            }`}
+            className="px-4 py-4 lg:px-5 border-b space-y-3 bg-blue-50/70 border-blue-200"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className={`w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0 ${
-                    activeSubTab === 'daily' ? 'bg-blue-600' : 'bg-amber-600'
-                  }`}
-                >
+                <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
                   <Plus className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <h2 className="text-sm font-bold text-slate-900">
-                      เพิ่มเคสด่วน ({activeSubTab === 'daily' ? 'ปัญหารายวัน' : 'ปัญหาที่ต้องแก้'})
+                      เพิ่มเคสด่วน (ปัญหารายวัน)
                     </h2>
                     <span aria-hidden="true" className="text-slate-300">
                       ·
                     </span>
                     <span className="text-xs text-slate-600">
                       เลขที่เคสถัดไป{' '}
-                      <strong
-                        className={`font-mono font-bold tabular-nums px-1.5 py-0.5 rounded-md bg-white border ${
-                          activeSubTab === 'daily'
-                            ? 'text-blue-700 border-blue-200'
-                            : 'text-amber-800 border-amber-200'
-                        }`}
-                      >
+                      <strong className="font-mono font-bold tabular-nums px-1.5 py-0.5 rounded-md bg-white border text-blue-700 border-blue-200">
                         {nextQuickCaseNumber}
                       </strong>
                     </span>
@@ -1079,38 +1137,11 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 />
               </div>
 
-              {/* Status (Tab 2 only) */}
-              {activeSubTab === 'pending_fix' && (
-                <div className="lg:w-[150px] shrink-0">
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    สถานะการดำเนินการ
-                  </label>
-                  <select
-                    aria-label="สถานะการดำเนินการ"
-                    value={quickStatus}
-                    onChange={(e) => setQuickStatus(e.target.value as OnlineCustomerCaseStatus)}
-                    className={`w-full h-10 px-2.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer focus:outline-none ${getStatusSelectClass(
-                      quickStatus
-                    )}`}
-                  >
-                    {CASE_STATUSES.map((st) => (
-                      <option key={st} value={st} className="bg-white text-slate-900">
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
               {/* Primary Submit Button */}
               <div className="sm:col-span-2 lg:w-auto shrink-0">
                 <button
                   type="submit"
-                  className={`w-full lg:w-auto h-10 px-5 rounded-xl text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-xs ${
-                    activeSubTab === 'daily'
-                      ? 'bg-blue-600 hover:bg-blue-700'
-                      : 'bg-amber-600 hover:bg-amber-700'
-                  }`}
+                  className="w-full lg:w-auto h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
                 >
                   <Plus className="w-4 h-4" />
                   <span>บันทึกเคส</span>
@@ -1191,8 +1222,8 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               </select>
             </div>
 
-            {/* Status Dropdown (Tab 2 only) */}
-            {activeSubTab === 'pending_fix' && (
+            {/* Status Dropdown (Pending Fix & Complaint tabs) */}
+            {isActionableTab && (
               <div className="lg:col-span-2">
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
                   สถานะการดำเนินการ
@@ -1213,7 +1244,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
             )}
 
             {/* Search Input */}
-            <div className={activeSubTab === 'pending_fix' ? 'lg:col-span-2' : 'lg:col-span-4'}>
+            <div className={isActionableTab ? 'lg:col-span-2' : 'lg:col-span-4'}>
               <label className="block text-[11px] font-medium text-slate-500 mb-1">ค้นหา</label>
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1263,10 +1294,10 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 <th className="py-2.5 px-3 whitespace-nowrap w-[104px]">แพลตฟอร์ม</th>
                 <th className="py-2.5 px-3 whitespace-nowrap w-[190px]">เลขคำสั่งซื้อ</th>
                 <th className="py-2.5 px-3 min-w-[220px]">โน๊ต</th>
-                {activeSubTab === 'pending_fix' && (
+                {isActionableTab && (
                   <th className="py-2.5 px-3 whitespace-nowrap w-[176px]">สถานะการดำเนินการ</th>
                 )}
-                <th className="py-2.5 px-3 text-right whitespace-nowrap w-[154px]">จัดการ</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap w-[166px]">จัดการ</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
@@ -1288,7 +1319,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                     <td className="py-3 px-3">
                       <div className="h-3.5 w-48 bg-slate-100 rounded" />
                     </td>
-                    {activeSubTab === 'pending_fix' && (
+                    {isActionableTab && (
                       <td className="py-3 px-3">
                         <div className="h-7 w-32 bg-slate-100 rounded-lg" />
                       </td>
@@ -1301,50 +1332,56 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               ) : filteredCases.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={activeSubTab === 'pending_fix' ? 7 : 6}
+                    colSpan={isActionableTab ? 7 : 6}
                     className="py-12 px-6 text-center"
                   >
                     <p className="text-sm font-semibold text-slate-800">
                       {hasSecondaryFilters
                         ? 'ไม่พบรายการเคสที่ตรงกับเงื่อนไขการค้นหา'
                         : isTodayOnlyFilter
-                        ? `ยังไม่มีบันทึกเคสของวันนี้ (${formatThaiWorkDate(todayIso)})`
-                        : activeSubTab === 'daily'
-                        ? 'ไม่พบรายการเคสปัญหารายวันในช่วงวันที่ที่เลือก'
-                        : 'ไม่พบรายการปัญหาที่ต้องแก้ในช่วงวันที่ที่เลือก'}
+                        ? `ยังไม่มีบันทึก${CASE_TAB_LABELS[activeSubTab]}ของวันนี้ (${formatThaiWorkDate(todayIso)})`
+                        : `ไม่พบรายการ${CASE_TAB_LABELS[activeSubTab]}ในช่วงวันที่ที่เลือก`}
                     </p>
                     <p className="text-xs text-slate-500 mt-1">
                       {hasSecondaryFilters
                         ? 'ลองปรับช่วงวันที่ แพลตฟอร์ม หรือคำค้นหาใหม่'
                         : activeSubTab === 'daily'
                         ? 'กรอกข้อมูลในช่องเพิ่มเคสด่วนด้านบนแล้วกด Enter ได้ทันที'
-                        : 'กรอกเคสในช่องเพิ่มเคสด่วนด้านบน หรือกดส่งต่อเคสจากแท็บ "ปัญหารายวัน" ได้ทันที'}
+                        : 'เพิ่มเคสใหม่ได้ที่แท็บ "ปัญหารายวัน" แล้วกดส่งต่อเคสมายังหมวดหมู่นี้ได้ทันที'}
                     </p>
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                      {canEdit && (
-                        <button
-                          type="button"
-                          onClick={focusQuickAddInput}
-                          className={`px-4 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                            activeSubTab === 'daily'
-                              ? 'bg-blue-600 hover:bg-blue-700'
-                              : 'bg-amber-600 hover:bg-amber-700'
-                          }`}
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>เริ่มกรอกเคสใหม่</span>
-                        </button>
-                      )}
-                      {!isAllDatesFilter &&
-                        (activeSubTab === 'daily' ? tabCounts.daily : tabCounts.pendingFix) > 0 && (
+                      {canEdit &&
+                        (activeSubTab === 'daily' ? (
                           <button
                             type="button"
-                            onClick={handleShowAllDates}
-                            className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                            onClick={focusQuickAddInput}
+                            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                           >
-                            ดูเคสทั้งหมดทุกวัน ({(activeSubTab === 'daily' ? tabCounts.daily : tabCounts.pendingFix).toLocaleString('th-TH')})
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>เริ่มกรอกเคสใหม่</span>
                           </button>
-                        )}
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveSubTab('daily');
+                              focusQuickAddInput();
+                            }}
+                            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>ไปที่แท็บปัญหารายวันเพื่อเพิ่มเคส</span>
+                          </button>
+                        ))}
+                      {!isAllDatesFilter && activeTabTotalCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleShowAllDates}
+                          className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                        >
+                          ดูเคสทั้งหมดทุกวัน ({activeTabTotalCount.toLocaleString('th-TH')})
+                        </button>
+                      )}
                       {hasSecondaryFilters && (
                         <button
                           type="button"
@@ -1442,8 +1479,8 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                         )}
                       </td>
 
-                      {/* 6. Action Status (Tab 2 only — Inline Dropdown) */}
-                      {activeSubTab === 'pending_fix' && (
+                      {/* 6. Action Status (Pending Fix & Complaint tabs — Inline Dropdown) */}
+                      {isActionableTab && (
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           {canEdit ? (
                             <div className="relative inline-flex items-center w-full max-w-[164px]">
@@ -1481,27 +1518,17 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
                         {canEdit || canDelete ? (
                           <div className="inline-flex items-center justify-end gap-1">
-                            {canEdit &&
-                              (activeSubTab === 'daily' ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenMoveModal(item)}
-                                  className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
-                                  title="ส่งต่อไปยังแท็บ ปัญหาที่ต้องแก้ (คงเลขที่เคสเดิม)"
-                                >
-                                  <ArrowRightCircle className="w-3.5 h-3.5" />
-                                  <span>ส่งต่อแก้</span>
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenMoveModal(item)}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                                  title="ย้ายกลับแท็บ ปัญหารายวัน"
-                                >
-                                  <CornerUpLeft className="w-3.5 h-3.5" />
-                                </button>
-                              ))}
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenMoveModal(item)}
+                                className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                title="ส่งต่อ / ย้ายเคสไปยังแท็บอื่น (คงเลขที่เคสเดิม)"
+                              >
+                                <ArrowRightCircle className="w-3.5 h-3.5" />
+                                <span>ส่งต่อเคส</span>
+                              </button>
+                            )}
 
                             {canEdit && (
                               <button
@@ -1564,29 +1591,23 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   หมวดหมู่แท็บ
                 </label>
-                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
-                  <button
-                    type="button"
-                    onClick={() => setFormTabType('daily')}
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                      formTabType === 'daily'
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    ปัญหารายวัน
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFormTabType('pending_fix')}
-                    className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                      formTabType === 'pending_fix'
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    ปัญหาที่ต้องแก้
-                  </button>
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl">
+                  {ALL_CASE_TABS.map((tabKey) => (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      onClick={() => setFormTabType(tabKey)}
+                      className={`py-2 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        formTabType === tabKey
+                          ? tabKey === 'complaint'
+                            ? 'bg-white text-rose-700 shadow-2xs'
+                            : 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {CASE_TAB_LABELS[tabKey]}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -1651,8 +1672,8 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 </div>
               </div>
 
-              {/* Row 3: Status Dropdown (Tab 2 only) */}
-              {formTabType === 'pending_fix' && (
+              {/* Row 3: Status Dropdown (Pending Fix & Complaint tabs) */}
+              {hasCaseStatusColumn(formTabType) && (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     สถานะการดำเนินการ <span className="text-rose-500">*</span>
@@ -1703,16 +1724,17 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         </div>
       )}
 
-      {/* 5. Move Case Between Tabs Modal */}
+      {/* 5. Move / Forward Case Between Tabs Modal */}
       {movingCase && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-              <h2 className="text-sm font-bold text-slate-900">
-                {movingCase.tabType === 'daily'
-                  ? 'ส่งต่อเคสไปแท็บ "ปัญหาที่ต้องแก้"'
-                  : 'ย้ายเคสกลับไปแท็บ "ปัญหารายวัน"'}
-              </h2>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">ส่งต่อ / ย้ายหมวดหมู่เคส</h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  จากแท็บ <strong className="text-slate-700">{CASE_TAB_LABELS[movingCase.tabType]}</strong>
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setMovingCase(null)}
@@ -1737,41 +1759,63 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 )}
               </div>
 
-              {movingCase.tabType === 'daily' && (
-                <>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      เลือกสถานะการดำเนินการเริ่มต้น
-                    </label>
-                    <select
-                      value={moveTargetStatus}
-                      onChange={(e) =>
-                        setMoveTargetStatus(e.target.value as OnlineCustomerCaseStatus)
-                      }
-                      className="w-full h-9 px-3 text-xs font-semibold bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  เลือกแท็บปลายทางที่ต้องการส่งต่อ
+                </label>
+                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
+                  {ALL_CASE_TABS.filter((t) => t !== movingCase.tabType).map((tabKey) => (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      onClick={() => setMoveTargetTab(tabKey)}
+                      className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        moveTargetTab === tabKey
+                          ? tabKey === 'complaint'
+                            ? 'bg-white text-rose-700 shadow-2xs'
+                            : 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
                     >
-                      {CASE_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                      {CASE_TAB_LABELS[tabKey]}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      โน๊ตเพิ่มเติม (ไม่บังคับ)
-                    </label>
-                    <input
-                      type="text"
-                      value={moveExtraNote}
-                      onChange={(e) => setMoveExtraNote(e.target.value)}
-                      placeholder="เพิ่มรายละเอียดการส่งต่อ..."
-                      className="w-full h-9 px-3 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                </>
+              {hasCaseStatusColumn(moveTargetTab) && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    เลือกสถานะการดำเนินการเริ่มต้น
+                  </label>
+                  <select
+                    value={moveTargetStatus}
+                    onChange={(e) =>
+                      setMoveTargetStatus(e.target.value as OnlineCustomerCaseStatus)
+                    }
+                    className="w-full h-9 px-3 text-xs font-semibold bg-white border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+                  >
+                    {CASE_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  โน๊ตเพิ่มเติม (ไม่บังคับ)
+                </label>
+                <input
+                  type="text"
+                  value={moveExtraNote}
+                  onChange={(e) => setMoveExtraNote(e.target.value)}
+                  placeholder="เพิ่มรายละเอียดการส่งต่อ..."
+                  className="w-full h-9 px-3 text-xs bg-white border border-slate-200 rounded-xl text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+                />
+              </div>
 
               <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
                 <button
@@ -1784,13 +1828,13 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 <button
                   type="button"
                   onClick={handleConfirmMoveCase}
-                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className={`px-4 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                    moveTargetTab === 'complaint'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-blue-600 hover:bg-blue-700'
+                  }`}
                 >
-                  <span>
-                    {movingCase.tabType === 'daily'
-                      ? 'ยืนยันส่งต่อแก้ปัญหา'
-                      : 'ยืนยันย้ายกลับ'}
-                  </span>
+                  <span>ยืนยันส่งต่อไป "{CASE_TAB_LABELS[moveTargetTab]}"</span>
                 </button>
               </div>
             </div>

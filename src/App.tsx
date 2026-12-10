@@ -204,6 +204,7 @@ const DriverDeliverySummaryView = lazyWithRetry(() => import('./components/Drive
 const DriverExpenseView = lazyWithRetry(() => import('./components/DriverExpenseView').then((m) => ({ default: m.DriverExpenseView })), 'DriverExpenseView');
 const DailyStockCountView = lazyWithRetry(() => import('./components/DailyStockCountView').then((m) => ({ default: m.DailyStockCountView })), 'DailyStockCountView');
 const WarehouseCounterSalesView = lazyWithRetry(() => import('./components/WarehouseCounterSalesView').then((m) => ({ default: m.WarehouseCounterSalesView })), 'WarehouseCounterSalesView');
+const WaterPaperPurchaseView = lazyWithRetry(() => import('./components/WaterPaperPurchaseView').then((m) => ({ default: m.WaterPaperPurchaseView })), 'WaterPaperPurchaseView');
 import { PublicTrackingView } from './components/PublicTrackingView';
 
 import {
@@ -264,6 +265,7 @@ type AppTab =
   | 'driver_expenses'
   | 'store_daily_stock'
   | 'store_warehouse_sales'
+  | 'store_paper_purchase'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -293,6 +295,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'driver_expenses',
   'store_daily_stock',
   'store_warehouse_sales',
+  'store_paper_purchase',
   'deposits',
   'hired_vehicles',
   'hired_transfer_slips',
@@ -4466,6 +4469,15 @@ export default function App() {
                   if (freshProducts.length > 0) setProducts(freshProducts);
                 }
               }}
+              onShowToast={showToast}
+            />
+          ) : activeTab === 'store_paper_purchase' ? (
+            <WaterPaperPurchaseView
+              fleetVehicles={fleetVehicles}
+              currentUser={currentUser}
+              coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
+              logisticsSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'logistics')}
+              canEdit={hasPermission(currentUser, 'store_paper_purchase:edit', roleList)}
               onShowToast={showToast}
             />
           ) : activeTab === 'settings' ? (

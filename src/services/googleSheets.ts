@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem, DriverDailyDeliveryRow, DriverDailyExpenseLogRecord } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem, DriverDailyDeliveryRow, DriverDailyExpenseLogRecord, WaterPaperPurchaseRecord } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
   normalizeCustomerNameKey,
@@ -76,6 +76,7 @@ export const DAILY_ROUTE_SCHEDULES_TAB_NAME = 'DailyRouteSchedules';
 export const ROUTE_SCHEDULE_HISTORY_TAB_NAME = 'RouteScheduleHistory';
 export const DAILY_STOCK_COUNTS_TAB_NAME = 'DailyStockCounts';
 export const WAREHOUSE_SALES_TAB_NAME = 'WarehouseSales';
+export const WATER_PAPER_PURCHASES_TAB_NAME = 'WaterPaperPurchases';
 export const DRIVER_DAILY_EXPENSE_LOG_TAB_NAME = 'DriverDailyExpenseLog';
 
 // --- Multi-Workbook Domain Sheet Router ---
@@ -88,6 +89,7 @@ export const DOMAIN_SHEET_TABS: Record<SheetDatabaseDomain, readonly string[]> =
     PRODUCTS_TAB_NAME,
     DAILY_STOCK_COUNTS_TAB_NAME,
     WAREHOUSE_SALES_TAB_NAME,
+    WATER_PAPER_PURCHASES_TAB_NAME,
     ROUTES_TAB_NAME,
     SYSTEM_CONFIG_TAB_NAME,
   ],
@@ -5451,11 +5453,15 @@ function sanitizeCasePlatform(raw: unknown): OnlineCustomerCasePlatform {
   return matched || 'Shopee';
 }
 
+function isActionableCaseTab(tabType: OnlineCustomerCaseTabType): boolean {
+  return tabType === 'pending_fix' || tabType === 'complaint';
+}
+
 function sanitizeCaseStatus(raw: unknown, tabType: OnlineCustomerCaseTabType): OnlineCustomerCaseStatus | '' {
   const s = String(raw ?? '').replace(/^'+/, '').trim();
   const matched = VALID_CASE_STATUSES.find((st) => st === s);
   if (matched) return matched;
-  return tabType === 'pending_fix' ? 'กำลังแก้ไข' : '';
+  return isActionableCaseTab(tabType) ? 'กำลังแก้ไข' : '';
 }
 
 function serializeOnlineCustomerCaseRow(item: OnlineCustomerCase): any[] {
@@ -5463,15 +5469,21 @@ function serializeOnlineCustomerCaseRow(item: OnlineCustomerCase): any[] {
   const cleanCaseNo = String(item.caseNumber || '').replace(/^'+/, '').trim();
   const cleanOrderNo = String(item.orderNumber || '').replace(/^'+/, '').trim();
   const nowIso = new Date().toISOString();
+  const normalizedTab: OnlineCustomerCaseTabType =
+    item.tabType === 'pending_fix'
+      ? 'pending_fix'
+      : item.tabType === 'complaint'
+      ? 'complaint'
+      : 'daily';
   return [
     item.id,
     cleanCaseNo ? `'${cleanCaseNo}` : '',
-    item.tabType === 'pending_fix' ? 'pending_fix' : 'daily',
+    normalizedTab,
     cleanDate ? `'${cleanDate}` : '',
     item.platform || 'Shopee',
     cleanOrderNo ? `'${cleanOrderNo}` : '',
     item.note || '',
-    item.tabType === 'pending_fix' ? item.status || 'กำลังแก้ไข' : '',
+    isActionableCaseTab(normalizedTab) ? item.status || 'กำลังแก้ไข' : '',
     item.createdAt || nowIso,
     item.createdBy || '',
     item.updatedAt || nowIso,
@@ -5495,6 +5507,8 @@ export const parseOnlineCustomerCases = (values: any[]): OnlineCustomerCase[] =>
     const tabType: OnlineCustomerCaseTabType =
       rawTab === 'pending_fix' || rawTab === 'pending' || rawTab === 'ปัญหาที่ต้องแก้'
         ? 'pending_fix'
+        : rawTab === 'complaint' || rawTab === 'complaints' || rawTab === 'เรื่องร้องเรียน'
+        ? 'complaint'
         : 'daily';
     const caseDate = normalizeSheetsPlanDate(row[3]);
 
@@ -7457,4 +7471,327 @@ export const deleteDriverDailyExpenseLogFromSheet = async (
   if (deleteIndices.length === 0) return 0;
   return await deleteRowsDescending(spreadsheetId, DRIVER_DAILY_EXPENSE_LOG_TAB_NAME, deleteIndices);
 };
+
+// ============================================================================
+// Water Paper Purchases (Core DB -> WaterPaperPurchases + SystemConfig price)
+// ============================================================================
+
+export const DEFAULT_WATER_PAPER_PRICE_PER_SHEET = 3;
+const WATER_PAPER_PURCHASES_LOCAL_KEY = 'iora_water_paper_purchases_v1';
+const WATER_PAPER_PRICE_LOCAL_KEY = 'iora_water_paper_price_per_sheet_v1';
+const WATER_PAPER_PRICE_SYSTEM_CONFIG_KEY = 'water_paper_price_per_sheet';
+
+export const WATER_PAPER_PURCHASES_HEADERS: string[] = [
+  'id',
+  'purchaseDate',
+  'vehicleId',
+  'plateNumber',
+  'sellerName',
+  'bankName',
+  'bankAccountNumber',
+  'sheetCount',
+  'pricePerSheet',
+  'totalAmount',
+  'note',
+  'recordedBy',
+  'recordedById',
+  'createdAt',
+  'updatedAt',
+];
+
+export function loadLocalWaterPaperPricePerSheet(): number {
+  try {
+    const raw = localStorage.getItem(WATER_PAPER_PRICE_LOCAL_KEY);
+    if (!raw) return DEFAULT_WATER_PAPER_PRICE_PER_SHEET;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed * 100) / 100;
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_WATER_PAPER_PRICE_PER_SHEET;
+}
+
+export function saveLocalWaterPaperPricePerSheet(price: number): void {
+  const clean = Number.isFinite(price) && price >= 0 ? Math.round(price * 100) / 100 : DEFAULT_WATER_PAPER_PRICE_PER_SHEET;
+  try {
+    localStorage.setItem(WATER_PAPER_PRICE_LOCAL_KEY, String(clean));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export const fetchWaterPaperPricePerSheetFromSheet = async (
+  spreadsheetId: string
+): Promise<number | null> => {
+  if (!spreadsheetId) return null;
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', SYSTEM_CONFIG_TAB_NAME);
+    const rows: any[][] = Array.isArray(res?.values) ? res.values : [];
+    for (let i = 0; i < rows.length; i++) {
+      const k = String(rows[i]?.[0] ?? '').replace(/^'+/, '').trim();
+      if (k === WATER_PAPER_PRICE_SYSTEM_CONFIG_KEY) {
+        const val = Number(String(rows[i]?.[1] ?? '').replace(/^'+/, '').replace(/,/g, '').trim());
+        if (Number.isFinite(val) && val >= 0) {
+          const clean = Math.round(val * 100) / 100;
+          saveLocalWaterPaperPricePerSheet(clean);
+          return clean;
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+export const saveWaterPaperPricePerSheetToSheet = async (
+  spreadsheetId: string,
+  price: number
+): Promise<boolean> => {
+  const clean = Number.isFinite(price) && price >= 0 ? Math.round(price * 100) / 100 : DEFAULT_WATER_PAPER_PRICE_PER_SHEET;
+  saveLocalWaterPaperPricePerSheet(clean);
+  if (!spreadsheetId) return false;
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', SYSTEM_CONFIG_TAB_NAME);
+    const rows: any[][] = Array.isArray(res?.values) ? res.values : [];
+    const nowIso = new Date().toISOString();
+    let matchedRowIndex = -1;
+    for (let i = 0; i < rows.length; i++) {
+      const k = String(rows[i]?.[0] ?? '').replace(/^'+/, '').trim();
+      if (k === WATER_PAPER_PRICE_SYSTEM_CONFIG_KEY) {
+        matchedRowIndex = i + 1;
+        break;
+      }
+    }
+    if (matchedRowIndex >= 1) {
+      await gasRequest(spreadsheetId, 'updateRow', SYSTEM_CONFIG_TAB_NAME, matchedRowIndex, [
+        WATER_PAPER_PRICE_SYSTEM_CONFIG_KEY,
+        String(clean),
+        nowIso,
+      ]);
+    } else {
+      await gasRequest(spreadsheetId, 'appendRow', SYSTEM_CONFIG_TAB_NAME, undefined, [
+        WATER_PAPER_PRICE_SYSTEM_CONFIG_KEY,
+        String(clean),
+        nowIso,
+      ]);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export function loadLocalWaterPaperPurchases(): WaterPaperPurchaseRecord[] {
+  try {
+    const raw = localStorage.getItem(WATER_PAPER_PURCHASES_LOCAL_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((r: any) => r && typeof r.id === 'string')
+      .map((r: any) => ({
+        ...r,
+        purchaseDate: normalizeSheetsPlanDate(r.purchaseDate) || String(r.purchaseDate || ''),
+        sheetCount: Math.max(0, Number(r.sheetCount) || 0),
+        pricePerSheet: Math.max(0, Number(r.pricePerSheet) || 0),
+        totalAmount: Math.max(0, Number(r.totalAmount) || 0),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalWaterPaperPurchases(records: WaterPaperPurchaseRecord[]): void {
+  try {
+    localStorage.setItem(WATER_PAPER_PURCHASES_LOCAL_KEY, JSON.stringify(records.slice(0, 2000)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function parseWaterPaperPurchaseRows(values: any[][]): WaterPaperPurchaseRecord[] {
+  if (!Array.isArray(values) || values.length <= 1) return [];
+  const results: WaterPaperPurchaseRecord[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    if (!Array.isArray(row)) continue;
+    const id = String(row[0] ?? '').replace(/^'+/, '').trim();
+    const sellerName = String(row[4] ?? '').replace(/^'+/, '').trim();
+    if (!id && !sellerName) continue;
+
+    const purchaseDate = normalizeSheetsPlanDate(row[1]) || String(row[1] ?? '').replace(/^'+/, '').trim();
+    const sheetCount = Math.max(0, Number(String(row[7] ?? '0').replace(/,/g, '')) || 0);
+    const pricePerSheet = Math.max(
+      0,
+      Number(String(row[8] ?? String(DEFAULT_WATER_PAPER_PRICE_PER_SHEET)).replace(/,/g, '')) || 0
+    );
+    const parsedTotal = Number(String(row[9] ?? '').replace(/,/g, ''));
+    const totalAmount =
+      Number.isFinite(parsedTotal) && parsedTotal >= 0
+        ? Math.round(parsedTotal * 100) / 100
+        : Math.round(sheetCount * pricePerSheet * 100) / 100;
+
+    results.push({
+      id: id || `wpp_row_${i + 1}`,
+      purchaseDate,
+      vehicleId: String(row[2] ?? '').replace(/^'+/, '').trim() || undefined,
+      plateNumber: String(row[3] ?? '').replace(/^'+/, '').trim() || undefined,
+      sellerName,
+      bankName: String(row[5] ?? '').replace(/^'+/, '').trim(),
+      bankAccountNumber: String(row[6] ?? '').replace(/^'+/, '').trim(),
+      sheetCount,
+      pricePerSheet,
+      totalAmount,
+      note: String(row[10] ?? '').trim() || undefined,
+      recordedBy: String(row[11] ?? '').trim(),
+      recordedById: String(row[12] ?? '').replace(/^'+/, '').trim() || undefined,
+      createdAt: String(row[13] ?? '').trim(),
+      updatedAt: String(row[14] ?? '').trim(),
+      sheetsRowIndex: i + 1,
+    });
+  }
+
+  return results.sort((a, b) => {
+    const dCmp = (b.purchaseDate || '').localeCompare(a.purchaseDate || '');
+    if (dCmp !== 0) return dCmp;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+}
+
+function serializeWaterPaperPurchaseRow(item: WaterPaperPurchaseRecord): any[] {
+  const cleanDate = normalizeSheetsPlanDate(item.purchaseDate) || item.purchaseDate || '';
+  const cleanAccount = String(item.bankAccountNumber || '').replace(/^'+/, '').trim();
+  const cleanPlate = String(item.plateNumber || '').replace(/^'+/, '').trim();
+  const nowIso = new Date().toISOString();
+  const sheetCount = Math.max(0, Number(item.sheetCount) || 0);
+  const pricePerSheet = Math.round(Math.max(0, Number(item.pricePerSheet) || 0) * 100) / 100;
+  const totalAmount = Math.round(sheetCount * pricePerSheet * 100) / 100;
+
+  return [
+    item.id,
+    cleanDate ? `'${cleanDate}` : '',
+    item.vehicleId || '',
+    cleanPlate ? `'${cleanPlate}` : '',
+    item.sellerName || '',
+    item.bankName || '',
+    cleanAccount ? `'${cleanAccount}` : '',
+    sheetCount,
+    pricePerSheet,
+    totalAmount,
+    item.note || '',
+    item.recordedBy || '',
+    item.recordedById || '',
+    item.createdAt || nowIso,
+    item.updatedAt || nowIso,
+  ];
+}
+
+async function ensureWaterPaperPurchasesTabReady(spreadsheetId: string): Promise<any[][]> {
+  let existingRows: any[][] = [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', WATER_PAPER_PURCHASES_TAB_NAME);
+    existingRows = Array.isArray(res?.values) ? res.values : [];
+  } catch {
+    existingRows = [];
+  }
+
+  if (existingRows.length === 0) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'createSheet',
+        WATER_PAPER_PURCHASES_TAB_NAME,
+        undefined,
+        WATER_PAPER_PURCHASES_HEADERS
+      );
+    } catch {
+      try {
+        await gasRequest(spreadsheetId, 'addSheet', WATER_PAPER_PURCHASES_TAB_NAME);
+      } catch {
+        // Ignore if sheet already exists
+      }
+      await gasRequest(
+        spreadsheetId,
+        'appendRow',
+        WATER_PAPER_PURCHASES_TAB_NAME,
+        undefined,
+        WATER_PAPER_PURCHASES_HEADERS
+      );
+    }
+    return [WATER_PAPER_PURCHASES_HEADERS];
+  }
+  return existingRows;
+}
+
+export const fetchWaterPaperPurchasesFromSheet = async (
+  spreadsheetId: string
+): Promise<WaterPaperPurchaseRecord[]> => {
+  if (!spreadsheetId) return [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', WATER_PAPER_PURCHASES_TAB_NAME);
+    const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+    return parseWaterPaperPurchaseRows(values);
+  } catch {
+    return [];
+  }
+};
+
+export const saveWaterPaperPurchaseToSheet = async (
+  spreadsheetId: string,
+  record: WaterPaperPurchaseRecord
+): Promise<{ mode: 'updated' | 'appended' }> => {
+  if (!spreadsheetId || !record?.id) {
+    throw new Error('Missing spreadsheetId or record');
+  }
+  const existingRows = await ensureWaterPaperPurchasesTabReady(spreadsheetId);
+  const targetId = String(record.id).trim();
+  let matchedRowIndex = -1;
+
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (!Array.isArray(row)) continue;
+    const rowId = String(row[0] ?? '').replace(/^'+/, '').trim();
+    if (targetId && rowId === targetId) {
+      matchedRowIndex = i + 1;
+      break;
+    }
+  }
+
+  const serialized = serializeWaterPaperPurchaseRow(record);
+  if (matchedRowIndex >= 2) {
+    await applyRowMutationsDescending(
+      spreadsheetId,
+      WATER_PAPER_PURCHASES_TAB_NAME,
+      new Map<number, any[]>([[matchedRowIndex, serialized]])
+    );
+    return { mode: 'updated' };
+  }
+
+  await appendRowsChunked(spreadsheetId, WATER_PAPER_PURCHASES_TAB_NAME, [serialized]);
+  return { mode: 'appended' };
+};
+
+export const deleteWaterPaperPurchaseFromSheet = async (
+  spreadsheetId: string,
+  recordId: string
+): Promise<number> => {
+  if (!spreadsheetId || !recordId) return 0;
+  const existingRows = await ensureWaterPaperPurchasesTabReady(spreadsheetId);
+  const target = String(recordId).trim();
+  const deleteIndices: number[] = [];
+
+  for (let i = 1; i < existingRows.length; i++) {
+    const row = existingRows[i];
+    if (!Array.isArray(row)) continue;
+    const rowId = String(row[0] ?? '').replace(/^'+/, '').trim();
+    if (rowId === target) {
+      deleteIndices.push(i + 1);
+    }
+  }
+
+  if (deleteIndices.length === 0) return 0;
+  return await deleteRowsDescending(spreadsheetId, WATER_PAPER_PURCHASES_TAB_NAME, deleteIndices);
+};
+
 

@@ -306,6 +306,21 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
           },
         ],
       },
+      {
+        id: 'store_paper_purchase',
+        label: 'รับซื้อกระดาษรองน้ำ',
+        description: 'บันทึกรับซื้อกระดาษรองน้ำ ดึงบัญชีธนาคารจากฐานข้อมูลรถ ตั้งค่าราคา/แผ่น และพิมพ์เอกสาร A4 แนวนอน',
+        viewKey: 'store_paper_purchase:view',
+        actions: [
+          { key: 'store_paper_purchase:view', label: 'ดูรายการและพิมพ์เอกสารรับซื้อกระดาษรองน้ำ', shortLabel: 'ดู/พิมพ์' },
+          {
+            key: 'store_paper_purchase:edit',
+            label: 'บันทึก แก้ไข ลบรายการ และตั้งค่าราคา/แผ่น',
+            shortLabel: 'บันทึก/ตั้งค่า',
+            tone: 'accent',
+          },
+        ],
+      },
     ],
   },
   {
@@ -500,6 +515,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_daily_stock:edit',
       'store_warehouse_sales:view',
       'store_warehouse_sales:edit',
+      'store_paper_purchase:view',
+      'store_paper_purchase:edit',
       'users:manage',
       'routes:manage',
       'export:run',
@@ -611,6 +628,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_daily_stock:edit',
       'store_warehouse_sales:view',
       'store_warehouse_sales:edit',
+      'store_paper_purchase:view',
+      'store_paper_purchase:edit',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
@@ -639,6 +658,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'online_customer_cases:view',
       'store_daily_stock:view',
       'store_warehouse_sales:view',
+      'store_paper_purchase:view',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'all' },
@@ -670,6 +690,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_expenses:view',
       'store_daily_stock:view',
       'store_warehouse_sales:view',
+      'store_paper_purchase:view',
       'export:run',
     ],
     scopes: { sales: 'all', expenses: 'all' },
@@ -835,6 +856,7 @@ const DRIVER_STORE_MIGRATION_CUTOFF = '2026-12-07T03:00:00.000Z';
 const STORE_STOCK_EDIT_MIGRATION_CUTOFF = '2026-12-08T12:00:00.000Z';
 const DRIVER_EXPENSES_MIGRATION_CUTOFF = '2026-12-09T00:00:00.000Z';
 const STORE_WAREHOUSE_SALES_MIGRATION_CUTOFF = '2026-12-10T00:00:00.000Z';
+const STORE_PAPER_PURCHASE_MIGRATION_CUTOFF = '2026-12-11T00:00:00.000Z';
 
 export function getDefaultRoleTemplate(roleId: string): RoleDefinition | undefined {
   const cleanId = String(roleId || '').trim().toLowerCase();
@@ -938,6 +960,26 @@ function migrateLegacyRolePermissions(
       next.add('store_warehouse_sales:edit');
     } else if (next.has('store_daily_stock:view')) {
       next.add('store_warehouse_sales:view');
+    }
+  }
+
+  // Roles saved before store_paper_purchase was introduced inherit it cleanly from store permissions
+  const hasExplicitPaperPurchase =
+    permissions.includes('store_paper_purchase:view') ||
+    permissions.includes('store_paper_purchase:edit');
+  if (
+    !hasExplicitPaperPurchase &&
+    (!updatedAt || updatedAt < STORE_PAPER_PURCHASE_MIGRATION_CUTOFF)
+  ) {
+    if (
+      next.has('store_warehouse_sales:edit') ||
+      next.has('store_daily_stock:edit') ||
+      cleanRoleId === 'store'
+    ) {
+      next.add('store_paper_purchase:view');
+      next.add('store_paper_purchase:edit');
+    } else if (next.has('store_warehouse_sales:view') || next.has('store_daily_stock:view')) {
+      next.add('store_paper_purchase:view');
     }
   }
 
@@ -1181,6 +1223,7 @@ export type AppNavTabId =
   | 'driver_expenses'
   | 'store_daily_stock'
   | 'store_warehouse_sales'
+  | 'store_paper_purchase'
   | 'deposits'
   | 'hired_vehicles'
   | 'hired_transfer_slips'
@@ -1207,6 +1250,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   driver_expenses: 'driver_expenses:view',
   store_daily_stock: 'store_daily_stock:view',
   store_warehouse_sales: 'store_warehouse_sales:view',
+  store_paper_purchase: 'store_paper_purchase:view',
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
@@ -1229,6 +1273,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'driver_expenses',
   'store_daily_stock',
   'store_warehouse_sales',
+  'store_paper_purchase',
   'orders',
   'logistics',
   'customers',
