@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { logAuditEvent } from '../services/auditLogger';
 import {
   AlertTriangle,
   Calendar,
@@ -898,9 +899,27 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           res.mode === 'updated' ? 'อัปเดตใบตรวจสอบและค่าใช้จ่ายแล้ว' : 'บันทึกใบตรวจสอบและค่าใช้จ่ายเรียบร้อย',
           `บันทึกลง Total_DB_Online (DriverDailyExpenseLog) วันที่ ${formatThaiShortDate(record.logDate)}`
         );
+        logAuditEvent({
+          module: 'driver',
+          action: res.mode === 'updated' ? 'UPDATE' : 'CREATE',
+          entityType: 'driver_daily_expense',
+          entityId: record.logId,
+          entityLabel: `${record.driverName} (${record.logDate})`,
+          summary: `${res.mode === 'updated' ? 'อัปเดต' : 'บันทึก'}ใบตรวจสอบและค่าใช้จ่ายคนขับ ${record.driverName} วันที่ ${record.logDate} รวม ฿${(record.totalExpenses || 0).toLocaleString()}`,
+          source: 'DriverExpenseView',
+        });
         void loadData(true);
       } else {
         setHasUnsavedEdits(false);
+        logAuditEvent({
+          module: 'driver',
+          action: 'CREATE',
+          entityType: 'driver_daily_expense',
+          entityId: record.logId,
+          entityLabel: `${record.driverName} (${record.logDate})`,
+          summary: `บันทึกใบตรวจสอบและค่าใช้จ่ายคนขับ ${record.driverName} วันที่ ${record.logDate} รวม ฿${(record.totalExpenses || 0).toLocaleString()}`,
+          source: 'DriverExpenseView',
+        });
         onShowToast?.(
           'info',
           'บันทึกในเครื่องแล้ว (ยังไม่ได้เชื่อมฐานข้อมูลออนไลน์)',
@@ -923,6 +942,15 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
   const handlePrintRecord = async (recordToPrint: DriverDailyExpenseLogRecord) => {
     try {
       await printDriverDailyExpenseForm(recordToPrint);
+      logAuditEvent({
+        module: 'driver',
+        action: 'PRINT',
+        entityType: 'driver_daily_expense',
+        entityId: recordToPrint.logId,
+        entityLabel: `${recordToPrint.driverName} (${recordToPrint.logDate})`,
+        summary: `สั่งพิมพ์ใบตรวจสอบและค่าใช้จ่ายคนขับ ${recordToPrint.driverName} วันที่ ${recordToPrint.logDate}`,
+        source: 'DriverExpenseView',
+      });
     } catch (err: any) {
       onShowToast?.('error', 'สั่งพิมพ์ไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
     }
@@ -938,6 +966,15 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       setSavedLogs(next);
       saveLocalDriverDailyExpenseLogs(next);
       onShowToast?.('success', 'ลบรายการเรียบร้อย', `ลบใบตรวจสอบวันที่ ${formatThaiShortDate(rec.logDate)} แล้ว`);
+      logAuditEvent({
+        module: 'driver',
+        action: 'DELETE',
+        entityType: 'driver_daily_expense',
+        entityId: rec.logId,
+        entityLabel: `${rec.driverName} (${rec.logDate})`,
+        summary: `ลบใบตรวจสอบและค่าใช้จ่ายคนขับ ${rec.driverName} วันที่ ${rec.logDate}`,
+        source: 'DriverExpenseView',
+      });
     } catch (err: any) {
       onShowToast?.('error', 'ลบรายการไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
     } finally {

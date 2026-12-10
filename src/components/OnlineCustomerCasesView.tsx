@@ -20,6 +20,7 @@ import {
   normalizeWorkDateIso,
 } from '../services/hiredTransferSlipPrint';
 import { hasPermission } from '../services/permissions';
+import { computeAuditDiff, logAuditEvent } from '../services/auditLogger';
 import {
   AlertCircle,
   ArrowRightCircle,
@@ -514,6 +515,16 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     setQuickNote('');
     focusQuickAddInput();
 
+    logAuditEvent({
+      module: 'online',
+      action: 'CREATE',
+      entityType: 'customer_case',
+      entityId: created.caseNumber,
+      entityLabel: `${created.caseNumber} (${created.platform})`,
+      summary: `สร้างเคสลูกค้าใหม่ ${created.caseNumber} (${CASE_TAB_LABELS[created.tabType]}) แพลตฟอร์ม ${created.platform}${created.orderNumber ? ` · #${created.orderNumber}` : ''}`,
+      source: 'OnlineCustomerCasesView',
+    });
+
     // 3. Queue single-call Google Sheets append in background (FIFO order)
     if (dbSpreadsheetId) {
       beginRowSync(created.id);
@@ -598,6 +609,23 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     setIsFormModalOpen(false);
     setEditingCase(null);
     onShowToast?.('success', 'บันทึกการแก้ไขแล้ว', `อัปเดตเคส ${updated.caseNumber} เรียบร้อย`);
+    logAuditEvent({
+      module: 'online',
+      action: 'UPDATE',
+      entityType: 'customer_case',
+      entityId: updated.caseNumber,
+      entityLabel: `${updated.caseNumber} (${updated.platform})`,
+      summary: `แก้ไขเคสลูกค้า ${updated.caseNumber} (${CASE_TAB_LABELS[updated.tabType]})`,
+      changes: computeAuditDiff(editingCase as any, updated as any, [
+        'tabType',
+        'caseDate',
+        'platform',
+        'orderNumber',
+        'note',
+        'status',
+      ]),
+      source: 'OnlineCustomerCasesView',
+    });
 
     if (dbSpreadsheetId) {
       beginRowSync(updated.id);
@@ -633,6 +661,19 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     };
 
     commitCases((prev) => prev.map((c) => (c.id === item.id ? updated : c)));
+
+    logAuditEvent({
+      module: 'online',
+      action: 'STATUS_CHANGE',
+      entityType: 'customer_case',
+      entityId: updated.caseNumber,
+      entityLabel: `${updated.caseNumber} (${CASE_TAB_LABELS[updated.tabType]})`,
+      summary: `เปลี่ยนสถานะเคส ${updated.caseNumber} จาก "${prevItem.status || '-'}" → "${nextStatus}"`,
+      changes: {
+        status: { before: prevItem.status || '-', after: nextStatus },
+      },
+      source: 'OnlineCustomerCasesView',
+    });
 
     if (!dbSpreadsheetId) {
       onShowToast?.('success', 'อัปเดตสถานะแล้ว', `${updated.caseNumber} → ${nextStatus}`);
@@ -706,6 +747,21 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       `ส่งต่อไปแท็บ "${CASE_TAB_LABELS[targetTab]}" แล้ว`,
       `เคส ${updated.caseNumber} ย้ายเรียบร้อยโดยคงเลขที่เคสเดิม`
     );
+    logAuditEvent({
+      module: 'online',
+      action: 'TRANSFER',
+      entityType: 'customer_case',
+      entityId: updated.caseNumber,
+      entityLabel: `${updated.caseNumber} (${updated.platform})`,
+      summary: `ส่งต่อเคส ${updated.caseNumber} จาก "${CASE_TAB_LABELS[movingCase.tabType]}" → "${CASE_TAB_LABELS[targetTab]}"`,
+      changes: {
+        tabType: { before: CASE_TAB_LABELS[movingCase.tabType], after: CASE_TAB_LABELS[targetTab] },
+        ...(updated.status !== movingCase.status
+          ? { status: { before: movingCase.status || '-', after: updated.status || '-' } }
+          : {}),
+      },
+      source: 'OnlineCustomerCasesView',
+    });
 
     if (dbSpreadsheetId) {
       beginRowSync(updated.id);
@@ -734,6 +790,15 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     setRowSyncState(targetCase.id, null);
     setDeletingCase(null);
     onShowToast?.('success', 'ลบเคสสำเร็จ', `ลบเลขที่เคส ${targetCase.caseNumber} ออกจากระบบแล้ว`);
+    logAuditEvent({
+      module: 'online',
+      action: 'DELETE',
+      entityType: 'customer_case',
+      entityId: targetCase.caseNumber,
+      entityLabel: `${targetCase.caseNumber} (${CASE_TAB_LABELS[targetCase.tabType]})`,
+      summary: `ลบเคสลูกค้า ${targetCase.caseNumber} (${CASE_TAB_LABELS[targetCase.tabType]} · ${targetCase.platform})`,
+      source: 'OnlineCustomerCasesView',
+    });
 
     if (dbSpreadsheetId) {
       void enqueueSync(async () => {
@@ -879,6 +944,15 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
 
       const todayStr = getTodayBangkokIso();
       XLSX.writeFile(wb, `บันทึกเคสลูกค้า_${todayStr}.xlsx`);
+      logAuditEvent({
+        module: 'online',
+        action: 'EXPORT',
+        entityType: 'customer_case',
+        entityId: todayStr,
+        entityLabel: `บันทึกเคสลูกค้า_${todayStr}.xlsx`,
+        summary: `ส่งออก Excel เคสลูกค้า (รายวัน ${dailyExportList.length} · ต้องแก้ ${pendingExportList.length} · ร้องเรียน ${complaintExportList.length})`,
+        source: 'OnlineCustomerCasesView',
+      });
       onShowToast?.(
         'success',
         'ส่งออก Excel สำเร็จ',

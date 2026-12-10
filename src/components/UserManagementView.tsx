@@ -11,6 +11,7 @@ import {
   TeamGroup,
   UserPermissionOverrides,
 } from '../types';
+import { computeAuditDiff, logAuditEvent } from '../services/auditLogger';
 import {
   Users,
   UserPlus,
@@ -277,6 +278,29 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       `${userToSave.name} · ${formatRoleShortName(roleDef.name)}`
     );
 
+    logAuditEvent({
+      module: 'auth',
+      action: isEdit ? 'UPDATE' : 'CREATE',
+      entityType: 'user',
+      entityId: userToSave.id || userToSave.email,
+      entityLabel: `${userToSave.name} (${userToSave.email})`,
+      summary: isEdit
+        ? `แก้ไขข้อมูล/สิทธิ์ผู้ใช้งาน "${userToSave.name}" (บทบาท: ${formatRoleShortName(roleDef.name)})`
+        : `เพิ่มผู้ใช้งานใหม่ "${userToSave.name}" (${userToSave.email}) บทบาท: ${formatRoleShortName(roleDef.name)}`,
+      changes: isEdit
+        ? computeAuditDiff(editingUser as any, userToSave as any, [
+            'name',
+            'email',
+            'role',
+            'status',
+            'phone',
+            'position',
+            'teamGroup',
+          ])
+        : undefined,
+      source: 'UserManagementView',
+    });
+
     if (sheetsConfig?.spreadsheetId) {
       setIsSyncing(true);
       try {
@@ -400,6 +424,21 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         : `บันทึกแม่แบบ "${roleToSave.name}" เรียบร้อยแล้ว`
     );
 
+    logAuditEvent({
+      module: 'system',
+      action: isEdit ? 'UPDATE' : 'CREATE',
+      entityType: 'role',
+      entityId: roleToSave.id,
+      entityLabel: roleToSave.name,
+      summary: isEdit
+        ? `แก้ไขบทบาทและสิทธิ์ "${roleToSave.name}" (${roleToSave.permissions.length} สิทธิ์)`
+        : `สร้างบทบาทใหม่ "${roleToSave.name}" (${roleToSave.permissions.length} สิทธิ์)`,
+      changes: isEdit
+        ? computeAuditDiff(editingRole as any, roleToSave as any, ['name', 'description', 'baseTeam', 'permissions', 'scopes'])
+        : undefined,
+      source: 'UserManagementView',
+    });
+
     if (sheetsConfig?.spreadsheetId) {
       setIsSyncing(true);
       try {
@@ -445,6 +484,15 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     const nextRoles = normalizedRoles.filter((r) => r.id !== target.id);
     onUpdateRoleList(nextRoles);
     onShowToast('success', 'ลบบทบาทสำเร็จ', `ลบบทบาท "${target.name}" ออกจากระบบแล้ว`);
+    logAuditEvent({
+      module: 'system',
+      action: 'DELETE',
+      entityType: 'role',
+      entityId: target.id,
+      entityLabel: target.name,
+      summary: `ลบบทบาท "${target.name}" ออกจากระบบ`,
+      source: 'UserManagementView',
+    });
 
     if (sheetsConfig?.spreadsheetId) {
       setIsSyncing(true);

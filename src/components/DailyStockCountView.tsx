@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { logAuditEvent } from '../services/auditLogger';
 import {
   Calculator,
   Calendar,
@@ -802,6 +803,15 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
         'บันทึกสต๊อครายวันเรียบร้อย',
         `วันที่ ${formatThaiDateShort(selectedDate)} · บันทึก ${recordsToSave.length} รายการลงประวัติเรียบร้อยแล้ว`
       );
+      logAuditEvent({
+        module: 'store',
+        action: 'CREATE',
+        entityType: 'daily_stock_count',
+        entityId: selectedDate,
+        entityLabel: `นับสต๊อควันที่ ${selectedDate}`,
+        summary: `บันทึกการนับสต๊อครายวัน วันที่ ${selectedDate} จำนวน ${recordsToSave.length} รายการสินค้า`,
+        source: 'DailyStockCountView',
+      });
     } catch (err: any) {
       onShowToast?.(
         'error',

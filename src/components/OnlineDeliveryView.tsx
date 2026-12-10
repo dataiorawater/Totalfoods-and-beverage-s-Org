@@ -11,6 +11,7 @@ import {
   StaffUser,
 } from '../types';
 import { hasPermission } from '../services/permissions';
+import { logAuditEvent } from '../services/auditLogger';
 import {
   fetchOnlineDeliveryPodsFromSheet,
   loadLocalOnlineDeliveryPods,
@@ -703,6 +704,18 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
             `บันทึกคอลัมน์ Checked ของงาน ${record.jobId} ในชีท Completed_Jobs เรียบร้อยแล้ว`
           );
         }
+        logAuditEvent({
+          module: 'online',
+          action: 'STATUS_CHANGE',
+          entityType: 'online_delivery',
+          entityId: record.jobId,
+          entityLabel: `${record.jobId} · ${record.customerName || '-'}`,
+          summary: `ยืนยันตรวจสอบงานจัดส่งออนไลน์ ${record.jobId} เป็น "เช็คแล้ว"`,
+          changes: {
+            status: { before: record.checkedStatus || 'รอเช็ค', after: nextChecked },
+          },
+          source: 'OnlineDeliveryView',
+        });
       } finally {
         setIsUpdatingChecked(false);
       }

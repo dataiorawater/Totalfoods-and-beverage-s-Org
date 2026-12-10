@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem, DriverDailyDeliveryRow, DriverDailyExpenseLogRecord, WaterPaperPurchaseRecord } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem, DriverDailyDeliveryRow, DriverDailyExpenseLogRecord, WaterPaperPurchaseRecord, AuditLogEntry, AuditLogModule, AuditLogAction } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import {
   normalizeCustomerNameKey,
@@ -80,7 +80,7 @@ export const WATER_PAPER_PURCHASES_TAB_NAME = 'WaterPaperPurchases';
 export const DRIVER_DAILY_EXPENSE_LOG_TAB_NAME = 'DriverDailyExpenseLog';
 
 // --- Multi-Workbook Domain Sheet Router ---
-export type SheetDatabaseDomain = 'core' | 'sales' | 'logistics' | 'onlineOps';
+export type SheetDatabaseDomain = 'core' | 'sales' | 'logistics' | 'onlineOps' | 'auditLog';
 
 export const DOMAIN_SHEET_TABS: Record<SheetDatabaseDomain, readonly string[]> = {
   core: [
@@ -121,6 +121,7 @@ export const DOMAIN_SHEET_TABS: Record<SheetDatabaseDomain, readonly string[]> =
     ONLINE_CUSTOMER_CASES_TAB_NAME,
     DRIVER_DAILY_EXPENSE_LOG_TAB_NAME,
   ],
+  auditLog: [],
 };
 
 export const extractSheetId = (raw?: string | null): string => {
@@ -143,6 +144,7 @@ export const resolveDomainSpreadsheetId = (
         salesSpreadsheetId?: string;
         logisticsSpreadsheetId?: string;
         onlineOpsSpreadsheetId?: string;
+        auditLogSpreadsheetId?: string;
       }
     | null
     | undefined,
@@ -153,6 +155,7 @@ export const resolveDomainSpreadsheetId = (
   if (domain === 'sales') return extractSheetId(config?.salesSpreadsheetId) || coreId;
   if (domain === 'logistics') return extractSheetId(config?.logisticsSpreadsheetId) || coreId;
   if (domain === 'onlineOps') return extractSheetId(config?.onlineOpsSpreadsheetId) || coreId;
+  if (domain === 'auditLog') return extractSheetId(config?.auditLogSpreadsheetId) || coreId;
   return coreId;
 };
 
@@ -351,6 +354,7 @@ export interface SharedSystemConfig {
   salesSpreadsheetId?: string;
   logisticsSpreadsheetId?: string;
   onlineOpsSpreadsheetId?: string;
+  auditLogSpreadsheetId?: string;
   onlinePhotoFolderId?: string;
   storePhotoFolderId?: string;
   checkInPhotoFolderId?: string;
@@ -465,6 +469,8 @@ export const fetchSharedSystemConfig = async (
           config.logisticsSpreadsheetId = extractSheetId(value);
         } else if (key === 'onlineOpsSpreadsheetId') {
           config.onlineOpsSpreadsheetId = extractSheetId(value);
+        } else if (key === 'auditLogSpreadsheetId') {
+          config.auditLogSpreadsheetId = extractSheetId(value);
         } else if (key === 'onlinePhotoFolderId') {
           config.onlinePhotoFolderId = value;
         } else if (key === 'storePhotoFolderId') {
@@ -485,6 +491,7 @@ export const fetchSharedSystemConfig = async (
         config.salesSpreadsheetId !== undefined ||
         config.logisticsSpreadsheetId !== undefined ||
         config.onlineOpsSpreadsheetId !== undefined ||
+        config.auditLogSpreadsheetId !== undefined ||
         config.onlinePhotoFolderId ||
         config.storePhotoFolderId ||
         config.checkInPhotoFolderId ||
@@ -555,6 +562,21 @@ export const testDomainSheetConnection = async (
         [ROUTES_TAB_NAME.toLowerCase()]: ['routes', 'route', 'สายวิ่ง', 'สายส่ง'],
         [ROLES_TAB_NAME.toLowerCase()]: ['ระดับสิทธิ์ (roles)', 'roles', 'ระดับสิทธิ์'],
       };
+
+      if (domain === 'auditLog') {
+        const monthlyTabs = rawTabNames.filter((t) => /^AuditLog_\d{4}_\d{2}$/i.test(t.trim()));
+        return {
+          success: true,
+          message:
+            monthlyTabs.length > 0
+              ? `เชื่อมต่อไฟล์ Audit Log สำเร็จ! พบแท็บรายเดือน ${monthlyTabs.length} แท็บ (${monthlyTabs.slice(-3).join(', ')})`
+              : `เชื่อมต่อไฟล์ Audit Log สำเร็จ! (มี ${rawTabNames.length} แท็บในไฟล์ · ระบบจะสร้างแท็บ AuditLog_YYYY_MM อัตโนมัติเมื่อเริ่มบันทึก)`,
+          spreadsheetId: cleanedId,
+          foundTabs: monthlyTabs,
+          missingTabs: [],
+          totalTabsInFile: rawTabNames.length,
+        };
+      }
 
       const foundTabs: string[] = [];
       const missingTabs: string[] = [];
@@ -627,6 +649,9 @@ export const saveSharedSystemConfig = async (
   }
   if (config.onlineOpsSpreadsheetId !== undefined) {
     entries.push(['onlineOpsSpreadsheetId', extractSheetId(config.onlineOpsSpreadsheetId)]);
+  }
+  if (config.auditLogSpreadsheetId !== undefined) {
+    entries.push(['auditLogSpreadsheetId', extractSheetId(config.auditLogSpreadsheetId)]);
   }
   if (config.onlinePhotoFolderId !== undefined) {
     entries.push(['onlinePhotoFolderId', String(config.onlinePhotoFolderId || '').trim()]);
@@ -7793,5 +7818,223 @@ export const deleteWaterPaperPurchaseFromSheet = async (
   if (deleteIndices.length === 0) return 0;
   return await deleteRowsDescending(spreadsheetId, WATER_PAPER_PURCHASES_TAB_NAME, deleteIndices);
 };
+
+// ============================================================================
+// Audit Logs — Monthly Tab Split (AuditLog_YYYY_MM) on Separate Audit Log Sheet
+// ============================================================================
+
+export const AUDIT_LOG_HEADERS: string[] = [
+  'logId',
+  'timestamp',
+  'actorId',
+  'actorName',
+  'actorRole',
+  'module',
+  'action',
+  'entityType',
+  'entityId',
+  'entityLabel',
+  'summary',
+  'changesJson',
+  'status',
+  'source',
+  'device',
+];
+
+export function getBangkokMonthKey(dateInput?: Date | string): string {
+  try {
+    const d = dateInput ? new Date(dateInput) : new Date();
+    const validDate = Number.isNaN(d.getTime()) ? new Date() : d;
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Bangkok',
+      year: 'numeric',
+      month: '2-digit',
+    }).formatToParts(validDate);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    if (y && m) return `${y}_${m.padStart(2, '0')}`;
+  } catch {
+    // fallback
+  }
+  const now = new Date();
+  return `${now.getFullYear()}_${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function getAuditLogTabName(monthKey?: string): string {
+  const clean = String(monthKey || '').replace(/[^0-9_]/g, '').trim();
+  const resolved = /^\d{4}_\d{2}$/.test(clean) ? clean : getBangkokMonthKey();
+  return `AuditLog_${resolved}`;
+}
+
+const readyAuditLogTabCache = new Set<string>();
+
+async function ensureAuditLogMonthlyTabReady(
+  spreadsheetId: string,
+  tabName: string
+): Promise<void> {
+  const cacheKey = `${spreadsheetId}::${tabName}`;
+  if (readyAuditLogTabCache.has(cacheKey)) return;
+
+  let existingRows: any[][] = [];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', tabName);
+    existingRows = Array.isArray(res?.values) ? res.values : [];
+  } catch {
+    existingRows = [];
+  }
+
+  if (existingRows.length === 0) {
+    try {
+      await gasRequest(spreadsheetId, 'createSheet', tabName, undefined, AUDIT_LOG_HEADERS);
+    } catch {
+      try {
+        await gasRequest(spreadsheetId, 'addSheet', tabName);
+      } catch {
+        // Sheet may already exist
+      }
+      await gasRequest(spreadsheetId, 'appendRow', tabName, undefined, AUDIT_LOG_HEADERS);
+    }
+  }
+  readyAuditLogTabCache.add(cacheKey);
+}
+
+function serializeAuditLogRow(entry: AuditLogEntry): any[] {
+  let changesStr = '';
+  if (entry.changes && Object.keys(entry.changes).length > 0) {
+    try {
+      const rawJson = JSON.stringify(entry.changes);
+      changesStr = rawJson.length > 4000 ? `${rawJson.slice(0, 3997)}...` : rawJson;
+    } catch {
+      changesStr = '';
+    }
+  }
+  return [
+    entry.logId || '',
+    entry.timestamp ? `'${entry.timestamp}` : '',
+    entry.actorId ? `'${entry.actorId}` : '',
+    entry.actorName || '',
+    entry.actorRole || '',
+    entry.module || 'system',
+    entry.action || 'UPDATE',
+    entry.entityType || '',
+    entry.entityId ? `'${entry.entityId}` : '',
+    entry.entityLabel || '',
+    entry.summary || '',
+    changesStr,
+    entry.status || 'success',
+    entry.source || '',
+    entry.device || 'Desktop',
+  ];
+}
+
+function parseAuditLogRows(values: any[][], monthKey: string): AuditLogEntry[] {
+  if (!Array.isArray(values) || values.length <= 1) return [];
+  const results: AuditLogEntry[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    if (!Array.isArray(row)) continue;
+    const logId = String(row[0] ?? '').replace(/^'+/, '').trim();
+    const timestamp = String(row[1] ?? '').replace(/^'+/, '').trim();
+    const summary = String(row[10] ?? '').trim();
+    if (!logId && !timestamp && !summary) continue;
+
+    let changes: AuditLogEntry['changes'];
+    const rawChanges = String(row[11] ?? '').trim();
+    if (rawChanges) {
+      try {
+        const parsed = JSON.parse(rawChanges);
+        if (parsed && typeof parsed === 'object') {
+          changes = parsed;
+        }
+      } catch {
+        // ignore malformed JSON
+      }
+    }
+
+    const rawDevice = String(row[14] ?? '').trim();
+    const rawStatus = String(row[12] ?? '').trim().toLowerCase();
+
+    results.push({
+      logId: logId || `log_row_${i + 1}`,
+      timestamp,
+      monthKey,
+      actorId: String(row[2] ?? '').replace(/^'+/, '').trim(),
+      actorName: String(row[3] ?? '').trim() || 'ไม่ระบุผู้ใช้',
+      actorRole: String(row[4] ?? '').trim(),
+      module: (String(row[5] ?? 'system').trim() || 'system') as AuditLogModule,
+      action: (String(row[6] ?? 'UPDATE').trim() || 'UPDATE') as AuditLogAction,
+      entityType: String(row[7] ?? '').trim(),
+      entityId: String(row[8] ?? '').replace(/^'+/, '').trim(),
+      entityLabel: String(row[9] ?? '').trim(),
+      summary,
+      changes,
+      status: rawStatus === 'failed' ? 'failed' : 'success',
+      source: String(row[13] ?? '').trim() || undefined,
+      device: rawDevice === 'Mobile' ? 'Mobile' : 'Desktop',
+    });
+  }
+
+  return results.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+}
+
+export const appendAuditLogsBatchToSheet = async (
+  spreadsheetId: string,
+  monthKey: string,
+  entries: AuditLogEntry[]
+): Promise<void> => {
+  if (!spreadsheetId || !entries.length) return;
+  const tabName = getAuditLogTabName(monthKey);
+  const rows = entries.map(serializeAuditLogRow);
+  try {
+    await ensureAuditLogMonthlyTabReady(spreadsheetId, tabName);
+    await appendRowsChunked(spreadsheetId, tabName, rows);
+  } catch (err) {
+    // Clear cache once in case the tab was deleted manually and retry once
+    readyAuditLogTabCache.delete(`${spreadsheetId}::${tabName}`);
+    await ensureAuditLogMonthlyTabReady(spreadsheetId, tabName);
+    await appendRowsChunked(spreadsheetId, tabName, rows);
+    void err;
+  }
+};
+
+export const fetchAuditLogsFromSheet = async (
+  spreadsheetId: string,
+  monthKey: string
+): Promise<AuditLogEntry[]> => {
+  if (!spreadsheetId) return [];
+  const tabName = getAuditLogTabName(monthKey);
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', tabName);
+    const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+    if (values.length > 0) {
+      readyAuditLogTabCache.add(`${spreadsheetId}::${tabName}`);
+    }
+    return parseAuditLogRows(values, monthKey);
+  } catch {
+    return [];
+  }
+};
+
+export const listAuditLogMonthsFromSheet = async (
+  spreadsheetId: string
+): Promise<string[]> => {
+  const currentMonth = getBangkokMonthKey();
+  if (!spreadsheetId) return [currentMonth];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getAllData', '');
+    if (!res || typeof res !== 'object') return [currentMonth];
+    const months = new Set<string>([currentMonth]);
+    for (const tabName of Object.keys(res)) {
+      const m = tabName.trim().match(/^AuditLog_(\d{4}_\d{2})$/i);
+      if (m && m[1]) {
+        months.add(m[1]);
+      }
+    }
+    return Array.from(months).sort((a, b) => b.localeCompare(a));
+  } catch {
+    return [currentMonth];
+  }
+};
+
 
 

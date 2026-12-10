@@ -350,6 +350,13 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
         actions: [{ key: 'export:run', label: 'ส่งออกรายงานได้', shortLabel: 'ส่งออก Excel', tone: 'accent' }],
       },
       {
+        id: 'audit_log',
+        label: 'ประวัติการใช้งาน (Audit Log)',
+        description: 'ตรวจสอบบันทึกการทำงานทุกขั้นตอน เปรียบเทียบข้อมูลก่อน–หลัง และส่งออก Excel',
+        viewKey: 'audit_log:view',
+        actions: [{ key: 'audit_log:view', label: 'ดูและส่งออกประวัติการใช้งาน', shortLabel: 'ดู Audit Log', tone: 'accent' }],
+      },
+      {
         id: 'settings',
         label: 'ตั้งค่าระบบ',
         description: 'เชื่อม Google Sheets, Drive โฟลเดอร์รูป และ LINE แจ้งเตือน',
@@ -520,6 +527,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'users:manage',
       'routes:manage',
       'export:run',
+      'audit_log:view',
     ].filter((p): p is PermissionKey => VALID_PERMISSION_SET.has(p)) as PermissionKey[],
     scopes: { sales: 'all', expenses: 'all' },
   },
@@ -660,6 +668,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_warehouse_sales:view',
       'store_paper_purchase:view',
       'export:run',
+      'audit_log:view',
     ],
     scopes: { sales: 'all', expenses: 'all' },
   },
@@ -857,6 +866,7 @@ const STORE_STOCK_EDIT_MIGRATION_CUTOFF = '2026-12-08T12:00:00.000Z';
 const DRIVER_EXPENSES_MIGRATION_CUTOFF = '2026-12-09T00:00:00.000Z';
 const STORE_WAREHOUSE_SALES_MIGRATION_CUTOFF = '2026-12-10T00:00:00.000Z';
 const STORE_PAPER_PURCHASE_MIGRATION_CUTOFF = '2026-12-11T00:00:00.000Z';
+const AUDIT_LOG_MIGRATION_CUTOFF = '2026-12-12T00:00:00.000Z';
 
 export function getDefaultRoleTemplate(roleId: string): RoleDefinition | undefined {
   const cleanId = String(roleId || '').trim().toLowerCase();
@@ -980,6 +990,19 @@ function migrateLegacyRolePermissions(
       next.add('store_paper_purchase:edit');
     } else if (next.has('store_warehouse_sales:view') || next.has('store_daily_stock:view')) {
       next.add('store_paper_purchase:view');
+    }
+  }
+
+  // Roles saved before audit_log:view was introduced inherit it cleanly for management & accounting roles
+  const hasExplicitAuditLog = permissions.includes('audit_log:view');
+  if (!hasExplicitAuditLog && (!updatedAt || updatedAt < AUDIT_LOG_MIGRATION_CUTOFF)) {
+    if (
+      cleanRoleId === 'manager' ||
+      cleanRoleId === 'supervisor' ||
+      cleanRoleId === 'accounting' ||
+      next.has('users:manage')
+    ) {
+      next.add('audit_log:view');
     }
   }
 
@@ -1231,6 +1254,7 @@ export type AppNavTabId =
   | 'maintenance'
   | 'online_delivery'
   | 'online_customer_cases'
+  | 'audit_log'
   | 'settings';
 
 export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
@@ -1259,6 +1283,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   export: 'export:run',
   routes: 'routes:manage',
   users: 'users:manage',
+  audit_log: 'audit_log:view',
   settings: 'settings:manage',
 };
 
@@ -1287,6 +1312,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'export',
   'routes',
   'users',
+  'audit_log',
   'settings',
 ];
 

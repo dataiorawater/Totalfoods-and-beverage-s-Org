@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { logAuditEvent } from '../services/auditLogger';
 import {
   CompletedJobDriverSummary,
   CompletedJobExpenseRow,
@@ -1444,6 +1445,15 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         XLSX.utils.book_append_sheet(wb, wsSummary, 'สรุปตามชื่อสินค้า');
 
         XLSX.writeFile(wb, `ค่าใช้จ่ายรถเงินสด_บัญชี_${today}.xlsx`);
+        logAuditEvent({
+          module: 'logistics',
+          action: 'EXPORT',
+          entityType: 'hired_accounting_report',
+          entityId: today,
+          entityLabel: `ค่าใช้จ่ายรถเงินสด_บัญชี_${today}.xlsx`,
+          summary: `ส่งออกรายงานค่าใช้จ่ายรถเงินสดแบบบัญชี (${calculatedRows.length} รายการ)`,
+          source: 'CompletedJobsHiredExpensesPanel',
+        });
       } else {
         const aoa: Array<Array<string | number>> = [
           [

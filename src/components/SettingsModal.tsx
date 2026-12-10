@@ -116,6 +116,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [onlineOpsSpreadsheetId, setOnlineOpsSpreadsheetId] = useState(
     sheetsConfig?.onlineOpsSpreadsheetId || ''
   );
+  const [auditLogSpreadsheetId, setAuditLogSpreadsheetId] = useState(
+    sheetsConfig?.auditLogSpreadsheetId || ''
+  );
   const [onlineSpreadsheetId, setOnlineSpreadsheetId] = useState(
     sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID
   );
@@ -172,6 +175,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setSalesSpreadsheetId(sheetsConfig?.salesSpreadsheetId || '');
       setLogisticsSpreadsheetId(sheetsConfig?.logisticsSpreadsheetId || '');
       setOnlineOpsSpreadsheetId(sheetsConfig?.onlineOpsSpreadsheetId || '');
+      setAuditLogSpreadsheetId(sheetsConfig?.auditLogSpreadsheetId || '');
       setOnlineSpreadsheetId(sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID);
       setSheetName(sheetsConfig?.sheetName || 'รายการออเดอร์ (Orders)');
       setGasUrl(sheetsConfig?.gasUrl || '');
@@ -331,6 +335,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const cleanSalesId = extractSheetId(salesSpreadsheetId);
     const cleanLogisticsId = extractSheetId(logisticsSpreadsheetId);
     const cleanOnlineOpsId = extractSheetId(onlineOpsSpreadsheetId);
+    const cleanAuditLogId = extractSheetId(auditLogSpreadsheetId);
 
     const rawOnline = onlineSpreadsheetId.trim();
     const cleanOnlineId = rawOnline
@@ -357,6 +362,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       salesSpreadsheetId: cleanSalesId,
       logisticsSpreadsheetId: cleanLogisticsId,
       onlineOpsSpreadsheetId: cleanOnlineOpsId,
+      auditLogSpreadsheetId: cleanAuditLogId,
       onlineSpreadsheetId: cleanOnlineId,
       sheetName: sheetName.trim() || 'รายการออเดอร์ (Orders)',
       spreadsheetUrl: cleanId
@@ -374,6 +380,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSalesSpreadsheetId(cleanSalesId);
     setLogisticsSpreadsheetId(cleanLogisticsId);
     setOnlineOpsSpreadsheetId(cleanOnlineOpsId);
+    setAuditLogSpreadsheetId(cleanAuditLogId);
     setOnlineSpreadsheetId(cleanOnlineId);
     onUpdateSheetsConfig(updated);
     setSheetsMessage({
@@ -794,6 +801,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           tabsDesc:
                             'OnlineDeliveryPlan, OnlinePostalRoutes, OnlineDeliveryPOD, OnlineAddressPins, OnlineTaxInvoices, OnlineCustomerCases (แยกต่างหากจากไฟล์สรุป Completed_Jobs ด้านล่าง)',
                           inputId: 'input-online-ops-spreadsheet-id',
+                        },
+                        {
+                          domain: 'auditLog' as SheetDatabaseDomain,
+                          title: 'ฐานข้อมูลประวัติการใช้งาน (Audit Log DB)',
+                          value: auditLogSpreadsheetId,
+                          setter: setAuditLogSpreadsheetId,
+                          tabsDesc:
+                            'สร้างแท็บรายเดือนอัตโนมัติ (AuditLog_YYYY_MM เช่น AuditLog_2026_12) เก็บประวัติการทำงานทุกขั้นตอนโดยไม่ทำให้ไฟล์หลักช้า',
+                          inputId: 'input-audit-log-spreadsheet-id',
                         },
                       ] as const
                     ).map((item) => {

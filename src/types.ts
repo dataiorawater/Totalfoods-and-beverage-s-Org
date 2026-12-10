@@ -255,6 +255,7 @@ export type PermissionKey =
   | 'users:manage'
   | 'routes:manage'
   | 'export:run'
+  | 'audit_log:view'
   | 'settings:manage';
 
 export interface UserPermissionOverrides {
@@ -320,6 +321,7 @@ export interface SheetsConfig {
   salesSpreadsheetId?: string;
   logisticsSpreadsheetId?: string;
   onlineOpsSpreadsheetId?: string;
+  auditLogSpreadsheetId?: string;
   onlineSpreadsheetId?: string;
   onlinePhotoFolderId?: string;
   storePhotoFolderId?: string;
@@ -908,4 +910,50 @@ export interface WaterPaperPurchaseRecord {
   updatedAt: string;
   sheetsRowIndex?: number;
 }
+
+export type AuditLogModule =
+  | 'auth'
+  | 'sales'
+  | 'logistics'
+  | 'online'
+  | 'driver'
+  | 'store'
+  | 'system';
+
+export type AuditLogAction =
+  | 'LOGIN'
+  | 'LOGOUT'
+  | 'CREATE'
+  | 'UPDATE'
+  | 'DELETE'
+  | 'STATUS_CHANGE'
+  | 'TRANSFER'
+  | 'PRINT'
+  | 'EXPORT'
+  | 'SETTING';
+
+export interface AuditLogFieldChange {
+  before: unknown;
+  after: unknown;
+}
+
+export interface AuditLogEntry {
+  logId: string;
+  timestamp: string; // ISO timestamp
+  monthKey: string; // YYYY_MM (maps to sheet tab AuditLog_YYYY_MM)
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  module: AuditLogModule;
+  action: AuditLogAction;
+  entityType: string;
+  entityId: string;
+  entityLabel: string;
+  summary: string;
+  changes?: Record<string, AuditLogFieldChange>;
+  status: 'success' | 'failed';
+  source?: string;
+  device: 'Mobile' | 'Desktop';
+}
+
 

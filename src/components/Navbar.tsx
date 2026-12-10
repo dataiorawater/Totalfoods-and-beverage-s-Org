@@ -27,6 +27,7 @@ import {
   Warehouse,
   Store,
   Layers,
+  History,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
 import {
@@ -61,6 +62,7 @@ export type NavTabId =
   | 'maintenance'
   | 'online_delivery'
   | 'online_customer_cases'
+  | 'audit_log'
   | 'settings';
 
 interface NavbarProps {
@@ -423,6 +425,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         label: 'ส่งออกรายงาน',
       },
       {
+        key: 'audit_log',
+        sidebarId: 'sidebar-btn-audit-log',
+        tab: 'audit_log',
+        icon: History,
+        title: 'ประวัติการใช้งานระบบ (Audit Log)',
+        label: 'ประวัติการใช้งาน',
+      },
+      {
         key: 'settings',
         sidebarId: 'sidebar-btn-settings',
         tab: 'settings',
@@ -563,6 +573,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     export: 'ส่งออก',
     routes: 'สายเยี่ยม',
     users: 'ผู้ใช้งาน',
+    audit_log: 'ประวัติใช้งาน',
     settings: 'ตั้งค่า',
   };
 

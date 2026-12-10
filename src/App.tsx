@@ -119,6 +119,12 @@ import {
   resolveDomainSpreadsheetId,
 } from './services/googleSheets';
 import { logoutGoogle } from './services/auth';
+import {
+  configureAuditLogger,
+  computeAuditDiff,
+  logAuditEvent,
+  flushAuditLogQueue,
+} from './services/auditLogger';
 import { sendLineNotification } from './services/lineNotify';
 import { playNotificationChime } from './utils/audio';
 import { extractCustomerCoords } from './utils/geoUtils';
@@ -205,6 +211,7 @@ const DriverExpenseView = lazyWithRetry(() => import('./components/DriverExpense
 const DailyStockCountView = lazyWithRetry(() => import('./components/DailyStockCountView').then((m) => ({ default: m.DailyStockCountView })), 'DailyStockCountView');
 const WarehouseCounterSalesView = lazyWithRetry(() => import('./components/WarehouseCounterSalesView').then((m) => ({ default: m.WarehouseCounterSalesView })), 'WarehouseCounterSalesView');
 const WaterPaperPurchaseView = lazyWithRetry(() => import('./components/WaterPaperPurchaseView').then((m) => ({ default: m.WaterPaperPurchaseView })), 'WaterPaperPurchaseView');
+const AuditLogView = lazyWithRetry(() => import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView })), 'AuditLogView');
 import { PublicTrackingView } from './components/PublicTrackingView';
 
 import {
@@ -273,6 +280,7 @@ type AppTab =
   | 'maintenance'
   | 'online_delivery'
   | 'online_customer_cases'
+  | 'audit_log'
   | 'settings';
 
 const ACTIVE_TAB_STORAGE_KEY = 'iora_active_tab';
@@ -303,6 +311,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'maintenance',
   'online_delivery',
   'online_customer_cases',
+  'audit_log',
   'settings',
 ];
 
@@ -913,6 +922,8 @@ export default function App() {
               parsed.logisticsSpreadsheetId || DEFAULT_SHEETS_CONFIG.logisticsSpreadsheetId,
             onlineOpsSpreadsheetId:
               parsed.onlineOpsSpreadsheetId || DEFAULT_SHEETS_CONFIG.onlineOpsSpreadsheetId,
+            auditLogSpreadsheetId:
+              parsed.auditLogSpreadsheetId || DEFAULT_SHEETS_CONFIG.auditLogSpreadsheetId,
             onlineSpreadsheetId:
               parsed.onlineSpreadsheetId || DEFAULT_SHEETS_CONFIG.onlineSpreadsheetId,
             onlinePhotoFolderId:
@@ -1263,6 +1274,14 @@ export default function App() {
     safeSave('iora_line_settings', lineSettings);
   }, [lineSettings]);
 
+  // Keep central Audit Logger bound to the active Audit Log Google Sheet and signed-in user
+  useEffect(() => {
+    configureAuditLogger({
+      spreadsheetId: resolveDomainSpreadsheetId(sheetsConfig, 'auditLog'),
+      actor: isLoggedIn ? currentUser : null,
+    });
+  }, [sheetsConfig, currentUser, isLoggedIn]);
+
   const syncedConfigSpreadsheetRef = useRef<string>('');
 
   const syncSharedConfigFromCloud = useCallback(async (config: SheetsConfig) => {
@@ -1276,6 +1295,7 @@ export default function App() {
           cloud.salesSpreadsheetId !== undefined ||
           cloud.logisticsSpreadsheetId !== undefined ||
           cloud.onlineOpsSpreadsheetId !== undefined ||
+          cloud.auditLogSpreadsheetId !== undefined ||
           cloud.onlinePhotoFolderId ||
           cloud.storePhotoFolderId ||
           cloud.checkInPhotoFolderId)
@@ -1298,6 +1318,10 @@ export default function App() {
             cloud.onlineOpsSpreadsheetId !== undefined
               ? cloud.onlineOpsSpreadsheetId
               : prev.onlineOpsSpreadsheetId || '';
+          const nextAuditLogSheetId =
+            cloud.auditLogSpreadsheetId !== undefined
+              ? cloud.auditLogSpreadsheetId
+              : prev.auditLogSpreadsheetId || '';
           const nextOnlinePhotoFolder =
             cloud.onlinePhotoFolderId !== undefined && cloud.onlinePhotoFolderId !== ''
               ? cloud.onlinePhotoFolderId
@@ -1317,6 +1341,7 @@ export default function App() {
             nextSalesSheetId === (prev.salesSpreadsheetId || '') &&
             nextLogisticsSheetId === (prev.logisticsSpreadsheetId || '') &&
             nextOnlineOpsSheetId === (prev.onlineOpsSpreadsheetId || '') &&
+            nextAuditLogSheetId === (prev.auditLogSpreadsheetId || '') &&
             nextOnlinePhotoFolder === (prev.onlinePhotoFolderId || '') &&
             nextStoreFolder === (prev.storePhotoFolderId || '') &&
             nextCheckInFolder === (prev.checkInPhotoFolderId || '')
@@ -1331,6 +1356,7 @@ export default function App() {
             salesSpreadsheetId: nextSalesSheetId,
             logisticsSpreadsheetId: nextLogisticsSheetId,
             onlineOpsSpreadsheetId: nextOnlineOpsSheetId,
+            auditLogSpreadsheetId: nextAuditLogSheetId,
             onlinePhotoFolderId: nextOnlinePhotoFolder,
             storePhotoFolderId: nextStoreFolder,
             checkInPhotoFolderId: nextCheckInFolder,
@@ -1349,6 +1375,7 @@ export default function App() {
             (config.salesSpreadsheetId && config.salesSpreadsheetId.trim()) ||
             (config.logisticsSpreadsheetId && config.logisticsSpreadsheetId.trim()) ||
             (config.onlineOpsSpreadsheetId && config.onlineOpsSpreadsheetId.trim()) ||
+            (config.auditLogSpreadsheetId && config.auditLogSpreadsheetId.trim()) ||
             (config.onlinePhotoFolderId && config.onlinePhotoFolderId.trim())
         );
         if (hasCustomGasUrl || hasCustomFolders) {
@@ -1360,6 +1387,7 @@ export default function App() {
               salesSpreadsheetId: config.salesSpreadsheetId,
               logisticsSpreadsheetId: config.logisticsSpreadsheetId,
               onlineOpsSpreadsheetId: config.onlineOpsSpreadsheetId,
+              auditLogSpreadsheetId: config.auditLogSpreadsheetId,
               onlinePhotoFolderId: config.onlinePhotoFolderId,
               storePhotoFolderId: config.storePhotoFolderId,
               checkInPhotoFolderId: config.checkInPhotoFolderId,
@@ -1418,7 +1446,28 @@ export default function App() {
   }, []);
 
   const handleUpdateSheetsConfig = useCallback((updated: SheetsConfig) => {
-    setSheetsConfig(updated);
+    setSheetsConfig((prev) => {
+      const diff = computeAuditDiff(prev as any, updated as any, [
+        'spreadsheetId',
+        'salesSpreadsheetId',
+        'logisticsSpreadsheetId',
+        'onlineOpsSpreadsheetId',
+        'auditLogSpreadsheetId',
+        'gasUrl',
+        'autoSync',
+      ]);
+      logAuditEvent({
+        module: 'system',
+        action: 'SETTING',
+        entityType: 'sheets_config',
+        entityId: updated.spreadsheetId || 'system_config',
+        entityLabel: 'ตั้งค่า Google Sheets & ฐานข้อมูล',
+        summary: 'อัปเดตการตั้งค่าเชื่อมต่อฐานข้อมูล Google Sheets และโฟลเดอร์ระบบ',
+        changes: diff,
+        source: 'SettingsModal',
+      });
+      return updated;
+    });
     if (updated?.spreadsheetId) {
       saveSharedSystemConfig(
         updated.spreadsheetId,
@@ -1428,6 +1477,7 @@ export default function App() {
           salesSpreadsheetId: updated.salesSpreadsheetId ?? '',
           logisticsSpreadsheetId: updated.logisticsSpreadsheetId ?? '',
           onlineOpsSpreadsheetId: updated.onlineOpsSpreadsheetId ?? '',
+          auditLogSpreadsheetId: updated.auditLogSpreadsheetId ?? '',
           onlinePhotoFolderId: updated.onlinePhotoFolderId,
           storePhotoFolderId: updated.storePhotoFolderId,
           checkInPhotoFolderId: updated.checkInPhotoFolderId,
@@ -1445,7 +1495,7 @@ export default function App() {
         })
         .catch((err) => console.warn('[handleUpdateSheetsConfig] Cloud sync error:', err));
     }
-  }, []);
+  }, [showToast]);
 
   
 
@@ -1917,6 +1967,17 @@ export default function App() {
       return [...prev, updatedUser];
     });
 
+    logAuditEvent({
+      module: 'auth',
+      action: 'UPDATE',
+      entityType: 'user_profile',
+      entityId: updatedUser.id,
+      entityLabel: updatedUser.name,
+      summary: `อัปเดตข้อมูลโปรไฟล์ส่วนตัว (${updatedUser.name})`,
+      changes: computeAuditDiff(matchedStaff || currentUser, updatedUser, ['name', 'phone', 'position']),
+      source: 'ProfileModal',
+    });
+
     showToast(
       'success',
       'อัปเดตโปรไฟล์สำเร็จ',
@@ -1970,6 +2031,15 @@ export default function App() {
     if (!updated) {
       return { success: false, error: 'ไม่สามารถบันทึกรหัสผ่านใหม่ลง Google Sheets ได้' };
     }
+    logAuditEvent({
+      module: 'auth',
+      action: 'UPDATE',
+      entityType: 'password',
+      entityId: currentUser.id,
+      entityLabel: currentUser.name,
+      summary: `ผู้ใช้งานเปลี่ยนรหัสผ่านด้วยตนเอง (${cleanEmail})`,
+      source: 'ProfileModal',
+    });
     return { success: true };
   };
 
@@ -2004,14 +2074,51 @@ export default function App() {
         };
       }
       if (String(matchedUser.password).trim() !== String(pass).trim()) {
+        logAuditEvent({
+          module: 'auth',
+          action: 'LOGIN',
+          entityType: 'session',
+          entityId: matchedUser.id || cleanEmail,
+          entityLabel: matchedUser.name || cleanEmail,
+          summary: `พยายามเข้าสู่ระบบแต่รหัสผ่านไม่ถูกต้อง (${cleanEmail})`,
+          status: 'failed',
+          actorOverride: matchedUser,
+          source: 'LoginScreen',
+        });
         return { success: false, message: 'รหัสผ่านไม่ถูกต้อง' };
       }
       if (matchedUser.status === 'inactive') {
+        logAuditEvent({
+          module: 'auth',
+          action: 'LOGIN',
+          entityType: 'session',
+          entityId: matchedUser.id || cleanEmail,
+          entityLabel: matchedUser.name || cleanEmail,
+          summary: `พยายามเข้าสู่ระบบด้วยบัญชีที่ถูกระงับ (${cleanEmail})`,
+          status: 'failed',
+          actorOverride: matchedUser,
+          source: 'LoginScreen',
+        });
         return { success: false, message: 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ' };
       }
 
       const finalUser = { ...matchedUser, lastLogin: new Date().toISOString() };
       setCurrentUser(finalUser);
+
+      configureAuditLogger({
+        spreadsheetId: resolveDomainSpreadsheetId(sheetsConfig, 'auditLog'),
+        actor: finalUser,
+      });
+      logAuditEvent({
+        module: 'auth',
+        action: 'LOGIN',
+        entityType: 'session',
+        entityId: finalUser.id || finalUser.email,
+        entityLabel: finalUser.name,
+        summary: `เข้าสู่ระบบสำเร็จ (${finalUser.email})`,
+        actorOverride: finalUser,
+        source: 'LoginScreen',
+      });
 
       // Record login in background
       if (sheetsConfig?.spreadsheetId) {
@@ -2025,6 +2132,17 @@ export default function App() {
   };
 
   const handleLogout = useCallback(() => {
+    logAuditEvent({
+      module: 'auth',
+      action: 'LOGOUT',
+      entityType: 'session',
+      entityId: currentUser?.id || currentUser?.email || '',
+      entityLabel: currentUser?.name || '',
+      summary: `ออกจากระบบ (${currentUser?.name || currentUser?.email || 'ผู้ใช้งาน'})`,
+      actorOverride: currentUser,
+      source: 'App',
+    });
+    void flushAuditLogQueue();
     try {
       localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
     } catch {
@@ -2032,7 +2150,7 @@ export default function App() {
     }
     setIsLoggedIn(false);
     showToast('info', 'ออกจากระบบเรียบร้อย', 'ท่านสามารถเข้าสู่ระบบด้วยบัญชีอื่นได้');
-  }, [showToast]);
+  }, [showToast, currentUser]);
 
   // Handle Switch User / Role
   const handleSwitchUser = (user: StaffUser) => {
@@ -2081,6 +2199,16 @@ export default function App() {
         ? `สร้างออเดอร์ ${orderNumber} (Sales Motocycle) ยอดเงิน ฿${(newOrder.netAmount ?? 0).toLocaleString()}`
         : `สร้างออเดอร์ ${orderNumber} ยอดเงิน ฿${(newOrder.netAmount ?? 0).toLocaleString()}`
     );
+
+    logAuditEvent({
+      module: 'sales',
+      action: 'CREATE',
+      entityType: 'order',
+      entityId: orderNumber,
+      entityLabel: `${orderNumber} · ${newOrder.customerName || '-'}`,
+      summary: `สร้างออเดอร์ใหม่ ${orderNumber} ลูกค้า "${newOrder.customerName || '-'}" จำนวน ${newOrder.items?.length || 0} รายการ ยอดสุทธิ ฿${(newOrder.netAmount ?? 0).toLocaleString()}`,
+      source: 'OrderFormModal',
+    });
 
     // Asynchronously sync to Google Sheets if configured
     if (sheetsConfig?.spreadsheetId) {
@@ -2195,6 +2323,7 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขออเดอร์หรือแผนจัดส่ง');
       return;
     }
+    const prevOrderSnapshot = orders.find((o) => o.id === updatedOrder.id);
     // 1. Optimistically update local state
     setOrders((prev) =>
       prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
@@ -2210,6 +2339,26 @@ export default function App() {
       'บันทึกการแก้ไขสำเร็จ!',
       `อัปเดตออเดอร์ ${updatedOrder.orderNumber} ยอดเงิน ฿${(updatedOrder.netAmount ?? 0).toLocaleString()} เรียบร้อยแล้ว`
     );
+
+    logAuditEvent({
+      module: 'sales',
+      action: 'UPDATE',
+      entityType: 'order',
+      entityId: updatedOrder.orderNumber || updatedOrder.id,
+      entityLabel: `${updatedOrder.orderNumber} · ${updatedOrder.customerName || '-'}`,
+      summary: `แก้ไขออเดอร์ ${updatedOrder.orderNumber} ยอดสุทธิ ฿${(updatedOrder.netAmount ?? 0).toLocaleString()}`,
+      changes: computeAuditDiff(prevOrderSnapshot as any, updatedOrder as any, [
+        'customerName',
+        'status',
+        'deliveryDate',
+        'paymentMethod',
+        'paymentStatus',
+        'netAmount',
+        'discount',
+        'notes',
+      ]),
+      source: 'OrderFormModal',
+    });
 
     // 2. Asynchronously sync updated order to Google Sheets if connected
     if (sheetsConfig?.spreadsheetId) {
@@ -2300,6 +2449,15 @@ export default function App() {
         }
         playNotificationChime('success');
         showToast('success', 'ลบออเดอร์สำเร็จ', `ลบออเดอร์ ${order.orderNumber} เรียบร้อยแล้ว`);
+        logAuditEvent({
+          module: 'sales',
+          action: 'DELETE',
+          entityType: 'order',
+          entityId: order.orderNumber || order.id,
+          entityLabel: `${order.orderNumber} · ${order.customerName || '-'}`,
+          summary: `ลบออเดอร์ ${order.orderNumber} ของ "${order.customerName || '-'}" (ยอด ฿${(order.netAmount || 0).toLocaleString()})`,
+          source: 'OrderDetailModal',
+        });
         setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
 
         if (sheetsConfig?.spreadsheetId) {
@@ -2340,6 +2498,15 @@ export default function App() {
       setExpenses((prev) => [expense, ...prev]);
       playNotificationChime('success');
       showToast('success', 'บันทึกค่าใช้จ่ายสำเร็จ', `บันทึก${expense.expenseType} ${expense.amount} บาท เรียบร้อยแล้ว`);
+      logAuditEvent({
+        module: 'sales',
+        action: 'CREATE',
+        entityType: 'expense',
+        entityId: expense.id,
+        entityLabel: `${expense.expenseType} (${expense.date || '-'})`,
+        summary: `บันทึกค่าใช้จ่าย "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()}`,
+        source: 'ExpenseManagementView',
+      });
       return true;
     } catch (err: any) {
       console.error('Error saving expense:', err);
@@ -2355,6 +2522,7 @@ export default function App() {
       return false;
     }
     try {
+      const prevExpense = expenses.find((e) => e.id === expense.id);
       const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
       if (salesSpreadsheetId) {
         await updateExpenseInSheet(salesSpreadsheetId, expense);
@@ -2362,6 +2530,16 @@ export default function App() {
       setExpenses((prev) => prev.map((e) => (e.id === expense.id ? expense : e)));
       playNotificationChime('success');
       showToast('success', 'อัปเดตค่าใช้จ่ายสำเร็จ', `อัปเดต ${expense.expenseType} ฿${(expense.amount || 0).toLocaleString()} เรียบร้อยแล้ว`);
+      logAuditEvent({
+        module: 'sales',
+        action: 'UPDATE',
+        entityType: 'expense',
+        entityId: expense.id,
+        entityLabel: `${expense.expenseType} (${expense.date || '-'})`,
+        summary: `แก้ไขค่าใช้จ่าย "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()}`,
+        changes: computeAuditDiff(prevExpense as any, expense as any, ['expenseType', 'amount', 'date', 'notes']),
+        source: 'ExpenseManagementView',
+      });
       return true;
     } catch (err: any) {
       console.error('Error updating expense:', err);
@@ -2387,6 +2565,15 @@ export default function App() {
         setExpenses((prev) => prev.filter((e) => e.id !== expense.id));
         playNotificationChime('success');
         showToast('success', 'ลบค่าใช้จ่ายสำเร็จ', `ลบรายการ ${expense.expenseType} เรียบร้อยแล้ว`);
+        logAuditEvent({
+          module: 'sales',
+          action: 'DELETE',
+          entityType: 'expense',
+          entityId: expense.id,
+          entityLabel: `${expense.expenseType} (${expense.date || '-'})`,
+          summary: `ลบค่าใช้จ่าย "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()}`,
+          source: 'ExpenseManagementView',
+        });
         setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
 
         const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
@@ -2640,6 +2827,15 @@ export default function App() {
       'บันทึกการเช็คอินสำเร็จ',
       `เช็คอินร้าน "${checkIn.storeName || checkIn.customerName || 'ร้านค้า'}" เรียบร้อยแล้ว`
     );
+    logAuditEvent({
+      module: 'sales',
+      action: 'CREATE',
+      entityType: 'checkin',
+      entityId: checkIn.id,
+      entityLabel: checkIn.storeName || checkIn.customerName || 'ร้านค้า',
+      summary: `เช็คอินร้าน "${checkIn.storeName || checkIn.customerName || 'ร้านค้า'}"${checkIn.routeStatus ? ` (${checkIn.routeStatus})` : ''}`,
+      source: 'StoreCheckInView',
+    });
 
     if (sheetsConfig?.spreadsheetId) {
       enqueueSyncJob({
@@ -2696,6 +2892,23 @@ export default function App() {
 
     // Update in Google Sheets if connected
     const ord = orders.find((o) => o.id === orderId);
+    if (ord) {
+      logAuditEvent({
+        module: 'sales',
+        action: 'STATUS_CHANGE',
+        entityType: 'order',
+        entityId: ord.orderNumber || ord.id,
+        entityLabel: `${ord.orderNumber} · ${ord.customerName || '-'}`,
+        summary: `เปลี่ยนสถานะออเดอร์ ${ord.orderNumber} จาก "${getStatusLabelThai(ord.status)}" → "${getStatusLabelThai(newStatus)}"`,
+        changes: {
+          status: {
+            before: getStatusLabelThai(ord.status),
+            after: getStatusLabelThai(newStatus),
+          },
+        },
+        source: 'OrderList',
+      });
+    }
     if (ord && newStatus === 'completed') {
       realtimeNotifications.markOrderSeenLocally({ ...ord, status: 'completed' });
     }
@@ -3094,6 +3307,27 @@ export default function App() {
     playNotificationChime('success');
     setSavedCustomerSuccessPopup({ customer: newCustomer, isEdit: isEditMode });
 
+    logAuditEvent({
+      module: 'sales',
+      action: isEditMode ? 'UPDATE' : 'CREATE',
+      entityType: 'customer',
+      entityId: newCustomer.id,
+      entityLabel: newCustomer.name,
+      summary: isEditMode
+        ? `แก้ไขข้อมูลลูกค้า "${newCustomer.name}"`
+        : `เพิ่มลูกค้าใหม่ "${newCustomer.name}" (${newCustomer.phone || '-'})`,
+      changes: isEditMode
+        ? computeAuditDiff(existingCustomer as any, newCustomer as any, [
+            'name',
+            'phone',
+            'address',
+            'routeName',
+            'mapsUrl',
+          ])
+        : undefined,
+      source: 'CustomerManagementView',
+    });
+
     if (sheetsConfig?.spreadsheetId) {
       enqueueSyncJob({
         jobId: `sync-cust-${newCustomer.id}-${Date.now()}`,
@@ -3134,6 +3368,15 @@ export default function App() {
           'ลบข้อมูลลูกค้าสำเร็จ',
           `ลบ "${customer.name}" ออกจากระบบและ Google Sheets เรียบร้อยแล้ว`
         );
+        logAuditEvent({
+          module: 'sales',
+          action: 'DELETE',
+          entityType: 'customer',
+          entityId: customer.id || customer.name,
+          entityLabel: customer.name,
+          summary: `ลบข้อมูลลูกค้า "${customer.name}" (${customer.phone || '-'})`,
+          source: 'CustomerManagementView',
+        });
         return true;
       }
 
@@ -3144,6 +3387,15 @@ export default function App() {
         })
       );
       showToast('success', 'ลบข้อมูลลูกค้าสำเร็จ', `ลบ "${customer.name}" ออกจากระบบเรียบร้อยแล้ว`);
+      logAuditEvent({
+        module: 'sales',
+        action: 'DELETE',
+        entityType: 'customer',
+        entityId: customer.id || customer.name,
+        entityLabel: customer.name,
+        summary: `ลบข้อมูลลูกค้า "${customer.name}" (${customer.phone || '-'})`,
+        source: 'CustomerManagementView',
+      });
       return true;
     } catch (e: any) {
       console.warn('deleteCustomerFromSheet error:', e);
@@ -3165,18 +3417,31 @@ export default function App() {
     }
     setIsLoadingData(true);
     try {
+      const prevRoute = routes.find((r) => r.id === routeData.id);
       if (sheetsConfig?.spreadsheetId) {
         await saveRouteToSheet(sheetsConfig.spreadsheetId, routeData);
         const fetched = await fetchRoutesFromSheet(sheetsConfig.spreadsheetId);
         setRoutes(fetched);
         showToast('success', 'บันทึกสำเร็จ', 'อัปเดตข้อมูลสายการเข้าเยี่ยมแล้ว');
-        return true;
+      } else {
+        setRoutes((prev) => {
+          const idx = prev.findIndex((r) => r.id === routeData.id);
+          return idx >= 0 ? prev.map((r, i) => (i === idx ? routeData : r)) : [...prev, routeData];
+        });
+        showToast('success', 'บันทึกสำเร็จ', 'บันทึกข้อมูลสายการเข้าเยี่ยมในระบบแล้ว');
       }
-      setRoutes((prev) => {
-        const idx = prev.findIndex((r) => r.id === routeData.id);
-        return idx >= 0 ? prev.map((r, i) => (i === idx ? routeData : r)) : [...prev, routeData];
+      logAuditEvent({
+        module: 'sales',
+        action: prevRoute ? 'UPDATE' : 'CREATE',
+        entityType: 'route',
+        entityId: routeData.id,
+        entityLabel: routeData.name || routeData.id,
+        summary: prevRoute
+          ? `แก้ไขสายการเข้าเยี่ยม "${routeData.name || routeData.id}"`
+          : `สร้างสายการเข้าเยี่ยมใหม่ "${routeData.name || routeData.id}"`,
+        changes: prevRoute ? computeAuditDiff(prevRoute as any, routeData as any) : undefined,
+        source: 'RouteManagementView',
       });
-      showToast('success', 'บันทึกสำเร็จ', 'บันทึกข้อมูลสายการเข้าเยี่ยมในระบบแล้ว');
       return true;
     } catch (e: any) {
       showToast('error', 'ข้อผิดพลาด', e.message);
@@ -3193,15 +3458,25 @@ export default function App() {
     }
     setIsLoadingData(true);
     try {
+      const targetRoute = routes.find((r) => r.id === routeId);
       if (sheetsConfig?.spreadsheetId) {
         await deleteRouteFromSheet(sheetsConfig.spreadsheetId, routeId);
         const fetched = await fetchRoutesFromSheet(sheetsConfig.spreadsheetId);
         setRoutes(fetched);
         showToast('success', 'ลบสำเร็จ', 'ลบข้อมูลสายการเข้าเยี่ยมแล้ว');
-        return true;
+      } else {
+        setRoutes((prev) => prev.filter((r) => r.id !== routeId));
+        showToast('success', 'ลบสำเร็จ', 'ลบข้อมูลสายการเข้าเยี่ยมแล้ว');
       }
-      setRoutes((prev) => prev.filter((r) => r.id !== routeId));
-      showToast('success', 'ลบสำเร็จ', 'ลบข้อมูลสายการเข้าเยี่ยมแล้ว');
+      logAuditEvent({
+        module: 'sales',
+        action: 'DELETE',
+        entityType: 'route',
+        entityId: routeId,
+        entityLabel: targetRoute?.name || routeId,
+        summary: `ลบสายการเข้าเยี่ยม "${targetRoute?.name || routeId}"`,
+        source: 'RouteManagementView',
+      });
       return true;
     } catch (e: any) {
       showToast('error', 'ข้อผิดพลาด', e.message);
@@ -3567,6 +3842,26 @@ export default function App() {
         ? `เปิดบัญชีเงินประกัน ${config.depositCode} ให้รถ ${existing.plateNumber} บนฐานข้อมูล FleetVehicles แล้ว`
         : `อัปเดตเงื่อนไขเงินประกันของรถ ${existing.plateNumber} เรียบร้อยแล้ว`
     );
+    logAuditEvent({
+      module: 'logistics',
+      action: isNewEnrollment ? 'CREATE' : 'UPDATE',
+      entityType: 'partner_deposit',
+      entityId: config.depositCode || existing.id,
+      entityLabel: `${existing.plateNumber} (${config.depositCode})`,
+      summary: isNewEnrollment
+        ? `เปิดบัญชีเงินประกัน ${config.depositCode} ให้รถ ${existing.plateNumber} (เป้า ฿${config.depositTargetAmount.toLocaleString()})`
+        : `อัปเดตเงื่อนไขเงินประกันรถ ${existing.plateNumber}`,
+      changes: isNewEnrollment
+        ? undefined
+        : computeAuditDiff(existing as any, updatedFleetVehicle as any, [
+            'depositStatus',
+            'depositTargetAmount',
+            'depositMonthlyDeduction',
+            'depositStartDate',
+            'depositNotes',
+          ]),
+      source: 'DepositManagementView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3612,6 +3907,15 @@ export default function App() {
       'ถอดออกจากกองทุนแล้ว',
       `ปิดบัญชีเงินประกัน ${depositCode} แล้ว (ข้อมูลรถยังคงอยู่ในเมนูจัดการรถตามเดิม)`
     );
+    logAuditEvent({
+      module: 'logistics',
+      action: 'DELETE',
+      entityType: 'partner_deposit',
+      entityId: depositCode,
+      entityLabel: `${existing?.plateNumber || depositCode}`,
+      summary: `ปิดบัญชีและถอดรถ ${existing?.plateNumber || depositCode} ออกจากกองทุนเงินประกัน`,
+      source: 'DepositManagementView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3653,6 +3957,16 @@ export default function App() {
       );
     }
 
+    logAuditEvent({
+      module: 'logistics',
+      action: 'CREATE',
+      entityType: 'deposit_deduction',
+      entityId: newDeduction.deductionId,
+      entityLabel: `${newDeduction.vehicleId} · ${newDeduction.deductionId}`,
+      summary: `บันทึกหักสะสมเงินประกัน ${newDeduction.deductionId} รถ ${newDeduction.vehicleId} จำนวน ฿${newDeduction.amount.toLocaleString()}`,
+      source: 'DepositManagementView',
+    });
+
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
       appendPartnerDepositDeductionToSheet(logisticsSpreadsheetId, newDeduction).catch((e) => {
@@ -3669,6 +3983,15 @@ export default function App() {
   const handleDeletePartnerDepositDeduction = async (deductionId: string) => {
     setPartnerDepositDeductions((prev) => prev.filter((d) => d.deductionId !== deductionId));
     showToast('success', 'ลบรายการสำเร็จ', `ลบรายการหักสะสม ${deductionId} เรียบร้อยแล้ว`);
+    logAuditEvent({
+      module: 'logistics',
+      action: 'DELETE',
+      entityType: 'deposit_deduction',
+      entityId: deductionId,
+      entityLabel: deductionId,
+      summary: `ลบรายการหักสะสมเงินประกัน ${deductionId}`,
+      source: 'DepositManagementView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3710,6 +4033,16 @@ export default function App() {
       );
     }
 
+    logAuditEvent({
+      module: 'logistics',
+      action: 'CREATE',
+      entityType: 'deposit_withdrawal',
+      entityId: newWithdrawal.withdrawalId,
+      entityLabel: `${newWithdrawal.vehicleId} · ${newWithdrawal.withdrawalId}`,
+      summary: `บันทึกเบิกจ่ายเงินประกัน ${newWithdrawal.withdrawalId} รถ ${newWithdrawal.vehicleId} จำนวน ฿${newWithdrawal.amount.toLocaleString()}`,
+      source: 'DepositManagementView',
+    });
+
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
       appendPartnerDepositWithdrawalToSheet(logisticsSpreadsheetId, newWithdrawal).catch((e) => {
@@ -3726,6 +4059,15 @@ export default function App() {
   const handleDeletePartnerDepositWithdrawal = async (withdrawalId: string) => {
     setPartnerDepositWithdrawals((prev) => prev.filter((w) => w.withdrawalId !== withdrawalId));
     showToast('success', 'ลบรายการสำเร็จ', `ลบรายการเบิกจ่าย ${withdrawalId} เรียบร้อยแล้ว`);
+    logAuditEvent({
+      module: 'logistics',
+      action: 'DELETE',
+      entityType: 'deposit_withdrawal',
+      entityId: withdrawalId,
+      entityLabel: withdrawalId,
+      summary: `ลบรายการเบิกจ่ายเงินประกัน ${withdrawalId}`,
+      source: 'DepositManagementView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3748,6 +4090,15 @@ export default function App() {
     }
     setHiredVehicles((prev) => [newTrip, ...prev]);
     showToast('success', 'บันทึกสำเร็จ', `บันทึกรอบวิ่งของ ${newTrip.vehiclePlate} เรียบร้อยแล้ว`);
+    logAuditEvent({
+      module: 'logistics',
+      action: 'CREATE',
+      entityType: 'hired_trip',
+      entityId: newTrip.id,
+      entityLabel: `${newTrip.vehiclePlate} (${newTrip.date || '-'})`,
+      summary: `บันทึกรอบวิ่งรถจ้าง ${newTrip.vehiclePlate} ยอดสุทธิ ฿${(newTrip.netPayout || 0).toLocaleString()}`,
+      source: 'HiredVehicleExpensesView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3762,8 +4113,26 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขค่าใช้จ่ายรถจ้าง');
       return;
     }
+    const prevTrip = hiredVehicles.find((t) => t.id === updatedTrip.id);
     setHiredVehicles((prev) => prev.map((t) => (t.id === updatedTrip.id ? updatedTrip : t)));
     showToast('success', 'อัปเดตสำเร็จ', `บันทึกข้อมูลรถ ${updatedTrip.vehiclePlate} เรียบร้อยแล้ว`);
+    logAuditEvent({
+      module: 'logistics',
+      action: 'UPDATE',
+      entityType: 'hired_trip',
+      entityId: updatedTrip.id,
+      entityLabel: `${updatedTrip.vehiclePlate} (${updatedTrip.date || '-'})`,
+      summary: `แก้ไขรอบวิ่งรถจ้าง ${updatedTrip.vehiclePlate} ยอดสุทธิ ฿${(updatedTrip.netPayout || 0).toLocaleString()}`,
+      changes: computeAuditDiff(prevTrip as any, updatedTrip as any, [
+        'vehiclePlate',
+        'driverName',
+        'date',
+        'netPayout',
+        'payoutStatus',
+        'notes',
+      ]),
+      source: 'HiredVehicleExpensesView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3778,8 +4147,18 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบรายการรถจ้าง');
       return;
     }
+    const targetTrip = hiredVehicles.find((t) => t.id === tripId);
     setHiredVehicles((prev) => prev.filter((t) => t.id !== tripId));
     showToast('success', 'ลบสำเร็จ', 'ลบรายการรอบวิ่งงานเรียบร้อยแล้ว');
+    logAuditEvent({
+      module: 'logistics',
+      action: 'DELETE',
+      entityType: 'hired_trip',
+      entityId: tripId,
+      entityLabel: targetTrip?.vehiclePlate || tripId,
+      summary: `ลบรายการรอบวิ่งรถจ้าง ${targetTrip?.vehiclePlate || tripId}`,
+      source: 'HiredVehicleExpensesView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3807,6 +4186,15 @@ export default function App() {
     }
     setFleetVehicles((prev) => [newVehicle, ...prev]);
     showToast('success', 'บันทึกข้อมูลรถสำเร็จ', `เพิ่มทะเบียน ${newVehicle.plateNumber} เข้าสู่กองรถเรียบร้อยแล้ว`);
+    logAuditEvent({
+      module: 'logistics',
+      action: 'CREATE',
+      entityType: 'fleet_vehicle',
+      entityId: newVehicle.id,
+      entityLabel: newVehicle.plateNumber,
+      summary: `เพิ่มรถเข้ากองรถ ทะเบียน ${newVehicle.plateNumber} (${newVehicle.driverName || '-'})`,
+      source: 'FleetManagementView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3821,8 +4209,27 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขข้อมูลรถ');
       return;
     }
+    const prevVehicle = fleetVehicles.find((v) => v.id === updatedVehicle.id);
     setFleetVehicles((prev) => prev.map((v) => (v.id === updatedVehicle.id ? updatedVehicle : v)));
     showToast('success', 'อัปเดตข้อมูลรถสำเร็จ', `บันทึกข้อมูลรถ ${updatedVehicle.plateNumber} เรียบร้อยแล้ว`);
+    logAuditEvent({
+      module: 'logistics',
+      action: 'UPDATE',
+      entityType: 'fleet_vehicle',
+      entityId: updatedVehicle.id,
+      entityLabel: updatedVehicle.plateNumber,
+      summary: `แก้ไขข้อมูลรถทะเบียน ${updatedVehicle.plateNumber}`,
+      changes: computeAuditDiff(prevVehicle as any, updatedVehicle as any, [
+        'plateNumber',
+        'driverName',
+        'status',
+        'bankName',
+        'bankAccountNumber',
+        'currentMileage',
+        'notes',
+      ]),
+      source: 'FleetManagementView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3837,8 +4244,18 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบข้อมูลรถ');
       return;
     }
+    const targetVehicle = fleetVehicles.find((v) => v.id === vehicleId);
     setFleetVehicles((prev) => prev.filter((v) => v.id !== vehicleId));
     showToast('success', 'ลบข้อมูลรถสำเร็จ', 'ลบทะเบียนรถออกจากกองรถเรียบร้อยแล้ว');
+    logAuditEvent({
+      module: 'logistics',
+      action: 'DELETE',
+      entityType: 'fleet_vehicle',
+      entityId: vehicleId,
+      entityLabel: targetVehicle?.plateNumber || vehicleId,
+      summary: `ลบรถทะเบียน ${targetVehicle?.plateNumber || vehicleId} ออกจากกองรถ`,
+      source: 'FleetManagementView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3876,6 +4293,15 @@ export default function App() {
     setMaintenanceRecords((prev) => [newRecord, ...prev]);
     syncFleetMileageFromMaintenance(newRecord.vehiclePlate, newRecord.currentMileage);
     showToast('success', 'บันทึกสำเร็จ', `บันทึกงานบำรุงรักษาของ ${newRecord.vehiclePlate} เรียบร้อยแล้ว`);
+    logAuditEvent({
+      module: 'logistics',
+      action: 'CREATE',
+      entityType: 'maintenance',
+      entityId: newRecord.id,
+      entityLabel: newRecord.vehiclePlate,
+      summary: `บันทึกงานบำรุงรักษารถ ${newRecord.vehiclePlate} (${newRecord.title || '-'}) ยอด ฿${(newRecord.totalCost || 0).toLocaleString()}`,
+      source: 'VehicleMaintenanceView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3890,9 +4316,26 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขงานบำรุงรักษารถ');
       return;
     }
+    const prevRec = maintenanceRecords.find((m) => m.id === updatedRecord.id);
     setMaintenanceRecords((prev) => prev.map((m) => (m.id === updatedRecord.id ? updatedRecord : m)));
     syncFleetMileageFromMaintenance(updatedRecord.vehiclePlate, updatedRecord.currentMileage);
     showToast('success', 'อัปเดตสำเร็จ', `บันทึกข้อมูลงานซ่อม ${updatedRecord.vehiclePlate} เรียบร้อยแล้ว`);
+    logAuditEvent({
+      module: 'logistics',
+      action: 'UPDATE',
+      entityType: 'maintenance',
+      entityId: updatedRecord.id,
+      entityLabel: updatedRecord.vehiclePlate,
+      summary: `แก้ไขงานบำรุงรักษารถ ${updatedRecord.vehiclePlate} ยอด ฿${(updatedRecord.totalCost || 0).toLocaleString()}`,
+      changes: computeAuditDiff(prevRec as any, updatedRecord as any, [
+        'vehiclePlate',
+        'status',
+        'totalCost',
+        'currentMileage',
+        'notes',
+      ]),
+      source: 'VehicleMaintenanceView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -3907,8 +4350,18 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบรายการบำรุงรักษารถ');
       return;
     }
+    const targetRec = maintenanceRecords.find((m) => m.id === recordId);
     setMaintenanceRecords((prev) => prev.filter((m) => m.id !== recordId));
     showToast('success', 'ลบสำเร็จ', 'ลบรายการบำรุงรักษาเรียบร้อยแล้ว');
+    logAuditEvent({
+      module: 'logistics',
+      action: 'DELETE',
+      entityType: 'maintenance',
+      entityId: recordId,
+      entityLabel: targetRec?.vehiclePlate || recordId,
+      summary: `ลบรายการบำรุงรักษารถ ${targetRec?.vehiclePlate || recordId}`,
+      source: 'VehicleMaintenanceView',
+    });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
@@ -4480,13 +4933,36 @@ export default function App() {
               canEdit={hasPermission(currentUser, 'store_paper_purchase:edit', roleList)}
               onShowToast={showToast}
             />
+          ) : activeTab === 'audit_log' ? (
+            <AuditLogView
+              sheetsConfig={sheetsConfig}
+              currentUser={currentUser}
+              roleList={roleList}
+              onShowToast={showToast}
+              onOpenSettings={
+                hasPermission(currentUser, 'settings:manage', roleList)
+                  ? () => handleSelectTab('settings')
+                  : undefined
+              }
+            />
           ) : activeTab === 'settings' ? (
             <SettingsModal
               isOpen={true}
               sheetsConfig={sheetsConfig}
               lineSettings={lineSettings}
               onUpdateSheetsConfig={handleUpdateSheetsConfig}
-              onUpdateLineSettings={setLineSettings}
+              onUpdateLineSettings={(nextLine) => {
+                setLineSettings(nextLine);
+                logAuditEvent({
+                  module: 'system',
+                  action: 'SETTING',
+                  entityType: 'line_settings',
+                  entityId: 'line_notify',
+                  entityLabel: 'ตั้งค่าแจ้งเตือน LINE',
+                  summary: `อัปเดตการตั้งค่าแจ้งเตือน LINE (${nextLine.enabled ? 'เปิดใช้งาน' : 'ปิดใช้งาน'})`,
+                  source: 'SettingsModal',
+                });
+              }}
               onRefreshFromSheets={handleRefreshFromSheets}
             />
           ) : activeTab === 'new_order' ? (

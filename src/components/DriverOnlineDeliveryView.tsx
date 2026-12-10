@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { logAuditEvent } from '../services/auditLogger';
 import {
   Camera,
   Check,
@@ -1539,6 +1540,19 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         `กำลังซิงก์ข้อมูลออเดอร์ #${orderSnapshot.orderNumber} ขึ้นระบบเบื้องหลัง`
       );
     }
+
+    logAuditEvent({
+      module: 'driver',
+      action: 'STATUS_CHANGE',
+      entityType: 'driver_pod',
+      entityId: orderSnapshot.orderNumber,
+      entityLabel: `#${orderSnapshot.orderNumber} · ${orderSnapshot.recipientName || '-'}`,
+      summary: `คนขับ (${driverName}) ส่งผลจัดส่ง #${orderSnapshot.orderNumber} สถานะ "${statusLabel}"${noteSnapshot ? ` · ${noteSnapshot}` : ''}`,
+      changes: {
+        status: { before: existingPod?.status || 'กำลังจัดส่ง', after: statusLabel },
+      },
+      source: 'DriverOnlineDeliveryView',
+    });
 
     // 2. Fire parallel background cloud sync (Drive + Plan + POD + Completed_Jobs)
     void executeBackgroundPodSync({

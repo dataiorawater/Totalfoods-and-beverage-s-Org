@@ -22,6 +22,7 @@ import {
   formatThaiShortDateBE,
   printWaterPaperPurchaseReport,
 } from '../utils/waterPaperPurchasePrint';
+import { computeAuditDiff, logAuditEvent } from '../services/auditLogger';
 import {
   AlertCircle,
   Check,
@@ -462,6 +463,15 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
       'บันทึกรับซื้อกระดาษรองน้ำแล้ว',
       `${created.sellerName} · ${created.sheetCount.toLocaleString('th-TH')} แผ่น · ฿${formatMoney(created.totalAmount)}`
     );
+    logAuditEvent({
+      module: 'store',
+      action: 'CREATE',
+      entityType: 'water_paper_purchase',
+      entityId: created.id,
+      entityLabel: `${created.sellerName} (${created.purchaseDate})`,
+      summary: `บันทึกรับซื้อกระดาษรองน้ำจาก "${created.sellerName}" ${created.sheetCount.toLocaleString('th-TH')} แผ่น @ ฿${formatMoney(created.pricePerSheet)} = ฿${formatMoney(created.totalAmount)}`,
+      source: 'WaterPaperPurchaseView',
+    });
 
     if (coreSpreadsheetId) {
       beginRowSync(created.id);
@@ -559,6 +569,24 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
     );
     setEditingRecord(null);
     onShowToast?.('success', 'แก้ไขรายการสำเร็จ', `อัปเดตรายการของ ${updated.sellerName} เรียบร้อย`);
+    logAuditEvent({
+      module: 'store',
+      action: 'UPDATE',
+      entityType: 'water_paper_purchase',
+      entityId: updated.id,
+      entityLabel: `${updated.sellerName} (${updated.purchaseDate})`,
+      summary: `แก้ไขรายการรับซื้อกระดาษรองน้ำ "${updated.sellerName}" (${updated.sheetCount.toLocaleString('th-TH')} แผ่น · ฿${formatMoney(updated.totalAmount)})`,
+      changes: computeAuditDiff(editingRecord as any, updated as any, [
+        'purchaseDate',
+        'sellerName',
+        'bankName',
+        'bankAccountNumber',
+        'sheetCount',
+        'pricePerSheet',
+        'totalAmount',
+      ]),
+      source: 'WaterPaperPurchaseView',
+    });
 
     if (coreSpreadsheetId) {
       beginRowSync(updated.id);
@@ -587,6 +615,15 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
     setRowSyncState(target.id, null);
     setDeletingRecord(null);
     onShowToast?.('success', 'ลบรายการสำเร็จ', `ลบรายการรับซื้อของ ${target.sellerName} แล้ว`);
+    logAuditEvent({
+      module: 'store',
+      action: 'DELETE',
+      entityType: 'water_paper_purchase',
+      entityId: target.id,
+      entityLabel: `${target.sellerName} (${target.purchaseDate})`,
+      summary: `ลบรายการรับซื้อกระดาษรองน้ำ "${target.sellerName}" (${target.sheetCount.toLocaleString('th-TH')} แผ่น · ฿${formatMoney(target.totalAmount)})`,
+      source: 'WaterPaperPurchaseView',
+    });
 
     if (coreSpreadsheetId) {
       void enqueueSync(async () => {
@@ -619,6 +656,7 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
     const cleanPrice = Math.round(parsed * 100) / 100;
     setIsSavingPrice(true);
     try {
+      const prevDefaultPrice = defaultPricePerSheet;
       setDefaultPricePerSheet(cleanPrice);
       setEntryPricePerSheet(String(cleanPrice));
       saveLocalWaterPaperPricePerSheet(cleanPrice);
@@ -626,6 +664,18 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
         await saveWaterPaperPricePerSheetToSheet(coreSpreadsheetId, cleanPrice);
       }
       setIsPriceModalOpen(false);
+      logAuditEvent({
+        module: 'store',
+        action: 'SETTING',
+        entityType: 'water_paper_price',
+        entityId: 'waterPaperPricePerSheet',
+        entityLabel: 'ราคารับซื้อกระดาษรองน้ำ/แผ่น',
+        summary: `ตั้งค่าราคารับซื้อกระดาษรองน้ำจาก ฿${formatMoney(prevDefaultPrice)} → ฿${formatMoney(cleanPrice)}/แผ่น`,
+        changes: {
+          pricePerSheet: { before: prevDefaultPrice, after: cleanPrice },
+        },
+        source: 'WaterPaperPurchaseView',
+      });
       onShowToast?.(
         'success',
         'บันทึกราคา/แผ่นแล้ว',
@@ -668,6 +718,15 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
         periodLabel,
         sellerFilterLabel: sellerFilter !== 'all' ? sellerFilter : undefined,
         printedBy: currentUser?.name || 'เจ้าหน้าที่สโตร์',
+      });
+      logAuditEvent({
+        module: 'store',
+        action: 'PRINT',
+        entityType: 'water_paper_purchase',
+        entityId: periodLabel,
+        entityLabel: `รายงานรับซื้อกระดาษรองน้ำ (${periodLabel})`,
+        summary: `สั่งพิมพ์รายงานรับซื้อกระดาษรองน้ำ A4 แนวนอน (${printRows.length} รายการ · ช่วง ${periodLabel})`,
+        source: 'WaterPaperPurchaseView',
       });
     } catch (err: any) {
       onShowToast?.(

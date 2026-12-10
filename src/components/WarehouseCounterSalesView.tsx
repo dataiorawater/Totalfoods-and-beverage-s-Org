@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Product, StaffUser, WarehouseSaleItem, WarehouseSaleRecord } from '../types';
+import { logAuditEvent } from '../services/auditLogger';
 import {
   deleteWarehouseSaleFromSheet,
   fetchWarehouseSalesFromSheet,
@@ -533,6 +534,15 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
         `บันทึกบิล ${billNumber} สำเร็จ`,
         `ยอดสุทธิ ฿${newBill.netAmount.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${newBill.paymentMethod})`
       );
+      logAuditEvent({
+        module: 'store',
+        action: 'CREATE',
+        entityType: 'warehouse_sale',
+        entityId: billNumber,
+        entityLabel: `${billNumber} (${newBill.paymentMethod})`,
+        summary: `บันทึกขายหน้าโกดัง ${billNumber} จำนวน ${newBill.items.length} รายการ ยอดสุทธิ ฿${newBill.netAmount.toLocaleString('th-TH')} (${newBill.paymentMethod})`,
+        source: 'WarehouseCounterSalesView',
+      });
     } catch (err: any) {
       console.warn('Save warehouse sale to sheet failed:', err);
       onShowToast?.(
@@ -570,6 +580,15 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
         await saveWarehouseSaleToSheet(coreSpreadsheetId, updatedBill);
       }
       onShowToast?.('success', 'แนบสลิปเข้าบิลเรียบร้อย', `อัปเดตสลิปบิล ${targetBill.billNumber} แล้ว`);
+      logAuditEvent({
+        module: 'store',
+        action: 'UPDATE',
+        entityType: 'warehouse_sale',
+        entityId: targetBill.billNumber,
+        entityLabel: targetBill.billNumber,
+        summary: `แนบ/อัปเดตสลิปการโอนเงินให้บิลขายหน้าโกดัง ${targetBill.billNumber}`,
+        source: 'WarehouseCounterSalesView',
+      });
     } catch (err: any) {
       onShowToast?.('error', 'อัปโหลดสลิปไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
     } finally {
@@ -594,6 +613,15 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
         await deleteWarehouseSaleFromSheet(coreSpreadsheetId, target.id);
       }
       onShowToast?.('info', 'ลบบิลขายแล้ว', `ลบบิล ${target.billNumber} เรียบร้อย`);
+      logAuditEvent({
+        module: 'store',
+        action: 'DELETE',
+        entityType: 'warehouse_sale',
+        entityId: target.billNumber,
+        entityLabel: target.billNumber,
+        summary: `ลบบิลขายหน้าโกดัง ${target.billNumber} (ยอดสุทธิ ฿${target.netAmount.toLocaleString('th-TH')})`,
+        source: 'WarehouseCounterSalesView',
+      });
     } catch (err: any) {
       onShowToast?.('warning', 'ลบในเครื่องแล้ว', 'ไม่สามารถลบแถวบน Google Sheets ได้');
     } finally {
@@ -1517,6 +1545,15 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                         bills: billsForSelectedDate,
                         printedBy: currentUser?.name || '-',
                         includeBillList: includeBillsInPrint,
+                      });
+                      logAuditEvent({
+                        module: 'store',
+                        action: 'PRINT',
+                        entityType: 'warehouse_daily_summary',
+                        entityId: selectedDate,
+                        entityLabel: `รายงานขายหน้าโกดัง ${selectedDate}`,
+                        summary: `พิมพ์รายงานสรุปขายหน้าโกดังประจำวัน ${selectedDate} (${billsForSelectedDate.length} บิล)`,
+                        source: 'WarehouseCounterSalesView',
                       });
                     } catch (err: any) {
                       onShowToast?.(
