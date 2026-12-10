@@ -326,6 +326,7 @@ export interface SheetsConfig {
   onlinePhotoFolderId?: string;
   storePhotoFolderId?: string;
   checkInPhotoFolderId?: string;
+  publicTrackingBaseUrl?: string;
   lastSyncTime?: string;
   autoSync: boolean;
 }

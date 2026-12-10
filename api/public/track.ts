@@ -54,10 +54,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   const orderNumber = pickQueryParam(req.query, 'orderNumber');
   const phoneLast4 = pickQueryParam(req.query, 'phoneLast4');
+  const token = pickQueryParam(req.query, 'k');
   const clientIp = getClientIp(req);
 
   try {
-    const result = await lookupPublicTracking(orderNumber, phoneLast4, clientIp);
+    const result = await lookupPublicTracking(orderNumber, phoneLast4, clientIp, token);
 
     if (!result.success) {
       const status =

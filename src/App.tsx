@@ -563,27 +563,31 @@ export default function App() {
   const [publicTrackingState, setPublicTrackingState] = useState<{
     active: boolean;
     orderNumber: string;
+    token: string;
   }>(() => {
-    if (typeof window === 'undefined') return { active: false, orderNumber: '' };
+    if (typeof window === 'undefined') return { active: false, orderNumber: '', token: '' };
     try {
       const params = new URLSearchParams(window.location.search);
       const trackParam = params.get('track');
+      const tokenParam = (params.get('k') || '').trim();
       const isTrackPath = /^\/track\/?$/i.test(window.location.pathname);
       if (trackParam !== null || isTrackPath) {
-        return { active: true, orderNumber: (trackParam || '').trim() };
+        return { active: true, orderNumber: (trackParam || '').trim(), token: tokenParam };
       }
     } catch {
       // ignore URL parse errors
     }
-    return { active: false, orderNumber: '' };
+    return { active: false, orderNumber: '', token: '' };
   });
 
-  const handleOpenPublicTracking = useCallback((orderNumber = '') => {
-    setPublicTrackingState({ active: true, orderNumber });
+  const handleOpenPublicTracking = useCallback((orderNumber = '', token = '') => {
+    setPublicTrackingState({ active: true, orderNumber, token });
     if (typeof window !== 'undefined') {
       try {
         const url = new URL(window.location.href);
         url.searchParams.set('track', orderNumber);
+        if (token) url.searchParams.set('k', token);
+        else url.searchParams.delete('k');
         window.history.replaceState({}, '', url.toString());
       } catch {
         // ignore history errors
@@ -592,11 +596,12 @@ export default function App() {
   }, []);
 
   const handleClosePublicTracking = useCallback(() => {
-    setPublicTrackingState({ active: false, orderNumber: '' });
+    setPublicTrackingState({ active: false, orderNumber: '', token: '' });
     if (typeof window !== 'undefined') {
       try {
         const url = new URL(window.location.href);
         url.searchParams.delete('track');
+        url.searchParams.delete('k');
         if (/^\/track\/?$/i.test(url.pathname)) {
           url.pathname = '/';
         }
@@ -1298,7 +1303,8 @@ export default function App() {
           cloud.auditLogSpreadsheetId !== undefined ||
           cloud.onlinePhotoFolderId ||
           cloud.storePhotoFolderId ||
-          cloud.checkInPhotoFolderId)
+          cloud.checkInPhotoFolderId ||
+          cloud.publicTrackingBaseUrl !== undefined)
       ) {
         setSheetsConfig((prev) => {
           const nextGasUrl = cloud.gasUrl || prev.gasUrl || DEFAULT_GAS_URL;
@@ -1334,6 +1340,10 @@ export default function App() {
             cloud.checkInPhotoFolderId !== undefined && cloud.checkInPhotoFolderId !== ''
               ? cloud.checkInPhotoFolderId
               : prev.checkInPhotoFolderId || '';
+          const nextPublicTrackingBaseUrl =
+            cloud.publicTrackingBaseUrl !== undefined
+              ? cloud.publicTrackingBaseUrl
+              : prev.publicTrackingBaseUrl || '';
 
           if (
             nextGasUrl === (prev.gasUrl || '') &&
@@ -1344,7 +1354,8 @@ export default function App() {
             nextAuditLogSheetId === (prev.auditLogSpreadsheetId || '') &&
             nextOnlinePhotoFolder === (prev.onlinePhotoFolderId || '') &&
             nextStoreFolder === (prev.storePhotoFolderId || '') &&
-            nextCheckInFolder === (prev.checkInPhotoFolderId || '')
+            nextCheckInFolder === (prev.checkInPhotoFolderId || '') &&
+            nextPublicTrackingBaseUrl === (prev.publicTrackingBaseUrl || '')
           ) {
             return prev;
           }
@@ -1360,6 +1371,7 @@ export default function App() {
             onlinePhotoFolderId: nextOnlinePhotoFolder,
             storePhotoFolderId: nextStoreFolder,
             checkInPhotoFolderId: nextCheckInFolder,
+            publicTrackingBaseUrl: nextPublicTrackingBaseUrl,
           };
           return merged;
         });
@@ -1376,7 +1388,8 @@ export default function App() {
             (config.logisticsSpreadsheetId && config.logisticsSpreadsheetId.trim()) ||
             (config.onlineOpsSpreadsheetId && config.onlineOpsSpreadsheetId.trim()) ||
             (config.auditLogSpreadsheetId && config.auditLogSpreadsheetId.trim()) ||
-            (config.onlinePhotoFolderId && config.onlinePhotoFolderId.trim())
+            (config.onlinePhotoFolderId && config.onlinePhotoFolderId.trim()) ||
+            (config.publicTrackingBaseUrl && config.publicTrackingBaseUrl.trim())
         );
         if (hasCustomGasUrl || hasCustomFolders) {
           await saveSharedSystemConfig(
@@ -1391,6 +1404,7 @@ export default function App() {
               onlinePhotoFolderId: config.onlinePhotoFolderId,
               storePhotoFolderId: config.storePhotoFolderId,
               checkInPhotoFolderId: config.checkInPhotoFolderId,
+              publicTrackingBaseUrl: config.publicTrackingBaseUrl,
             },
             config.gasUrl
           );
@@ -1481,6 +1495,7 @@ export default function App() {
           onlinePhotoFolderId: updated.onlinePhotoFolderId,
           storePhotoFolderId: updated.storePhotoFolderId,
           checkInPhotoFolderId: updated.checkInPhotoFolderId,
+          publicTrackingBaseUrl: updated.publicTrackingBaseUrl ?? '',
         },
         updated.gasUrl
       )
@@ -4404,6 +4419,7 @@ export default function App() {
     return (
       <PublicTrackingView
         initialOrderNumber={publicTrackingState.orderNumber}
+        initialToken={publicTrackingState.token}
         onBackToLogin={handleClosePublicTracking}
       />
     );
@@ -4762,6 +4778,7 @@ export default function App() {
               spreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps')}
               coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
               salesSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'sales')}
+              publicTrackingBaseUrl={sheetsConfig.publicTrackingBaseUrl}
               onSalesOrderStatusSynced={handleSalesOrderStatusSyncedFromOnline}
               onShowToast={showToast}
             />
@@ -5095,6 +5112,7 @@ export default function App() {
           onUpdateStatus={handleUpdateStatus}
           onEditOrder={handleStartEditOrder}
           onDeleteOrder={handleDeleteOrder}
+          publicTrackingBaseUrl={sheetsConfig.publicTrackingBaseUrl}
         />
       )}
 

@@ -97,7 +97,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   {
     id: 'logistics',
     title: '2. เมนูโลจิสติกส์ (Logistics)',
-    description: 'ภาพรวมการจัดส่ง แผนงานจัดส่ง จัดการรถ เงินประกัน รถจ้าง ใบโอนรถจ้าง และบำรุงรักษารถ',
+    description: 'ภาพรวมการจัดส่ง แผนงานจัดส่ง จัดการรถ บำรุงรักษารถ ค่าใช้จ่ายรถเงินสด สลิปโอนรถเงินสด และจัดการเงินประกัน',
     rows: [
       {
         id: 'logistics_dashboard',
@@ -128,13 +128,13 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
         ],
       },
       {
-        id: 'deposits',
-        label: 'จัดการเงินประกัน',
-        description: 'บันทึกมัดจำถัง เงินประกันรถร่วม และประวัติหัก/เบิก',
-        viewKey: 'deposits:view',
+        id: 'maintenance',
+        label: 'บำรุงรักษารถ',
+        description: 'ประวัติซ่อมบำรุง เปลี่ยนถ่ายน้ำมันเครื่อง และค่าใช้จ่ายซ่อม',
+        viewKey: 'maintenance:view',
         actions: [
-          { key: 'deposits:view', label: 'ดูรายการ', shortLabel: 'ดู' },
-          { key: 'deposits:edit', label: 'เพิ่ม/แก้ไข/คืนเงิน', shortLabel: 'แก้ไข' },
+          { key: 'maintenance:view', label: 'ดูประวัติซ่อม', shortLabel: 'ดู' },
+          { key: 'maintenance:edit', label: 'เพิ่ม/แก้ไขบันทึก', shortLabel: 'แก้ไข' },
         ],
       },
       {
@@ -149,131 +149,40 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
       },
       {
         id: 'hired_transfer_slips',
-        label: 'ใบโอนรถจ้าง',
-        description: 'ดู พิมพ์ใบโอน (4 ใบ/หน้า) อัปโหลด แก้ไข และลบหลักฐานสลิปโอนค่ารถจ้าง',
+        label: 'สลิปโอนรถเงินสด',
+        description: 'ดู พิมพ์สลิปโอน (4 ใบ/หน้า) อัปโหลด แก้ไข และลบหลักฐานสลิปโอนรถเงินสด',
         viewKey: 'hired_transfer_slips:view',
         actions: [
-          { key: 'hired_transfer_slips:view', label: 'ดูและพิมพ์ใบโอน', shortLabel: 'ดู' },
+          { key: 'hired_transfer_slips:view', label: 'ดูและพิมพ์สลิปโอน', shortLabel: 'ดู' },
           {
             key: 'hired_transfer_slips:edit',
-            label: 'อัปโหลด/แก้ไขใบโอน',
+            label: 'อัปโหลด/แก้ไขสลิปโอน',
             shortLabel: 'อัปโหลด/แก้ไข',
             tone: 'accent',
           },
           {
             key: 'hired_transfer_slips:delete',
-            label: 'ลบใบโอนรถจ้าง',
+            label: 'ลบสลิปโอนรถเงินสด',
             shortLabel: 'ลบ',
             tone: 'danger',
           },
         ],
       },
       {
-        id: 'maintenance',
-        label: 'บำรุงรักษารถ',
-        description: 'ประวัติซ่อมบำรุง เปลี่ยนถ่ายน้ำมันเครื่อง และค่าใช้จ่ายซ่อม',
-        viewKey: 'maintenance:view',
+        id: 'deposits',
+        label: 'จัดการเงินประกัน',
+        description: 'บันทึกมัดจำถัง เงินประกันรถร่วม และประวัติหัก/เบิก',
+        viewKey: 'deposits:view',
         actions: [
-          { key: 'maintenance:view', label: 'ดูประวัติซ่อม', shortLabel: 'ดู' },
-          { key: 'maintenance:edit', label: 'เพิ่ม/แก้ไขบันทึก', shortLabel: 'แก้ไข' },
+          { key: 'deposits:view', label: 'ดูรายการ', shortLabel: 'ดู' },
+          { key: 'deposits:edit', label: 'เพิ่ม/แก้ไข/คืนเงิน', shortLabel: 'แก้ไข' },
         ],
-      },
-    ],
-  },
-  {
-    id: 'online',
-    title: '3. เมนูแอดมินออนไลน์ (Online Admin)',
-    description: 'ข้อมูลการจัดส่งออนไลน์ (Shopee / Lazada / TikTok) และบันทึกเคสลูกค้า',
-    rows: [
-      {
-        id: 'online_delivery',
-        label: 'ข้อมูลการจัดส่ง',
-        description: 'ดูรายการจัดส่งออนไลน์ รูปหลักฐาน และกดยืนยันการตรวจสอบ',
-        viewKey: 'online_delivery:view',
-        actions: [
-          { key: 'online_delivery:view', label: 'ดูรายการและรูปหลักฐาน', shortLabel: 'ดู' },
-          {
-            key: 'online_delivery:check',
-            label: 'กดเปลี่ยนเป็น "เช็คแล้ว"',
-            shortLabel: 'กด "เช็คแล้ว"',
-            tone: 'accent',
-          },
-        ],
-      },
-      {
-        id: 'online_customer_cases',
-        label: 'บันทึกเคสลูกค้า',
-        description: 'บันทึกปัญหารายวัน ติดตามปัญหาที่ต้องแก้ เปลี่ยนสถานะ และส่งออก Excel',
-        viewKey: 'online_customer_cases:view',
-        actions: [
-          { key: 'online_customer_cases:view', label: 'ดูและส่งออกรายการเคส', shortLabel: 'ดู' },
-          {
-            key: 'online_customer_cases:edit',
-            label: 'เพิ่ม/แก้ไข/ย้ายแท็บ/เปลี่ยนสถานะเคส',
-            shortLabel: 'เพิ่ม/แก้ไข',
-            tone: 'accent',
-          },
-          {
-            key: 'online_customer_cases:delete',
-            label: 'ลบเคสลูกค้า',
-            shortLabel: 'ลบ',
-            tone: 'danger',
-          },
-        ],
-      },
-    ],
-  },
-  {
-    id: 'driver',
-    title: '4. เมนูพนักงานขับรถ (Driver)',
-    description: 'งานจัดส่งของฉัน แผนที่ลูกค้า และสรุปผลการจัดส่งรายวันสำหรับคนขับรถ',
-    rows: [
-      {
-        id: 'driver_jobs',
-        label: 'งานจัดส่งของฉัน',
-        description: 'ดูรายการงานจัดส่งเฉพาะสายของตนเอง ถ่ายรูปและบันทึกผลการจัดส่ง (POD)',
-        viewKey: 'driver_jobs:view',
-        actions: [
-          { key: 'driver_jobs:view', label: 'ดูรายการงานจัดส่งของตนเอง', shortLabel: 'ดูงานตนเอง' },
-          {
-            key: 'driver_jobs:submit',
-            label: 'ถ่ายรูปและบันทึกผลการจัดส่ง (POD)',
-            shortLabel: 'ส่งงาน/ถ่ายรูป',
-            tone: 'accent',
-          },
-          {
-            key: 'driver_jobs:view_all',
-            label: 'สลับดูงานของคนขับทุกสาย (หัวหน้า/แอดมิน)',
-            shortLabel: 'ดูทุกสาย',
-          },
-        ],
-      },
-      {
-        id: 'driver_map',
-        label: 'แผนที่ลูกค้า',
-        description: 'ดูแผนที่พิกัดร้านค้า ลำดับจุดส่ง และเปิดนำทางสำหรับพนักงานขับรถ',
-        viewKey: 'driver_map:view',
-        actions: [{ key: 'driver_map:view', label: 'เข้าดูแผนที่ลูกค้า', shortLabel: 'ดูแผนที่' }],
-      },
-      {
-        id: 'driver_summary',
-        label: 'สรุปผลการจัดส่ง',
-        description: 'ดูสถิติและสรุปผลการจัดส่งรายวันของพนักงานขับรถ',
-        viewKey: 'driver_summary:view',
-        actions: [{ key: 'driver_summary:view', label: 'เข้าดูสรุปผลการจัดส่ง', shortLabel: 'ดูสรุปผล' }],
-      },
-      {
-        id: 'driver_expenses',
-        label: 'บันทึกค่าใช้จ่าย',
-        description: 'บันทึกและตรวจสอบค่าใช้จ่ายสำหรับพนักงานขับรถ',
-        viewKey: 'driver_expenses:view',
-        actions: [{ key: 'driver_expenses:view', label: 'เข้าใช้งานเมนูบันทึกค่าใช้จ่าย', shortLabel: 'บันทึกค่าใช้จ่าย' }],
       },
     ],
   },
   {
     id: 'store',
-    title: '5. เมนูสโตร์ (Store)',
+    title: '3. เมนูสโตร์ (Store)',
     description: 'จัดการคลังสินค้า ตรวจนับสต๊อคประจำวัน และตรวจสอบประวัติการนับย้อนหลัง',
     rows: [
       {
@@ -324,8 +233,99 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
     ],
   },
   {
+    id: 'online',
+    title: '4. เมนูแอดมินออนไลน์ (Online Admin)',
+    description: 'ข้อมูลการจัดส่งออนไลน์ (Shopee / Lazada / TikTok) และบันทึกเคสลูกค้า',
+    rows: [
+      {
+        id: 'online_delivery',
+        label: 'ข้อมูลการจัดส่ง',
+        description: 'ดูรายการจัดส่งออนไลน์ รูปหลักฐาน และกดยืนยันการตรวจสอบ',
+        viewKey: 'online_delivery:view',
+        actions: [
+          { key: 'online_delivery:view', label: 'ดูรายการและรูปหลักฐาน', shortLabel: 'ดู' },
+          {
+            key: 'online_delivery:check',
+            label: 'กดเปลี่ยนเป็น "เช็คแล้ว"',
+            shortLabel: 'กด "เช็คแล้ว"',
+            tone: 'accent',
+          },
+        ],
+      },
+      {
+        id: 'online_customer_cases',
+        label: 'บันทึกเคสลูกค้า',
+        description: 'บันทึกปัญหารายวัน ติดตามปัญหาที่ต้องแก้ เปลี่ยนสถานะ และส่งออก Excel',
+        viewKey: 'online_customer_cases:view',
+        actions: [
+          { key: 'online_customer_cases:view', label: 'ดูและส่งออกรายการเคส', shortLabel: 'ดู' },
+          {
+            key: 'online_customer_cases:edit',
+            label: 'เพิ่ม/แก้ไข/ย้ายแท็บ/เปลี่ยนสถานะเคส',
+            shortLabel: 'เพิ่ม/แก้ไข',
+            tone: 'accent',
+          },
+          {
+            key: 'online_customer_cases:delete',
+            label: 'ลบเคสลูกค้า',
+            shortLabel: 'ลบ',
+            tone: 'danger',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'driver',
+    title: '5. เมนูพนักงานขับรถ (Driver)',
+    description: 'งานจัดส่งของฉัน แผนที่ลูกค้า และสรุปผลการจัดส่งรายวันสำหรับคนขับรถ',
+    rows: [
+      {
+        id: 'driver_jobs',
+        label: 'งานจัดส่งของฉัน',
+        description: 'ดูรายการงานจัดส่งเฉพาะสายของตนเอง ถ่ายรูปและบันทึกผลการจัดส่ง (POD)',
+        viewKey: 'driver_jobs:view',
+        actions: [
+          { key: 'driver_jobs:view', label: 'ดูรายการงานจัดส่งของตนเอง', shortLabel: 'ดูงานตนเอง' },
+          {
+            key: 'driver_jobs:submit',
+            label: 'ถ่ายรูปและบันทึกผลการจัดส่ง (POD)',
+            shortLabel: 'ส่งงาน/ถ่ายรูป',
+            tone: 'accent',
+          },
+          {
+            key: 'driver_jobs:view_all',
+            label: 'สลับดูงานของคนขับทุกสาย (หัวหน้า/แอดมิน)',
+            shortLabel: 'ดูทุกสาย',
+          },
+        ],
+      },
+      {
+        id: 'driver_map',
+        label: 'แผนที่ลูกค้า',
+        description: 'ดูแผนที่พิกัดร้านค้า ลำดับจุดส่ง และเปิดนำทางสำหรับพนักงานขับรถ',
+        viewKey: 'driver_map:view',
+        actions: [{ key: 'driver_map:view', label: 'เข้าดูแผนที่ลูกค้า', shortLabel: 'ดูแผนที่' }],
+      },
+      {
+        id: 'driver_summary',
+        label: 'สรุปผลการจัดส่ง',
+        description: 'ดูสถิติและสรุปผลการจัดส่งรายวันของพนักงานขับรถ',
+        viewKey: 'driver_summary:view',
+        actions: [{ key: 'driver_summary:view', label: 'เข้าดูสรุปผลการจัดส่ง', shortLabel: 'ดูสรุปผล' }],
+      },
+      {
+        id: 'driver_expenses',
+        label: 'บันทึกค่าใช้จ่าย',
+        description: 'บันทึกและตรวจสอบค่าใช้จ่ายสำหรับพนักงานขับรถ',
+        viewKey: 'driver_expenses:view',
+        actions: [{ key: 'driver_expenses:view', label: 'เข้าใช้งานเมนูบันทึกค่าใช้จ่าย', shortLabel: 'บันทึกค่าใช้จ่าย' }],
+      },
+    ],
+  },
+  {
     id: 'system',
-    title: '6. การจัดการ (System & Management)',
+    title: '6. เมนูการจัดการ (System & Management)',
     description: 'สิทธิ์ผู้ใช้งาน สายการเข้าเยี่ยม ส่งออกรายงาน และตั้งค่าระบบ',
     rows: [
       {
@@ -554,7 +554,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'delivery',
     name: 'ทีมจัดส่ง (Delivery)',
-    description: 'เข้าถึงระบบโลจิสติกส์ แผนงานจัดส่ง กองรถ เงินประกัน รถจ้าง ใบโอนรถจ้าง บำรุงรักษา เมนูพนักงานขับรถ และดูงานแอดมินออนไลน์',
+    description: 'เข้าถึงระบบโลจิสติกส์ แผนงานจัดส่ง กองรถ บำรุงรักษา รถเงินสด สลิปโอนรถเงินสด เงินประกัน เมนูพนักงานขับรถ และดูงานแอดมินออนไลน์',
     color: 'amber',
     isSystem: true,
     baseTeam: 'delivery',
@@ -644,7 +644,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'accounting',
     name: 'ฝ่ายบัญชี / การเงิน (Accounting)',
-    description: 'ตรวจสอบยอดขาย ออเดอร์ ค่าใช้จ่าย เงินประกัน ค่ารถจ้าง ใบโอนรถจ้าง เมนูแอดมินออนไลน์ นับสต๊อครายวัน และส่งออกรายงาน Excel',
+    description: 'ตรวจสอบยอดขาย ออเดอร์ ค่าใช้จ่าย เงินประกัน ค่ารถเงินสด สลิปโอนรถเงินสด เมนูแอดมินออนไลน์ นับสต๊อครายวัน และส่งออกรายงาน Excel',
     color: 'rose',
     isSystem: true,
     baseTeam: 'accounting',

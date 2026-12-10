@@ -13,6 +13,7 @@ interface LogisticsManagementViewProps {
   spreadsheetId?: string;
   coreSpreadsheetId?: string;
   salesSpreadsheetId?: string;
+  publicTrackingBaseUrl?: string;
   onSalesOrderStatusSynced?: (orderNumber: string, newStatus: OrderStatus) => void;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
@@ -28,6 +29,7 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
   spreadsheetId,
   coreSpreadsheetId,
   salesSpreadsheetId,
+  publicTrackingBaseUrl,
   onSalesOrderStatusSynced,
   onShowToast,
 }) => {
@@ -42,6 +44,7 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
       spreadsheetId={spreadsheetId}
       coreSpreadsheetId={coreSpreadsheetId}
       salesSpreadsheetId={salesSpreadsheetId}
+      publicTrackingBaseUrl={publicTrackingBaseUrl}
       onSalesOrderStatusSynced={onSalesOrderStatusSynced}
       sheetsConnected={sheetsConnected}
       onShowToast={onShowToast}

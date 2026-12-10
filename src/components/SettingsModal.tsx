@@ -37,6 +37,10 @@ import {
 } from '../services/onlineDeliverySheet';
 import { GOOGLE_APPS_SCRIPT_CODE, GOOGLE_APPS_SCRIPT_MANIFEST } from '../data/gasScriptCode';
 import {
+  isPrivatePreviewOrigin,
+  normalizePublicTrackingBaseUrl,
+} from '../utils/trackingLink';
+import {
   X,
   FileSpreadsheet,
   Bell,
@@ -67,6 +71,7 @@ import {
   MapPin,
   Package,
   Settings,
+  Link2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 
@@ -127,6 +132,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID
   );
   const [gasUrl, setGasUrl] = useState(sheetsConfig?.gasUrl || '');
+  const [publicTrackingBaseUrl, setPublicTrackingBaseUrl] = useState(
+    sheetsConfig?.publicTrackingBaseUrl || ''
+  );
   const [sheetName, setSheetName] = useState(sheetsConfig?.sheetName || 'รายการออเดอร์ (Orders)');
   const [isLoggingInGoogle, setIsLoggingInGoogle] = useState(false);
   const [sheetsMessage, setSheetsMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -185,6 +193,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setOnlineSpreadsheetId(sheetsConfig?.onlineSpreadsheetId || DEFAULT_ONLINE_SPREADSHEET_ID);
       setSheetName(sheetsConfig?.sheetName || 'รายการออเดอร์ (Orders)');
       setGasUrl(sheetsConfig?.gasUrl || '');
+      setPublicTrackingBaseUrl(sheetsConfig?.publicTrackingBaseUrl || '');
       setStorePhotoFolderId(sheetsConfig?.storePhotoFolderId || '');
       setCheckInPhotoFolderId(sheetsConfig?.checkInPhotoFolderId || '');
       setOnlinePhotoFolderId(sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID);
@@ -362,6 +371,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       clearOnlineDeliveryCache();
     }
 
+    const rawPublicTrackUrl = publicTrackingBaseUrl.trim();
+    const cleanPublicTrackUrl = rawPublicTrackUrl
+      ? normalizePublicTrackingBaseUrl(rawPublicTrackUrl)
+      : '';
+    if (rawPublicTrackUrl && !cleanPublicTrackUrl) {
+      setSheetsMessage({
+        type: 'error',
+        text: 'รูปแบบโดเมนหน้าติดตามพัสดุ (Public Tracking URL) ไม่ถูกต้อง กรุณาระบุ URL ที่ขึ้นต้นด้วย https://',
+      });
+      return;
+    }
+
     const updated: SheetsConfig = {
       ...sheetsConfig,
       spreadsheetId: cleanId,
@@ -375,6 +396,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ? `https://docs.google.com/spreadsheets/d/${cleanId}/edit`
         : '',
       gasUrl: gasUrl.trim(),
+      publicTrackingBaseUrl: cleanPublicTrackUrl,
       storePhotoFolderId: extractDriveFolderId(storePhotoFolderId) || sheetsConfig?.storePhotoFolderId || '',
       checkInPhotoFolderId: extractDriveFolderId(checkInPhotoFolderId) || sheetsConfig?.checkInPhotoFolderId || '',
       onlinePhotoFolderId:
@@ -388,6 +410,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setOnlineOpsSpreadsheetId(cleanOnlineOpsId);
     setAuditLogSpreadsheetId(cleanAuditLogId);
     setOnlineSpreadsheetId(cleanOnlineId);
+    setPublicTrackingBaseUrl(cleanPublicTrackUrl);
     onUpdateSheetsConfig(updated);
     setSheetsMessage({
       type: 'success',
@@ -1143,7 +1166,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5" />
-                            <span>คัดลอกโค้ด Apps Script (Code.gs)</span>
+                            <span>คัดลอกโค้ด Apps Script (Code.gs v7)</span>
                           </>
                         )}
                       </button>
@@ -1207,6 +1230,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </pre>
                       )}
                     </div>
+                  </div>
+
+                  {/* Public Parcel Tracking Base Domain Setting */}
+                  <div className="mt-4 pt-4 border-t border-slate-200/80 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <Link2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        <span>โดเมนสาธารณะสำหรับลิงก์ติดตามพัสดุ (Public Tracking URL)</span>
+                      </label>
+                      {normalizePublicTrackingBaseUrl(publicTrackingBaseUrl) && (
+                        <a
+                          href={`${normalizePublicTrackingBaseUrl(publicTrackingBaseUrl)}/?track=`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-800"
+                        >
+                          <span>เปิดทดสอบหน้าติดตาม</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                    <input
+                      type="url"
+                      value={publicTrackingBaseUrl}
+                      onChange={(e) => setPublicTrackingBaseUrl(e.target.value)}
+                      placeholder="https://your-app.vercel.app (หรือโดเมนจริงที่ลูกค้าเปิดได้โดยไม่ต้องล็อกอิน)"
+                      className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500"
+                    />
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      เมื่อพนักงานกดปุ่ม <strong>คัดลอกลิงก์ติดตาม</strong> ระบบจะสร้างลิงก์ 1-Click ส่งให้ลูกค้าด้วยโดเมนนี้ และซิงค์ให้ทุกเครื่องผ่าน Google Sheets อัตโนมัติ (แนะนำให้ใช้โดเมน Vercel / โดเมนบริษัท และอัปเดต <strong>Code.gs v7</strong> เพื่อให้ค้นหาพัสดุเร็วขึ้นภายใน 1–2 วินาที)
+                    </p>
+                    {(!publicTrackingBaseUrl.trim() ||
+                      isPrivatePreviewOrigin(publicTrackingBaseUrl)) && (
+                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        <span>
+                          {!publicTrackingBaseUrl.trim()
+                            ? 'ยังไม่ได้กำหนดโดเมนสาธารณะ — ระบบจะใช้ URL ปัจจุบันของเบราว์เซอร์ (หากเปิดจากหน้า Preview ลูกค้าภายนอกจะติดหน้าล็อกอิน Google)'
+                            : 'โดเมนที่ระบุเป็นลิงก์ Preview/Local — แนะนำให้เปลี่ยนเป็นโดเมนจริงที่เปิดสาธารณะ (เช่น https://xxx.vercel.app) เพื่อให้ลูกค้าเปิดดูได้ทันที'}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1645,7 +1710,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                     <div>
                       <h4 className="text-xs sm:text-sm font-bold text-slate-900">
-                        4. โฟลเดอร์เก็บสลิป (ใบโอนรถจ้าง &amp; ขายหน้าโกดัง)
+                        4. โฟลเดอร์เก็บสลิป (สลิปโอนรถเงินสด &amp; ขายหน้าโกดัง)
                       </h4>
                       <p className="text-[11px] text-slate-600">
                         ล็อกการจัดเก็บสลิปใหม่ทุกใบไว้ที่โฟลเดอร์นี้เท่านั้น และแยกเป็น 2 โฟลเดอร์ย่อยอัตโนมัติ:{' '}
@@ -1756,7 +1821,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       ) : (
                         <>
                           <Copy className="w-3.5 h-3.5" />
-                          <span>คัดลอก Code.gs (v6)</span>
+                          <span>คัดลอก Code.gs (v7)</span>
                         </>
                       )}
                     </button>

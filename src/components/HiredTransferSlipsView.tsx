@@ -214,10 +214,10 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
           });
         }
         if (forceRefresh) {
-          onShowToast?.(`รีเฟรชรายการใบโอนรถจ้างแล้ว (${fetched.length.toLocaleString()} รูป)`, 'success');
+          onShowToast?.(`รีเฟรชรายการสลิปโอนรถเงินสดแล้ว (${fetched.length.toLocaleString()} รูป)`, 'success');
         }
       } catch (err: any) {
-        const msg = err?.message || 'ไม่สามารถโหลดรายการใบโอนรถจ้างจาก Google Sheets ได้';
+        const msg = err?.message || 'ไม่สามารถโหลดรายการสลิปโอนรถเงินสดจาก Google Sheets ได้';
         setLoadError(msg);
         if (forceRefresh) onShowToast?.(msg, 'error');
       } finally {
@@ -409,7 +409,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
 
       if (uploadedSlips.length > 0 && newlyFailed.length === 0) {
         onShowToast?.(
-          `อัพโหลดใบโอนรถจ้างสำเร็จ ${uploadedSlips.length.toLocaleString()} รูป (วันที่วิ่งงาน ${formatThaiWorkDate(
+          `อัพโหลดสลิปโอนรถเงินสดสำเร็จ ${uploadedSlips.length.toLocaleString()} รูป (วันที่วิ่งงาน ${formatThaiWorkDate(
             meta.workDate
           )})`,
           'success'
@@ -617,7 +617,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight truncate">
-              ใบโอนรถจ้าง
+              สลิปโอนรถเงินสด
             </h1>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
               ทั้งหมด {slips.length.toLocaleString('th-TH')} สลิป · {dateSummaries.length} วันวิ่งงาน
@@ -823,7 +823,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
           <div className="flex items-start gap-2.5 text-rose-800">
             <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
             <div>
-              <p className="text-sm font-bold">ไม่สามารถโหลดข้อมูลใบโอนรถจ้างได้</p>
+              <p className="text-sm font-bold">ไม่สามารถโหลดข้อมูลสลิปโอนรถเงินสดได้</p>
               <p className="text-xs text-rose-700 mt-0.5">{loadError}</p>
             </div>
           </div>
@@ -1380,7 +1380,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-900">แก้ไขข้อมูลใบโอนรถจ้าง</h3>
+              <h3 className="text-sm font-bold text-slate-900">แก้ไขข้อมูลสลิปโอนรถเงินสด</h3>
               <button
                 type="button"
                 onClick={() => setEditingSlip(null)}

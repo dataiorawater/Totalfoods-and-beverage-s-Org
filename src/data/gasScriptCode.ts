@@ -66,6 +66,171 @@ function doPost(e) {
       }
     }
 
+    // Fast Public Parcel Tracking Lookup (v7) — searches matching rows INSIDE Google Sheets via TextFinder
+    // Avoids downloading 8,000+ rows over the network on every customer lookup
+    if (action === "trackOrder") {
+      const rawOrder = String(payload.orderNumber || "").trim();
+      const cleanOrder = rawOrder.replace(/^#+/, "").trim();
+      const normKey = cleanOrder.toUpperCase().replace(/\\s+/g, "");
+      if (!normKey || normKey.length < 3) {
+        return response({ success: false, error: "Invalid orderNumber" }, 400);
+      }
+
+      const targets = payload.targets || {};
+      const mainSid = String(targets.mainSpreadsheetId || payload.spreadsheetId || "").trim();
+      const salesSid = String(targets.salesSpreadsheetId || mainSid).trim();
+      const onlineOpsSid = String(targets.onlineOpsSpreadsheetId || mainSid).trim();
+      const onlineSid = String(targets.onlineSpreadsheetId || "").trim();
+
+      let scriptCache = null;
+      try {
+        scriptCache = CacheService.getScriptCache();
+      } catch (ce) {}
+
+      const readCachedSmallTable = (sid, sheetName, ttlSec) => {
+        if (!sid || !sheetName) return [];
+        const cacheKey = "trk_" + sid.slice(0, 12) + "_" + sheetName.slice(0, 20);
+        if (scriptCache) {
+          try {
+            const hit = scriptCache.get(cacheKey);
+            if (hit) return JSON.parse(hit);
+          } catch (e) {}
+        }
+        try {
+          const ssObj = SpreadsheetApp.openById(sid);
+          const sh = ssObj.getSheetByName(sheetName);
+          if (!sh || sh.getLastRow() < 1) return [];
+          const vals = sh.getDataRange().getValues();
+          if (scriptCache && vals.length <= 400) {
+            try {
+              const serialized = JSON.stringify(vals);
+              if (serialized.length < 95000) {
+                scriptCache.put(cacheKey, serialized, ttlSec || 600);
+              }
+            } catch (e) {}
+          }
+          return vals;
+        } catch (e) {
+          return [];
+        }
+      };
+
+      const findRowsInTab = (ssObj, sheetName, keyCol1Based, includeContinuationRows) => {
+        try {
+          const sh = ssObj.getSheetByName(sheetName);
+          if (!sh) return null;
+          const lastRow = sh.getLastRow();
+          const lastCol = sh.getLastColumn();
+          if (lastRow < 1 || lastCol < 1) return { headers: [], rows: [] };
+          const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+          if (lastRow < 2) return { headers: headers, rows: [] };
+
+          const searchCol = keyCol1Based || 1;
+          const colRange = sh.getRange(2, searchCol, lastRow - 1, 1);
+          const matches = colRange.createTextFinder(cleanOrder).matchCase(false).findAll();
+          if (!matches || matches.length === 0) {
+            return { headers: headers, rows: [] };
+          }
+
+          const seenRows = {};
+          const matchedRows = [];
+          for (let m = 0; m < matches.length && matchedRows.length < 30; m++) {
+            const rIdx = matches[m].getRow();
+            if (seenRows[rIdx]) continue;
+            const rowVals = sh.getRange(rIdx, 1, 1, lastCol).getValues()[0];
+            const cellNorm = String(rowVals[searchCol - 1] || "")
+              .replace(/^'+/, "")
+              .replace(/^#+/, "")
+              .trim()
+              .toUpperCase()
+              .replace(/\\s+/g, "");
+            if (cellNorm !== normKey) continue;
+            seenRows[rIdx] = true;
+            matchedRows.push(rowVals);
+
+            // For multi-item Orders rows where continuation rows leave OrderNumber column blank
+            if (includeContinuationRows && rIdx < lastRow) {
+              const lookahead = Math.min(20, lastRow - rIdx);
+              const nextBlock = sh.getRange(rIdx + 1, 1, lookahead, lastCol).getValues();
+              for (let k = 0; k < nextBlock.length; k++) {
+                const nextOrd = String(nextBlock[k][searchCol - 1] || "").replace(/^'+/, "").trim();
+                if (nextOrd) break;
+                const contRowIdx = rIdx + 1 + k;
+                if (!seenRows[contRowIdx]) {
+                  seenRows[contRowIdx] = true;
+                  matchedRows.push(nextBlock[k]);
+                }
+              }
+            }
+          }
+          return { headers: headers, rows: matchedRows };
+        } catch (err) {
+          return null;
+        }
+      };
+
+      const openedBooks = {};
+      const openBook = (sid) => {
+        if (!sid) return null;
+        if (openedBooks[sid]) return openedBooks[sid];
+        try {
+          openedBooks[sid] = SpreadsheetApp.openById(sid);
+          return openedBooks[sid];
+        } catch (e) {
+          return null;
+        }
+      };
+
+      const opsBook = openBook(onlineOpsSid);
+      const onlineBook = openBook(onlineSid);
+      const salesBook = openBook(salesSid);
+      const mainBook = openBook(mainSid);
+
+      const planHit = opsBook ? findRowsInTab(opsBook, "OnlineDeliveryPlan", 2, false) : null;
+      const podHit = opsBook ? findRowsInTab(opsBook, "OnlineDeliveryPOD", 3, false) : null;
+      const completedHit = onlineBook ? findRowsInTab(onlineBook, "Completed_Jobs", 1, false) : null;
+      const activeHit = onlineBook ? findRowsInTab(onlineBook, "Jobs", 1, false) : null;
+
+      let ordersHit = null;
+      const orderTabs = ["รายการออเดอร์ (Orders)", "Orders", "รายการออเดอร์", "ออเดอร์"];
+      const orderBooks = salesBook && salesSid !== mainSid ? [salesBook, mainBook] : [salesBook || mainBook];
+      for (let b = 0; b < orderBooks.length && (!ordersHit || ordersHit.rows.length === 0); b++) {
+        const bk = orderBooks[b];
+        if (!bk) continue;
+        for (let t = 0; t < orderTabs.length; t++) {
+          const hit = findRowsInTab(bk, orderTabs[t], 1, true);
+          if (hit) {
+            ordersHit = hit;
+            if (hit.rows.length > 0) break;
+          }
+        }
+      }
+
+      const totalFound =
+        (planHit ? planHit.rows.length : 0) +
+        (podHit ? podHit.rows.length : 0) +
+        (completedHit ? completedHit.rows.length : 0) +
+        (activeHit ? activeHit.rows.length : 0) +
+        (ordersHit ? ordersHit.rows.length : 0);
+
+      // Only load small lookup tables (Drivers, Products) when a matching order actually exists
+      const driversValues = totalFound > 0 ? readCachedSmallTable(onlineSid, "Drivers", 900) : [];
+      const productsValues = totalFound > 0 ? readCachedSmallTable(mainSid, "Products", 900) : [];
+
+      return response({
+        success: true,
+        fastTrack: true,
+        totalFound: totalFound,
+        planRows: planHit && planHit.rows.length > 0 ? [planHit.headers].concat(planHit.rows) : [],
+        podRows: podHit && podHit.rows.length > 0 ? [podHit.headers].concat(podHit.rows) : [],
+        completedJobsRows: completedHit && completedHit.rows.length > 0 ? [completedHit.headers].concat(completedHit.rows) : [],
+        activeJobsRows: activeHit && activeHit.rows.length > 0 ? [activeHit.headers].concat(activeHit.rows) : [],
+        ordersRows: ordersHit && ordersHit.rows.length > 0 ? [ordersHit.headers].concat(ordersHit.rows) : [],
+        driversRows: driversValues,
+        productsRows: productsValues
+      });
+    }
+
     // Resolve AppSheet Relative Photo Paths (Single or Batch) with ScriptCache (6h) + Single-Pass Folder Scan
     if (action === "resolveDrivePhotosByPath" || action === "batchResolveDrivePhotos") {
       const rootFolderId = String(payload.rootFolderId || "1SQdt2sYvVfwzFqlu8j-fGJ87t2YlXv_m").trim();
@@ -552,6 +717,6 @@ function response(data, code = 200) {
 
 // Support GET requests for testing
 function doGet(e) {
-  return response({ status: "ok", message: "GAS Backend is running successfully v6 (Sheets + updateCell + Drive Storefront, Check-in & Delivery Photos)" });
+  return response({ status: "ok", message: "GAS Backend is running successfully v7 (Fast trackOrder + Sheets + updateCell + Drive Photos)" });
 }
 `;

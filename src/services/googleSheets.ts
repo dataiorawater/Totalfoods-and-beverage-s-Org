@@ -358,6 +358,7 @@ export interface SharedSystemConfig {
   onlinePhotoFolderId?: string;
   storePhotoFolderId?: string;
   checkInPhotoFolderId?: string;
+  publicTrackingBaseUrl?: string;
   onlineUnavailableVehiclesByDateJson?: string;
   updatedAt?: string;
 }
@@ -477,6 +478,8 @@ export const fetchSharedSystemConfig = async (
           config.storePhotoFolderId = value;
         } else if (key === 'checkInPhotoFolderId') {
           config.checkInPhotoFolderId = value;
+        } else if (key === 'publicTrackingBaseUrl') {
+          config.publicTrackingBaseUrl = value;
         } else if (key === 'onlineUnavailableVehiclesByDate') {
           config.onlineUnavailableVehiclesByDateJson = value;
         }
@@ -495,6 +498,7 @@ export const fetchSharedSystemConfig = async (
         config.onlinePhotoFolderId ||
         config.storePhotoFolderId ||
         config.checkInPhotoFolderId ||
+        config.publicTrackingBaseUrl !== undefined ||
         config.onlineUnavailableVehiclesByDateJson !== undefined
       ) {
         return config;
@@ -661,6 +665,9 @@ export const saveSharedSystemConfig = async (
   }
   if (config.checkInPhotoFolderId !== undefined) {
     entries.push(['checkInPhotoFolderId', String(config.checkInPhotoFolderId || '').trim()]);
+  }
+  if (config.publicTrackingBaseUrl !== undefined) {
+    entries.push(['publicTrackingBaseUrl', String(config.publicTrackingBaseUrl || '').trim()]);
   }
   if (config.onlineUnavailableVehiclesByDateJson !== undefined) {
     entries.push([

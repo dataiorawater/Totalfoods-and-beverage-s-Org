@@ -51,6 +51,7 @@ import {
   Bike,
   ArrowDownToLine,
   Inbox,
+  Link2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
@@ -154,6 +155,7 @@ import {
   stampUrgentCancelSellerNote,
   stripUrgentCancelTag,
 } from '../utils/urgentCancelUtils';
+import { createCustomerTrackingLink } from '../utils/trackingLink';
 
 interface OnlineLogisticsPlanTabProps {
   routes: Route[];
@@ -165,6 +167,7 @@ interface OnlineLogisticsPlanTabProps {
   spreadsheetId?: string;
   coreSpreadsheetId?: string;
   salesSpreadsheetId?: string;
+  publicTrackingBaseUrl?: string;
   onSalesOrderStatusSynced?: (orderNumber: string, newStatus: import('../types').OrderStatus) => void;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
@@ -668,12 +671,47 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   spreadsheetId,
   coreSpreadsheetId,
   salesSpreadsheetId,
+  publicTrackingBaseUrl,
   onSalesOrderStatusSynced,
   sheetsConnected,
   onShowToast,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const shopeeTaxFileInputRef = useRef<HTMLInputElement>(null);
+  const [copiedTrackingOrderKey, setCopiedTrackingOrderKey] = useState<string | null>(null);
+
+  const handleCopyOrderTrackingLink = useCallback(
+    async (ord: OnlineGroupedOrder) => {
+      if (!ord?.orderNumber || typeof window === 'undefined') return;
+      try {
+        const link = await createCustomerTrackingLink({
+          orderNumber: ord.orderNumber,
+          phone: ord.phone,
+          postalCode: ord.postalCode,
+          baseUrl: publicTrackingBaseUrl,
+        });
+        await navigator.clipboard.writeText(link.url);
+        setCopiedTrackingOrderKey(ord.orderGroupKey);
+        window.setTimeout(() => {
+          setCopiedTrackingOrderKey((prev) => (prev === ord.orderGroupKey ? null : prev));
+        }, 2000);
+        const modeHint = link.isSigned
+          ? 'ลูกค้าเปิดดูสถานะได้ทันทีไม่ต้องกรอกเบอร์'
+          : 'ยืนยันด้วยเบอร์โทร 4 ตัวท้าย หรือรหัสไปรษณีย์ 5 หลัก';
+        const domainHint = link.isPrivatePreview
+          ? ' (แนะนำตั้งค่าโดเมนสาธารณะในหน้าตั้งค่าก่อนส่งลูกค้า)'
+          : '';
+        onShowToast?.(
+          'success',
+          link.isSigned ? 'คัดลอกลิงก์ติดตาม 1-Click แล้ว' : 'คัดลอกลิงก์ติดตามพัสดุแล้ว',
+          `ออเดอร์ ${ord.orderNumber} · ${modeHint}${domainHint}`
+        );
+      } catch {
+        onShowToast?.('error', 'คัดลอกลิงก์ไม่สำเร็จ', 'เบราว์เซอร์ไม่อนุญาตการเข้าถึงคลิปบอร์ด');
+      }
+    },
+    [publicTrackingBaseUrl, onShowToast]
+  );
 
   // Fresh Sales Preorder orders pulled directly from Total_DB_Sales so งานพ่วง stays 100% up-to-date on load & manual refresh
   const [freshSalesOrders, setFreshSalesOrders] = useState<Order[] | null>(null);
@@ -7637,6 +7675,23 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                             <CornerUpLeft className="w-3 h-3" />
                                           </button>
                                         )}
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleCopyOrderTrackingLink(ord)}
+                                          title="คัดลอกลิงก์ติดตามพัสดุ 1-Click สำหรับลูกค้า"
+                                          aria-label={`คัดลอกลิงก์ติดตาม ${ord.orderNumber}`}
+                                          className={`w-5 h-6 rounded border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                                            copiedTrackingOrderKey === ord.orderGroupKey
+                                              ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                                              : 'border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 text-slate-500 hover:text-blue-700'
+                                          }`}
+                                        >
+                                          {copiedTrackingOrderKey === ord.orderGroupKey ? (
+                                            <Check className="w-3 h-3" />
+                                          ) : (
+                                            <Link2 className="w-3 h-3" />
+                                          )}
+                                        </button>
                                       </div>
                                     </td>
                                   </tr>
@@ -8147,6 +8202,23 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         <Pencil className="w-2.5 h-2.5" />
                                       </button>
                                     )}
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopyOrderTrackingLink(ord)}
+                                      title="คัดลอกลิงก์ติดตามพัสดุ 1-Click สำหรับลูกค้า"
+                                      aria-label={`คัดลอกลิงก์ติดตาม ${ord.orderNumber}`}
+                                      className={`p-0.5 rounded transition-colors shrink-0 cursor-pointer ${
+                                        copiedTrackingOrderKey === ord.orderGroupKey
+                                          ? 'text-emerald-700 bg-emerald-50'
+                                          : 'text-slate-400 hover:text-[#1D4ED8] hover:bg-blue-50'
+                                      }`}
+                                    >
+                                      {copiedTrackingOrderKey === ord.orderGroupKey ? (
+                                        <Check className="w-2.5 h-2.5" />
+                                      ) : (
+                                        <Link2 className="w-2.5 h-2.5" />
+                                      )}
+                                    </button>
                                   </div>
                                 </td>
                                 <td className="py-1 px-1.5 text-right whitespace-nowrap">

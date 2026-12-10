@@ -39,6 +39,7 @@ import {
 } from '../services/onlineDeliverySheet';
 import { extractDriveFolderId } from '../services/googleDrive';
 import { GOOGLE_APPS_SCRIPT_CODE } from '../data/gasScriptCode';
+import { createCustomerTrackingLink } from '../utils/trackingLink';
 import {
   Package,
   RefreshCw,
@@ -930,12 +931,26 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
       }
     };
 
-    const handleCopyTrackingLink = async (jobId: string) => {
-      if (!jobId || typeof window === 'undefined') return;
-      const trackUrl = `${window.location.origin}/?track=${encodeURIComponent(jobId)}`;
+    const handleCopyTrackingLink = async (rec: OnlineDeliveryRecord) => {
+      if (!rec?.jobId || typeof window === 'undefined') return;
       try {
-        await navigator.clipboard.writeText(trackUrl);
-        onShowToast?.('success', 'คัดลอกลิงก์ติดตามพัสดุแล้ว', `ส่งลิงก์ให้ลูกค้าเช็คสถานะเลขที่ ${jobId} ได้ทันที (ยืนยันด้วยเบอร์โทร 4 ตัวท้าย)`);
+        const link = await createCustomerTrackingLink({
+          orderNumber: rec.jobId,
+          phone: rec.customerPhone,
+          baseUrl: sheetsConfig?.publicTrackingBaseUrl,
+        });
+        await navigator.clipboard.writeText(link.url);
+        const modeHint = link.isSigned
+          ? 'ลูกค้ากดเปิดดูสถานะได้ทันทีไม่ต้องกรอกเบอร์'
+          : 'ลูกค้ายืนยันด้วยเบอร์โทร 4 ตัวท้าย';
+        const domainHint = link.isPrivatePreview
+          ? ' (แนะนำตั้งค่าโดเมนสาธารณะในเมนูตั้งค่าก่อนส่งลูกค้า)'
+          : '';
+        onShowToast?.(
+          'success',
+          link.isSigned ? 'คัดลอกลิงก์ติดตาม 1-Click แล้ว' : 'คัดลอกลิงก์ติดตามพัสดุแล้ว',
+          `เลขที่ ${rec.jobId} · ${modeHint}${domainHint}`
+        );
       } catch {
         // fallback ignore
       }
@@ -1666,8 +1681,8 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleCopyTrackingLink(selectedRecord.jobId)}
-                      title="คัดลอกลิงก์ติดตามพัสดุสำหรับลูกค้า"
+                      onClick={() => void handleCopyTrackingLink(selectedRecord)}
+                      title="คัดลอกลิงก์ติดตามพัสดุ 1-Click สำหรับลูกค้า"
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 transition-colors cursor-pointer shrink-0"
                     >
                       <Link2 className="w-3 h-3" />
@@ -1920,11 +1935,11 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                             <div className="space-y-1">
                               <p className="font-bold">
-                                ต้องอัปเดต Google Apps Script เป็นเวอร์ชัน v6 (ทำครั้งเดียว)
+                                ต้องอัปเดต Google Apps Script เป็นเวอร์ชัน v7 (ทำครั้งเดียว)
                               </p>
                               <p className="text-[11px] text-amber-800 leading-relaxed">
                                 โฟลเดอร์ <span className="font-mono font-semibold">Delivered_Picture</span> เชื่อมต่อพร้อมแล้ว
-                                เพียงคัดลอกโค้ด <strong>Code.gs (v6)</strong> ไปวางทับใน Apps Script แล้วกด <strong>Deploy เวอร์ชันใหม่</strong> จากนั้นกดปุ่มโหลดรูปอีกครั้งครับ
+                                เพียงคัดลอกโค้ด <strong>Code.gs (v7)</strong> ไปวางทับใน Apps Script แล้วกด <strong>Deploy เวอร์ชันใหม่</strong> จากนั้นกดปุ่มโหลดรูปอีกครั้งครับ
                               </p>
                             </div>
                           </div>
@@ -1941,12 +1956,12 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                               {copiedGasCode ? (
                                 <>
                                   <Check className="w-3.5 h-3.5" />
-                                  <span>คัดลอก Code.gs (v6) แล้ว</span>
+                                  <span>คัดลอก Code.gs (v7) แล้ว</span>
                                 </>
                               ) : (
                                 <>
                                   <Copy className="w-3.5 h-3.5" />
-                                  <span>คัดลอก Code.gs (v6)</span>
+                                  <span>คัดลอก Code.gs (v7)</span>
                                 </>
                               )}
                             </button>
@@ -2104,12 +2119,12 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                         {copiedGasCode ? (
                           <>
                             <Check className="w-3.5 h-3.5" />
-                            <span>คัดลอก Code.gs (v6) แล้ว</span>
+                            <span>คัดลอก Code.gs (v7) แล้ว</span>
                           </>
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5" />
-                            <span>คัดลอก Code.gs (v6)</span>
+                            <span>คัดลอก Code.gs (v7)</span>
                           </>
                         )}
                       </button>

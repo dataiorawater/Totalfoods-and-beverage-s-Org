@@ -25,6 +25,7 @@ import { BrandLogo } from './BrandLogo';
 import { getLineShareUrl } from '../services/lineNotify';
 import { normalizeThaiPhone, toTelHref } from '../utils/phoneUtils';
 import { hasPermission } from '../services/permissions';
+import { createCustomerTrackingLink } from '../utils/trackingLink';
 
 interface OrderDetailModalProps {
   order: Order | null;
@@ -36,6 +37,7 @@ interface OrderDetailModalProps {
   products?: Product[];
   customers?: Customer[];
   routes?: Route[];
+  publicTrackingBaseUrl?: string;
 }
 
 
@@ -165,8 +167,10 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   currentUser,
   products = [],
   customers = [],
+  publicTrackingBaseUrl,
 }) => {
   const [copiedTrackLink, setCopiedTrackLink] = useState(false);
+  const [isCopyingTrackLink, setIsCopyingTrackLink] = useState(false);
   const canEditOrderPerm = !currentUser || hasPermission(currentUser, 'orders:edit');
   const canUpdateStatusPerm = !currentUser || hasPermission(currentUser, 'orders:update_status');
   const canDeleteOrderPerm = !currentUser || hasPermission(currentUser, 'orders:delete');
@@ -352,14 +356,21 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
     order.status !== 'cancelled';
 
   const handleCopyTrackingLink = async () => {
-    if (!order?.orderNumber || typeof window === 'undefined') return;
-    const trackUrl = `${window.location.origin}/?track=${encodeURIComponent(order.orderNumber)}`;
+    if (!order?.orderNumber || typeof window === 'undefined' || isCopyingTrackLink) return;
+    setIsCopyingTrackLink(true);
     try {
-      await navigator.clipboard.writeText(trackUrl);
+      const link = await createCustomerTrackingLink({
+        orderNumber: order.orderNumber,
+        phone: resolvedPhone,
+        baseUrl: publicTrackingBaseUrl,
+      });
+      await navigator.clipboard.writeText(link.url);
       setCopiedTrackLink(true);
-      setTimeout(() => setCopiedTrackLink(false), 2000);
+      setTimeout(() => setCopiedTrackLink(false), 2200);
     } catch {
       // ignore clipboard errors
+    } finally {
+      setIsCopyingTrackLink(false);
     }
   };
 
@@ -821,8 +832,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             <button
               id="btn-copy-order-track-link"
               type="button"
-              onClick={handleCopyTrackingLink}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+              disabled={isCopyingTrackLink}
+              onClick={() => void handleCopyTrackingLink()}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 ${
                 copiedTrackLink
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                   : 'bg-white border-slate-300 hover:bg-slate-100 text-slate-700'
@@ -836,7 +848,7 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               ) : (
                 <>
                   <Link2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                  <span>คัดลอกลิงก์ติดตาม</span>
+                  <span>{isCopyingTrackLink ? 'กำลังสร้างลิงก์...' : 'คัดลอกลิงก์ติดตาม'}</span>
                 </>
               )}
             </button>

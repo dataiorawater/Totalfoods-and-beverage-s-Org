@@ -303,14 +303,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         alertTone: fleetAlertCount > 0 ? 'rose' : 'neutral',
       },
       {
-        key: 'deposits',
-        sidebarId: 'sidebar-tab-deposits',
-        tab: 'deposits',
-        icon: ShieldCheck,
-        title: depositCount > 0 ? `จัดการเงินประกัน (${depositCount})` : 'จัดการเงินประกัน',
-        label: 'จัดการเงินประกัน',
-        countText: depositCount > 0 ? depositCount.toLocaleString() : undefined,
-        badgeCount: depositCount,
+        key: 'maintenance',
+        sidebarId: 'sidebar-tab-maintenance',
+        tab: 'maintenance',
+        icon: Wrench,
+        title: maintenanceCount > 0 ? `บันทึกบำรุงรักษารถ (${maintenanceCount})` : 'บันทึกบำรุงรักษารถ',
+        label: 'บำรุงรักษารถ',
+        countText: maintenanceCount > 0 ? maintenanceCount.toLocaleString() : undefined,
+        badgeCount: maintenanceCount,
         alertTone: 'neutral',
       },
       {
@@ -329,18 +329,18 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         sidebarId: 'sidebar-tab-hired-transfer-slips',
         tab: 'hired_transfer_slips',
         icon: Receipt,
-        title: 'ใบโอนรถจ้าง',
-        label: 'ใบโอนรถจ้าง',
+        title: 'สลิปโอนรถเงินสด',
+        label: 'สลิปโอนรถเงินสด',
       },
       {
-        key: 'maintenance',
-        sidebarId: 'sidebar-tab-maintenance',
-        tab: 'maintenance',
-        icon: Wrench,
-        title: maintenanceCount > 0 ? `บันทึกบำรุงรักษารถ (${maintenanceCount})` : 'บันทึกบำรุงรักษารถ',
-        label: 'บำรุงรักษารถ',
-        countText: maintenanceCount > 0 ? maintenanceCount.toLocaleString() : undefined,
-        badgeCount: maintenanceCount,
+        key: 'deposits',
+        sidebarId: 'sidebar-tab-deposits',
+        tab: 'deposits',
+        icon: ShieldCheck,
+        title: depositCount > 0 ? `จัดการเงินประกัน (${depositCount})` : 'จัดการเงินประกัน',
+        label: 'จัดการเงินประกัน',
+        countText: depositCount > 0 ? depositCount.toLocaleString() : undefined,
+        badgeCount: depositCount,
         alertTone: 'neutral',
       },
     ];
@@ -495,10 +495,10 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
     pushGroup('sales', 'เมนูงานขาย', salesItems);
     pushGroup('logistics', 'เมนูโลจิสติกส์', logisticsItems);
+    pushGroup('store', 'เมนูสโตร์', storeItems);
     pushGroup('online', 'เมนูแอดมินออนไลน์', onlineItems);
     pushGroup('driver', 'เมนูพนักงานขับรถ', driverItems);
-    pushGroup('store', 'เมนูสโตร์', storeItems);
-    pushGroup('tools', 'การจัดการ', toolItems);
+    pushGroup('tools', 'เมนูการจัดการ', toolItems);
 
     return groups;
   }, [
@@ -566,7 +566,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',
     hired_vehicles: 'รถจ้าง',
-    hired_transfer_slips: 'ใบโอนรถจ้าง',
+    hired_transfer_slips: 'สลิปโอนรถเงินสด',
     maintenance: 'ซ่อมบำรุง',
     online_delivery: 'จัดส่งออนไลน์',
     online_customer_cases: 'เคสลูกค้า',

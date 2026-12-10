@@ -10,7 +10,11 @@ import {
   computeOsrmRouteDirect,
   isValidLatLng,
 } from './src/utils/freeMapsCore.ts';
-import { lookupPublicTracking } from './src/utils/publicTrackingCore.ts';
+import {
+  lookupPublicTracking,
+  lookupPublicTrackingPhotos,
+  mintPublicTrackingToken,
+} from './src/utils/publicTrackingCore.ts';
 
 const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
 const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
@@ -2221,19 +2225,75 @@ async function startServer() {
     }
   });
 
-  // Public Customer Parcel Tracking (Read-only, Phone Last-4 Verified, Rate Limited)
+  // Public Customer Parcel Tracking (Read-only, Phone Last-4 / Signed Token Verified, Rate Limited)
+  const getRequestClientIp = (req: express.Request): string => {
+    const fwd = req.headers['x-forwarded-for'];
+    return (
+      (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim() ||
+      req.ip ||
+      req.socket?.remoteAddress ||
+      'unknown'
+    );
+  };
+
   app.get('/api/public/track', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const orderNumber = typeof req.query.orderNumber === 'string' ? req.query.orderNumber : '';
     const phoneLast4 = typeof req.query.phoneLast4 === 'string' ? req.query.phoneLast4 : '';
-    const fwd = req.headers['x-forwarded-for'];
-    const clientIp =
-      (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim() ||
-      req.ip ||
-      req.socket?.remoteAddress ||
-      'unknown';
+    const token = typeof req.query.k === 'string' ? req.query.k : '';
+    const clientIp = getRequestClientIp(req);
 
-    const result = await lookupPublicTracking(orderNumber, phoneLast4, clientIp);
+    const result = await lookupPublicTracking(orderNumber, phoneLast4, clientIp, token);
+    if (!result.success) {
+      const status =
+        result.code === 'RATE_LIMITED'
+          ? 429
+          : result.code === 'INVALID_INPUT'
+            ? 400
+            : result.code === 'SERVER_ERROR'
+              ? 500
+              : 404;
+      return res.status(status).json(result);
+    }
+    return res.json(result);
+  });
+
+  // Decoupled Lazy POD Photo Loader (re-verifies order + phone/postal/token on server)
+  app.post('/api/public/track-photos', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const orderNumber = typeof req.body?.orderNumber === 'string' ? req.body.orderNumber : '';
+    const phoneLast4 = typeof req.body?.phoneLast4 === 'string' ? req.body.phoneLast4 : '';
+    const token =
+      typeof req.body?.token === 'string'
+        ? req.body.token
+        : typeof req.body?.k === 'string'
+          ? req.body.k
+          : '';
+    const clientIp = getRequestClientIp(req);
+
+    const result = await lookupPublicTrackingPhotos(orderNumber, phoneLast4, token, clientIp);
+    if (!result.success) {
+      const status =
+        result.code === 'RATE_LIMITED'
+          ? 429
+          : result.code === 'INVALID_INPUT'
+            ? 400
+            : result.code === 'SERVER_ERROR'
+              ? 500
+              : 404;
+      return res.status(status).json(result);
+    }
+    return res.json(result);
+  });
+
+  // Signed 1-click Tracking Link Token Generator (requires verified phone last-4 or masked postal code)
+  app.post('/api/public/track-link', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const orderNumber = typeof req.body?.orderNumber === 'string' ? req.body.orderNumber : '';
+    const verifyCode = typeof req.body?.verifyCode === 'string' ? req.body.verifyCode : '';
+    const clientIp = getRequestClientIp(req);
+
+    const result = await mintPublicTrackingToken(orderNumber, verifyCode, clientIp);
     if (!result.success) {
       const status =
         result.code === 'RATE_LIMITED'
