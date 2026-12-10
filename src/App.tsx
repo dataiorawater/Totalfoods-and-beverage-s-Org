@@ -4104,16 +4104,34 @@ export default function App() {
           const mobileHeaderTitle = (isDriverTab && driverTabTitleMap[activeTab]) || 'Total solution';
 
           return (
-            <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-3 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2.5 w-full max-w-full">
-              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-3 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2 w-full max-w-full">
+              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                {/* Mobile/Tablet "เพิ่มเติม" Menu Trigger */}
+                <button
+                  id="mobile-header-more-btn"
+                  type="button"
+                  onClick={() => setIsMobileMenuOpen((prev) => !prev)}
+                  aria-expanded={isMobileMenuOpen}
+                  aria-label="เปิดเมนูเพิ่มเติม"
+                  title="เปิดเมนูเพิ่มเติม"
+                  className={`inline-flex lg:hidden items-center justify-center gap-1.5 min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all active:scale-95 cursor-pointer shrink-0 ${
+                    isMobileMenuOpen
+                      ? 'bg-[#2563EB] text-white border-[#3B82F6] shadow-sm shadow-blue-950/40'
+                      : 'bg-white/[0.08] hover:bg-white/[0.14] text-slate-100 hover:text-white border-white/[0.12]'
+                  }`}
+                >
+                  <Menu className="w-4 h-4 shrink-0" />
+                  <span>เพิ่มเติม</span>
+                </button>
+
                 {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
                 <div className="flex lg:hidden items-center shrink-0">
-                  <div className="w-8 h-8 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
+                  <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
                     <TotalEmblem className="w-full h-full" />
                   </div>
                 </div>
 
-                <h1 className="font-bold text-[15px] sm:text-base text-white lg:text-[#0F172A] tracking-tight truncate">
+                <h1 className="font-bold text-[14px] sm:text-base text-white lg:text-[#0F172A] tracking-tight truncate">
                   <span className="lg:hidden">{mobileHeaderTitle}</span>
                   <span className="hidden lg:inline">Total solution</span>
                 </h1>

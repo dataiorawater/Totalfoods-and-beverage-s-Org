@@ -608,7 +608,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       <button
         key={item.key}
         onClick={handleClick}
-        className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] transition-colors cursor-pointer ${
+        className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] transition-colors cursor-pointer ${
           isActive
             ? 'bg-[#2563EB] text-white font-semibold'
             : 'text-slate-300 hover:text-white hover:bg-white/[0.06] font-medium'
@@ -903,18 +903,18 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between sticky top-0 bg-[#0F172A] z-10">
-              <h2 className="text-base font-semibold text-white">เมนูทั้งหมด</h2>
+              <h2 className="text-base font-semibold text-white">เมนูเพิ่มเติม</h2>
               <button
                 type="button"
                 onClick={() => setIsMobileMenuOpen(false)}
-                aria-label="ปิดเมนูทั้งหมด"
+                aria-label="ปิดเมนูเพิ่มเติม"
                 className="p-2 text-slate-400 hover:text-white hover:bg-white/[0.08] rounded-full transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-4 overflow-y-auto sidebar-scrollbar space-y-5 pb-8">
+            <div className="p-4 overflow-y-auto sidebar-scrollbar space-y-5 pb-[max(2rem,env(safe-area-inset-bottom))]">
               {canCreateOrder && (
                 <button
                   type="button"
