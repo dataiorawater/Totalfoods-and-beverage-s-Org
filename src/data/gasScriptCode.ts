@@ -228,10 +228,6 @@ function doPost(e) {
 
       const totalFound = onlineFoundCount + (ordersHit ? ordersHit.rows.length : 0);
 
-      // Only load small lookup tables (Drivers, Products) when a matching order actually exists
-      const driversValues = totalFound > 0 ? readCachedSmallTable(onlineSid, "Drivers", 900) : [];
-      const productsValues = totalFound > 0 ? readCachedSmallTable(mainSid, "Products", 900) : [];
-
       return response({
         success: true,
         fastTrack: true,
@@ -241,8 +237,8 @@ function doPost(e) {
         completedJobsRows: completedHit && completedHit.rows.length > 0 ? [completedHit.headers].concat(completedHit.rows) : [],
         activeJobsRows: activeHit && activeHit.rows.length > 0 ? [activeHit.headers].concat(activeHit.rows) : [],
         ordersRows: ordersHit && ordersHit.rows.length > 0 ? [ordersHit.headers].concat(ordersHit.rows) : [],
-        driversRows: driversValues,
-        productsRows: productsValues
+        driversRows: [],
+        productsRows: []
       });
     }
 

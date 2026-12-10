@@ -2,18 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
-  Calendar,
   CheckCircle2,
   Clock,
   Image as ImageIcon,
   Lock,
-  MapPin,
   Package,
   Phone,
   Search,
   ShieldCheck,
   Truck,
-  User,
   X,
   XCircle,
   ZoomIn,
@@ -666,251 +663,155 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
           </section>
         )}
 
-        {/* Tracking Result Grid */}
-        {result && activeVisual && (
-          <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start animate-in fade-in duration-200">
-            {/* Left Column: Status Summary + Timeline */}
-            <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 sm:p-6 space-y-6">
-              {/* Current Status Header */}
-              <div className="flex items-start justify-between gap-4 pb-5 border-b border-slate-100">
-                <div className="flex items-start gap-3.5 min-w-0">
-                  <div
-                    className={`w-12 h-12 rounded-2xl ${activeVisual.accentBg} ${activeVisual.accentText} flex items-center justify-center shrink-0`}
-                  >
-                    <ActiveStatusIcon className="w-6 h-6" />
+        {/* Tracking Result */}
+        {result && activeVisual && (() => {
+          const showPodCard = result.photos.length > 0 || isLoadingPhotos || result.hasPendingPhotos;
+          return (
+            <section className="space-y-4 animate-in fade-in duration-200">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                {/* Status Summary + Timeline */}
+                <div
+                  className={`${
+                    showPodCard ? 'lg:col-span-7' : 'lg:col-span-12'
+                  } bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 sm:p-6 space-y-6`}
+                >
+                  {/* Current Status Header */}
+                  <div className="flex items-start justify-between gap-4 pb-5 border-b border-slate-100">
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <div
+                        className={`w-12 h-12 rounded-2xl ${activeVisual.accentBg} ${activeVisual.accentText} flex items-center justify-center shrink-0`}
+                      >
+                        <ActiveStatusIcon className="w-6 h-6" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                          <span>{result.channelLabel}</span>
+                          {result.updatedAtDisplay && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="tabular-nums">อัปเดต {result.updatedAtDisplay}</span>
+                            </>
+                          )}
+                        </div>
+                        <h3 className={`text-lg sm:text-xl font-bold mt-0.5 ${activeVisual.accentText}`}>
+                          {result.statusLabel}
+                        </h3>
+                        <p className="text-xs text-slate-600 mt-1 font-mono tabular-nums">
+                          เลขที่คำสั่งซื้อ: <strong className="text-[#0F172A]">{result.orderNumber}</strong>
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
-                      <span>{result.channelLabel}</span>
-                      {result.updatedAtDisplay && (
+
+                  {/* Delivery Timeline */}
+                  <div>
+                    <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-4">
+                      ไทม์ไลน์สถานะการจัดส่ง
+                    </h4>
+                    <ol className="space-y-4">
+                      {result.timeline.map((step, idx) => {
+                        const isLast = idx === result.timeline.length - 1;
+                        return (
+                          <li key={step.key} className="relative flex gap-3.5">
+                            {!isLast && (
+                              <span
+                                aria-hidden="true"
+                                className={`absolute left-[11px] top-6 bottom-[-16px] w-[2px] ${
+                                  step.completed ? 'bg-emerald-500' : 'bg-slate-200'
+                                }`}
+                              />
+                            )}
+                            <div
+                              className={`relative z-10 w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+                                step.completed
+                                  ? 'bg-emerald-600 text-white'
+                                  : step.active
+                                    ? result.status === 'cancelled'
+                                      ? 'bg-rose-600 text-white'
+                                      : result.status === 'deferred'
+                                        ? 'bg-amber-500 text-white'
+                                        : 'bg-[#2563EB] text-white ring-4 ring-blue-100'
+                                    : 'bg-slate-100 border border-slate-300 text-slate-400'
+                              }`}
+                            >
+                              {step.completed ? (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              ) : step.active ? (
+                                <div className="w-2 h-2 rounded-full bg-white" />
+                              ) : (
+                                <div className="w-1.5 h-1.5 rounded-full bg-slate-300" />
+                              )}
+                            </div>
+                            <div className="flex-1 min-w-0 pb-1">
+                              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                <p
+                                  className={`text-sm font-semibold ${
+                                    step.completed || step.active ? 'text-[#0F172A]' : 'text-slate-400'
+                                  }`}
+                                >
+                                  {step.label}
+                                </p>
+                                {step.timestamp && (
+                                  <span className="text-xs text-slate-500 tabular-nums">
+                                    {step.timestamp}
+                                  </span>
+                                )}
+                              </div>
+                              <p
+                                className={`text-xs mt-0.5 leading-relaxed ${
+                                  step.completed || step.active ? 'text-slate-600' : 'text-slate-400'
+                                }`}
+                              >
+                                {step.description}
+                              </p>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </div>
+                </div>
+
+                {/* Delivery Proof Photos (Completed orders only; supports background lazy load) */}
+                {showPodCard && (
+                  <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                        หลักฐานการจัดส่ง (POD)
+                      </h4>
+                      <span className="text-[11px] text-slate-400">
+                        {isLoadingPhotos || result.hasPendingPhotos
+                          ? 'กำลังโหลดภาพถ่าย...'
+                          : 'กดที่รูปเพื่อขยาย'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {result.photos.map((photo) => (
+                        <PodPhotoCard key={photo.key} photo={photo} onZoom={setZoomedPhoto} />
+                      ))}
+                      {(isLoadingPhotos || result.hasPendingPhotos) && result.photos.length === 0 && (
                         <>
-                          <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">อัปเดต {result.updatedAtDisplay}</span>
+                          <div className="aspect-[4/3] w-full rounded-xl bg-slate-100 border border-slate-200/70 animate-pulse flex items-center justify-center">
+                            <ImageIcon className="w-5 h-5 text-slate-300" />
+                          </div>
+                          <div className="aspect-[4/3] w-full rounded-xl bg-slate-100 border border-slate-200/70 animate-pulse flex items-center justify-center">
+                            <ImageIcon className="w-5 h-5 text-slate-300" />
+                          </div>
                         </>
                       )}
                     </div>
-                    <h3 className={`text-lg sm:text-xl font-bold mt-0.5 ${activeVisual.accentText}`}>
-                      {result.statusLabel}
-                    </h3>
-                    <p className="text-xs text-slate-600 mt-1 font-mono tabular-nums">
-                      เลขที่คำสั่งซื้อ: <strong className="text-[#0F172A]">{result.orderNumber}</strong>
-                    </p>
                   </div>
-                </div>
+                )}
               </div>
-
-              {/* Delivery Timeline */}
-              <div>
-                <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-4">
-                  ไทม์ไลน์สถานะการจัดส่ง
-                </h4>
-                <ol className="space-y-4">
-                  {result.timeline.map((step, idx) => {
-                    const isLast = idx === result.timeline.length - 1;
-                    return (
-                      <li key={step.key} className="relative flex gap-3.5">
-                        {!isLast && (
-                          <span
-                            aria-hidden="true"
-                            className={`absolute left-[11px] top-6 bottom-[-16px] w-[2px] ${
-                              step.completed ? 'bg-emerald-500' : 'bg-slate-200'
-                            }`}
-                          />
-                        )}
-                        <div
-                          className={`relative z-10 w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
-                            step.completed
-                              ? 'bg-emerald-600 text-white'
-                              : step.active
-                                ? result.status === 'cancelled'
-                                  ? 'bg-rose-600 text-white'
-                                  : result.status === 'deferred'
-                                    ? 'bg-amber-500 text-white'
-                                    : 'bg-[#2563EB] text-white ring-4 ring-blue-100'
-                                : 'bg-slate-100 border border-slate-300 text-slate-400'
-                          }`}
-                        >
-                          {step.completed ? (
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          ) : step.active ? (
-                            <div className="w-2 h-2 rounded-full bg-white" />
-                          ) : (
-                            <div className="w-1.5 h-1.5 rounded-full bg-slate-300" />
-                          )}
-                        </div>
-                        <div className="flex-1 min-w-0 pb-1">
-                          <div className="flex flex-wrap items-baseline justify-between gap-2">
-                            <p
-                              className={`text-sm font-semibold ${
-                                step.completed || step.active ? 'text-[#0F172A]' : 'text-slate-400'
-                              }`}
-                            >
-                              {step.label}
-                            </p>
-                            {step.timestamp && (
-                              <span className="text-xs text-slate-500 tabular-nums">
-                                {step.timestamp}
-                              </span>
-                            )}
-                          </div>
-                          <p
-                            className={`text-xs mt-0.5 leading-relaxed ${
-                              step.completed || step.active ? 'text-slate-600' : 'text-slate-400'
-                            }`}
-                          >
-                            {step.description}
-                          </p>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ol>
-              </div>
-            </div>
-
-            {/* Right Column: Receiver Summary, Items, Driver & POD Photos */}
-            <div className="lg:col-span-5 space-y-5">
-              {/* Order & Delivery Metadata */}
-              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-4">
-                <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                  ข้อมูลการจัดส่งและรายการสินค้า
-                </h4>
-
-                <dl className="space-y-3 text-xs sm:text-sm">
-                  <div className="flex items-start gap-2.5">
-                    <User className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <dt className="text-[11px] text-slate-400">ผู้รับสินค้า</dt>
-                      <dd className="font-medium text-[#0F172A] break-words">
-                        {result.customerDisplayName}
-                      </dd>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-2.5">
-                    <MapPin className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <dt className="text-[11px] text-slate-400">พื้นที่ปลายทาง</dt>
-                      <dd className="font-medium text-[#0F172A] break-words">
-                        {result.destinationSummary}
-                      </dd>
-                    </div>
-                  </div>
-
-                  {(result.orderedAtDisplay || result.plannedDeliveryDisplay || result.deliveredAtDisplay) && (
-                    <div className="flex items-start gap-2.5">
-                      <Calendar className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                      <div className="min-w-0 space-y-1">
-                        {result.orderedAtDisplay && (
-                          <div>
-                            <dt className="text-[11px] text-slate-400 inline">วันที่สั่งซื้อ: </dt>
-                            <dd className="inline font-medium text-[#0F172A] tabular-nums">
-                              {result.orderedAtDisplay}
-                            </dd>
-                          </div>
-                        )}
-                        {result.plannedDeliveryDisplay && (
-                          <div>
-                            <dt className="text-[11px] text-slate-400 inline">กำหนด/แผนจัดส่ง: </dt>
-                            <dd className="inline font-medium text-[#0F172A] tabular-nums">
-                              {result.plannedDeliveryDisplay}
-                            </dd>
-                          </div>
-                        )}
-                        {result.deliveredAtDisplay && result.status === 'completed' && (
-                          <div>
-                            <dt className="text-[11px] text-slate-400 inline">ส่งมอบเมื่อ: </dt>
-                            <dd className="inline font-semibold text-emerald-700 tabular-nums">
-                              {result.deliveredAtDisplay}
-                            </dd>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {(result.routeDisplay || result.driverDisplay) && (
-                    <div className="flex items-start gap-2.5">
-                      <Truck className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <dt className="text-[11px] text-slate-400">ข้อมูลรถจัดส่ง</dt>
-                        <dd className="font-medium text-[#0F172A] break-words">
-                          {[result.routeDisplay, result.driverDisplay].filter(Boolean).join(' · ')}
-                        </dd>
-                      </div>
-                    </div>
-                  )}
-                </dl>
-
-                {/* Product List */}
-                <div className="pt-3 border-t border-slate-100">
-                  <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
-                    <span>รายการสินค้า</span>
-                    <span className="font-semibold text-[#0F172A] tabular-nums">
-                      รวม {result.totalQuantity.toLocaleString()} รายการ
-                    </span>
-                  </div>
-                  <ul className="divide-y divide-slate-100">
-                    {result.items.map((item, idx) => (
-                      <li key={`${item.name}-${idx}`} className="py-2 flex items-start justify-between gap-3 text-xs sm:text-sm">
-                        <div className="min-w-0">
-                          <p className="font-medium text-[#0F172A] break-words">
-                            {item.isFreebie ? `[ของแถม] ${item.name}` : item.name}
-                          </p>
-                          {item.sku && (
-                            <p className="text-[11px] text-slate-400 font-mono mt-0.5">
-                              SKU: {item.sku}
-                            </p>
-                          )}
-                        </div>
-                        <span className="font-semibold text-[#0F172A] tabular-nums shrink-0">
-                          {item.quantity.toLocaleString()} {item.unit}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-
-              {/* Delivery Proof Photos (Completed orders only; supports background lazy load) */}
-              {(result.photos.length > 0 || isLoadingPhotos || result.hasPendingPhotos) && (
-                <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                      หลักฐานการจัดส่ง (POD)
-                    </h4>
-                    <span className="text-[11px] text-slate-400">
-                      {isLoadingPhotos || result.hasPendingPhotos
-                        ? 'กำลังโหลดภาพถ่าย...'
-                        : 'กดที่รูปเพื่อขยาย'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    {result.photos.map((photo) => (
-                      <PodPhotoCard key={photo.key} photo={photo} onZoom={setZoomedPhoto} />
-                    ))}
-                    {(isLoadingPhotos || result.hasPendingPhotos) && result.photos.length === 0 && (
-                      <>
-                        <div className="aspect-[4/3] w-full rounded-xl bg-slate-100 border border-slate-200/70 animate-pulse flex items-center justify-center">
-                          <ImageIcon className="w-5 h-5 text-slate-300" />
-                        </div>
-                        <div className="aspect-[4/3] w-full rounded-xl bg-slate-100 border border-slate-200/70 animate-pulse flex items-center justify-center">
-                          <ImageIcon className="w-5 h-5 text-slate-300" />
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
 
               {/* Help Note */}
               <div className="flex items-center gap-2 px-1 text-xs text-slate-500">
                 <Phone className="w-3.5 h-3.5 shrink-0" />
                 <span>หากพบปัญหาการจัดส่ง กรุณาติดต่อแอดมินผ่านช่องทางที่ท่านสั่งซื้อพร้อมแจ้งเลขที่คำสั่งซื้อ</span>
               </div>
-            </div>
-          </section>
-        )}
+            </section>
+          );
+        })()}
       </main>
 
       {/* Lightbox Modal for POD Photos */}

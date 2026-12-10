@@ -321,15 +321,14 @@ async function fetchTrackingDatasetsFastOrFallback(
   }
 
   // Path 2: Fallback multi-sheet fetch with tiered caching (compatible with GAS v6)
-  const [planRows, completedJobsRows, activeJobsRows, podRows, driversRows, ordersRows, productsRows] =
+  // Skips Drivers & Products tables since delivery metadata / product list card is disabled
+  const [planRows, completedJobsRows, activeJobsRows, podRows, ordersRows] =
     await Promise.all([
       fetchSheetValues(targets.gasUrl, targets.onlineOpsSpreadsheetId, 'OnlineDeliveryPlan', SHEET_CACHE_TTL_MS),
       fetchSheetValues(targets.gasUrl, targets.onlineSpreadsheetId, 'Completed_Jobs', COMPLETED_JOBS_CACHE_TTL_MS),
       fetchSheetValues(targets.gasUrl, targets.onlineSpreadsheetId, 'Jobs', SHEET_CACHE_TTL_MS),
       fetchSheetValues(targets.gasUrl, targets.onlineOpsSpreadsheetId, 'OnlineDeliveryPOD', SHEET_CACHE_TTL_MS),
-      fetchSheetValues(targets.gasUrl, targets.onlineSpreadsheetId, 'Drivers', REFERENCE_TABLE_CACHE_TTL_MS),
       fetchOrdersTabValues(targets.gasUrl, targets.salesSpreadsheetId, targets.mainSpreadsheetId),
-      fetchSheetValues(targets.gasUrl, targets.mainSpreadsheetId, 'Products', REFERENCE_TABLE_CACHE_TTL_MS),
     ]);
 
   return {
@@ -337,9 +336,9 @@ async function fetchTrackingDatasetsFastOrFallback(
     completedJobsRows,
     activeJobsRows,
     podRows,
-    driversRows,
+    driversRows: [],
     ordersRows,
-    productsRows,
+    productsRows: [],
   };
 }
 
@@ -1581,18 +1580,6 @@ export async function lookupPublicTracking(
 
   const channelLabel = formatChannelLabel(rawPlatform, displayOrderNumber, isPreOrderOnly);
 
-  const destinationSummary = buildSafeDestinationSummary(
-    cleanCell(primaryPlan?.[6]) ||
-      primaryPod?.district ||
-      primaryCompleted?.district ||
-      primaryActive?.district,
-    cleanCell(primaryPlan?.[7]) || primaryPod?.postalCode,
-    cleanCell(primaryPlan?.[5]) ||
-      primaryPod?.address ||
-      primaryCompleted?.address ||
-      primarySales?.mapsOrAddress
-  );
-
   const orderedAtDisplay =
     normalizeDisplayDateTime(primaryCompleted?.purchaseDate) ||
     normalizeDisplayDateTime(primaryActive?.purchaseDate) ||
@@ -1626,68 +1613,15 @@ export async function lookupPublicTracking(
     normalizeDisplayDateTime(primaryPlan?.[17]) ||
     normalizeDisplayDateTime(primarySales?.updatedAt);
 
-  const routeDisplay = cleanCell(primaryPlan?.[14]) || primaryPod?.assignedRoute || '';
-  const driverDisplay = formatDriverDisplay(
-    cleanCell(primaryPlan?.[15]) || primaryCompleted?.driver || primaryActive?.driver,
-    primaryPod?.driverName || '',
-    primaryPod?.vehiclePlate || '',
-    driverMap
+  const hasRouteOrDriver = Boolean(
+    cleanCell(primaryPlan?.[14]) ||
+      cleanCell(primaryPlan?.[15]) ||
+      primaryPod?.assignedRoute ||
+      primaryPod?.driverName ||
+      primaryPod?.vehiclePlate ||
+      primaryCompleted?.driver ||
+      primaryActive?.driver
   );
-
-  // Build safe product item list
-  const items: PublicTrackingItem[] = [];
-
-  if (matchedPlanRows.length > 0) {
-    for (const r of matchedPlanRows) {
-      const sku = cleanCell(r[9]);
-      const rawName = cleanCell(r[8]);
-      const catalogHit = sku ? productNameMap.get(sku.toUpperCase()) : undefined;
-      const qty = Math.max(1, parseInt(cleanCell(r[10]).replace(/[^0-9]/g, ''), 10) || 1);
-      items.push({
-        name: catalogHit?.name || rawName || sku || 'สินค้า',
-        sku: sku || undefined,
-        quantity: qty,
-        unit: catalogHit?.unit || 'แพ็ค',
-      });
-    }
-  } else if (matchedCompletedJobs.length > 0 || matchedActiveJobs.length > 0) {
-    const job = primaryCompleted || primaryActive!;
-    if (job.qty350 > 0) items.push({ name: 'น้ำแร่ธรรมชาติ IORA 350 มล.', quantity: job.qty350, unit: 'แพ็ค' });
-    if (job.qty600 > 0) items.push({ name: 'น้ำแร่ธรรมชาติ IORA 600 มล.', quantity: job.qty600, unit: 'แพ็ค' });
-    if (job.qty1500 > 0) items.push({ name: 'น้ำแร่ธรรมชาติ IORA 1,500 มล.', quantity: job.qty1500, unit: 'แพ็ค' });
-    if (items.length === 0 && job.sku) {
-      const catalogHit = productNameMap.get(job.sku.toUpperCase());
-      items.push({
-        name: catalogHit?.name || job.sku,
-        sku: job.sku,
-        quantity: 1,
-        unit: catalogHit?.unit || 'แพ็ค',
-      });
-    }
-  } else if (primaryPod) {
-    items.push({
-      name: primaryPod.itemsSummary || primaryPod.skuSummary || 'สินค้าตามคำสั่งซื้อ',
-      sku: primaryPod.skuSummary || undefined,
-      quantity: Math.max(1, primaryPod.totalPacks || 1),
-      unit: 'แพ็ค',
-    });
-  } else if (matchedSalesRows.length > 0) {
-    for (const o of matchedSalesRows) {
-      if (!o.itemName || o.itemName === '-') continue;
-      const isFreebie = o.itemName.includes('แถม');
-      const cleanedItemName = o.itemName
-        .replace(/^(\[แถมฟรี\]|\(แถมฟรี\)|\[แถม\]|\(แถม\)|แถมฟรี:\s*|ของแถม:\s*)/i, '')
-        .trim();
-      items.push({
-        name: cleanedItemName || o.itemName,
-        quantity: o.quantity,
-        unit: 'แพ็ค',
-        isFreebie,
-      });
-    }
-  }
-
-  const totalQuantity = items.reduce((sum, it) => sum + (it.quantity || 0), 0);
 
   // Instant POD photos ONLY (direct URLs or warm cache) — never block main response on Drive path scan!
   let photos: PublicTrackingPhoto[] = [];
@@ -1707,7 +1641,7 @@ export async function lookupPublicTracking(
   }
 
   const timeline = buildTimeline(bestStatus.status, {
-    hasRouteOrDriver: Boolean(routeDisplay || driverDisplay),
+    hasRouteOrDriver,
     orderedAtDisplay,
     plannedDeliveryDisplay,
     deliveredAtDisplay,
@@ -1722,16 +1656,16 @@ export async function lookupPublicTracking(
       sourceType: isPreOrderOnly ? 'preorder' : 'online',
       status: bestStatus.status,
       statusLabel: bestStatus.label,
-      customerDisplayName: maskCustomerName(rawCustomerName),
-      destinationSummary,
+      customerDisplayName: '',
+      destinationSummary: '',
       orderedAtDisplay,
       plannedDeliveryDisplay,
       deliveredAtDisplay,
       updatedAtDisplay,
-      routeDisplay,
-      driverDisplay,
-      items,
-      totalQuantity,
+      routeDisplay: '',
+      driverDisplay: '',
+      items: [],
+      totalQuantity: 0,
       timeline,
       photos,
       hasPendingPhotos,
