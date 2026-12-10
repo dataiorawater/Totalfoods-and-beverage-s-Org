@@ -10,6 +10,10 @@ export const DEFAULT_STORE_PHOTO_FOLDER_ID = PARENT_DRIVE_FOLDER_ID;
 export const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
 export const DEFAULT_USER_AVATAR_FOLDER_ID = '1LebjSvqY9dB9RU6jSswTRoiYMQ3uLG8_';
 export const DEFAULT_ONLINE_PHOTO_FOLDER_ID = '1SQdt2sYvVfwzFqlu8j-fGJ87t2YlXv_m';
+export const SLIP_DRIVE_FOLDER_ID = '19M6rMtOH3gp8auYoEQwCEojYTbwk2XqX';
+export const SLIP_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${SLIP_DRIVE_FOLDER_ID}`;
+export const HIRED_TRANSFER_SLIP_SUBFOLDER_NAME = 'ใบโอนรถจ้าง';
+export const WAREHOUSE_SALE_SLIP_SUBFOLDER_NAME = 'ขายหน้าโกดัง';
 export const PARENT_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${PARENT_DRIVE_FOLDER_ID}`;
 export const DEFAULT_USER_AVATAR_FOLDER_URL = `https://drive.google.com/drive/folders/${DEFAULT_USER_AVATAR_FOLDER_ID}`;
 
@@ -468,13 +472,12 @@ export async function uploadHiredTransferSlipToDrive(
 ): Promise<DriveUploadResult & { localDataUrl: string }> {
   // High clarity for A4 2x2 printing while staying compact (~150-320KB)
   const compressedDataUrl = await compressImageFile(fileOrDataUrl, 1400, 1400, 0.82);
-  const { gasUrl, spreadsheetId, storePhotoFolderId } = getConfiguredSheetsSettings();
+  const { gasUrl, spreadsheetId } = getConfiguredSheetsSettings();
 
   const cleanWorkDate = /^\d{4}-\d{2}-\d{2}$/.test(options.workDate)
     ? options.workDate
     : new Date().toISOString().slice(0, 10);
-  const yearMonth = cleanWorkDate.slice(0, 7);
-  const subFolderName = `ใบโอนรถจ้าง_${yearMonth}`;
+  const subFolderName = HIRED_TRANSFER_SLIP_SUBFOLDER_NAME;
   const safeDriver = sanitizeFilenamePart(options.driverName || '', 'slip');
   const seq = options.sequenceNumber || 1;
   const customFileName = `slip_${cleanWorkDate}_${safeDriver}_${Date.now()}_${seq}.jpg`;
@@ -483,12 +486,12 @@ export async function uploadHiredTransferSlipToDrive(
   const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
   const base64Data = compressedDataUrl.replace(/^data:[a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+;base64,/, '');
 
+  // Strictly save all new hired transfer slips ONLY inside SLIP_DRIVE_FOLDER_ID / "ใบโอนรถจ้าง"
   const performSlipUpload = (cfg: {
     gasUrl?: string;
     spreadsheetId: string;
-    storePhotoFolderId: string;
   }) => {
-    const parentId = cfg.storePhotoFolderId || DEFAULT_STORE_PHOTO_FOLDER_ID;
+    const parentId = SLIP_DRIVE_FOLDER_ID;
     return callDriveApiWithFallback(
       '/api/drive/upload-store-photo',
       {
@@ -520,7 +523,7 @@ export async function uploadHiredTransferSlipToDrive(
     );
   };
 
-  let data = await performSlipUpload({ gasUrl, spreadsheetId, storePhotoFolderId });
+  let data = await performSlipUpload({ gasUrl, spreadsheetId });
 
   if (!data?.success && isStaleGasActionError(data?.error)) {
     const healed = await trySelfHealDriveSettingsFromCloud(spreadsheetId, gasUrl);
@@ -557,13 +560,12 @@ export async function uploadWarehouseSaleSlipToDrive(
   }
 ): Promise<DriveUploadResult & { localDataUrl: string }> {
   const compressedDataUrl = await compressImageFile(fileOrDataUrl, 1280, 1280, 0.78);
-  const { gasUrl, spreadsheetId, storePhotoFolderId } = getConfiguredSheetsSettings();
+  const { gasUrl, spreadsheetId } = getConfiguredSheetsSettings();
 
   const cleanSaleDate = /^\d{4}-\d{2}-\d{2}$/.test(options.saleDate)
     ? options.saleDate
     : new Date().toISOString().slice(0, 10);
-  const yearMonth = cleanSaleDate.slice(0, 7);
-  const subFolderName = `สลิปขายหน้าโกดัง_${yearMonth}`;
+  const subFolderName = WAREHOUSE_SALE_SLIP_SUBFOLDER_NAME;
   const safeBill = sanitizeFilenamePart(options.billNumber || '', 'WH');
   const safeStaff = sanitizeFilenamePart(options.recordedBy || '', 'store');
   const customFileName = `wh_slip_${cleanSaleDate}_${safeBill}_${safeStaff}_${Date.now()}.jpg`;
@@ -572,12 +574,12 @@ export async function uploadWarehouseSaleSlipToDrive(
   const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
   const base64Data = compressedDataUrl.replace(/^data:[a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+;base64,/, '');
 
+  // Strictly save all new warehouse counter sale slips ONLY inside SLIP_DRIVE_FOLDER_ID / "ขายหน้าโกดัง"
   const performSlipUpload = (cfg: {
     gasUrl?: string;
     spreadsheetId: string;
-    storePhotoFolderId: string;
   }) => {
-    const parentId = cfg.storePhotoFolderId || DEFAULT_STORE_PHOTO_FOLDER_ID;
+    const parentId = SLIP_DRIVE_FOLDER_ID;
     return callDriveApiWithFallback(
       '/api/drive/upload-store-photo',
       {
@@ -609,7 +611,7 @@ export async function uploadWarehouseSaleSlipToDrive(
     );
   };
 
-  let data = await performSlipUpload({ gasUrl, spreadsheetId, storePhotoFolderId });
+  let data = await performSlipUpload({ gasUrl, spreadsheetId });
 
   if (!data?.success && isStaleGasActionError(data?.error)) {
     const healed = await trySelfHealDriveSettingsFromCloud(spreadsheetId, gasUrl);

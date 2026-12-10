@@ -17,6 +17,10 @@ import {
   DEFAULT_STORE_PHOTO_FOLDER_ID,
   DEFAULT_CHECKIN_PHOTO_FOLDER_ID,
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+  SLIP_DRIVE_FOLDER_ID,
+  SLIP_DRIVE_FOLDER_URL,
+  HIRED_TRANSFER_SLIP_SUBFOLDER_NAME,
+  WAREHOUSE_SALE_SLIP_SUBFOLDER_NAME,
   extractDriveFolderId,
   getDriveFolderUrl,
   testDriveFolderConnection,
@@ -147,6 +151,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isTestingOnlinePhotoFolder, setIsTestingOnlinePhotoFolder] = useState(false);
   const [onlinePhotoFolderTestResult, setOnlinePhotoFolderTestResult] =
     useState<DriveFolderTestResult | null>(null);
+  const [isTestingSlipFolder, setIsTestingSlipFolder] = useState(false);
+  const [slipFolderTestResult, setSlipFolderTestResult] = useState<DriveFolderTestResult | null>(null);
   const [driveMessage, setDriveMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // GAS Test & Code state
@@ -498,6 +504,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
     } finally {
       setIsTestingOnlinePhotoFolder(false);
+    }
+  };
+
+  const handleTestSlipFolder = async () => {
+    setIsTestingSlipFolder(true);
+    setSlipFolderTestResult(null);
+    try {
+      const res = await testDriveFolderConnection(SLIP_DRIVE_FOLDER_ID, gasUrl, currentCleanId);
+      setSlipFolderTestResult(res);
+    } catch (err: any) {
+      setSlipFolderTestResult({
+        success: false,
+        message: err?.message || 'ไม่สามารถทดสอบการเชื่อมต่อโฟลเดอร์เก็บสลิปได้',
+      });
+    } finally {
+      setIsTestingSlipFolder(false);
     }
   };
 
@@ -1610,6 +1632,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                     )}
                     <span>{onlinePhotoFolderTestResult.message}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Locked Slip Storage Folder (ใบโอนรถจ้าง & ขายหน้าโกดัง) */}
+              <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/30 space-y-2.5 shadow-2xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                      <Shield className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+                        4. โฟลเดอร์เก็บสลิป (ใบโอนรถจ้าง &amp; ขายหน้าโกดัง)
+                      </h4>
+                      <p className="text-[11px] text-slate-600">
+                        ล็อกการจัดเก็บสลิปใหม่ทุกใบไว้ที่โฟลเดอร์นี้เท่านั้น และแยกเป็น 2 โฟลเดอร์ย่อยอัตโนมัติ:{' '}
+                        <strong className="text-slate-800">{HIRED_TRANSFER_SLIP_SUBFOLDER_NAME}</strong> และ{' '}
+                        <strong className="text-slate-800">{WAREHOUSE_SALE_SLIP_SUBFOLDER_NAME}</strong>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <a
+                      href={SLIP_DRIVE_FOLDER_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 rounded-lg transition-colors"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>เปิดโฟลเดอร์</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleTestSlipFolder}
+                      disabled={isTestingSlipFolder}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-emerald-100 hover:bg-emerald-200 text-emerald-800 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      {isTestingSlipFolder ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>กำลังทดสอบ...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Activity className="w-3.5 h-3.5" />
+                          <span>ทดสอบโฟลเดอร์</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Google Drive Folder URL (ล็อกปลายทางสำหรับบันทึกสลิปใหม่เท่านั้น)
+                  </label>
+                  <input
+                    type="text"
+                    value={SLIP_DRIVE_FOLDER_URL}
+                    readOnly
+                    className="w-full px-3 py-2 text-xs font-mono bg-white/80 text-slate-700 border border-emerald-200 rounded-xl focus:outline-none select-all"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-1 block">
+                    Folder ID: <code className="font-mono text-slate-700">{SLIP_DRIVE_FOLDER_ID}</code> • สลิปใหม่จากเมนู <strong>{HIRED_TRANSFER_SLIP_SUBFOLDER_NAME}</strong> จะเก็บในโฟลเดอร์ย่อย <code>/{HIRED_TRANSFER_SLIP_SUBFOLDER_NAME}</code> และเมนู <strong>{WAREHOUSE_SALE_SLIP_SUBFOLDER_NAME}</strong> จะเก็บในโฟลเดอร์ย่อย <code>/{WAREHOUSE_SALE_SLIP_SUBFOLDER_NAME}</code>
+                  </span>
+                </div>
+
+                {slipFolderTestResult && (
+                  <div
+                    className={`p-2.5 rounded-lg text-[11px] flex items-start gap-2 ${
+                      slipFolderTestResult.success
+                        ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                        : 'bg-rose-50 text-rose-900 border border-rose-200'
+                    }`}
+                  >
+                    {slipFolderTestResult.success ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    )}
+                    <span>{slipFolderTestResult.message}</span>
                   </div>
                 )}
               </div>
