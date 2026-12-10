@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Route,
   Customer,
@@ -19,7 +19,8 @@ import {
   Edit2,
   X,
 } from 'lucide-react';
-import { getTodayDateIso } from '../utils/callPlanUtils';
+import { doesRouteBelongToUser, getTodayDateIso } from '../utils/callPlanUtils';
+import { getDataScope, getScopedTeamMembers } from '../services/permissions';
 import { CallPlanCalendarModal } from './CallPlanCalendarModal';
 import { ConfirmModal } from './ConfirmModal';
 
@@ -86,6 +87,17 @@ export const RouteManagementView: React.FC<RouteManagementViewProps> = ({
   const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
   const [calendarInitialMode, setCalendarInitialMode] = useState<'calendar' | 'history'>('calendar');
   const [selectedCalendarDate, setSelectedCalendarDate] = useState<string>(() => getTodayDateIso());
+
+  const visibleRoutes = useMemo(() => {
+    if (!currentUser) return routes;
+    const scope = getDataScope(currentUser, 'sales');
+    if (scope === 'all') return routes;
+    if (scope === 'team') {
+      const teamMembers = getScopedTeamMembers(currentUser, staffList, 'sales');
+      return routes.filter((r) => teamMembers.some((member) => doesRouteBelongToUser(r, member)));
+    }
+    return routes.filter((r) => doesRouteBelongToUser(r, currentUser));
+  }, [routes, currentUser, staffList]);
 
   // Close route modal on Escape key
   useEffect(() => {
@@ -242,7 +254,7 @@ export const RouteManagementView: React.FC<RouteManagementViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {routes.length === 0 ? (
+              {visibleRoutes.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-5 py-14 text-center">
                     <p className="text-sm font-semibold text-slate-700">ยังไม่มีข้อมูลสายการเข้าเยี่ยม</p>
@@ -260,7 +272,7 @@ export const RouteManagementView: React.FC<RouteManagementViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                routes.map((r, idx) => (
+                visibleRoutes.map((r, idx) => (
                   <tr key={`${r.id || r.name}-${idx}`} className="hover:bg-blue-50/30 transition-colors">
                     <td className="px-5 py-3.5 font-bold text-blue-700 font-mono text-xs whitespace-nowrap">
                       {r.id}

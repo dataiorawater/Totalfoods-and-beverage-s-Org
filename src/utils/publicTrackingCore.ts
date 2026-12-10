@@ -8,7 +8,7 @@ export {
   mintPublicTrackingToken,
   signTrackingToken,
   verifyTrackingToken,
-} from '../../api/public/track';
+} from '../../api/public/track.ts';
 
 export type {
   PublicTrackLinkResponse,
@@ -19,4 +19,4 @@ export type {
   PublicTrackingResult,
   PublicTrackingStatus,
   PublicTrackingTimelineStep,
-} from '../../api/public/track';
+} from '../../api/public/track.ts';

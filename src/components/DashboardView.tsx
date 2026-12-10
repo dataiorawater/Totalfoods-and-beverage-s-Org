@@ -18,7 +18,15 @@ import {
 } from 'lucide-react';
 import { doesRouteBelongToUser, isCustomerBelongingToUser } from '../utils/callPlanUtils';
 import { parseDateRobust, THAI_SHORT_MONTHS } from '../utils/dateUtils';
-import { isOwnDataScope } from '../services/permissions';
+import {
+  getDataScope,
+  getSalesDivisionLabel,
+  getScopedTeamMembers,
+  getUserSalesDivision,
+  isMotorcycleSalesRole,
+  isOwnerInUserScope,
+  matchesStaffRecordIdentity,
+} from '../services/permissions';
 
 interface DashboardViewProps {
   orders: Order[];
@@ -79,29 +87,41 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   onNavigateToCustomers,
 }) => {
   const [period, setPeriod] = useState<'today' | '7days' | 'month' | 'all'>('7days');
+  const [ownerViewMode, setOwnerViewMode] = useState<'team' | 'mine'>('team');
   const [customerChartMonths, setCustomerChartMonths] = useState<6 | 12>(6);
   const [activeCustomerMonthKey, setActiveCustomerMonthKey] = useState<string | null>(null);
 
-  // Scope orders & customers according to user's effective sales data scope ('own' vs 'all')
-  const isSalesRole = isOwnDataScope(currentUser, 'sales');
-  const isSalesMotocycleRole = currentUser.role === 'sales_motorcycle';
-  const scopedOrders = isSalesRole
-    ? orders.filter((ord) => {
-        if (ord.salespersonId && ord.salespersonId === currentUser.id) return true;
-        const meEmail = String(currentUser.email || '').trim().toLowerCase();
-        if (
-          meEmail &&
-          ord.salespersonEmail &&
-          ord.salespersonEmail.trim().toLowerCase() === meEmail
-        ) {
-          return true;
-        }
-        const meName = String(currentUser.name || '').trim().toLowerCase();
-        const ordName = String(ord.salespersonName || '').trim().toLowerCase();
-        if (!ordName || !meName) return false;
-        return ordName.includes(meName) || meName.includes(ordName);
+  // Scope orders & customers according to user's effective sales data scope ('own' | 'team' | 'all')
+  const salesScope = getDataScope(currentUser, 'sales');
+  const isOwnScope = salesScope === 'own';
+  const isTeamScope = salesScope === 'team';
+  const isSalesMotocycleRole = isMotorcycleSalesRole(currentUser.role);
+  const divisionLabel = getSalesDivisionLabel(getUserSalesDivision(currentUser));
+  const isViewingMineOnly = isOwnScope || ownerViewMode === 'mine';
+
+  const scopeAuthorizedOrders = useMemo(() => {
+    if (salesScope === 'all') return orders;
+    return orders.filter((ord) =>
+      isOwnerInUserScope(currentUser, 'sales', {
+        id: ord.salespersonId,
+        name: ord.salespersonName,
+        email: ord.salespersonEmail,
       })
-    : orders;
+    );
+  }, [orders, currentUser, salesScope]);
+
+  const scopedOrders = useMemo(() => {
+    if (isViewingMineOnly) {
+      return scopeAuthorizedOrders.filter((ord) =>
+        matchesStaffRecordIdentity(currentUser, {
+          id: ord.salespersonId,
+          name: ord.salespersonName,
+          email: ord.salespersonEmail,
+        })
+      );
+    }
+    return scopeAuthorizedOrders;
+  }, [scopeAuthorizedOrders, isViewingMineOnly, currentUser]);
 
   // Valid (non-cancelled) orders for revenue & sales analytics
   const validOrders = scopedOrders.filter((ord) => ord.status !== 'cancelled');
@@ -219,15 +239,24 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
     .slice(0, 5);
   const maxProductQty = Math.max(...topProducts.map((p) => p.quantity), 1);
 
-  // 4. Monthly New Customers Growth Analytics (Role-scoped)
+  // 4. Monthly New Customers Growth Analytics (Role & team-scoped)
   const customerGrowthStats = useMemo(() => {
-    const userOwnedRoutes = isSalesRole
+    const teamMembers = isTeamScope ? getScopedTeamMembers(currentUser, undefined, 'sales') : [];
+    const userOwnedRoutes = isViewingMineOnly
       ? routes.filter((r) => doesRouteBelongToUser(r, currentUser))
-      : routes;
+      : isTeamScope
+        ? routes.filter((r) => teamMembers.some((member) => doesRouteBelongToUser(r, member)))
+        : routes;
 
-    const scopedCustomers = isSalesRole
+    const scopedCustomers = isViewingMineOnly
       ? customers.filter((c) => isCustomerBelongingToUser(c, currentUser, userOwnedRoutes, routes))
-      : customers;
+      : isTeamScope
+        ? customers.filter((c) =>
+            teamMembers.some((member) =>
+              isCustomerBelongingToUser(c, member, userOwnedRoutes, routes)
+            )
+          )
+        : customers;
 
     // Earliest order date per customer name as fallback for legacy rows without timestamp
     const earliestOrderByCustomerName = new Map<string, Date>();
@@ -333,12 +362,12 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       maxMonthNewCount,
       peakMonth,
     };
-  }, [customers, routes, currentUser, isSalesRole, scopedOrders, customerChartMonths]);
+  }, [customers, routes, currentUser, isViewingMineOnly, isTeamScope, scopedOrders, customerChartMonths]);
 
   return (
     <div className="space-y-4 sm:space-y-5 pb-8">
       {/* Page Header & Period Filter */}
-      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 shrink-0">
             <BarChart3 className="w-5 h-5" />
@@ -348,37 +377,72 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               สรุปภาพรวมยอดขาย
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {isSalesMotocycleRole
-                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการ (ดึงยอดขายจาก Total_DB_Online)`
-                : isSalesRole
-                  ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการในความรับผิดชอบของคุณ`
-                  : `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการทั้งหมดในระบบ`}
+              {isViewingMineOnly
+                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการเฉพาะของคุณ${isSalesMotocycleRole ? ' (Total_DB_Online)' : ''}`
+                : isTeamScope
+                  ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการทั้งหมดในทีม${divisionLabel ? ` ${divisionLabel}` : ''}${isSalesMotocycleRole ? ' (Total_DB_Online)' : ''}`
+                  : isSalesMotocycleRole
+                    ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการ (ดึงยอดขายจาก Total_DB_Online)`
+                    : `แสดง ${filteredOrders.length.toLocaleString()} จาก ${scopedOrders.length.toLocaleString()} รายการทั้งหมดในระบบ`}
             </p>
           </div>
         </div>
 
-        <div className="inline-flex nordic-segmented text-xs w-full sm:w-auto shrink-0">
-          {(
-            [
-              { id: 'today', label: 'วันนี้' },
-              { id: '7days', label: '7 วันล่าสุด' },
-              { id: 'month', label: 'เดือนนี้' },
-              { id: 'all', label: 'ทั้งหมด' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setPeriod(item.id)}
-              className={`flex-1 sm:flex-none text-center px-3.5 py-1.5 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
-                period === item.id
-                  ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
-                  : 'text-slate-500 hover:text-[#0F172A]'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+          {!isOwnScope && (
+            <div className="inline-flex nordic-segmented text-xs w-full sm:w-auto shrink-0">
+              <button
+                type="button"
+                onClick={() => setOwnerViewMode('team')}
+                className={`flex-1 sm:flex-none text-center px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
+                  ownerViewMode === 'team'
+                    ? 'bg-white text-blue-700 shadow-xs font-semibold'
+                    : 'text-slate-500 hover:text-[#0F172A]'
+                }`}
+              >
+                {isTeamScope
+                  ? divisionLabel
+                    ? `ทีม ${divisionLabel}`
+                    : 'ทั้งทีม'
+                  : 'ทั้งบริษัท'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOwnerViewMode('mine')}
+                className={`flex-1 sm:flex-none text-center px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
+                  ownerViewMode === 'mine'
+                    ? 'bg-white text-blue-700 shadow-xs font-semibold'
+                    : 'text-slate-500 hover:text-[#0F172A]'
+                }`}
+              >
+                เฉพาะของฉัน
+              </button>
+            </div>
+          )}
+
+          <div className="inline-flex nordic-segmented text-xs w-full sm:w-auto shrink-0">
+            {(
+              [
+                { id: 'today', label: 'วันนี้' },
+                { id: '7days', label: '7 วันล่าสุด' },
+                { id: 'month', label: 'เดือนนี้' },
+                { id: 'all', label: 'ทั้งหมด' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setPeriod(item.id)}
+                className={`flex-1 sm:flex-none text-center px-3.5 py-1.5 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
+                  period === item.id
+                    ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
+                    : 'text-slate-500 hover:text-[#0F172A]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -570,9 +634,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               แนวโน้มลูกค้าใหม่รายเดือน
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              {isSalesRole
+              {isViewingMineOnly
                 ? 'จำนวนร้านค้าใหม่ในสายงานของคุณแยกตามเดือน'
-                : 'จำนวนร้านค้าใหม่ที่เพิ่มเข้าระบบแยกตามเดือน'}
+                : isTeamScope
+                  ? `จำนวนร้านค้าใหม่ในทีม${divisionLabel ? ` ${divisionLabel}` : ''}แยกตามเดือน`
+                  : 'จำนวนร้านค้าใหม่ที่เพิ่มเข้าระบบแยกตามเดือน'}
             </p>
           </div>
 

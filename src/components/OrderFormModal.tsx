@@ -3,7 +3,11 @@ import { TotalEmblem } from './TotalLogo';
 import { Order, OrderItem, Product, StaffUser, Customer, FreebieItem, TaxInvoiceDetails } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
 import { parseDateRobust } from '../utils/dateUtils';
-import { getRoleShortDisplayName } from '../services/permissions';
+import {
+  getRoleShortDisplayName,
+  isMotorcycleSalesRole,
+  isPreorderSalesRole,
+} from '../services/permissions';
 import {
   extractThaiDistrictFromText,
   extractThaiPostalCodeFromText,
@@ -84,10 +88,10 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   const [salespersonName, setSalespersonName] = useState(currentUser.name);
   const [isRefreshingCatalog, setIsRefreshingCatalog] = useState(false);
   const isSalesMotocycleOrder =
-    currentUser?.role === 'sales_motorcycle' ||
+    isMotorcycleSalesRole(currentUser?.role) ||
     isSalesMotocycleOrderNumber(editingOrder?.orderNumber);
   const isSalesPreorderOrder =
-    !isSalesMotocycleOrder && currentUser?.role === 'sales_preorder';
+    !isSalesMotocycleOrder && isPreorderSalesRole(currentUser?.role);
   const isPiggybackDeliveryOrder = isSalesMotocycleOrder || isSalesPreorderOrder;
 
   // 2. Order Date & Time: Auto-filled with current date/time

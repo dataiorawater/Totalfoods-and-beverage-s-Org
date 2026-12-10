@@ -3,7 +3,14 @@ import { Customer, Order, RoleDefinition, StaffUser, StoreCheckIn } from '../typ
 import { exportOrdersToExcel, exportCheckInsToExcel } from '../services/excelExport';
 import { calculateDistanceMeters, extractCustomerCoords, formatDistance } from '../utils/geoUtils';
 import { parseDateRobust } from '../utils/dateUtils';
-import { isOwnDataScope, isUserInTeam } from '../services/permissions';
+import {
+  getDataScope,
+  getSalesDivisionLabel,
+  getScopedTeamMembers,
+  getUserSalesDivision,
+  isOwnerInUserScope,
+  isUserInTeam,
+} from '../services/permissions';
 import {
   FileSpreadsheet,
   Download,
@@ -58,7 +65,10 @@ export const ExportReportView: React.FC<ExportReportViewProps> = ({
   roleList,
 }) => {
   const currentMonth = getCurrentBangkokMonthKey();
-  const isRestrictedSales = Boolean(currentUser && isOwnDataScope(currentUser, 'sales', roleList));
+  const salesScope = currentUser ? getDataScope(currentUser, 'sales', roleList) : 'all';
+  const isRestrictedSales = Boolean(currentUser && salesScope === 'own');
+  const isTeamSalesScope = Boolean(currentUser && salesScope === 'team');
+  const divisionLabel = getSalesDivisionLabel(getUserSalesDivision(currentUser));
 
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
   const [selectedSalesperson, setSelectedSalesperson] = useState<string>(
@@ -66,29 +76,36 @@ export const ExportReportView: React.FC<ExportReportViewProps> = ({
   );
   const [activeTab, setActiveTab] = useState<'sales' | 'checkin'>('sales');
 
+  const scopedTeamMembers = useMemo(() => {
+    if (!currentUser || !isTeamSalesScope) return [];
+    return getScopedTeamMembers(currentUser, staffList, 'sales', roleList);
+  }, [currentUser, isTeamSalesScope, staffList, roleList]);
+
   const scopedOrders = useMemo(() => {
-    if (!isRestrictedSales || !currentUser) return orders;
-    const meEmail = String(currentUser.email || '').trim().toLowerCase();
-    const meName = String(currentUser.name || '').trim().toLowerCase();
-    return orders.filter((o) => {
-      if (o.salespersonId && o.salespersonId === currentUser.id) return true;
-      if (meEmail && o.salespersonEmail && o.salespersonEmail.trim().toLowerCase() === meEmail) {
-        return true;
-      }
-      const oName = String(o.salespersonName || '').trim().toLowerCase();
-      return Boolean(meName && oName && (oName.includes(meName) || meName.includes(oName)));
-    });
-  }, [orders, isRestrictedSales, currentUser]);
+    if (!currentUser || salesScope === 'all') return orders;
+    return orders.filter((o) =>
+      isOwnerInUserScope(
+        currentUser,
+        'sales',
+        { id: o.salespersonId, name: o.salespersonName, email: o.salespersonEmail },
+        staffList,
+        roleList
+      )
+    );
+  }, [orders, salesScope, currentUser, staffList, roleList]);
 
   const scopedCheckIns = useMemo(() => {
-    if (!isRestrictedSales || !currentUser) return checkIns;
-    const meName = String(currentUser.name || '').trim().toLowerCase();
-    return checkIns.filter((c) => {
-      if (c.salespersonId && c.salespersonId === currentUser.id) return true;
-      const cName = String(c.salespersonName || '').trim().toLowerCase();
-      return Boolean(meName && cName && (cName.includes(meName) || meName.includes(cName)));
-    });
-  }, [checkIns, isRestrictedSales, currentUser]);
+    if (!currentUser || salesScope === 'all') return checkIns;
+    return checkIns.filter((c) =>
+      isOwnerInUserScope(
+        currentUser,
+        'sales',
+        { id: c.salespersonId, name: c.salespersonName },
+        staffList,
+        roleList
+      )
+    );
+  }, [checkIns, salesScope, currentUser, staffList, roleList]);
 
   const uniqueMonths = useMemo(() => {
     const monthSet = new Set<string>([currentMonth]);
@@ -331,14 +348,21 @@ export const ExportReportView: React.FC<ExportReportViewProps> = ({
                     <option value={currentUser.id}>{currentUser.name} (ข้อมูลของคุณ)</option>
                   ) : (
                     <>
-                      <option value="all">ดูผลงานรวมเซลล์ทุกคน</option>
-                      {staffList
-                        .filter((s) => isUserInTeam(s, 'sales'))
-                        .map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
+                      <option value="all">
+                        {isTeamSalesScope
+                          ? divisionLabel
+                            ? `ดูผลงานรวมทีม ${divisionLabel}`
+                            : 'ดูผลงานรวมทั้งทีม'
+                          : 'ดูผลงานรวมเซลล์ทุกคน'}
+                      </option>
+                      {(isTeamSalesScope
+                        ? scopedTeamMembers
+                        : staffList.filter((s) => isUserInTeam(s, 'sales'))
+                      ).map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
                     </>
                   )}
                 </select>

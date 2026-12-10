@@ -161,6 +161,8 @@ export type BuiltInStaffRole =
   | 'admin'
   | 'manager'
   | 'supervisor'
+  | 'supervisor_preorder'
+  | 'supervisor_motorcycle'
   | 'sales_preorder'
   | 'sales_motorcycle'
   | 'sales'
@@ -173,6 +175,8 @@ export type BuiltInStaffRole =
 
 export type StaffRole = BuiltInStaffRole | (string & {});
 
+export type SalesDivision = 'preorder' | 'motorcycle';
+
 export type TeamGroup =
   | 'sales'
   | 'delivery'
@@ -182,7 +186,7 @@ export type TeamGroup =
   | 'management'
   | 'general';
 
-export type DataScope = 'own' | 'all';
+export type DataScope = 'own' | 'team' | 'all';
 export type DataScopeKey = 'sales' | 'expenses';
 
 export type RoleColorTone =

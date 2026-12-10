@@ -1,5 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { isOwnDataScope, isUserInTeam } from '../services/permissions';
+import {
+  getDataScope,
+  getScopedTeamMembers,
+  isOwnerInUserScope,
+  isUserInTeam,
+} from '../services/permissions';
 import {
   MapPin,
   Camera,
@@ -186,7 +191,15 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
   const [editingRouteIds, setEditingRouteIds] = useState<string[]>([]);
 
   // 4. Data Scope & Call Plan Mode Filters
-  const canViewAllRoutes = !isOwnDataScope(currentUser, 'sales');
+  const salesScope = getDataScope(currentUser, 'sales');
+  const isOwnScope = salesScope === 'own';
+  const isTeamScope = salesScope === 'team';
+  const canViewAllRoutes = !isOwnScope;
+
+  const scopedTeamMembers = useMemo(() => {
+    if (!isTeamScope) return [];
+    return getScopedTeamMembers(currentUser, staffList, 'sales');
+  }, [isTeamScope, currentUser, staffList]);
 
   type CallPlanFilterMode = 'date' | 'all';
   const [callPlanMode, setCallPlanMode] = useState<CallPlanFilterMode>('date');
@@ -199,24 +212,27 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
   useEffect(() => {
     if (!canViewAllRoutes) {
       setSelectedSales(currentUser.name);
+    } else {
+      setSelectedSales('all');
     }
   }, [canViewAllRoutes, currentUser.id, currentUser.name]);
 
   const effectiveSelectedSales = canViewAllRoutes ? selectedSales : currentUser.name;
 
-  // Routes scoped to current user role:
-  // - Admin & Manager see all routes
-  // - Sales (and other non-admin/manager roles) see ONLY their own assigned routes
+  // Routes scoped to current user role ('all' | 'team' | 'own')
   const scopedRoutes = useMemo(() => {
-    if (canViewAllRoutes) return routes;
+    if (salesScope === 'all') return routes;
+    if (isTeamScope) {
+      return routes.filter((r) =>
+        scopedTeamMembers.some((member) => doesRouteBelongToUser(r, member))
+      );
+    }
     return routes.filter((r) => doesRouteBelongToUser(r, currentUser));
-  }, [canViewAllRoutes, routes, currentUser]);
+  }, [salesScope, isTeamScope, scopedTeamMembers, routes, currentUser]);
 
   const scopedRouteIdSet = useMemo(() => new Set(scopedRoutes.map((r) => r.id)), [scopedRoutes]);
 
   // Routes visible inside the "ปรับเปลี่ยน" modal:
-  // - Sales role strictly sees ONLY their own routes
-  // - Admin/Manager sees the selected salesperson's routes (or all if 'all' is selected)
   const editableRoutesForModal = useMemo(() => {
     if (!canViewAllRoutes) return scopedRoutes;
     if (effectiveSelectedSales !== 'all') {
@@ -232,18 +248,35 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
 
   // Customers scoped to current user role
   const scopedCustomers = useMemo(() => {
-    if (canViewAllRoutes) return customers;
+    if (salesScope === 'all') return customers;
+    if (isTeamScope) {
+      return customers.filter((c) =>
+        scopedTeamMembers.some((member) =>
+          isCustomerBelongingToUser(c, member, scopedRoutes, routes)
+        )
+      );
+    }
     return customers.filter((c) => isCustomerBelongingToUser(c, currentUser, scopedRoutes, routes));
-  }, [canViewAllRoutes, customers, currentUser, scopedRoutes, routes]);
+  }, [salesScope, isTeamScope, scopedTeamMembers, customers, currentUser, scopedRoutes, routes]);
 
-  // Check-ins scoped to current user's effective sales data scope ('own' vs 'all')
-  const isSalesRole = isOwnDataScope(currentUser, 'sales');
+  // Check-ins scoped to current user's effective sales data scope ('own' | 'team' | 'all')
+  const isSalesRole = isOwnScope;
   const canFilterHistoryBySales = !isSalesRole;
 
   const scopedCheckIns = useMemo(() => {
-    if (!isSalesRole) return checkIns;
+    if (salesScope === 'all') return checkIns;
+    if (isTeamScope) {
+      return checkIns.filter((ci) =>
+        isOwnerInUserScope(
+          currentUser,
+          'sales',
+          { id: ci.salespersonId, name: ci.salespersonName },
+          staffList
+        )
+      );
+    }
     return checkIns.filter((ci) => doesCheckInBelongToUser(ci, currentUser));
-  }, [isSalesRole, checkIns, currentUser]);
+  }, [salesScope, isTeamScope, checkIns, currentUser, staffList]);
 
   // Search & Range Filter State
   const [searchQuery, setSearchQuery] = useState('');
@@ -278,7 +311,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
   const [historyDateFilter, setHistoryDateFilter] = useState<'today' | 'week' | 'month' | 'date' | 'all'>('today');
   const [historySelectedDate, setHistorySelectedDate] = useState<string>(() => getTodayDateIso());
   const [historySelectedSales, setHistorySelectedSales] = useState<string>(() =>
-    isOwnDataScope(currentUser, 'sales') ? currentUser.name : 'all'
+    getDataScope(currentUser, 'sales') === 'own' ? currentUser.name : 'all'
   );
 
   // Lock history salesperson filter to self for 'sales' role; reset to 'all' when switching away
@@ -610,8 +643,18 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
     };
   };
 
-  // Sales rep filter options (for Admin & Manager)
+  // Sales rep filter options (scoped to team when sales scope is 'team')
   const salesOptions = useMemo(() => {
+    if (isTeamScope) {
+      const salesSet = new Set<string>();
+      scopedTeamMembers.forEach((s) => {
+        if (s.name) salesSet.add(s.name);
+      });
+      scopedRoutes.forEach((r) => {
+        if (r.salesrepName) salesSet.add(r.salesrepName);
+      });
+      return Array.from(salesSet).sort((a, b) => a.localeCompare(b, 'th'));
+    }
     if (staffList && staffList.length > 0) {
       return staffList
         .filter((s) => isUserInTeam(s, 'sales') || isUserInTeam(s, 'management'))
@@ -625,7 +668,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
       if (c.salespersonName) salesSet.add(c.salespersonName);
     });
     return Array.from(salesSet);
-  }, [staffList, routes, customers]);
+  }, [isTeamScope, scopedTeamMembers, scopedRoutes, staffList, routes, customers]);
 
   // Track check-ins performed on the SELECTED DATE (scoped to user role)
   const selectedDateCheckInStatus = useMemo(() => {
@@ -954,9 +997,24 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
     return null;
   };
 
-  // Unique salesperson options for History tab dropdown (non-sales roles)
+  // Unique salesperson options for History tab dropdown (scoped to team when sales scope is 'team')
   const historySalesOptions = useMemo(() => {
     const nameSet = new Set<string>();
+    if (isTeamScope) {
+      scopedTeamMembers.forEach((s) => {
+        const trimmed = String(s.name || '').trim();
+        if (trimmed) nameSet.add(trimmed);
+      });
+      scopedRoutes.forEach((r) => {
+        const trimmed = String(r.salesrepName || '').trim();
+        if (trimmed) nameSet.add(trimmed);
+      });
+      scopedCheckIns.forEach((ci) => {
+        const trimmed = String(ci.salespersonName || '').trim();
+        if (trimmed) nameSet.add(trimmed);
+      });
+      return Array.from(nameSet).sort((a, b) => a.localeCompare(b, 'th'));
+    }
     staffList.forEach((s) => {
       if (isUserInTeam(s, 'sales') || isUserInTeam(s, 'management')) {
         const trimmed = String(s.name || '').trim();
@@ -972,7 +1030,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
       if (trimmed) nameSet.add(trimmed);
     });
     return Array.from(nameSet).sort((a, b) => a.localeCompare(b, 'th'));
-  }, [staffList, routes, scopedCheckIns]);
+  }, [isTeamScope, scopedTeamMembers, scopedRoutes, staffList, routes, scopedCheckIns]);
 
   // History check-ins filtered by selected salesperson (sales role is already locked in scopedCheckIns)
   const historySalesFilteredCheckIns = useMemo(() => {

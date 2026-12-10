@@ -4,6 +4,7 @@ import {
   PermissionKey,
   RoleColorTone,
   RoleDefinition,
+  SalesDivision,
   StaffUser,
   TeamGroup,
   UserPermissionOverrides,
@@ -378,6 +379,7 @@ export const DATA_SCOPE_DEFS: Array<{
   label: string;
   description: string;
   ownLabel: string;
+  teamLabel: string;
   allLabel: string;
 }> = [
   {
@@ -385,6 +387,7 @@ export const DATA_SCOPE_DEFS: Array<{
     label: 'ขอบเขตข้อมูลงานขาย',
     description: 'ควบคุมการมองเห็นยอดขาย ออเดอร์ ลูกค้า เช็คอิน และรายงานขาย',
     ownLabel: 'เฉพาะของตนเอง',
+    teamLabel: 'เฉพาะทีมของฉัน',
     allLabel: 'ทั้งบริษัท',
   },
   {
@@ -392,6 +395,7 @@ export const DATA_SCOPE_DEFS: Array<{
     label: 'ขอบเขตข้อมูลค่าใช้จ่าย',
     description: 'ควบคุมการมองเห็นรายการบันทึกค่าใช้จ่ายและค่าน้ำมัน',
     ownLabel: 'เฉพาะของตนเอง',
+    teamLabel: 'เฉพาะทีมของฉัน',
     allLabel: 'ทั้งบริษัท',
   },
 ];
@@ -458,6 +462,50 @@ const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
   'online_customer_cases:view',
 ];
 
+const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
+  'dashboard:view',
+  'orders:view',
+  'orders:create',
+  'orders:edit',
+  'orders:update_status',
+  'customers:view',
+  'customers:create',
+  'customers:edit',
+  'checkin:view',
+  'checkin:create',
+  'checkin:edit',
+  'expenses:view',
+  'expenses:create',
+  'expenses:edit',
+  'logistics_dashboard:view',
+  'logistics:view',
+  'logistics:edit',
+  'fleet_vehicles:view',
+  'deposits:view',
+  'hired_vehicles:view',
+  'hired_transfer_slips:view',
+  'maintenance:view',
+  'online_delivery:view',
+  'online_delivery:check',
+  'online_customer_cases:view',
+  'online_customer_cases:edit',
+  'driver_jobs:view',
+  'driver_jobs:view_all',
+  'driver_map:view',
+  'driver_summary:view',
+  'driver_expenses:view',
+  'store_daily_stock:view',
+  'store_daily_stock:edit',
+  'store_warehouse_sales:view',
+  'store_warehouse_sales:edit',
+  'store_paper_purchase:view',
+  'store_paper_purchase:edit',
+  'users:manage',
+  'routes:manage',
+  'export:run',
+  'audit_log:view',
+].filter((p): p is PermissionKey => VALID_PERMISSION_SET.has(p)) as PermissionKey[];
+
 export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'admin',
@@ -482,54 +530,32 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'supervisor',
     name: 'หัวหน้างาน (Supervisor)',
-    description: 'กำกับดูแลทีมขายและงานปฏิบัติการ ตรวจเช็คอิน ค่าใช้จ่าย ดูแผนจัดส่ง เมนูแอดมินออนไลน์ พนักงานขับรถ สโตร์ และส่งออกรายงานได้',
+    description: 'กำกับดูแลทีมขายและงานปฏิบัติการทั้งบริษัท ตรวจเช็คอิน ค่าใช้จ่าย ดูแผนจัดส่ง เมนูแอดมินออนไลน์ พนักงานขับรถ สโตร์ และส่งออกรายงานได้',
     color: 'teal',
     isSystem: true,
     baseTeam: 'management',
-    permissions: [
-      'dashboard:view',
-      'orders:view',
-      'orders:create',
-      'orders:edit',
-      'orders:update_status',
-      'customers:view',
-      'customers:create',
-      'customers:edit',
-      'checkin:view',
-      'checkin:create',
-      'checkin:edit',
-      'expenses:view',
-      'expenses:create',
-      'expenses:edit',
-      'logistics_dashboard:view',
-      'logistics:view',
-      'logistics:edit',
-      'fleet_vehicles:view',
-      'deposits:view',
-      'hired_vehicles:view',
-      'hired_transfer_slips:view',
-      'maintenance:view',
-      'online_delivery:view',
-      'online_delivery:check',
-      'online_customer_cases:view',
-      'online_customer_cases:edit',
-      'driver_jobs:view',
-      'driver_jobs:view_all',
-      'driver_map:view',
-      'driver_summary:view',
-      'driver_expenses:view',
-      'store_daily_stock:view',
-      'store_daily_stock:edit',
-      'store_warehouse_sales:view',
-      'store_warehouse_sales:edit',
-      'store_paper_purchase:view',
-      'store_paper_purchase:edit',
-      'users:manage',
-      'routes:manage',
-      'export:run',
-      'audit_log:view',
-    ].filter((p): p is PermissionKey => VALID_PERMISSION_SET.has(p)) as PermissionKey[],
+    permissions: [...DEFAULT_SUPERVISOR_PERMISSIONS],
     scopes: { sales: 'all', expenses: 'all' },
+  },
+  {
+    id: 'supervisor_preorder',
+    name: 'หัวหน้างาน ( Pre-Order )',
+    description: 'หัวหน้างานฝ่ายขาย Pre-Order ดูและจัดการออเดอร์ ยอดขาย ลูกค้า เช็คอิน และค่าใช้จ่ายเฉพาะทีม Pre-Order พร้อมเข้าถึงเมนูโลจิสติกส์ แอดมินออนไลน์ สโตร์ และส่งออกรายงานได้',
+    color: 'blue',
+    isSystem: true,
+    baseTeam: 'management',
+    permissions: [...DEFAULT_SUPERVISOR_PERMISSIONS],
+    scopes: { sales: 'team', expenses: 'team' },
+  },
+  {
+    id: 'supervisor_motorcycle',
+    name: 'หัวหน้างาน ( Motocycle )',
+    description: 'หัวหน้างานฝ่ายขาย Motocycle ดูและจัดการออเดอร์ ยอดขาย ลูกค้า เช็คอิน และค่าใช้จ่ายเฉพาะทีม Motocycle พร้อมเข้าถึงเมนูโลจิสติกส์ แอดมินออนไลน์ สโตร์ และส่งออกรายงานได้',
+    color: 'cyan',
+    isSystem: true,
+    baseTeam: 'management',
+    permissions: [...DEFAULT_SUPERVISOR_PERMISSIONS],
+    scopes: { sales: 'team', expenses: 'team' },
   },
   {
     id: 'sales_preorder',
@@ -712,6 +738,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
 // ============================================================
 
 let activeRolesRegistry: RoleDefinition[] = DEFAULT_ROLES;
+let activeStaffRegistry: StaffUser[] = [];
 
 export function setActiveRolesRegistry(roles: RoleDefinition[]): void {
   activeRolesRegistry = mergeRolesWithDefaults(roles);
@@ -719,6 +746,14 @@ export function setActiveRolesRegistry(roles: RoleDefinition[]): void {
 
 export function getActiveRolesRegistry(): RoleDefinition[] {
   return activeRolesRegistry;
+}
+
+export function setActiveStaffRegistry(staff: StaffUser[]): void {
+  activeStaffRegistry = Array.isArray(staff) ? staff : [];
+}
+
+export function getActiveStaffRegistry(): StaffUser[] {
+  return activeStaffRegistry;
 }
 
 export function sanitizePermissionsList(raw: unknown): PermissionKey[] {
@@ -733,14 +768,19 @@ export function sanitizePermissionsList(raw: unknown): PermissionKey[] {
   return Array.from(unique);
 }
 
+function sanitizeSingleScope(raw: unknown, fallback: DataScope): DataScope {
+  if (raw === 'all' || raw === 'team' || raw === 'own') return raw;
+  return fallback;
+}
+
 export function sanitizeScopesMap(
   raw: unknown,
   fallback: Record<DataScopeKey, DataScope> = { sales: 'own', expenses: 'own' }
 ): Record<DataScopeKey, DataScope> {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   return {
-    sales: obj.sales === 'all' ? 'all' : obj.sales === 'own' ? 'own' : fallback.sales,
-    expenses: obj.expenses === 'all' ? 'all' : obj.expenses === 'own' ? 'own' : fallback.expenses,
+    sales: sanitizeSingleScope(obj.sales, fallback.sales),
+    expenses: sanitizeSingleScope(obj.expenses, fallback.expenses),
   };
 }
 
@@ -797,10 +837,18 @@ export function parsePermissionOverridesJson(raw: unknown): UserPermissionOverri
   const revoke = sanitizePermissionsList(parsed.revoke);
   const scopes: Partial<Record<DataScopeKey, DataScope>> = {};
   if (parsed.scopes && typeof parsed.scopes === 'object') {
-    if (parsed.scopes.sales === 'own' || parsed.scopes.sales === 'all') {
+    if (
+      parsed.scopes.sales === 'own' ||
+      parsed.scopes.sales === 'team' ||
+      parsed.scopes.sales === 'all'
+    ) {
       scopes.sales = parsed.scopes.sales;
     }
-    if (parsed.scopes.expenses === 'own' || parsed.scopes.expenses === 'all') {
+    if (
+      parsed.scopes.expenses === 'own' ||
+      parsed.scopes.expenses === 'team' ||
+      parsed.scopes.expenses === 'all'
+    ) {
       scopes.expenses = parsed.scopes.expenses;
     }
   }
@@ -940,6 +988,8 @@ function migrateLegacyRolePermissions(
     } else if (
       cleanRoleId === 'manager' ||
       cleanRoleId === 'supervisor' ||
+      cleanRoleId === 'supervisor_preorder' ||
+      cleanRoleId === 'supervisor_motorcycle' ||
       (next.has('store_daily_stock:view') && next.has('logistics:edit'))
     ) {
       next.add('store_daily_stock:view');
@@ -999,6 +1049,8 @@ function migrateLegacyRolePermissions(
     if (
       cleanRoleId === 'manager' ||
       cleanRoleId === 'supervisor' ||
+      cleanRoleId === 'supervisor_preorder' ||
+      cleanRoleId === 'supervisor_motorcycle' ||
       cleanRoleId === 'accounting' ||
       next.has('users:manage')
     ) {
@@ -1191,6 +1243,123 @@ export function isOwnDataScope(
   roles?: RoleDefinition[]
 ): boolean {
   return getDataScope(user, scopeKey, roles) === 'own';
+}
+
+export function isTeamDataScope(
+  user: StaffUser | null | undefined,
+  scopeKey: DataScopeKey,
+  roles?: RoleDefinition[]
+): boolean {
+  return getDataScope(user, scopeKey, roles) === 'team';
+}
+
+export function isRestrictedDataScope(
+  user: StaffUser | null | undefined,
+  scopeKey: DataScopeKey,
+  roles?: RoleDefinition[]
+): boolean {
+  return getDataScope(user, scopeKey, roles) !== 'all';
+}
+
+export function isMotorcycleSalesRole(roleId?: string | null): boolean {
+  const clean = String(roleId || '').trim().toLowerCase();
+  return clean === 'sales_motorcycle' || clean === 'supervisor_motorcycle';
+}
+
+export function isPreorderSalesRole(roleId?: string | null): boolean {
+  const clean = String(roleId || '').trim().toLowerCase();
+  return clean === 'sales_preorder' || clean === 'supervisor_preorder' || clean === 'sales';
+}
+
+export function isTeamSupervisorRole(roleId?: string | null): boolean {
+  const clean = String(roleId || '').trim().toLowerCase();
+  return clean === 'supervisor_preorder' || clean === 'supervisor_motorcycle';
+}
+
+export function getUserSalesDivision(
+  userOrRole?: Pick<StaffUser, 'role'> | string | null
+): SalesDivision | null {
+  const roleId = typeof userOrRole === 'string' ? userOrRole : userOrRole?.role;
+  if (isMotorcycleSalesRole(roleId)) return 'motorcycle';
+  if (isPreorderSalesRole(roleId)) return 'preorder';
+  return null;
+}
+
+export function getSalesDivisionLabel(division: SalesDivision | null): string {
+  if (division === 'preorder') return 'Pre-Order';
+  if (division === 'motorcycle') return 'Motocycle';
+  return '';
+}
+
+function normalizeIdentityText(value?: string | null): string {
+  return String(value || '').trim().toLowerCase();
+}
+
+export function matchesStaffRecordIdentity(
+  user: Pick<StaffUser, 'id' | 'name' | 'email'> | null | undefined,
+  record: { id?: string | null; name?: string | null; email?: string | null }
+): boolean {
+  if (!user) return false;
+  const uId = normalizeIdentityText(user.id);
+  const uName = normalizeIdentityText(user.name);
+  const uEmail = normalizeIdentityText(user.email);
+  const rId = normalizeIdentityText(record.id);
+  const rName = normalizeIdentityText(record.name);
+  const rEmail = normalizeIdentityText(record.email);
+
+  if (uId && rId && uId === rId) return true;
+  if (uName && rName && uName === rName) return true;
+  if (uEmail && rEmail && uEmail === rEmail) return true;
+  if (uEmail && rName && uEmail === rName) return true;
+  return false;
+}
+
+export function getScopedTeamMembers(
+  currentUser: StaffUser | null | undefined,
+  staffList?: StaffUser[],
+  scopeKey: DataScopeKey = 'sales',
+  roles?: RoleDefinition[]
+): StaffUser[] {
+  const allStaff = staffList && staffList.length > 0 ? staffList : activeStaffRegistry;
+  if (!currentUser) return [];
+  const scope = getDataScope(currentUser, scopeKey, roles);
+  if (scope === 'all') return allStaff;
+  if (scope === 'own') {
+    const selfInList = allStaff.find((u) => u.id === currentUser.id);
+    return selfInList ? [selfInList] : [currentUser];
+  }
+
+  const myDivision = getUserSalesDivision(currentUser);
+  const myTeam = computeEffectiveAccess(currentUser, roles).teamGroup;
+  const matched = allStaff.filter((u) => {
+    if (u.id === currentUser.id) return true;
+    if (myDivision) {
+      return getUserSalesDivision(u) === myDivision;
+    }
+    return computeEffectiveAccess(u, roles).teamGroup === myTeam;
+  });
+
+  if (!matched.some((u) => u.id === currentUser.id)) {
+    matched.unshift(currentUser);
+  }
+  return matched;
+}
+
+export function isOwnerInUserScope(
+  currentUser: StaffUser | null | undefined,
+  scopeKey: DataScopeKey,
+  owner: { id?: string | null; name?: string | null; email?: string | null },
+  staffList?: StaffUser[],
+  roles?: RoleDefinition[]
+): boolean {
+  if (!currentUser) return false;
+  const scope = getDataScope(currentUser, scopeKey, roles);
+  if (scope === 'all') return true;
+  if (matchesStaffRecordIdentity(currentUser, owner)) return true;
+  if (scope === 'own') return false;
+
+  const members = getScopedTeamMembers(currentUser, staffList, scopeKey, roles);
+  return members.some((member) => matchesStaffRecordIdentity(member, owner));
 }
 
 export function isUserInTeam(

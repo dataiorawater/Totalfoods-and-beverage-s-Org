@@ -2156,7 +2156,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const mcStaffNames = new Set<string>();
     for (const u of staffList || []) {
       const role = String(u.role || '').trim().toLowerCase();
-      if (role === 'sales_motorcycle') {
+      if (role === 'sales_motorcycle' || role === 'supervisor_motorcycle') {
         if (u.id) mcStaffIds.add(String(u.id).trim().toLowerCase());
         if (u.email) mcStaffEmails.add(String(u.email).trim().toLowerCase());
         if (u.name) mcStaffNames.add(String(u.name).trim().toLowerCase());

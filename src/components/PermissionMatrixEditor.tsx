@@ -371,7 +371,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
         <div className="px-3.5 py-2.5 bg-slate-50/90 border-b border-slate-200/80">
           <h5 className="text-xs font-bold text-slate-900">ขอบเขตการมองเห็นข้อมูล (Data Scope)</h5>
           <p className="text-[11px] text-slate-500">
-            กำหนดให้เห็นเฉพาะรายการของตนเอง หรือเห็นรายการของพนักงานทุกคนในบริษัท
+            กำหนดให้เห็นเฉพาะรายการของตนเอง เฉพาะทีมของฉัน (Pre-Order / Motocycle) หรือทั้งบริษัท
           </p>
         </div>
 
@@ -403,7 +403,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
                     type="button"
                     disabled={disabled}
                     onClick={() => handleChangeScope(scopeDef.key, 'own')}
-                    className={`px-3 py-1 text-[11px] font-semibold rounded-md transition-all whitespace-nowrap ${
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-all whitespace-nowrap ${
                       disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
                     } ${
                       currentVal === 'own'
@@ -418,8 +418,24 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
                   <button
                     type="button"
                     disabled={disabled}
+                    onClick={() => handleChangeScope(scopeDef.key, 'team')}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-all whitespace-nowrap ${
+                      disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+                    } ${
+                      currentVal === 'team'
+                        ? isOverridden
+                          ? 'bg-amber-600 text-white shadow-2xs'
+                          : 'bg-teal-600 text-white shadow-2xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    {scopeDef.teamLabel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
                     onClick={() => handleChangeScope(scopeDef.key, 'all')}
-                    className={`px-3 py-1 text-[11px] font-semibold rounded-md transition-all whitespace-nowrap ${
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-all whitespace-nowrap ${
                       disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
                     } ${
                       currentVal === 'all'

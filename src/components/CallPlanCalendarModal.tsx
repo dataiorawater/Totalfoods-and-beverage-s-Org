@@ -1,5 +1,10 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { isOwnDataScope, isUserInTeam } from '../services/permissions';
+import {
+  getDataScope,
+  getScopedTeamMembers,
+  isOwnerInUserScope,
+  isUserInTeam,
+} from '../services/permissions';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -102,7 +107,14 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
   currentUser,
 }) => {
   const todayIso = useMemo(() => getTodayDateIso(), []);
-  const canViewAllRoutes = !currentUser || !isOwnDataScope(currentUser, 'sales');
+  const salesScope = currentUser ? getDataScope(currentUser, 'sales') : 'all';
+  const isTeamScope = salesScope === 'team';
+  const canViewAllRoutes = salesScope !== 'own';
+
+  const scopedTeamMembers = useMemo(() => {
+    if (!isTeamScope || !currentUser) return [];
+    return getScopedTeamMembers(currentUser, staffList, 'sales');
+  }, [isTeamScope, currentUser, staffList]);
 
   const [viewMode, setViewMode] = useState<'calendar' | 'history'>(initialViewMode);
   const [historySearch, setHistorySearch] = useState('');
@@ -235,18 +247,20 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
     return target;
   };
 
-  // Routes, customers, and check-ins scoped to current user role
+  // Routes, customers, and check-ins scoped to current user role ('all' | 'team' | 'own')
   const scopedRoutes = useMemo(() => {
-    if (canViewAllRoutes) return routes;
+    if (salesScope === 'all') return routes;
+    if (isTeamScope) {
+      return routes.filter((r) =>
+        scopedTeamMembers.some((member) => doesRouteBelongToUser(r, member))
+      );
+    }
     return routes.filter((r) => doesRouteBelongToUser(r, currentUser));
-  }, [canViewAllRoutes, routes, currentUser]);
+  }, [salesScope, isTeamScope, scopedTeamMembers, routes, currentUser]);
 
   const scopedRouteIdSet = useMemo(() => new Set(scopedRoutes.map((r) => r.id)), [scopedRoutes]);
 
   // Routes visible inside the Day Route Assignment Modal:
-  // - Sales user sees ONLY their own routes
-  // - Admin/Manager with a specific salesperson selected sees ONLY that salesperson's routes
-  // - Admin/Manager with 'all' sees all routes
   const isSingleSalesView = !canViewAllRoutes || effectiveSelectedSales !== 'all';
 
   const editorRoutes = useMemo(() => {
@@ -260,17 +274,44 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
   const editorRouteIdSet = useMemo(() => new Set(editorRoutes.map((r) => r.id)), [editorRoutes]);
 
   const scopedCustomers = useMemo(() => {
-    if (canViewAllRoutes || !currentUser) return customers;
+    if (salesScope === 'all' || !currentUser) return customers;
+    if (isTeamScope) {
+      return customers.filter((c) =>
+        scopedTeamMembers.some((member) =>
+          isCustomerBelongingToUser(c, member, scopedRoutes, routes)
+        )
+      );
+    }
     return customers.filter((c) => isCustomerBelongingToUser(c, currentUser, scopedRoutes, routes));
-  }, [canViewAllRoutes, customers, currentUser, scopedRoutes, routes]);
+  }, [salesScope, isTeamScope, scopedTeamMembers, customers, currentUser, scopedRoutes, routes]);
 
   const scopedCheckIns = useMemo(() => {
-    if (canViewAllRoutes || !currentUser) return checkIns;
+    if (salesScope === 'all' || !currentUser) return checkIns;
+    if (isTeamScope) {
+      return checkIns.filter((ci) =>
+        isOwnerInUserScope(
+          currentUser,
+          'sales',
+          { id: ci.salespersonId, name: ci.salespersonName },
+          staffList
+        )
+      );
+    }
     return checkIns.filter((ci) => doesCheckInBelongToUser(ci, currentUser));
-  }, [canViewAllRoutes, checkIns, currentUser]);
+  }, [salesScope, isTeamScope, checkIns, currentUser, staffList]);
 
-  // Sales rep filter options (Admin & Manager)
+  // Sales rep filter options (scoped to team when sales scope is 'team')
   const salesOptions = useMemo(() => {
+    if (isTeamScope) {
+      const set = new Set<string>();
+      scopedTeamMembers.forEach((s) => {
+        if (s.name) set.add(s.name);
+      });
+      scopedRoutes.forEach((r) => {
+        if (r.salesrepName) set.add(r.salesrepName);
+      });
+      return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+    }
     if (staffList && staffList.length > 0) {
       return staffList
         .filter((s) => isUserInTeam(s, 'sales') || isUserInTeam(s, 'management'))
@@ -284,7 +325,7 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
       if (c.salespersonName) set.add(c.salespersonName);
     });
     return Array.from(set);
-  }, [staffList, routes, customers]);
+  }, [isTeamScope, scopedTeamMembers, scopedRoutes, staffList, routes, customers]);
 
   // Calendar Grid
   const calendarWeeks = useMemo(() => {

@@ -18,6 +18,7 @@ import {
   mapOnlineStatusToSalesStatus,
 } from '../utils/onlineOrderCsv';
 import { playNotificationChime } from '../utils/audio';
+import { isOwnerInUserScope } from '../services/permissions';
 import {
   AppNotificationItem,
   NotificationPreferences,
@@ -322,7 +323,16 @@ export function useRealtimeNotifications({
             if (!seenKeysRef.current.has(key)) {
               seenKeysRef.current.add(key);
               seenMutated = true;
-              if (!isBaseline) {
+              if (
+                !isBaseline &&
+                isOwnerInUserScope(
+                  currentUser,
+                  'sales',
+                  { id: ci.salespersonId, name: ci.salespersonName },
+                  undefined,
+                  roleList
+                )
+              ) {
                 newlyDetected.push(createCheckInNotification(ci));
                 hasNewCheckIn = true;
               }

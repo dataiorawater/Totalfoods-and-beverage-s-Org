@@ -26,7 +26,14 @@ import {
 import { exportExpensesToExcel } from '../services/excelExport';
 import { compressImageFile } from '../utils/geoUtils';
 import { readOdometerFromImage } from '../services/geminiOcr';
-import { hasPermission, isOwnDataScope } from '../services/permissions';
+import {
+  getDataScope,
+  getSalesDivisionLabel,
+  getUserSalesDivision,
+  hasPermission,
+  isOwnerInUserScope,
+  matchesStaffRecordIdentity,
+} from '../services/permissions';
 
 interface ExpenseManagementViewProps {
   currentUser: StaffUser;
@@ -94,27 +101,51 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
   const [filterType, setFilterType] = useState('all');
   const [visibleExpenseCount, setVisibleExpenseCount] = useState(24);
 
+  const [ownerViewMode, setOwnerViewMode] = useState<'team' | 'mine'>('team');
+
   useEffect(() => {
     setVisibleExpenseCount(24);
-  }, [filterMonth, filterType]);
+  }, [filterMonth, filterType, ownerViewMode]);
 
-  const uniqueMonths = Array.from(new Set(expenses.map((e) => e.date.slice(0, 7))))
+  const expenseScope = getDataScope(currentUser, 'expenses');
+  const isRestrictedRole = expenseScope === 'own';
+  const isTeamScope = expenseScope === 'team';
+  const divisionLabel = getSalesDivisionLabel(getUserSalesDivision(currentUser));
+  const canCreateExpense = hasPermission(currentUser, 'expenses:create');
+  const canEditExpense = hasPermission(currentUser, 'expenses:edit');
+  const canDeleteExpense = hasPermission(currentUser, 'expenses:delete');
+
+  const scopeAuthorizedExpenses = useMemo(() => {
+    if (expenseScope === 'all') return expenses;
+    return expenses.filter((e) =>
+      isOwnerInUserScope(currentUser, 'expenses', {
+        id: e.salespersonId,
+        name: e.salespersonName,
+      })
+    );
+  }, [expenses, currentUser, expenseScope]);
+
+  const myOwnExpenses = useMemo(() => {
+    return scopeAuthorizedExpenses.filter((e) =>
+      matchesStaffRecordIdentity(currentUser, {
+        id: e.salespersonId,
+        name: e.salespersonName,
+      })
+    );
+  }, [scopeAuthorizedExpenses, currentUser]);
+
+  const uniqueMonths = Array.from(new Set(scopeAuthorizedExpenses.map((e) => e.date.slice(0, 7))))
     .sort()
     .reverse();
   const currentMonth = new Date().toISOString().slice(0, 7);
   if (!uniqueMonths.includes(currentMonth)) uniqueMonths.unshift(currentMonth);
 
-  const isRestrictedRole = isOwnDataScope(currentUser, 'expenses');
-  const canCreateExpense = hasPermission(currentUser, 'expenses:create');
-  const canEditExpense = hasPermission(currentUser, 'expenses:edit');
-  const canDeleteExpense = hasPermission(currentUser, 'expenses:delete');
-
   const baseExpenses = useMemo(() => {
-    if (isRestrictedRole) {
-      return expenses.filter((e) => e.salespersonId === currentUser.id);
+    if (isRestrictedRole || ownerViewMode === 'mine') {
+      return myOwnExpenses;
     }
-    return expenses;
-  }, [expenses, currentUser.id, isRestrictedRole]);
+    return scopeAuthorizedExpenses;
+  }, [isRestrictedRole, ownerViewMode, myOwnExpenses, scopeAuthorizedExpenses]);
 
   const filteredExpenses = useMemo(() => {
     return baseExpenses
@@ -375,9 +406,11 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
               บันทึกค่าใช้จ่าย
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {isRestrictedRole
-                ? `แสดง ${filteredExpenses.length.toLocaleString()} จาก ${baseExpenses.length.toLocaleString()} รายการในความรับผิดชอบของคุณ`
-                : `แสดง ${filteredExpenses.length.toLocaleString()} จาก ${baseExpenses.length.toLocaleString()} รายการทั้งหมดในระบบ`}
+              {isRestrictedRole || ownerViewMode === 'mine'
+                ? `แสดง ${filteredExpenses.length.toLocaleString()} จาก ${baseExpenses.length.toLocaleString()} รายการเฉพาะของคุณ`
+                : isTeamScope
+                  ? `แสดง ${filteredExpenses.length.toLocaleString()} จาก ${baseExpenses.length.toLocaleString()} รายการทั้งหมดในทีม${divisionLabel ? ` ${divisionLabel}` : ''}`
+                  : `แสดง ${filteredExpenses.length.toLocaleString()} จาก ${baseExpenses.length.toLocaleString()} รายการทั้งหมดในระบบ`}
             </p>
           </div>
         </div>
@@ -430,6 +463,40 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
 
         {activeTab === 'list' && (
           <div className="p-4 sm:p-5 space-y-4">
+            {/* My vs Team/All Switcher */}
+            {!isRestrictedRole && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl gap-1 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setOwnerViewMode('team')}
+                    className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      ownerViewMode === 'team'
+                        ? 'bg-white text-blue-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isTeamScope
+                      ? divisionLabel
+                        ? `ค่าใช้จ่ายทีม ${divisionLabel} (${scopeAuthorizedExpenses.length})`
+                        : `ค่าใช้จ่ายทั้งทีม (${scopeAuthorizedExpenses.length})`
+                      : `ค่าใช้จ่ายทั้งหมด (${scopeAuthorizedExpenses.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOwnerViewMode('mine')}
+                    className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      ownerViewMode === 'mine'
+                        ? 'bg-white text-blue-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    เฉพาะของฉัน ({myOwnExpenses.length})
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Filter Bar */}
             <div className="flex flex-col sm:flex-row gap-3">
               <div className="flex-1 flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">

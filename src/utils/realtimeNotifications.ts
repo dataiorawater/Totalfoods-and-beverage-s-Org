@@ -89,7 +89,7 @@ export function getNotificationSubscriptions(
   const watchCheckIns =
     isExecutive ||
     (hasPermission(user, 'checkin:view', roleList) &&
-      getDataScope(user, 'sales', roleList) === 'all');
+      getDataScope(user, 'sales', roleList) !== 'own');
 
   return {
     watchDeliveries,

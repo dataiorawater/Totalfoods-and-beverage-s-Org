@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { isOwnDataScope } from '../services/permissions';
+import { getDataScope, getScopedTeamMembers } from '../services/permissions';
 import {
   X,
   UserPlus,
@@ -62,12 +62,19 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const canViewAllRoutes = !currentUser || !isOwnDataScope(currentUser, 'sales');
+  const salesScope = currentUser ? getDataScope(currentUser, 'sales') : 'all';
+  const canViewAllRoutes = salesScope === 'all';
 
   const scopedRoutes = useMemo(() => {
-    const filtered = canViewAllRoutes
-      ? routes
-      : routes.filter((r) => doesRouteBelongToUser(r, currentUser));
+    const filtered =
+      salesScope === 'all'
+        ? routes
+        : salesScope === 'team' && currentUser
+          ? (() => {
+              const members = getScopedTeamMembers(currentUser, undefined, 'sales');
+              return routes.filter((r) => members.some((m) => doesRouteBelongToUser(r, m)));
+            })()
+          : routes.filter((r) => doesRouteBelongToUser(r, currentUser));
     return [...filtered].sort((a, b) => {
       const idCmp = String(a.id || '').localeCompare(String(b.id || ''), undefined, {
         numeric: true,
@@ -76,7 +83,7 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
       if (idCmp !== 0) return idCmp;
       return String(a.name || '').localeCompare(String(b.name || ''), 'th');
     });
-  }, [canViewAllRoutes, routes, currentUser]);
+  }, [salesScope, routes, currentUser]);
 
   useEffect(() => {
     if (!canViewAllRoutes && routeName && !scopedRoutes.some((r) => (r.id || r.name) === routeName)) {

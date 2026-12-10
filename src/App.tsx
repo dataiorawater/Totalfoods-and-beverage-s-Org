@@ -25,13 +25,17 @@ import {
 } from './types';
 import {
   canAccessTab,
+  getDataScope,
   getDefaultLandingTab,
   getRoleShortDisplayName,
   hasAnyPermission,
   hasPermission,
-  isOwnDataScope,
+  isMotorcycleSalesRole,
+  isOwnerInUserScope,
+  isPreorderSalesRole,
   mergeRolesWithDefaults,
   setActiveRolesRegistry,
+  setActiveStaffRegistry,
 } from './services/permissions';
 import {
   INITIAL_ORDERS,
@@ -464,6 +468,7 @@ export default function App() {
   });
 
   const [staffList, setStaffList] = useState<StaffUser[]>(() => {
+    let initialStaff: StaffUser[] = INITIAL_STAFF_USERS;
     const saved = localStorage.getItem('iora_staff_list');
     if (saved) {
       try {
@@ -479,11 +484,12 @@ export default function App() {
           const nonMock = parsed.filter(
             (u: StaffUser) => !mockEmails.includes(u.email?.toLowerCase())
           );
-          if (nonMock.length > 0) return nonMock;
+          if (nonMock.length > 0) initialStaff = nonMock;
         }
       } catch (e) {}
     }
-    return INITIAL_STAFF_USERS;
+    setActiveStaffRegistry(initialStaff);
+    return initialStaff;
   });
 
   const [currentUser, setCurrentUser] = useState<StaffUser>(() => {
@@ -536,6 +542,7 @@ export default function App() {
 
   const handleUpdateStaffList = useCallback(
     (nextStaff: StaffUser[]) => {
+      setActiveStaffRegistry(nextStaff);
       setStaffList(nextStaff);
       // Immediately reflect edits to the currently logged-in user (role, overrides, teamGroup, profile)
       setCurrentUser((prev) => {
@@ -1118,17 +1125,45 @@ export default function App() {
     onShowToast: showToast,
   });
 
-  // For sales_motorcycle users, strictly expose Total_DB_Online orders in OrderList & DashboardView
+  // Division & team-scoped orders exposed to Sales views (OrderList, DashboardView, ExportReportView, Navbar)
   const ordersForCurrentView = useMemo(() => {
-    if (currentUser?.role === 'sales_motorcycle') {
-      return orders.filter(
+    const salesScope = getDataScope(currentUser, 'sales', roleList);
+    const isMcRole = isMotorcycleSalesRole(currentUser?.role);
+    const isPreorderRole = isPreorderSalesRole(currentUser?.role);
+
+    let scoped = orders;
+    if (isMcRole) {
+      scoped = scoped.filter(
         (o) =>
           isSalesMotocycleOrderNumber(o.orderNumber) ||
           String(o.id || '').startsWith('online-')
       );
+    } else if (isPreorderRole) {
+      scoped = scoped.filter(
+        (o) =>
+          !isSalesMotocycleOrderNumber(o.orderNumber) &&
+          !String(o.id || '').startsWith('online-')
+      );
     }
-    return orders;
-  }, [orders, currentUser?.role]);
+
+    if (salesScope === 'team') {
+      scoped = scoped.filter((o) =>
+        isOwnerInUserScope(
+          currentUser,
+          'sales',
+          {
+            id: o.salespersonId,
+            name: o.salespersonName,
+            email: o.salespersonEmail,
+          },
+          staffList,
+          roleList
+        )
+      );
+    }
+
+    return scoped;
+  }, [orders, currentUser, staffList, roleList]);
 
   const handleSelectNotification = useCallback(
     (item: AppNotificationItem) => {
@@ -1184,6 +1219,7 @@ export default function App() {
   }, [orders]);
 
   useEffect(() => {
+    setActiveStaffRegistry(staffList);
     if (!hasMountedRef.current) return;
     scheduleStorageSave('iora_staff_list', staffList);
   }, [staffList]);
@@ -2187,7 +2223,7 @@ export default function App() {
     }
     const dateStr = formatNowUtcPlus7Iso().slice(0, 10).replace(/-/g, '');
     const randomSuffix = Math.floor(100 + Math.random() * 900);
-    const isSalesMotocycleUser = currentUser?.role === 'sales_motorcycle';
+    const isSalesMotocycleUser = isMotorcycleSalesRole(currentUser?.role);
     const orderNumber = isSalesMotocycleUser
       ? `${SALES_MOTOCYCLE_ORDER_PREFIX}${dateStr}-${randomSuffix}`
       : `ORD-${dateStr}-${randomSuffix}`;
@@ -2229,9 +2265,8 @@ export default function App() {
     if (sheetsConfig?.spreadsheetId) {
       const currentRoleDef = roleList.find((r) => r.id === currentUser?.role);
       const isSalesPreorderUser =
-        currentUser?.role === 'sales_preorder' ||
-        currentUser?.role === 'sales' ||
-        (currentRoleDef?.baseTeam === 'sales' && currentUser?.role !== 'sales_motorcycle');
+        isPreorderSalesRole(currentUser?.role) ||
+        (currentRoleDef?.baseTeam === 'sales' && !isSalesMotocycleUser);
       if (isSalesMotocycleUser) {
         // Sales Motocycle writes EXCLUSIVELY to Total_DB_Online -> OnlineDeliveryPlan (never duplicates into Total_DB_Sales)
         const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
@@ -2379,7 +2414,7 @@ export default function App() {
     if (sheetsConfig?.spreadsheetId) {
       const isSalesMotocycleOrder =
         isSalesMotocycleOrderNumber(updatedOrder.orderNumber) ||
-        currentUser?.role === 'sales_motorcycle';
+        isMotorcycleSalesRole(currentUser?.role);
 
       if (isSalesMotocycleOrder) {
         // Sales Motocycle edits update EXCLUSIVELY in Total_DB_Online -> OnlineDeliveryPlan
@@ -2419,9 +2454,8 @@ export default function App() {
           }
           const currentRoleDefForEdit = roleList.find((r) => r.id === currentUser?.role);
           const shouldMirrorPreorderEdit =
-            currentUser?.role === 'sales_preorder' ||
-            currentUser?.role === 'sales' ||
-            (currentRoleDefForEdit?.baseTeam === 'sales' && currentUser?.role !== 'sales_motorcycle');
+            isPreorderSalesRole(currentUser?.role) ||
+            (currentRoleDefForEdit?.baseTeam === 'sales' && !isMotorcycleSalesRole(currentUser?.role));
           if (shouldMirrorPreorderEdit) {
             const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
             if (onlineOpsId) {
@@ -3753,25 +3787,24 @@ export default function App() {
 
 
   const ordersScopedForNavbar = useMemo(() => {
-    if (isOwnDataScope(currentUser, 'sales', roleList)) {
-      const meName = String(currentUser.name || '').trim().toLowerCase();
-      const meEmail = String(currentUser.email || '').trim().toLowerCase();
-      return ordersForCurrentView.filter((ord) => {
-        if (ord.salespersonId && ord.salespersonId === currentUser.id) return true;
-        if (
-          meEmail &&
-          ord.salespersonEmail &&
-          ord.salespersonEmail.trim().toLowerCase() === meEmail
-        ) {
-          return true;
-        }
-        const ordName = String(ord.salespersonName || '').trim().toLowerCase();
-        if (!ordName || !meName) return false;
-        return ordName.includes(meName) || meName.includes(ordName);
-      });
+    const salesScope = getDataScope(currentUser, 'sales', roleList);
+    if (salesScope !== 'all') {
+      return ordersForCurrentView.filter((ord) =>
+        isOwnerInUserScope(
+          currentUser,
+          'sales',
+          {
+            id: ord.salespersonId,
+            name: ord.salespersonName,
+            email: ord.salespersonEmail,
+          },
+          staffList,
+          roleList
+        )
+      );
     }
     return ordersForCurrentView;
-  }, [ordersForCurrentView, currentUser, roleList]);
+  }, [ordersForCurrentView, currentUser, staffList, roleList]);
 
   // Today sales amount for Navbar badge
   const todaySalesAmount = useMemo(() => {

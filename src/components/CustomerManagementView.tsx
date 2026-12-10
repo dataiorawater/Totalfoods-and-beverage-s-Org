@@ -1,5 +1,10 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { hasPermission, isOwnDataScope, isUserInTeam } from '../services/permissions';
+import {
+  getDataScope,
+  getScopedTeamMembers,
+  hasPermission,
+  isUserInTeam,
+} from '../services/permissions';
 import {
   UserPlus,
   Users,
@@ -124,10 +129,17 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     index: number;
   } | null>(null);
 
-  // Sales data scope: 'all' sees all routes/customers; 'own' sees only assigned routes/customers
-  const canViewAllRoutes = !isOwnDataScope(currentUser, 'sales');
+  // Sales data scope: 'all' sees all; 'team' sees only team members; 'own' sees only self
+  const salesScope = getDataScope(currentUser, 'sales');
+  const isTeamScope = salesScope === 'team';
+  const canViewAllRoutes = salesScope !== 'own';
 
-  // Call Plan & Daily Route Filters (default to 'all' so customer directory & search work immediately across all customers)
+  const scopedTeamMembers = useMemo(() => {
+    if (!isTeamScope || !currentUser) return [];
+    return getScopedTeamMembers(currentUser, staffList, 'sales');
+  }, [isTeamScope, currentUser, staffList]);
+
+  // Call Plan & Daily Route Filters (default to 'all' so customer directory & search work immediately across authorized customers)
   const [filterMode, setFilterMode] = useState<'today' | 'all' | 'by_route'>('all');
   const [selectedRouteId, setSelectedRouteId] = useState<string>('all');
   const [selectedSales, setSelectedSales] = useState<string>(
@@ -144,9 +156,14 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   }, [searchQuery, filterMode, selectedRouteId, selectedSales]);
 
   const scopedRoutes = useMemo(() => {
-    const filtered = canViewAllRoutes
-      ? routes
-      : routes.filter((r) => doesRouteBelongToUser(r, currentUser));
+    const filtered =
+      salesScope === 'all'
+        ? routes
+        : isTeamScope
+          ? routes.filter((r) =>
+              scopedTeamMembers.some((member) => doesRouteBelongToUser(r, member))
+            )
+          : routes.filter((r) => doesRouteBelongToUser(r, currentUser));
     return [...filtered].sort((a, b) => {
       const idCmp = String(a.id || '').localeCompare(String(b.id || ''), undefined, {
         numeric: true,
@@ -155,15 +172,22 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
       if (idCmp !== 0) return idCmp;
       return String(a.name || '').localeCompare(String(b.name || ''), 'th');
     });
-  }, [canViewAllRoutes, routes, currentUser]);
+  }, [salesScope, isTeamScope, scopedTeamMembers, routes, currentUser]);
 
   const scopedCustomers = useMemo(() => {
-    if (canViewAllRoutes) return customers;
+    if (salesScope === 'all') return customers;
     if (!currentUser) return [];
+    if (isTeamScope) {
+      return customers.filter((c) =>
+        scopedTeamMembers.some((member) =>
+          isCustomerBelongingToUser(c, member, scopedRoutes, routes)
+        )
+      );
+    }
     return customers.filter((c) =>
       isCustomerBelongingToUser(c, currentUser, scopedRoutes, routes)
     );
-  }, [canViewAllRoutes, customers, currentUser, scopedRoutes, routes]);
+  }, [salesScope, isTeamScope, scopedTeamMembers, customers, currentUser, scopedRoutes, routes]);
 
   // Routes available in the 'ตามสายการเข้าเยี่ยม' filter dropdown, scoped by selected salesperson
   const routesForRouteFilter = useMemo(() => {
@@ -197,9 +221,19 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     }
   }, [canViewAllRoutes, currentUser?.id, currentUser?.name]);
 
-  // Unique sales reps list for filter dropdown (admin/manager only)
+  // Unique sales reps list for filter dropdown (scoped to team when sales scope is 'team')
   const salesOptions = useMemo(() => {
     const names = new Set<string>();
+    if (isTeamScope) {
+      scopedTeamMembers.forEach((s) => {
+        if (s.name) names.add(s.name);
+      });
+      scopedRoutes.forEach((r) => {
+        if (r.salesrepName) names.add(r.salesrepName);
+      });
+      if (currentUser?.name) names.add(currentUser.name);
+      return Array.from(names).sort((a, b) => a.localeCompare(b, 'th'));
+    }
     routes.forEach((r) => {
       if (r.salesrepName) names.add(r.salesrepName);
     });
@@ -208,7 +242,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     });
     if (currentUser?.name) names.add(currentUser.name);
     return Array.from(names);
-  }, [routes, staffList, currentUser]);
+  }, [isTeamScope, scopedTeamMembers, scopedRoutes, routes, staffList, currentUser]);
 
   const effectiveSelectedSales = canViewAllRoutes ? selectedSales : 'all';
 

@@ -56,9 +56,14 @@ import {
   computeEffectiveAccess,
   countActiveUserManagers,
   formatRoleShortName,
+  getDataScope,
   getDefaultRoleTemplate,
   getRoleColorStyle,
+  getSalesDivisionLabel,
+  getScopedTeamMembers,
   getTeamGroupLabel,
+  getUserSalesDivision,
+  isTeamSupervisorRole,
   mergeRolesWithDefaults,
   normalizeUserOverridesAgainstRole,
   resolveRoleDefinition,
@@ -121,6 +126,42 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
   const normalizedRoles = useMemo(() => mergeRolesWithDefaults(roleList), [roleList]);
 
+  const isTeamScopedManager = useMemo(() => {
+    const scope = getDataScope(currentUser, 'sales', normalizedRoles);
+    return scope === 'team' || isTeamSupervisorRole(currentUser.role);
+  }, [currentUser, normalizedRoles]);
+
+  const managerDivision = useMemo(() => getUserSalesDivision(currentUser), [currentUser]);
+  const managerDivisionLabel = useMemo(
+    () => getSalesDivisionLabel(managerDivision),
+    [managerDivision]
+  );
+
+  // Guardrail: team-scoped supervisors only see/manage accounts within their own division
+  const visibleStaffPool = useMemo(() => {
+    if (!isTeamScopedManager) return staffList;
+    return getScopedTeamMembers(currentUser, staffList, 'sales', normalizedRoles);
+  }, [isTeamScopedManager, currentUser, staffList, normalizedRoles]);
+
+  const assignableRoles = useMemo(() => {
+    if (!isTeamScopedManager) return normalizedRoles;
+    if (managerDivision) {
+      const divRoles = normalizedRoles.filter(
+        (r) => getUserSalesDivision(r.id) === managerDivision
+      );
+      if (divRoles.length > 0) return divRoles;
+    }
+    const myRole = resolveRoleDefinition(currentUser.role, normalizedRoles);
+    return [myRole];
+  }, [isTeamScopedManager, managerDivision, normalizedRoles, currentUser.role]);
+
+  // Force team-scoped managers onto the Users sub-tab (global Role templates are Admin/Manager/Company Supervisor only)
+  useEffect(() => {
+    if (isTeamScopedManager && subTab === 'roles') {
+      setSubTab('users');
+    }
+  }, [isTeamScopedManager, subTab]);
+
   const roleUsageCountMap = useMemo(() => {
     const counts = new Map<string, number>();
     for (const u of staffList) {
@@ -132,7 +173,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
   const filteredStaffList = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
-    return staffList.filter((u) => {
+    return visibleStaffPool.filter((u) => {
       const roleDef = resolveRoleDefinition(u.role, normalizedRoles);
       if (userRoleFilter !== 'all' && roleDef.id !== userRoleFilter) return false;
       if (!q) return true;
@@ -142,7 +183,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [staffList, userSearch, userRoleFilter, normalizedRoles]);
+  }, [visibleStaffPool, userSearch, userRoleFilter, normalizedRoles]);
 
   const selectedFormRoleDef = useMemo(
     () => resolveRoleDefinition(formRole, normalizedRoles),
@@ -171,7 +212,11 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   // ============================================================
 
   const handleStartAddUser = () => {
-    const defaultRole = resolveRoleDefinition('sales_preorder', normalizedRoles);
+    const defaultRoleId =
+      isTeamScopedManager && managerDivision === 'motorcycle'
+        ? 'sales_motorcycle'
+        : 'sales_preorder';
+    const defaultRole = resolveRoleDefinition(defaultRoleId, normalizedRoles);
     setEditingUser(null);
     setFormEmail('');
     setFormName('');
@@ -228,7 +273,17 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
     const isEdit = Boolean(editingUser);
     const roleDef = resolveRoleDefinition(formRole, normalizedRoles);
-    const cleanedOverrides = normalizeUserOverridesAgainstRole(formOverrides, roleDef);
+    if (isTeamScopedManager && !assignableRoles.some((r) => r.id === roleDef.id)) {
+      onShowToast(
+        'error',
+        'ไม่มีสิทธิ์กำหนดบทบาทนี้',
+        `หัวหน้างานทีม${managerDivisionLabel ? ` ${managerDivisionLabel}` : ''}สามารถกำหนดบทบาทได้เฉพาะในทีมของตนเองเท่านั้น`
+      );
+      return;
+    }
+    const cleanedOverrides = isTeamScopedManager
+      ? editingUser?.permissionOverrides
+      : normalizeUserOverridesAgainstRole(formOverrides, roleDef);
 
     const userToSave: StaffUser = {
       id: isEdit ? editingUser!.id : `staff-${Date.now()}`,
@@ -666,23 +721,29 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
               }`}
             >
               <Users className={`w-3.5 h-3.5 ${subTab === 'users' ? 'text-blue-600' : 'text-slate-400'}`} />
-              <span>ผู้ใช้งาน ({staffList.length})</span>
+              <span>
+                {isTeamScopedManager
+                  ? `สมาชิกทีม${managerDivisionLabel ? ` ${managerDivisionLabel}` : ''} (${visibleStaffPool.length})`
+                  : `ผู้ใช้งาน (${visibleStaffPool.length})`}
+              </span>
             </button>
-            <button
-              id="tab-rbac-roles"
-              type="button"
-              role="tab"
-              aria-selected={subTab === 'roles'}
-              onClick={() => setSubTab('roles')}
-              className={`px-4 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums inline-flex items-center gap-2 ${
-                subTab === 'roles'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <SlidersHorizontal className={`w-3.5 h-3.5 ${subTab === 'roles' ? 'text-blue-600' : 'text-slate-400'}`} />
-              <span>บทบาทและแม่แบบสิทธิ์ ({normalizedRoles.length})</span>
-            </button>
+            {!isTeamScopedManager && (
+              <button
+                id="tab-rbac-roles"
+                type="button"
+                role="tab"
+                aria-selected={subTab === 'roles'}
+                onClick={() => setSubTab('roles')}
+                className={`px-4 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums inline-flex items-center gap-2 ${
+                  subTab === 'roles'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <SlidersHorizontal className={`w-3.5 h-3.5 ${subTab === 'roles' ? 'text-blue-600' : 'text-slate-400'}`} />
+                <span>บทบาทและแม่แบบสิทธิ์ ({normalizedRoles.length})</span>
+              </button>
+            )}
           </div>
 
           {subTab === 'users' && (
@@ -704,7 +765,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer"
               >
                 <option value="all">ทุกบทบาท</option>
-                {normalizedRoles.map((r) => (
+                {assignableRoles.map((r) => (
                   <option key={r.id} value={r.id}>
                     {formatRoleShortName(r.name)}
                   </option>
@@ -724,7 +785,10 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums">
                 <span className="font-semibold text-slate-700">
-                  แสดง {filteredStaffList.length} จาก {staffList.length} บัญชี
+                  แสดง {filteredStaffList.length} จาก {visibleStaffPool.length} บัญชี
+                  {isTeamScopedManager && managerDivisionLabel
+                    ? ` (เฉพาะทีม ${managerDivisionLabel})`
+                    : ''}
                 </span>
                 <span className="text-[11px]">แท็บ Google Sheets: {USERS_TAB_NAME}</span>
               </div>
@@ -931,14 +995,23 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                             ·
                           </span>
                           <span>
-                            ข้อมูลขาย: {role.scopes.sales === 'all' ? 'ทั้งบริษัท' : 'เฉพาะของตนเอง'}
+                            ข้อมูลขาย:{' '}
+                            {role.scopes.sales === 'all'
+                              ? 'ทั้งบริษัท'
+                              : role.scopes.sales === 'team'
+                                ? 'เฉพาะทีมของฉัน'
+                                : 'เฉพาะของตนเอง'}
                           </span>
                           <span aria-hidden="true" className="text-slate-300">
                             ·
                           </span>
                           <span>
                             ค่าใช้จ่าย:{' '}
-                            {role.scopes.expenses === 'all' ? 'ทั้งบริษัท' : 'เฉพาะของตนเอง'}
+                            {role.scopes.expenses === 'all'
+                              ? 'ทั้งบริษัท'
+                              : role.scopes.expenses === 'team'
+                                ? 'เฉพาะทีมของฉัน'
+                                : 'เฉพาะของตนเอง'}
                           </span>
                           <span aria-hidden="true" className="text-slate-300">
                             ·
@@ -1101,7 +1174,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                     onChange={(e) => handleFormRoleChange(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-semibold"
                   >
-                    {normalizedRoles.map((r) => (
+                    {assignableRoles.map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.name}
                       </option>
@@ -1224,8 +1297,12 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                       mode="user_override"
                       baseRole={selectedFormRoleDef}
                       overrides={formOverrides}
-                      disabled={selectedFormRoleDef.id === 'admin'}
-                      disabledNotice="บทบาทผู้ดูแลระบบสูงสุด (Admin) ถูกล็อกให้มีสิทธิ์ครบทุกฟังก์ชันเสมอ เพื่อป้องกันการล็อกระบบ"
+                      disabled={selectedFormRoleDef.id === 'admin' || isTeamScopedManager}
+                      disabledNotice={
+                        selectedFormRoleDef.id === 'admin'
+                          ? 'บทบาทผู้ดูแลระบบสูงสุด (Admin) ถูกล็อกให้มีสิทธิ์ครบทุกฟังก์ชันเสมอ เพื่อป้องกันการล็อกระบบ'
+                          : 'หัวหน้างานประจำทีมไม่สามารถแก้ไขสิทธิ์พิเศษเฉพาะบุคคลหรือขยายขอบเขตข้อมูลข้ามทีมได้ กรุณาติดต่อ Admin หรือผู้จัดการฝ่าย'
+                      }
                       onChangeOverrides={setFormOverrides}
                     />
                   </div>

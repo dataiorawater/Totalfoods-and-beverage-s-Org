@@ -2,7 +2,15 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Order, OrderStatus, StaffUser } from '../types';
 import { getLineShareUrl } from '../services/lineNotify';
 import { parseDateRobust } from '../utils/dateUtils';
-import { hasPermission, isOwnDataScope } from '../services/permissions';
+import {
+  getDataScope,
+  getSalesDivisionLabel,
+  getUserSalesDivision,
+  hasPermission,
+  isMotorcycleSalesRole,
+  isOwnerInUserScope,
+  matchesStaffRecordIdentity,
+} from '../services/permissions';
 import {
   Search,
   Phone,
@@ -15,6 +23,7 @@ import {
   XCircle,
   Calendar,
   User,
+  Users,
   Package,
   FileSpreadsheet,
   MapPin,
@@ -49,48 +58,63 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('all');
   const [salespersonFilter, setSalespersonFilter] = useState<string>('all');
+  const [ownerViewMode, setOwnerViewMode] = useState<'team' | 'mine'>('team');
   const [visibleCount, setVisibleCount] = useState<number>(25);
 
   // Reset pagination when filters change
   useEffect(() => {
     setVisibleCount(25);
-  }, [searchTerm, statusFilter, dateFilter, salespersonFilter]);
+  }, [searchTerm, statusFilter, dateFilter, salespersonFilter, ownerViewMode]);
 
-  // 1. Filter orders strictly for current salesperson if sales data scope is 'own'
-  const isSalesRole = isOwnDataScope(currentUser, 'sales');
-  const isSalesMotocycleRole = currentUser.role === 'sales_motorcycle';
+  // 1. Scope orders strictly according to user's sales data scope ('own' | 'team' | 'all')
+  const salesScope = getDataScope(currentUser, 'sales');
+  const isOwnScope = salesScope === 'own';
+  const isTeamScope = salesScope === 'team';
+  const isSalesMotocycleRole = isMotorcycleSalesRole(currentUser.role);
+  const divisionLabel = getSalesDivisionLabel(getUserSalesDivision(currentUser));
+
+  const scopeAuthorizedOrders = useMemo(() => {
+    if (salesScope === 'all') return orders;
+    return orders.filter((ord) =>
+      isOwnerInUserScope(currentUser, 'sales', {
+        id: ord.salespersonId,
+        name: ord.salespersonName,
+        email: ord.salespersonEmail,
+      })
+    );
+  }, [orders, currentUser, salesScope]);
+
+  const myOwnOrders = useMemo(() => {
+    return scopeAuthorizedOrders.filter((ord) =>
+      matchesStaffRecordIdentity(currentUser, {
+        id: ord.salespersonId,
+        name: ord.salespersonName,
+        email: ord.salespersonEmail,
+      })
+    );
+  }, [scopeAuthorizedOrders, currentUser]);
 
   const baseOrders = useMemo(() => {
-    if (isSalesRole) {
-      const meName = String(currentUser.name || '').trim().toLowerCase();
-      const meEmail = String(currentUser.email || '').trim().toLowerCase();
-      return orders.filter((ord) => {
-        if (ord.salespersonId && ord.salespersonId === currentUser.id) return true;
-        if (
-          meEmail &&
-          ord.salespersonEmail &&
-          ord.salespersonEmail.trim().toLowerCase() === meEmail
-        ) {
-          return true;
-        }
-        const ordName = String(ord.salespersonName || '').trim().toLowerCase();
-        if (!ordName || !meName) return false;
-        return ordName.includes(meName) || meName.includes(ordName);
-      });
+    if (isOwnScope || ownerViewMode === 'mine') {
+      return myOwnOrders;
     }
-    return orders;
-  }, [orders, currentUser, isSalesRole]);
+    return scopeAuthorizedOrders;
+  }, [isOwnScope, ownerViewMode, myOwnOrders, scopeAuthorizedOrders]);
 
-  // Extract all distinct salespersons for Admin filter
+  // Extract distinct salespersons strictly within authorized scope
   const distinctSalespersons = useMemo(() => {
     const map = new Map<string, string>();
-    orders.forEach((o) => {
-      if (o.salespersonId && o.salespersonName) {
-        map.set(o.salespersonId, o.salespersonName);
+    scopeAuthorizedOrders.forEach((o) => {
+      const key = String(o.salespersonId || o.salespersonName || '').trim();
+      const label = String(o.salespersonName || o.salespersonId || '').trim();
+      if (key && label) {
+        map.set(key, label);
       }
     });
-    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [orders]);
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'th'));
+  }, [scopeAuthorizedOrders]);
 
   // 2. Filter by search, status, and date
   const filteredOrders = useMemo(() => {
@@ -98,9 +122,12 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
       // Status filter
       if (statusFilter !== 'all' && ord.status !== statusFilter) return false;
 
-      // Salesperson filter (for Admin / Manager view)
-      if (!isSalesRole && salespersonFilter !== 'all' && ord.salespersonId !== salespersonFilter) {
-        return false;
+      // Salesperson filter (for Team / Company view)
+      if (!isOwnScope && ownerViewMode !== 'mine' && salespersonFilter !== 'all') {
+        const ordKey = String(ord.salespersonId || ord.salespersonName || '').trim();
+        if (ordKey !== salespersonFilter && ord.salespersonName !== salespersonFilter) {
+          return false;
+        }
       }
 
       // Date filter
@@ -142,7 +169,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
 
       return true;
     });
-  }, [baseOrders, statusFilter, isSalesRole, salespersonFilter, dateFilter, searchTerm]);
+  }, [baseOrders, statusFilter, isOwnScope, ownerViewMode, salespersonFilter, dateFilter, searchTerm]);
 
   // Status Badge Component
   const getStatusBadge = (status: OrderStatus, size: 'sm' | 'base' = 'sm') => {
@@ -221,11 +248,13 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
               รายการออเดอร์
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {isSalesMotocycleRole
-                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการ (ดึงข้อมูลจาก Total_DB_Online)`
-                : isSalesRole
-                  ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการในความรับผิดชอบของคุณ`
-                  : `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการทั้งหมดในระบบ`}
+              {isOwnScope || ownerViewMode === 'mine'
+                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการเฉพาะของคุณ${isSalesMotocycleRole ? ' (Total_DB_Online)' : ''}`
+                : isTeamScope
+                  ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการทั้งหมดในทีม${divisionLabel ? ` ${divisionLabel}` : ''}${isSalesMotocycleRole ? ' (Total_DB_Online)' : ''}`
+                  : isSalesMotocycleRole
+                    ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการ (ดึงข้อมูลจาก Total_DB_Online)`
+                    : `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการทั้งหมดในระบบ`}
             </p>
           </div>
         </div>
@@ -245,6 +274,70 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
 
       {/* Top Filter & Search Controls */}
       <div className="bg-white p-2.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-xs space-y-2.5">
+        {/* My Orders vs Team/All Orders Switcher */}
+        {!isOwnScope && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl gap-1 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => setOwnerViewMode('team')}
+                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  ownerViewMode === 'team'
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isTeamScope
+                    ? divisionLabel
+                      ? `ออเดอร์ทีม ${divisionLabel}`
+                      : 'ออเดอร์ทั้งทีม'
+                    : 'ออเดอร์ทั้งหมด'}
+                </span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold tabular-nums ${
+                    ownerViewMode === 'team'
+                      ? 'bg-blue-50 text-blue-700'
+                      : 'bg-slate-200/80 text-slate-600'
+                  }`}
+                >
+                  {scopeAuthorizedOrders.length.toLocaleString()}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOwnerViewMode('mine');
+                  setSalespersonFilter('all');
+                }}
+                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  ownerViewMode === 'mine'
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <User className="w-3.5 h-3.5 shrink-0" />
+                <span>เฉพาะออเดอร์ของฉัน</span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold tabular-nums ${
+                    ownerViewMode === 'mine'
+                      ? 'bg-blue-50 text-blue-700'
+                      : 'bg-slate-200/80 text-slate-600'
+                  }`}
+                >
+                  {myOwnOrders.length.toLocaleString()}
+                </span>
+              </button>
+            </div>
+            {isTeamScope && (
+              <span className="text-[11px] font-semibold text-slate-500">
+                ขอบเขตข้อมูล: เฉพาะทีม{divisionLabel ? ` ${divisionLabel}` : 'ของคุณ'}
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Search Bar & Dropdowns Row */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
           {/* Search Bar */}
@@ -288,8 +381,8 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
               </select>
             </div>
 
-            {/* Admin / Manager Salesperson Filter */}
-            {!isSalesRole && (
+            {/* Team / Company Salesperson Filter */}
+            {!isOwnScope && ownerViewMode !== 'mine' && (
               <div className="relative flex-1 sm:w-48">
                 <User className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <select
@@ -298,7 +391,11 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
                   onChange={(e) => setSalespersonFilter(e.target.value)}
                   className="w-full pl-8 pr-2.5 py-1.5 sm:py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-pointer focus:ring-2 focus:ring-blue-500 focus:bg-white shadow-2xs truncate"
                 >
-                  <option value="all">เซลล์ทุกคน ({orders.length})</option>
+                  <option value="all">
+                    {isTeamScope
+                      ? `ทุกคนในทีม (${scopeAuthorizedOrders.length})`
+                      : `เซลล์ทุกคน (${scopeAuthorizedOrders.length})`}
+                  </option>
                   {distinctSalespersons.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
@@ -440,10 +537,12 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
             <Package className="w-7 h-7 sm:w-8 sm:h-8" />
           </div>
           <h3 className="text-base font-bold text-slate-800">
-            {isSalesRole ? 'ไม่พบออเดอร์ของคุณ' : 'ไม่พบรายการออเดอร์ที่ค้นหา'}
+            {isOwnScope || ownerViewMode === 'mine'
+              ? 'ไม่พบออเดอร์ของคุณ'
+              : 'ไม่พบรายการออเดอร์ที่ค้นหา'}
           </h3>
           <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-sm mx-auto leading-relaxed">
-            {isSalesRole
+            {isOwnScope || ownerViewMode === 'mine'
               ? 'คุณยังไม่มีออเดอร์ในเงื่อนไขการค้นหานี้ สามารถกดปุ่มลงออเดอร์ใหม่ด้านบนเพื่อสร้างรายการได้ทันที'
               : 'ลองปรับเปลี่ยนตัวกรองค้นหา หรือกดปุ่มลงออเดอร์ใหม่ด้านบน'}
           </p>
