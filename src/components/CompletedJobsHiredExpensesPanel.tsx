@@ -4045,15 +4045,14 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                 <table className="w-full min-w-[1040px] table-fixed text-[10px] leading-tight border-collapse border border-slate-300">
                   {isAccountingView ? (
                     <colgroup>
-                      <col style={{ width: '2.6%' }} />
-                      <col style={{ width: '6.0%' }} />
-                      <col style={{ width: '8.4%' }} />
-                      <col style={{ width: '6.0%' }} />
-                      <col style={{ width: '8.4%' }} />
-                      <col style={{ width: '9.8%' }} />
-                      <col style={{ width: '9.4%' }} />
-                      <col style={{ width: '7.0%' }} />
-                      <col style={{ width: '12.2%' }} />
+                      <col style={{ width: '2.8%' }} />
+                      <col style={{ width: '6.2%' }} />
+                      <col style={{ width: '9.0%' }} />
+                      <col style={{ width: '6.4%' }} />
+                      <col style={{ width: '9.2%' }} />
+                      <col style={{ width: '11.2%' }} />
+                      <col style={{ width: '11.0%' }} />
+                      <col style={{ width: '14.0%' }} />
                       <col style={{ width: '4.6%' }} />
                       <col style={{ width: '5.6%' }} />
                       <col style={{ width: '6.6%' }} />
@@ -4091,7 +4090,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                       <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">สถานที่</th>
                       {isAccountingView ? (
                         <>
-                          <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">รหัสสินค้า</th>
                           <th className="border border-slate-700 py-1 px-1.5 text-left whitespace-nowrap">ชื่อสินค้า</th>
                           <th className="border border-slate-700 py-1 px-1 text-right whitespace-nowrap">จำนวน</th>
                         </>
@@ -4167,11 +4165,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                                       </td>
                                     </>
                                   )}
-                                  <td className="border border-slate-300 py-0.5 px-1.5 font-mono font-bold text-slate-800">
-                                    <div className="truncate" title={line.sku}>
-                                      {line.sku}
-                                    </div>
-                                  </td>
                                   <td className="border border-slate-300 py-0.5 px-1.5">
                                     <div className="truncate" title={line.productName}>
                                       {line.productName}
@@ -4271,7 +4264,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   <tfoot>
                     {isAccountingView ? (
                       <tr className="bg-slate-100 font-bold">
-                        <td colSpan={9} className="border border-slate-300 py-1 px-2 text-right whitespace-nowrap">
+                        <td colSpan={8} className="border border-slate-300 py-1 px-2 text-right whitespace-nowrap">
                           รวมทั้งสิ้น ({formatInt(printRows.length)} รายการ)
                         </td>
                         <td className="border border-slate-300 py-1 px-1 text-right tabular-nums whitespace-nowrap">
