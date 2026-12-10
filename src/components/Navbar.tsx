@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { TotalEmblem } from './TotalLogo';
 import {
   Plus,
@@ -12,7 +12,6 @@ import {
   MapPin,
   Navigation,
   Wallet,
-  Menu,
   X,
   ShieldCheck,
   CircleDollarSign,
@@ -148,6 +147,34 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       onSetMobileMenuOpen(open);
     } else {
       setInternalMobileMenuOpen(open);
+    }
+  };
+  const drawerTouchStartXRef = useRef<number | null>(null);
+  const drawerTouchStartYRef = useRef<number | null>(null);
+
+  const handleDrawerTouchStart = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    drawerTouchStartXRef.current = touch.clientX;
+    drawerTouchStartYRef.current = touch.clientY;
+  };
+
+  const handleDrawerTouchEnd = (e: React.TouchEvent) => {
+    const startX = drawerTouchStartXRef.current;
+    const startY = drawerTouchStartYRef.current;
+    drawerTouchStartXRef.current = null;
+    drawerTouchStartYRef.current = null;
+    const touch = e.changedTouches[0];
+    if (startX === null || startY === null || !touch) return;
+
+    const deltaX = touch.clientX - startX;
+    const deltaY = Math.abs(touch.clientY - startY);
+    if (Math.abs(deltaX) < 36 || Math.abs(deltaX) < deltaY * 1.2) return;
+
+    if (!isMobileMenuOpen && deltaX > 36) {
+      setIsMobileMenuOpen(true);
+    } else if (isMobileMenuOpen && deltaX < -36) {
+      setIsMobileMenuOpen(false);
     }
   };
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
@@ -892,80 +919,129 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         )}
       </nav>
 
-      {/* MOBILE MORE MENU OVERLAY (Style 3 Dark Obsidian Left Drawer) */}
-      {isMobileMenuOpen && (
-        <div
-          className="lg:hidden fixed inset-0 z-50 flex justify-start bg-slate-950/60 animate-in fade-in duration-150"
-          onClick={() => setIsMobileMenuOpen(false)}
+      {/* MOBILE MORE MENU: Backdrop + Smooth Slide-Out Left Drawer with Edge Pull-Tab ("ติ่งขอบจอ") */}
+      <div
+        aria-hidden={!isMobileMenuOpen}
+        onClick={() => setIsMobileMenuOpen(false)}
+        className={`lg:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] transition-opacity duration-300 ${
+          isMobileMenuOpen
+            ? 'opacity-100 pointer-events-auto'
+            : 'opacity-0 pointer-events-none'
+        }`}
+      />
+
+      <div
+        role="dialog"
+        aria-modal={isMobileMenuOpen}
+        aria-label="เมนูเพิ่มเติม"
+        onTouchStart={handleDrawerTouchStart}
+        onTouchEnd={handleDrawerTouchEnd}
+        className={`lg:hidden fixed inset-y-0 left-0 w-[82vw] max-w-[320px] transition-transform duration-300 ease-out will-change-transform ${
+          isMobileMenuOpen ? 'z-50 translate-x-0' : 'z-40 -translate-x-full'
+        }`}
+      >
+        {/* Protruding Left-Edge Pull Tab ("ติ่งขอบจอ") */}
+        <button
+          id="mobile-edge-more-tab"
+          type="button"
+          onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+          aria-expanded={isMobileMenuOpen}
+          aria-label={isMobileMenuOpen ? 'ซ่อนเมนูเพิ่มเติม' : 'เปิดเมนูเพิ่มเติม'}
+          title={isMobileMenuOpen ? 'ซ่อนเมนูเพิ่มเติม' : 'เปิดเมนูเพิ่มเติม'}
+          className={`absolute left-full top-1/2 -translate-y-1/2 flex flex-col items-center justify-center gap-1 w-8 py-3 px-0.5 rounded-r-2xl border border-l-0 transition-all duration-200 cursor-pointer select-none touch-pan-y active:scale-95 ${
+            isMobileMenuOpen
+              ? 'bg-[#0F172A] text-white border-slate-700 shadow-[6px_0_20px_-4px_rgba(15,23,42,0.55)]'
+              : 'bg-[#0F172A]/90 hover:bg-[#0F172A] text-slate-100 border-slate-700/90 shadow-[4px_0_16px_-2px_rgba(15,23,42,0.4)] backdrop-blur-md'
+          }`}
         >
-          <div
-            className="bg-[#0F172A] text-slate-200 w-[82vw] max-w-[320px] h-full shadow-2xl border-r border-slate-800 flex flex-col animate-in slide-in-from-left duration-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between sticky top-0 bg-[#0F172A] z-10">
-              <h2 className="text-base font-semibold text-white">เมนูเพิ่มเติม</h2>
+          <span
+            className={`w-1 h-4 rounded-full transition-colors ${
+              isMobileMenuOpen ? 'bg-slate-500' : 'bg-[#3B82F6]'
+            }`}
+          />
+          {isMobileMenuOpen ? (
+            <ChevronLeft className="w-4 h-4 text-slate-200 shrink-0" />
+          ) : (
+            <ChevronRight className="w-4 h-4 text-[#60A5FA] shrink-0" />
+          )}
+          <span className="text-[9px] font-semibold leading-none tracking-tight text-slate-200">
+            {isMobileMenuOpen ? 'ปิด' : 'เมนู'}
+          </span>
+        </button>
+
+        {/* Drawer Panel */}
+        <div
+          aria-hidden={!isMobileMenuOpen}
+          className={`bg-[#0F172A] text-slate-200 w-full h-full shadow-2xl border-r border-slate-800 flex flex-col overflow-hidden ${
+            isMobileMenuOpen ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
+          <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between sticky top-0 bg-[#0F172A] z-10">
+            <h2 className="text-base font-semibold text-white">เมนูเพิ่มเติม</h2>
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen(false)}
+              aria-label="ปิดเมนูเพิ่มเติม"
+              tabIndex={isMobileMenuOpen ? 0 : -1}
+              className="p-2 text-slate-400 hover:text-white hover:bg-white/[0.08] rounded-full transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="p-4 overflow-y-auto sidebar-scrollbar space-y-5 pb-[max(2rem,env(safe-area-inset-bottom))]">
+            {canCreateOrder && (
               <button
                 type="button"
-                onClick={() => setIsMobileMenuOpen(false)}
-                aria-label="ปิดเมนูเพิ่มเติม"
-                className="p-2 text-slate-400 hover:text-white hover:bg-white/[0.08] rounded-full transition-colors cursor-pointer"
+                onClick={() => {
+                  onOpenNewOrder();
+                  setIsMobileMenuOpen(false);
+                }}
+                tabIndex={isMobileMenuOpen ? 0 : -1}
+                className="w-full py-2.5 px-3.5 rounded-xl bg-white hover:bg-slate-100 text-[#0F172A] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <Plus className="w-4 h-4 text-[#2563EB]" />
+                <span>ลงออเดอร์ใหม่</span>
               </button>
-            </div>
+            )}
 
-            <div className="p-4 overflow-y-auto sidebar-scrollbar space-y-5 pb-[max(2rem,env(safe-area-inset-bottom))]">
-              {canCreateOrder && (
+            {navGroups.map((group) => {
+              if (group.items.length === 0) return null;
+
+              return (
+                <div key={group.key}>
+                  <div className="px-3.5 mb-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      {group.label}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {group.items.map(renderMobileDrawerItem)}
+                  </div>
+                </div>
+              );
+            })}
+
+            {sheetsConfig?.spreadsheetId && onRefreshDatabase && (
+              <div className="pt-3 border-t border-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => {
-                    onOpenNewOrder();
+                    onRefreshDatabase();
                     setIsMobileMenuOpen(false);
                   }}
-                  className="w-full py-2.5 px-3.5 rounded-xl bg-white hover:bg-slate-100 text-[#0F172A] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  disabled={isLoadingData}
+                  tabIndex={isMobileMenuOpen ? 0 : -1}
+                  className="w-full py-2.5 bg-white/[0.08] hover:bg-white/[0.12] rounded-xl text-xs font-semibold text-white flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  <Plus className="w-4 h-4 text-[#2563EB]" />
-                  <span>ลงออเดอร์ใหม่</span>
+                  <RefreshCw className={`w-3.5 h-3.5 text-[#3B82F6] ${isLoadingData ? 'animate-spin' : ''}`} />
+                  <span>{isLoadingData ? 'กำลังซิงค์ฐานข้อมูล...' : 'รีเฟรชฐานข้อมูล'}</span>
                 </button>
-              )}
-
-              {navGroups.map((group) => {
-                if (group.items.length === 0) return null;
-
-                return (
-                  <div key={group.key}>
-                    <div className="px-3.5 mb-1.5">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                        {group.label}
-                      </span>
-                    </div>
-                    <div className="space-y-1">
-                      {group.items.map(renderMobileDrawerItem)}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {sheetsConfig?.spreadsheetId && onRefreshDatabase && (
-                <div className="pt-3 border-t border-white/[0.08]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onRefreshDatabase();
-                      setIsMobileMenuOpen(false);
-                    }}
-                    disabled={isLoadingData}
-                    className="w-full py-2.5 bg-white/[0.08] hover:bg-white/[0.12] rounded-xl text-xs font-semibold text-white flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 text-[#3B82F6] ${isLoadingData ? 'animate-spin' : ''}`} />
-                    <span>{isLoadingData ? 'กำลังซิงค์ฐานข้อมูล...' : 'รีเฟรชฐานข้อมูล'}</span>
-                  </button>
-                </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
-      )}
+      </div>
     </>
   );
 });
