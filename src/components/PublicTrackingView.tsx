@@ -163,7 +163,8 @@ function extractSafeErrorMessage(payload: any, status: number): string {
         errCode === '503' ||
         errCode === '504'
       ) {
-        return 'ระบบหลังบ้านกำลังโหลดข้อมูลนานเกินกำหนดหรือขัดข้องชั่วคราว กรุณากดค้นหาใหม่อีกครั้ง';
+        const codeSuffix = status ? ` (รหัส ${status})` : '';
+        return `ระบบหลังบ้านกำลังโหลดข้อมูลนานเกินกำหนดหรือขัดข้องชั่วคราว${codeSuffix} กรุณากดค้นหาใหม่อีกครั้ง`;
       }
       if (errMsg) {
         return `ไม่สามารถตรวจสอบข้อมูลได้ชั่วคราว (${errMsg})`;
@@ -418,10 +419,11 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
 
     (async () => {
       try {
-        const res = await fetch('/api/public/track-photos', {
+        const res = await fetch('/api/public/track?action=photos', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({
+            action: 'photos',
             orderNumber: activeAuth.orderNumber,
             phoneLast4: activeAuth.phoneLast4 || undefined,
             k: activeAuth.token || undefined,

@@ -127,14 +127,24 @@ function doPost(e) {
 
           const searchCol = keyCol1Based || 1;
           const colRange = sh.getRange(2, searchCol, lastRow - 1, 1);
-          const matches = colRange.createTextFinder(cleanOrder).matchCase(false).findAll();
+          let matches = colRange
+            .createTextFinder(cleanOrder)
+            .matchCase(false)
+            .matchEntireCell(true)
+            .findAll();
+          if (!matches || matches.length === 0) {
+            matches = colRange
+              .createTextFinder(cleanOrder)
+              .matchCase(false)
+              .findAll();
+          }
           if (!matches || matches.length === 0) {
             return { headers: headers, rows: [] };
           }
 
           const seenRows = {};
           const matchedRows = [];
-          for (let m = 0; m < matches.length && matchedRows.length < 30; m++) {
+          for (let m = 0; m < matches.length && matchedRows.length < 20; m++) {
             const rIdx = matches[m].getRow();
             if (seenRows[rIdx]) continue;
             const rowVals = sh.getRange(rIdx, 1, 1, lastCol).getValues()[0];
@@ -183,35 +193,40 @@ function doPost(e) {
 
       const opsBook = openBook(onlineOpsSid);
       const onlineBook = openBook(onlineSid);
-      const salesBook = openBook(salesSid);
-      const mainBook = openBook(mainSid);
 
       const planHit = opsBook ? findRowsInTab(opsBook, "OnlineDeliveryPlan", 2, false) : null;
       const podHit = opsBook ? findRowsInTab(opsBook, "OnlineDeliveryPOD", 3, false) : null;
       const completedHit = onlineBook ? findRowsInTab(onlineBook, "Completed_Jobs", 1, false) : null;
       const activeHit = onlineBook ? findRowsInTab(onlineBook, "Jobs", 1, false) : null;
 
+      const onlineFoundCount =
+        (planHit ? planHit.rows.length : 0) +
+        (podHit ? podHit.rows.length : 0) +
+        (completedHit ? completedHit.rows.length : 0) +
+        (activeHit ? activeHit.rows.length : 0);
+
+      // Only open sales/main Orders tabs when needed (saves 2-3s on marketplace orders already found above)
+      const looksLikeSalesOrder = /^(ORD|PO|SO|MC|SM|PRE|SL)/i.test(normKey);
       let ordersHit = null;
-      const orderTabs = ["รายการออเดอร์ (Orders)", "Orders", "รายการออเดอร์", "ออเดอร์"];
-      const orderBooks = salesBook && salesSid !== mainSid ? [salesBook, mainBook] : [salesBook || mainBook];
-      for (let b = 0; b < orderBooks.length && (!ordersHit || ordersHit.rows.length === 0); b++) {
-        const bk = orderBooks[b];
-        if (!bk) continue;
-        for (let t = 0; t < orderTabs.length; t++) {
-          const hit = findRowsInTab(bk, orderTabs[t], 1, true);
-          if (hit) {
-            ordersHit = hit;
-            if (hit.rows.length > 0) break;
+      if (onlineFoundCount === 0 || looksLikeSalesOrder) {
+        const salesBook = openBook(salesSid);
+        const mainBook = salesSid === mainSid ? salesBook : openBook(mainSid);
+        const orderTabs = ["รายการออเดอร์ (Orders)", "Orders", "รายการออเดอร์", "ออเดอร์"];
+        const orderBooks = salesBook && salesSid !== mainSid ? [salesBook, mainBook] : [salesBook || mainBook];
+        for (let b = 0; b < orderBooks.length && (!ordersHit || ordersHit.rows.length === 0); b++) {
+          const bk = orderBooks[b];
+          if (!bk) continue;
+          for (let t = 0; t < orderTabs.length; t++) {
+            const hit = findRowsInTab(bk, orderTabs[t], 1, true);
+            if (hit) {
+              ordersHit = hit;
+              if (hit.rows.length > 0) break;
+            }
           }
         }
       }
 
-      const totalFound =
-        (planHit ? planHit.rows.length : 0) +
-        (podHit ? podHit.rows.length : 0) +
-        (completedHit ? completedHit.rows.length : 0) +
-        (activeHit ? activeHit.rows.length : 0) +
-        (ordersHit ? ordersHit.rows.length : 0);
+      const totalFound = onlineFoundCount + (ordersHit ? ordersHit.rows.length : 0);
 
       // Only load small lookup tables (Drivers, Products) when a matching order actually exists
       const driversValues = totalFound > 0 ? readCachedSmallTable(onlineSid, "Drivers", 900) : [];

@@ -2258,6 +2258,63 @@ async function startServer() {
     return res.json(result);
   });
 
+  // Unified POST /api/public/track?action=photos|link (matches self-contained Vercel function)
+  app.post('/api/public/track', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const queryAction = typeof req.query.action === 'string' ? req.query.action.toLowerCase() : '';
+    const bodyAction = typeof req.body?.action === 'string' ? req.body.action.toLowerCase() : '';
+    const mode = queryAction || bodyAction;
+    const clientIp = getRequestClientIp(req);
+
+    if (mode === 'photos') {
+      const orderNumber = typeof req.body?.orderNumber === 'string' ? req.body.orderNumber : '';
+      const phoneLast4 = typeof req.body?.phoneLast4 === 'string' ? req.body.phoneLast4 : '';
+      const token =
+        typeof req.body?.token === 'string'
+          ? req.body.token
+          : typeof req.body?.k === 'string'
+            ? req.body.k
+            : '';
+      const result = await lookupPublicTrackingPhotos(orderNumber, phoneLast4, token, clientIp);
+      if (!result.success) {
+        const status =
+          result.code === 'RATE_LIMITED'
+            ? 429
+            : result.code === 'INVALID_INPUT'
+              ? 400
+              : result.code === 'SERVER_ERROR'
+                ? 500
+                : 404;
+        return res.status(status).json(result);
+      }
+      return res.json(result);
+    }
+
+    if (mode === 'link') {
+      const orderNumber = typeof req.body?.orderNumber === 'string' ? req.body.orderNumber : '';
+      const verifyCode = typeof req.body?.verifyCode === 'string' ? req.body.verifyCode : '';
+      const result = await mintPublicTrackingToken(orderNumber, verifyCode, clientIp);
+      if (!result.success) {
+        const status =
+          result.code === 'RATE_LIMITED'
+            ? 429
+            : result.code === 'INVALID_INPUT'
+              ? 400
+              : result.code === 'SERVER_ERROR'
+                ? 500
+                : 404;
+        return res.status(status).json(result);
+      }
+      return res.json(result);
+    }
+
+    return res.status(400).json({
+      success: false,
+      code: 'INVALID_INPUT',
+      error: 'Invalid POST action',
+    });
+  });
+
   // Decoupled Lazy POD Photo Loader (re-verifies order + phone/postal/token on server)
   app.post('/api/public/track-photos', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');

@@ -10,6 +10,14 @@
   },
   "rewrites": [
     {
+      "source": "/api/public/track-photos",
+      "destination": "/api/public/track?action=photos"
+    },
+    {
+      "source": "/api/public/track-link",
+      "destination": "/api/public/track?action=link"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }

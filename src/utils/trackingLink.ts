@@ -115,10 +115,10 @@ export async function createCustomerTrackingLink(params: {
     try {
       const controller = new AbortController();
       const timer = window.setTimeout(() => controller.abort(), 8000);
-      const res = await fetch('/api/public/track-link', {
+      const res = await fetch('/api/public/track?action=link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ orderNumber: cleanOrder, verifyCode }),
+        body: JSON.stringify({ action: 'link', orderNumber: cleanOrder, verifyCode }),
         signal: controller.signal,
       });
       window.clearTimeout(timer);
