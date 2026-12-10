@@ -723,7 +723,7 @@ export interface HiredTransferSlip {
   localPreviewUrl?: string; // Ephemeral in-memory dataUrl for instant rendering / PDF
 }
 
-export type OnlineCustomerCaseTabType = 'daily' | 'pending_fix';
+export type OnlineCustomerCaseTabType = 'daily' | 'pending_fix' | 'complaint';
 
 export type OnlineCustomerCasePlatform =
   | 'Shopee'
@@ -742,12 +742,12 @@ export type OnlineCustomerCaseStatus =
 export interface OnlineCustomerCase {
   id: string;
   caseNumber: string; // รันอัตโนมัติ CASEYYYYMM#### เช่น CASE2026120001
-  tabType: OnlineCustomerCaseTabType; // 'daily' = ปัญหารายวัน, 'pending_fix' = ปัญหาที่ต้องแก้
+  tabType: OnlineCustomerCaseTabType; // 'daily' = ปัญหารายวัน, 'pending_fix' = ปัญหาที่ต้องแก้, 'complaint' = เรื่องร้องเรียน
   caseDate: string; // YYYY-MM-DD (date only)
   platform: OnlineCustomerCasePlatform;
   orderNumber: string;
   note: string;
-  status: OnlineCustomerCaseStatus | ''; // ว่างในแท็บ 1, 1 ใน 5 สถานะในแท็บ 2
+  status: OnlineCustomerCaseStatus | ''; // ว่างในแท็บ 1, 1 ใน 5 สถานะในแท็บ 2 และแท็บ 3
   createdAt: string;
   createdBy: string;
   updatedAt: string;
