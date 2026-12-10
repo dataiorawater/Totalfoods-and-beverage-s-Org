@@ -68,8 +68,6 @@ interface WarehouseCounterSalesViewProps {
 const DEFAULT_PAYMENT_METHODS = [
   'เงินสด',
   'โอนเงินเข้าบัญชี',
-  'QR พร้อมเพย์',
-  'บัตรเครดิต',
 ] as const;
 
 const CUSTOM_PAYMENT_METHODS_KEY = 'iora_warehouse_payment_methods_v1';
@@ -247,11 +245,28 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
     void loadBillsFromCloud(true);
   }, [loadBillsFromCloud]);
 
-  // Deduplicated & searchable product catalog (active products first)
+  // Deduplicated & searchable product catalog (unique product names only)
   const activeProducts = useMemo(() => {
-    return (products || [])
-      .filter((p) => p && p.name && p.isActive !== false)
-      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'th'));
+    const byName = new Map<string, Product>();
+    const scoreProduct = (p: Product) =>
+      (Number(p.price) > 0 ? 4 : 0) +
+      (String(p.sku || '').trim() ? 2 : 0) +
+      (String(p.category || '').trim() ? 1 : 0);
+
+    for (const p of products || []) {
+      if (!p || p.isActive === false) continue;
+      const cleanName = String(p.name || '').replace(/\s+/g, ' ').trim();
+      if (!cleanName) continue;
+      const key = cleanName.toLowerCase();
+      const existing = byName.get(key);
+      if (!existing || scoreProduct(p) > scoreProduct(existing)) {
+        byName.set(key, { ...p, name: cleanName });
+      }
+    }
+
+    return Array.from(byName.values()).sort((a, b) =>
+      String(a.name || '').localeCompare(String(b.name || ''), 'th')
+    );
   }, [products]);
 
   const categories = useMemo(() => {

@@ -387,15 +387,42 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
     }
   }, [editingOrder, isOpen, initialCustomer]);
 
+  // Deduplicated product list (unique product names only)
+  const uniqueProducts = useMemo(() => {
+    const byName = new Map<string, Product>();
+    const scoreProduct = (p: Product) =>
+      (Number(p.price) > 0 ? 4 : 0) +
+      (String(p.sku || '').trim() ? 2 : 0) +
+      (String(p.category || '').trim() ? 1 : 0);
+
+    for (const p of products || []) {
+      if (!p || p.isActive === false) continue;
+      const cleanName = String(p.name || '').replace(/\s+/g, ' ').trim();
+      if (!cleanName) continue;
+      const key = cleanName.toLowerCase();
+      const existing = byName.get(key);
+      if (!existing || scoreProduct(p) > scoreProduct(existing)) {
+        byName.set(key, { ...p, name: cleanName });
+      }
+    }
+
+    return Array.from(byName.values()).sort((a, b) =>
+      String(a.name || '').localeCompare(String(b.name || ''), 'th')
+    );
+  }, [products]);
+
   // Resolve dropdown value for a product/freebie row
   const getCatalogSelectValue = (
     row: { id: string; productId?: string; name: string },
     customRowIds: string[]
   ) => {
     if (customRowIds.includes(row.id)) return '__custom__';
-    if (row.productId && products.some((p) => p.id === row.productId)) return row.productId;
+    if (row.productId && uniqueProducts.some((p) => p.id === row.productId)) return row.productId;
     if (row.name) {
-      const matchedByName = products.find((p) => p.name === row.name);
+      const normName = String(row.name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const matchedByName = uniqueProducts.find(
+        (p) => String(p.name || '').replace(/\s+/g, ' ').trim().toLowerCase() === normName
+      );
       return matchedByName ? matchedByName.id : '__custom__';
     }
     return '';
@@ -476,7 +503,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       return;
     }
 
-    const prod = products.find((p) => p.id === selectedValue);
+    const prod = uniqueProducts.find((p) => p.id === selectedValue) || products.find((p) => p.id === selectedValue);
     if (!prod) return;
     const price = Math.max(0, Number(prod.price) || 0);
     setSelectedItems((prev) =>
@@ -621,7 +648,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       return;
     }
 
-    const prod = products.find((p) => p.id === selectedValue);
+    const prod = uniqueProducts.find((p) => p.id === selectedValue) || products.find((p) => p.id === selectedValue);
     if (!prod) return;
     setFreebieItems((prev) =>
       prev.map((fb, idx) =>
@@ -1231,7 +1258,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
               <p className="text-xs text-slate-500 mt-1 tabular-nums">
                 {selectedItems.length > 0
                   ? `${selectedItems.length} รายการ · รวม ${totalQuantity.toLocaleString()} ชิ้น · ฿${totalAmount.toLocaleString()}`
-                  : `พร้อมเลือกจากแคตตาล็อก ${products.length.toLocaleString()} รายการ`}
+                  : `พร้อมเลือกจากแคตตาล็อก ${uniqueProducts.length.toLocaleString()} รายการ`}
               </p>
             </div>
 
@@ -1321,11 +1348,9 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
                               className="w-full min-w-0 px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] text-[#0F172A] font-medium transition-colors cursor-pointer"
                             >
                               <option value="">-- เลือกสินค้า --</option>
-                              {products.map((prod) => (
+                              {uniqueProducts.map((prod) => (
                                 <option key={prod.id} value={prod.id}>
                                   {prod.name}
-                                  {prod.sku ? ` (${prod.sku})` : ''} — ฿{(prod.price ?? 0).toLocaleString()}/
-                                  {prod.unit || 'ชิ้น'}
                                 </option>
                               ))}
                               <option value="__custom__">+ กำหนดชื่อสินค้าเอง...</option>
@@ -1537,10 +1562,9 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
                               className="w-full min-w-0 px-3 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 text-[#0F172A] font-medium transition-colors cursor-pointer"
                             >
                               <option value="">-- เลือกสินค้าแถม --</option>
-                              {products.map((prod) => (
+                              {uniqueProducts.map((prod) => (
                                 <option key={prod.id} value={prod.id}>
                                   {prod.name}
-                                  {prod.sku ? ` (${prod.sku})` : ''} — {prod.unit || 'ชิ้น'}
                                 </option>
                               ))}
                               <option value="__custom__">+ กำหนดชื่อสินค้าแถมเอง...</option>
