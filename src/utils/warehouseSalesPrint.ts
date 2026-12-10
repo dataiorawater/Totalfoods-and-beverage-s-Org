@@ -1,4 +1,8 @@
 import type { WarehouseSaleRecord } from '../types';
+import { extractDriveFileId, getDriveImageDisplayUrl } from '../services/googleDrive';
+
+const FONT_LINK_TAG =
+  '<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@500;600;700&family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">';
 
 export interface ProductSalesSummaryRow {
   key: string;
@@ -129,53 +133,136 @@ export function aggregateWarehouseSalesByPayment(
   return Array.from(map.values()).sort((a, b) => b.totalAmount - a.totalAmount);
 }
 
-function printHtmlViaHiddenIframe(html: string): void {
-  const existing = document.getElementById('warehouse-sales-print-iframe');
-  if (existing) existing.remove();
-
-  const iframe = document.createElement('iframe');
-  iframe.id = 'warehouse-sales-print-iframe';
-  iframe.style.position = 'fixed';
-  iframe.style.right = '0';
-  iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
-  iframe.style.border = '0';
-  iframe.style.visibility = 'hidden';
-  document.body.appendChild(iframe);
-
-  const doc = iframe.contentDocument || iframe.contentWindow?.document;
-  if (!doc) {
-    iframe.remove();
-    return;
+function chunkIntoPages<T>(items: T[], perPage = 4): T[][] {
+  const pages: T[][] = [];
+  for (let i = 0; i < items.length; i += perPage) {
+    pages.push(items.slice(i, i + perPage));
   }
-
-  doc.open();
-  doc.write(html);
-  doc.close();
-
-  const triggerPrint = () => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } catch {
-      window.print();
-    } finally {
-      window.setTimeout(() => {
-        iframe.remove();
-      }, 2500);
-    }
-  };
-
-  window.setTimeout(triggerPrint, 280);
+  return pages;
 }
 
-export function printWarehouseDailySummaryReport(params: {
+function resolveSlipPrintUrls(rawUrl: string): { primary: string; fallback: string } {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return { primary: '', fallback: '' };
+  const primary = getDriveImageDisplayUrl(clean, 1400) || clean;
+  const fileId = extractDriveFileId(clean);
+  const fallback = fileId ? `https://lh3.googleusercontent.com/d/${fileId}=w1400` : '';
+  return { primary, fallback };
+}
+
+async function waitForDocImages(doc: Document): Promise<void> {
+  const imgs = Array.from(doc.querySelectorAll('img'));
+  if (imgs.length === 0) return;
+
+  await Promise.all(
+    imgs.map(
+      (img) =>
+        new Promise<void>((resolve) => {
+          if (img.complete && img.naturalWidth > 0) {
+            resolve();
+            return;
+          }
+          let triedFallback = false;
+          let finished = false;
+          const finish = () => {
+            if (finished) return;
+            finished = true;
+            resolve();
+          };
+          const handleError = () => {
+            const fallbackUrl = img.getAttribute('data-fallback') || '';
+            if (!triedFallback && fallbackUrl && img.src !== fallbackUrl) {
+              triedFallback = true;
+              img.src = fallbackUrl;
+              return;
+            }
+            finish();
+          };
+          img.addEventListener('load', finish, { once: true });
+          img.addEventListener('error', handleError);
+          window.setTimeout(finish, 7000);
+        })
+    )
+  );
+}
+
+async function printHtmlViaHiddenIframe(html: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const existing = document.getElementById('warehouse-sales-print-iframe');
+    if (existing) existing.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'warehouse-sales-print-iframe';
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const cleanup = () => {
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+    };
+
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    const win = iframe.contentWindow;
+    if (!doc || !win) {
+      cleanup();
+      reject(new Error('ไม่สามารถเปิดหน้าต่างสำหรับสั่งพิมพ์ได้'));
+      return;
+    }
+
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    const triggerPrint = () => {
+      try {
+        const handleAfterPrint = () => {
+          win.removeEventListener('afterprint', handleAfterPrint);
+          window.setTimeout(cleanup, 300);
+        };
+        win.addEventListener('afterprint', handleAfterPrint);
+        window.setTimeout(cleanup, 60000);
+
+        win.focus();
+        win.print();
+        resolve();
+      } catch (err) {
+        cleanup();
+        try {
+          window.print();
+          resolve();
+        } catch {
+          reject(err);
+        }
+      }
+    };
+
+    const fontWait = doc.fonts?.ready
+      ? Promise.race([
+          doc.fonts.ready,
+          new Promise<void>((r) => window.setTimeout(r, 1500)),
+        ])
+      : Promise.resolve();
+
+    void Promise.all([fontWait, waitForDocImages(doc)]).then(() => {
+      window.setTimeout(triggerPrint, 200);
+    });
+  });
+}
+
+export async function printWarehouseDailySummaryReport(params: {
   saleDate: string;
   bills: WarehouseSaleRecord[];
   printedBy?: string;
   includeBillList?: boolean;
-}): void {
+}): Promise<void> {
   const { saleDate, bills, printedBy = '-', includeBillList = true } = params;
   const productRows = aggregateWarehouseSalesByProduct(bills);
   const paymentRows = aggregateWarehouseSalesByPayment(bills);
@@ -185,6 +272,17 @@ export function printWarehouseDailySummaryReport(params: {
   const totalDiscount = Math.round(bills.reduce((s, b) => s + (Number(b.discount) || 0), 0) * 100) / 100;
   const totalNetAmount = Math.round(bills.reduce((s, b) => s + (Number(b.netAmount) || 0), 0) * 100) / 100;
   const printedAt = new Date().toLocaleString('th-TH');
+
+  // Collect all bills with attached slips in chronological order (4 slips per A4 page)
+  const billsWithSlips = [...bills]
+    .filter((b) => Boolean(String(b.slipPhotoUrl || '').trim()))
+    .sort((a, b) => {
+      const ta = Date.parse(a.soldAt || '') || 0;
+      const tb = Date.parse(b.soldAt || '') || 0;
+      if (ta !== tb) return ta - tb;
+      return String(a.billNumber || '').localeCompare(String(b.billNumber || ''), 'th');
+    });
+  const slipPages = chunkIntoPages(billsWithSlips, 4);
 
   const productTableRowsHtml =
     productRows.length > 0
@@ -251,20 +349,93 @@ export function printWarehouseDailySummaryReport(params: {
       </table>`
       : '';
 
+  const slipPagesHtml =
+    slipPages.length > 0
+      ? slipPages
+          .map((pageBills, pageIdx) => {
+            const startIndex = pageIdx * 4;
+            const slotsHtml = Array.from({ length: 4 }, (_, slotIdx) => {
+              const bill = pageBills[slotIdx];
+              if (!bill) {
+                return `<div class="slip-slot slip-slot-empty"></div>`;
+              }
+              const seq = startIndex + slotIdx + 1;
+              const { primary, fallback } = resolveSlipPrintUrls(bill.slipPhotoUrl || '');
+              const amountText = `฿${(Number(bill.netAmount) || 0).toLocaleString('th-TH', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}`;
+              const subMeta = [
+                bill.customerName || 'ลูกค้าหน้าโกดัง',
+                bill.paymentMethod || 'โอนเงิน',
+                formatTimeHHMM(bill.soldAt),
+              ]
+                .filter(Boolean)
+                .join(' · ');
+
+              return `
+              <div class="slip-slot">
+                <div class="slip-img-wrap">
+                  <img
+                    src="${escapeHtml(primary)}"
+                    ${fallback ? `data-fallback="${escapeHtml(fallback)}"` : ''}
+                    alt="สลิป ${escapeHtml(bill.billNumber)}"
+                    referrerpolicy="no-referrer"
+                    loading="eager"
+                  />
+                </div>
+                <div class="slip-caption">
+                  <div class="slip-caption-top">
+                    <span class="slip-title">#${seq} · ${escapeHtml(bill.billNumber)}</span>
+                    <span class="slip-amount num">${escapeHtml(amountText)}</span>
+                  </div>
+                  <div class="slip-sub">${escapeHtml(subMeta)}</div>
+                </div>
+              </div>`;
+            }).join('');
+
+            return `
+            <section class="slip-a4-page">
+              <div class="slip-page-header">
+                <div>
+                  <div class="slip-doc-title">หลักฐานสลิปการโอนเงินแนบท้าย — ขายหน้าโกดัง</div>
+                  <div class="slip-doc-sub">
+                    วันที่ขาย: <strong>${escapeHtml(formatThaiFullDate(saleDate))}</strong> (${escapeHtml(saleDate)})
+                  </div>
+                </div>
+                <div class="slip-doc-meta">
+                  <div class="slip-doc-page">หน้าสลิป ${pageIdx + 1} / ${slipPages.length}</div>
+                  <div>รวมทั้งหมด ${billsWithSlips.length.toLocaleString('th-TH')} สลิป (จัดหน้า 4 รูป / แผ่น A4)</div>
+                </div>
+              </div>
+              <div class="slips-grid">
+                ${slotsHtml}
+              </div>
+            </section>`;
+          })
+          .join('')
+      : '';
+
   const html = `<!doctype html>
 <html lang="th">
 <head>
   <meta charset="utf-8" />
   <title>รายงานสรุปยอดขายหน้าโกดัง ${escapeHtml(saleDate)}</title>
+  ${FONT_LINK_TAG}
   <style>
-    @page { size: A4 portrait; margin: 12mm; }
-    * { box-sizing: border-box; }
+    @page { size: A4 portrait; margin: 10mm; }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
     body {
-      font-family: 'Sarabun', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-family: 'Sarabun', 'Prompt', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
       color: #0f172a;
       font-size: 12px;
       line-height: 1.45;
       margin: 0;
+      background: #ffffff;
     }
     .header {
       display: flex;
@@ -352,6 +523,127 @@ export function printWarehouseDailySummaryReport(params: {
       border-top: 1px solid #475569;
       margin: 0 24px 6px 24px;
     }
+    /* Attached Slip Pages (Exact 4-up A4 Portrait Layout) */
+    .slip-a4-page {
+      width: 100%;
+      height: 274mm;
+      display: flex;
+      flex-direction: column;
+      page-break-before: always;
+      break-before: page;
+      page-break-inside: avoid;
+      break-inside: avoid;
+      overflow: hidden;
+    }
+    .slip-page-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      border-bottom: 1.5px solid #0f172a;
+      padding-bottom: 3mm;
+      margin-bottom: 4mm;
+      flex-shrink: 0;
+    }
+    .slip-doc-title {
+      font-family: 'Prompt', 'Sarabun', sans-serif;
+      font-size: 14px;
+      font-weight: 700;
+      color: #0f172a;
+      line-height: 1.25;
+    }
+    .slip-doc-sub {
+      font-size: 11px;
+      color: #334155;
+      margin-top: 1px;
+    }
+    .slip-doc-meta {
+      text-align: right;
+      font-size: 10px;
+      color: #475569;
+      font-variant-numeric: tabular-nums;
+    }
+    .slip-doc-page {
+      font-family: 'Prompt', 'Sarabun', sans-serif;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .slips-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      grid-template-rows: repeat(2, 1fr);
+      gap: 4mm;
+    }
+    .slip-slot {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 2.5mm;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      background: #ffffff;
+    }
+    .slip-slot-empty {
+      border-color: transparent;
+      background: transparent;
+    }
+    .slip-img-wrap {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #f8fafc;
+      border-radius: 4px;
+      overflow: hidden;
+      padding: 1.5mm;
+    }
+    .slip-img-wrap img {
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: block;
+    }
+    .slip-caption {
+      margin-top: 2mm;
+      padding-top: 1.8mm;
+      border-top: 1px solid #e2e8f0;
+      flex-shrink: 0;
+    }
+    .slip-caption-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .slip-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .slip-amount {
+      font-size: 11px;
+      font-weight: 700;
+      color: #1d4ed8;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .slip-sub {
+      font-size: 10px;
+      color: #475569;
+      margin-top: 1px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   </style>
 </head>
 <body>
@@ -363,6 +655,11 @@ export function printWarehouseDailySummaryReport(params: {
     <div class="meta right">
       <div>ผู้จัดทำรายงาน: ${escapeHtml(printedBy)}</div>
       <div>พิมพ์เมื่อ: ${escapeHtml(printedAt)}</div>
+      ${
+        billsWithSlips.length > 0
+          ? `<div>แนบสลิปโอนเงิน: <strong>${billsWithSlips.length.toLocaleString('th-TH')} ใบ</strong> (${slipPages.length} แผ่น A4)</div>`
+          : ''
+      }
     </div>
   </div>
 
@@ -454,10 +751,12 @@ export function printWarehouseDailySummaryReport(params: {
       <div class="meta">วันที่ ....../....../......</div>
     </div>
   </div>
+
+  ${slipPagesHtml}
 </body>
 </html>`;
 
-  printHtmlViaHiddenIframe(html);
+  await printHtmlViaHiddenIframe(html);
 }
 
 export function printWarehouseBillReceipt(bill: WarehouseSaleRecord): void {
@@ -546,5 +845,5 @@ export function printWarehouseBillReceipt(bill: WarehouseSaleRecord): void {
 </body>
 </html>`;
 
-  printHtmlViaHiddenIframe(html);
+  void printHtmlViaHiddenIframe(html);
 }

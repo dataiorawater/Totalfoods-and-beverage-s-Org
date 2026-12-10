@@ -204,6 +204,7 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
   const [summaryPaymentFilter, setSummaryPaymentFilter] = useState<string>('ALL');
   const [summaryBillSearch, setSummaryBillSearch] = useState<string>('');
   const [includeBillsInPrint, setIncludeBillsInPrint] = useState<boolean>(true);
+  const [isPrintingSummary, setIsPrintingSummary] = useState<boolean>(false);
   const [lightboxSlip, setLightboxSlip] = useState<{
     billNumber: string;
     url: string;
@@ -1492,19 +1493,43 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                 <button
                   id="btn-print-warehouse-daily-summary"
                   type="button"
-                  onClick={() =>
-                    printWarehouseDailySummaryReport({
-                      saleDate: selectedDate,
-                      bills: billsForSelectedDate,
-                      printedBy: currentUser?.name || '-',
-                      includeBillList: includeBillsInPrint,
-                    })
-                  }
-                  disabled={billsForSelectedDate.length === 0}
+                  onClick={async () => {
+                    if (isPrintingSummary) return;
+                    setIsPrintingSummary(true);
+                    try {
+                      await printWarehouseDailySummaryReport({
+                        saleDate: selectedDate,
+                        bills: billsForSelectedDate,
+                        printedBy: currentUser?.name || '-',
+                        includeBillList: includeBillsInPrint,
+                      });
+                    } catch (err: any) {
+                      onShowToast?.(
+                        'error',
+                        'สั่งพิมพ์ไม่สำเร็จ',
+                        err?.message || 'กรุณาลองใหม่อีกครั้ง'
+                      );
+                    } finally {
+                      setIsPrintingSummary(false);
+                    }
+                  }}
+                  disabled={billsForSelectedDate.length === 0 || isPrintingSummary}
                   className="h-9 px-3.5 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>พิมพ์รายงานสรุปประจำวัน</span>
+                  {isPrintingSummary ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Printer className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isPrintingSummary
+                      ? dailyTotals.slipCount > 0
+                        ? `กำลังเตรียมสลิป (${dailyTotals.slipCount} ใบ)...`
+                        : 'กำลังเตรียมพิมพ์...'
+                      : dailyTotals.slipCount > 0
+                      ? `พิมพ์รายงานสรุปประจำวัน (+สลิป ${dailyTotals.slipCount} ใบ)`
+                      : 'พิมพ์รายงานสรุปประจำวัน'}
+                  </span>
                 </button>
               </div>
             </div>
