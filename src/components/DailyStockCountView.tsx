@@ -1024,7 +1024,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
         {activeSubTab === 'count' && (
           <div className="pt-2 border-t border-slate-100 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 flex-1 sm:flex-initial">
+              <div className="flex items-center gap-1.5 flex-1 sm:flex-initial min-w-0 max-w-full">
                 <button
                   type="button"
                   onClick={() => setSelectedDate((d) => shiftIsoDate(d, -1))}
@@ -1033,11 +1033,11 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <label className="relative flex-1 sm:flex-initial min-w-[165px]">
+                <label className="relative flex-1 min-w-0 sm:flex-initial sm:min-w-[165px]">
                   <span className="sr-only">เลือกวันที่ตรวจนับ</span>
-                  <div className="h-10 px-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-center gap-2 text-xs sm:text-sm font-bold text-slate-900 cursor-pointer">
+                  <div className="h-10 px-2.5 sm:px-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-bold text-slate-900 cursor-pointer">
                     <Calendar className="w-4 h-4 text-[#1D4ED8] shrink-0" />
-                    <span className="tabular-nums">{formatThaiDateShort(selectedDate)}</span>
+                    <span className="tabular-nums truncate">{formatThaiDateShort(selectedDate)}</span>
                   </div>
                   <input
                     type="date"

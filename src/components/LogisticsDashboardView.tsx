@@ -303,10 +303,10 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
       : 'ทั้งหมด';
 
   return (
-    <div className="space-y-6 pb-8">
+    <div className="space-y-6 pb-8 min-w-0 max-w-full">
       {/* Top Bar: Clean Greeting & Floating Nordic Segmented Period Filter */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-xl sm:text-2xl font-semibold text-[#0F172A] tracking-tight">
             ภาพรวมงานจัดส่งและกองรถ
           </h2>
@@ -315,7 +315,7 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
           </p>
         </div>
 
-        <div className="inline-flex nordic-segmented text-xs w-full sm:w-auto">
+        <div className="grid grid-cols-4 sm:inline-flex nordic-segmented text-[11px] sm:text-xs w-full sm:w-auto max-w-full">
           {(
             [
               { id: 'today', label: 'วันนี้' },
@@ -328,7 +328,7 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
               key={item.id}
               type="button"
               onClick={() => setPeriod(item.id)}
-              className={`flex-1 sm:flex-none text-center px-3.5 py-1.5 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
+              className={`flex-1 sm:flex-none text-center px-1.5 sm:px-3.5 py-1.5 rounded-lg font-medium transition-all cursor-pointer truncate ${
                 period === item.id
                   ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
                   : 'text-slate-500 hover:text-[#0F172A]'

@@ -5,6 +5,7 @@ import {
   RoleColorTone,
   RoleDefinition,
   SalesDivision,
+  StaffRole,
   StaffUser,
   TeamGroup,
   UserPermissionOverrides,
@@ -1144,6 +1145,7 @@ export function resolveRoleDefinition(
 
 export interface EffectiveAccess {
   roleDef: RoleDefinition;
+  secondaryRoleDefs: RoleDefinition[];
   permissions: Set<PermissionKey>;
   scopes: Record<DataScopeKey, DataScope>;
   teamGroup: TeamGroup;
@@ -1155,16 +1157,108 @@ export interface EffectiveAccess {
   };
 }
 
+const SCOPE_RANK: Record<DataScope, number> = {
+  own: 1,
+  team: 2,
+  all: 3,
+};
+
+function pickBroaderScope(a: DataScope, b: DataScope): DataScope {
+  return SCOPE_RANK[b] > SCOPE_RANK[a] ? b : a;
+}
+
+export function sanitizeSecondaryRoles(
+  raw: unknown,
+  primaryRoleId?: string | null
+): StaffRole[] {
+  const primaryLower = String(primaryRoleId || '').trim().toLowerCase();
+  const list: string[] = [];
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const clean = String(item || '').trim();
+      if (clean) list.push(clean);
+    }
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed) {
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              const clean = String(item || '').trim();
+              if (clean) list.push(clean);
+            }
+          }
+        } catch {
+          // fallback to comma split below
+        }
+      }
+      if (list.length === 0) {
+        trimmed
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .forEach((s) => list.push(s));
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  const result: StaffRole[] = [];
+  for (const roleId of list) {
+    const lower = roleId.toLowerCase();
+    if (!lower || lower === primaryLower || seen.has(lower)) continue;
+    seen.add(lower);
+    result.push(roleId);
+  }
+  return result;
+}
+
+export function serializeSecondaryRoles(
+  roles: StaffRole[] | undefined | null,
+  primaryRoleId?: string | null
+): string {
+  const cleaned = sanitizeSecondaryRoles(roles, primaryRoleId);
+  return cleaned.length > 0 ? JSON.stringify(cleaned) : '';
+}
+
+export function getUserAllRoles(
+  userOrRole?: Pick<StaffUser, 'role' | 'secondaryRoles'> | string | null
+): StaffRole[] {
+  if (!userOrRole) return [];
+  if (typeof userOrRole === 'string') {
+    const clean = userOrRole.trim();
+    return clean ? [clean] : [];
+  }
+  const primary = String(userOrRole.role || '').trim();
+  const secondary = sanitizeSecondaryRoles(userOrRole.secondaryRoles, primary);
+  return primary ? [primary, ...secondary] : secondary;
+}
+
 export function computeEffectiveAccess(
   user: StaffUser | null | undefined,
   roles?: RoleDefinition[]
 ): EffectiveAccess {
   const roleDef = resolveRoleDefinition(user?.role, roles);
+  const secondaryIds = sanitizeSecondaryRoles(user?.secondaryRoles, roleDef.id);
+  const secondaryRoleDefs: RoleDefinition[] = [];
+  const seenRoleIds = new Set<string>([roleDef.id.toLowerCase()]);
+  for (const secId of secondaryIds) {
+    const def = resolveRoleDefinition(secId, roles);
+    const key = def.id.toLowerCase();
+    if (!seenRoleIds.has(key)) {
+      seenRoleIds.add(key);
+      secondaryRoleDefs.push(def);
+    }
+  }
 
-  // Admin role always retains full privileges (anti-lockout guardrail)
-  if (roleDef.id === 'admin') {
+  // Admin role (primary or secondary) always retains full privileges (anti-lockout guardrail)
+  if (roleDef.id === 'admin' || secondaryRoleDefs.some((d) => d.id === 'admin')) {
     return {
       roleDef,
+      secondaryRoleDefs,
       permissions: new Set<PermissionKey>(ALL_PERMISSION_KEYS),
       scopes: { sales: 'all', expenses: 'all' },
       teamGroup: sanitizeTeamGroup(user?.teamGroup, roleDef.baseTeam),
@@ -1177,8 +1271,33 @@ export function computeEffectiveAccess(
     };
   }
 
-  const effective = new Set<PermissionKey>(roleDef.permissions);
-  const overrides = normalizeUserOverridesAgainstRole(user?.permissionOverrides, roleDef);
+  // Union base permissions and take the broadest data scope across primary + secondary roles
+  const combinedBasePerms = new Set<PermissionKey>(roleDef.permissions);
+  let combinedSalesScope: DataScope = roleDef.scopes.sales;
+  let combinedExpensesScope: DataScope = roleDef.scopes.expenses;
+
+  for (const secDef of secondaryRoleDefs) {
+    for (const p of secDef.permissions) {
+      combinedBasePerms.add(p);
+    }
+    combinedSalesScope = pickBroaderScope(combinedSalesScope, secDef.scopes.sales);
+    combinedExpensesScope = pickBroaderScope(combinedExpensesScope, secDef.scopes.expenses);
+  }
+
+  const combinedBaseRoleDef: RoleDefinition = {
+    ...roleDef,
+    permissions: ALL_PERMISSION_KEYS.filter((k) => combinedBasePerms.has(k)),
+    scopes: {
+      sales: combinedSalesScope,
+      expenses: combinedExpensesScope,
+    },
+  };
+
+  const effective = new Set<PermissionKey>(combinedBasePerms);
+  const overrides = normalizeUserOverridesAgainstRole(
+    user?.permissionOverrides,
+    combinedBaseRoleDef
+  );
 
   const grant = overrides?.grant || [];
   const revoke = overrides?.revoke || [];
@@ -1187,8 +1306,8 @@ export function computeEffectiveAccess(
   for (const p of revoke) effective.delete(p);
 
   const scopes: Record<DataScopeKey, DataScope> = {
-    sales: overrides?.scopes?.sales ?? roleDef.scopes.sales,
-    expenses: overrides?.scopes?.expenses ?? roleDef.scopes.expenses,
+    sales: overrides?.scopes?.sales ?? combinedSalesScope,
+    expenses: overrides?.scopes?.expenses ?? combinedExpensesScope,
   };
 
   const scopeOverrideCount =
@@ -1196,6 +1315,7 @@ export function computeEffectiveAccess(
 
   return {
     roleDef,
+    secondaryRoleDefs,
     permissions: effective,
     scopes,
     teamGroup: sanitizeTeamGroup(user?.teamGroup, roleDef.baseTeam),
@@ -1276,19 +1396,126 @@ export function isTeamSupervisorRole(roleId?: string | null): boolean {
   return clean === 'supervisor_preorder' || clean === 'supervisor_motorcycle';
 }
 
+function isMobileBottomNavRoleId(roleId?: string | null): boolean {
+  const clean = String(roleId || '').trim().toLowerCase();
+  return (
+    clean === 'supervisor_preorder' ||
+    clean === 'supervisor_motorcycle' ||
+    clean === 'sales_preorder' ||
+    clean === 'sales_motorcycle' ||
+    clean === 'sales' ||
+    clean === 'driver'
+  );
+}
+
+/**
+ * Only Pre-Order / Motocycle supervisors, Pre-Order / Motocycle sales reps,
+ * and Drivers keep the mobile bottom navigation bar (checked across primary + secondary roles).
+ * All other roles navigate via the slide-out sidebar drawer on mobile.
+ */
+export function shouldShowMobileBottomNav(
+  userOrRole?: Pick<StaffUser, 'role' | 'secondaryRoles'> | string | null
+): boolean {
+  const allRoles = getUserAllRoles(userOrRole);
+  return allRoles.some((r) => isMobileBottomNavRoleId(r));
+}
+
 export function getUserSalesDivision(
-  userOrRole?: Pick<StaffUser, 'role'> | string | null
+  userOrRole?: Pick<StaffUser, 'role' | 'secondaryRoles'> | string | null
 ): SalesDivision | null {
   const roleId = typeof userOrRole === 'string' ? userOrRole : userOrRole?.role;
   if (isMotorcycleSalesRole(roleId)) return 'motorcycle';
   if (isPreorderSalesRole(roleId)) return 'preorder';
+  if (typeof userOrRole !== 'string' && userOrRole?.secondaryRoles?.length) {
+    for (const sec of userOrRole.secondaryRoles) {
+      if (isMotorcycleSalesRole(sec)) return 'motorcycle';
+      if (isPreorderSalesRole(sec)) return 'preorder';
+    }
+  }
   return null;
+}
+
+export function getUserSalesDivisions(
+  userOrRole?: Pick<StaffUser, 'role' | 'secondaryRoles'> | string | null
+): SalesDivision[] {
+  const allRoles = getUserAllRoles(userOrRole);
+  const divisions: SalesDivision[] = [];
+  for (const r of allRoles) {
+    if (isMotorcycleSalesRole(r) && !divisions.includes('motorcycle')) {
+      divisions.push('motorcycle');
+    } else if (isPreorderSalesRole(r) && !divisions.includes('preorder')) {
+      divisions.push('preorder');
+    }
+  }
+  return divisions;
+}
+
+export function userHasSalesDivision(
+  userOrRole: Pick<StaffUser, 'role' | 'secondaryRoles'> | string | null | undefined,
+  division: SalesDivision
+): boolean {
+  return getUserSalesDivisions(userOrRole).includes(division);
+}
+
+export function isDualSalesDivisionUser(
+  user?: Pick<StaffUser, 'role' | 'secondaryRoles'> | null
+): boolean {
+  if (!user) return false;
+  const divisions = getUserSalesDivisions(user);
+  return divisions.includes('preorder') && divisions.includes('motorcycle');
 }
 
 export function getSalesDivisionLabel(division: SalesDivision | null): string {
   if (division === 'preorder') return 'Pre-Order';
   if (division === 'motorcycle') return 'Motocycle';
   return '';
+}
+
+export function getUserSalesDivisionsLabel(
+  userOrRole?: Pick<StaffUser, 'role' | 'secondaryRoles'> | string | null
+): string {
+  const divisions = getUserSalesDivisions(userOrRole);
+  if (divisions.length === 0) return '';
+  if (divisions.length === 2) return 'Pre-Order / Motocycle';
+  return getSalesDivisionLabel(divisions[0]);
+}
+
+/**
+ * Returns the effective data scope a user holds for a SPECIFIC sales division ('preorder' | 'motorcycle').
+ * Example: a user with primary 'supervisor_motorcycle' + secondary 'sales_preorder' gets:
+ *   - 'team' for 'motorcycle' (manages the full Motocycle team)
+ *   - 'own'  for 'preorder'   (sees/creates their own Pre-Order orders without seeing other Pre-Order reps' orders)
+ */
+export function getSalesDivisionScope(
+  user: StaffUser | null | undefined,
+  division: SalesDivision,
+  scopeKey: DataScopeKey = 'sales',
+  roles?: RoleDefinition[]
+): DataScope | null {
+  if (!user) return null;
+  const overallScope = getDataScope(user, scopeKey, roles);
+  if (overallScope === 'all') return 'all';
+
+  const allRoles = getUserAllRoles(user);
+  let matchedScope: DataScope | null = null;
+
+  for (const roleId of allRoles) {
+    const roleDiv: SalesDivision | null = isMotorcycleSalesRole(roleId)
+      ? 'motorcycle'
+      : isPreorderSalesRole(roleId)
+        ? 'preorder'
+        : null;
+    if (roleDiv !== division) continue;
+    const def = resolveRoleDefinition(roleId, roles);
+    const roleScope = def.scopes[scopeKey];
+    matchedScope = matchedScope ? pickBroaderScope(matchedScope, roleScope) : roleScope;
+  }
+
+  if (matchedScope && user.permissionOverrides?.scopes?.[scopeKey]) {
+    matchedScope = pickBroaderScope(matchedScope, user.permissionOverrides.scopes[scopeKey]!);
+  }
+
+  return matchedScope;
 }
 
 function normalizeIdentityText(value?: string | null): string {
@@ -1329,12 +1556,23 @@ export function getScopedTeamMembers(
     return selfInList ? [selfInList] : [currentUser];
   }
 
-  const myDivision = getUserSalesDivision(currentUser);
+  // Determine which sales division(s) currentUser actually supervises at 'team' level
+  const managedDivisions: SalesDivision[] = [];
+  for (const div of ['preorder', 'motorcycle'] as SalesDivision[]) {
+    const divScope = getSalesDivisionScope(currentUser, div, scopeKey, roles);
+    if (divScope === 'team' || divScope === 'all') {
+      managedDivisions.push(div);
+    }
+  }
+  const fallbackDivisions =
+    managedDivisions.length > 0 ? managedDivisions : getUserSalesDivisions(currentUser);
+
   const myTeam = computeEffectiveAccess(currentUser, roles).teamGroup;
   const matched = allStaff.filter((u) => {
     if (u.id === currentUser.id) return true;
-    if (myDivision) {
-      return getUserSalesDivision(u) === myDivision;
+    if (fallbackDivisions.length > 0) {
+      const memberDivisions = getUserSalesDivisions(u);
+      return memberDivisions.some((div) => fallbackDivisions.includes(div));
     }
     return computeEffectiveAccess(u, roles).teamGroup === myTeam;
   });
@@ -1360,6 +1598,53 @@ export function isOwnerInUserScope(
 
   const members = getScopedTeamMembers(currentUser, staffList, scopeKey, roles);
   return members.some((member) => matchesStaffRecordIdentity(member, owner));
+}
+
+export function isOrderInUserSalesScope(
+  currentUser: StaffUser | null | undefined,
+  order: {
+    id?: string | null;
+    orderNumber?: string | null;
+    salespersonId?: string | null;
+    salespersonName?: string | null;
+    salespersonEmail?: string | null;
+  },
+  staffList?: StaffUser[],
+  roles?: RoleDefinition[]
+): boolean {
+  if (!currentUser) return false;
+  const overallScope = getDataScope(currentUser, 'sales', roles);
+  if (overallScope === 'all') return true;
+
+  const owner = {
+    id: order.salespersonId,
+    name: order.salespersonName,
+    email: order.salespersonEmail,
+  };
+
+  const userDivisions = getUserSalesDivisions(currentUser);
+  if (userDivisions.length === 0) {
+    return isOwnerInUserScope(currentUser, 'sales', owner, staffList, roles);
+  }
+
+  const orderNumberUpper = String(order.orderNumber || '').trim().toUpperCase();
+  const isMcOrder =
+    orderNumberUpper.startsWith('MC-') || String(order.id || '').startsWith('online-');
+  const orderDivision: SalesDivision = isMcOrder ? 'motorcycle' : 'preorder';
+
+  const divScope = getSalesDivisionScope(currentUser, orderDivision, 'sales', roles);
+  if (!divScope) return false;
+  if (divScope === 'all') return true;
+  if (matchesStaffRecordIdentity(currentUser, owner)) return true;
+  if (divScope === 'own') return false;
+
+  // divScope === 'team': owner must belong to `orderDivision` (via primary OR secondary role)
+  const allStaff = staffList && staffList.length > 0 ? staffList : activeStaffRegistry;
+  return allStaff.some(
+    (member) =>
+      userHasSalesDivision(member, orderDivision) &&
+      matchesStaffRecordIdentity(member, owner)
+  );
 }
 
 export function isUserInTeam(

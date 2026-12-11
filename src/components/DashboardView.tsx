@@ -17,21 +17,30 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { doesRouteBelongToUser, isCustomerBelongingToUser } from '../utils/callPlanUtils';
-import { parseDateRobust, THAI_SHORT_MONTHS } from '../utils/dateUtils';
 import {
+  getOffsetThailandDateIso,
+  getThailandDateIso,
+  getTodayThailandDateIso,
+  parseDateRobust,
+  THAI_SHORT_MONTHS,
+} from '../utils/dateUtils';
+import { isSalesMotocycleOrderNumber } from '../utils/onlineOrderCsv';
+import {
+  getActiveStaffRegistry,
   getDataScope,
-  getSalesDivisionLabel,
   getScopedTeamMembers,
-  getUserSalesDivision,
-  isMotorcycleSalesRole,
-  isOwnerInUserScope,
+  getUserSalesDivisions,
+  getUserSalesDivisionsLabel,
+  isOrderInUserSalesScope,
   matchesStaffRecordIdentity,
+  userHasSalesDivision,
 } from '../services/permissions';
 
 interface DashboardViewProps {
   orders: Order[];
   customers?: Customer[];
   routes?: Route[];
+  staffList?: StaffUser[];
   currentUser: StaffUser;
   onOpenExportExcel?: () => void;
   onOpenNewOrder: () => void;
@@ -82,6 +91,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   orders,
   customers = [],
   routes = [],
+  staffList,
   currentUser,
   onNavigateToLogistics,
   onNavigateToCustomers,
@@ -95,20 +105,18 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   const salesScope = getDataScope(currentUser, 'sales');
   const isOwnScope = salesScope === 'own';
   const isTeamScope = salesScope === 'team';
-  const isSalesMotocycleRole = isMotorcycleSalesRole(currentUser.role);
-  const divisionLabel = getSalesDivisionLabel(getUserSalesDivision(currentUser));
+  const isSalesMotocycleRole =
+    userHasSalesDivision(currentUser, 'motorcycle') &&
+    !userHasSalesDivision(currentUser, 'preorder');
+  const divisionLabel = getUserSalesDivisionsLabel(currentUser);
   const isViewingMineOnly = isOwnScope || ownerViewMode === 'mine';
 
   const scopeAuthorizedOrders = useMemo(() => {
     if (salesScope === 'all') return orders;
     return orders.filter((ord) =>
-      isOwnerInUserScope(currentUser, 'sales', {
-        id: ord.salespersonId,
-        name: ord.salespersonName,
-        email: ord.salespersonEmail,
-      })
+      isOrderInUserSalesScope(currentUser, ord, staffList)
     );
-  }, [orders, currentUser, salesScope]);
+  }, [orders, currentUser, salesScope, staffList]);
 
   const scopedOrders = useMemo(() => {
     if (isViewingMineOnly) {
@@ -126,28 +134,23 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   // Valid (non-cancelled) orders for revenue & sales analytics
   const validOrders = scopedOrders.filter((ord) => ord.status !== 'cancelled');
 
-  // Filter orders by selected period
+  const todayIso = getTodayThailandDateIso();
+  const past7StartIso = getOffsetThailandDateIso(-6);
+  const currentMonthPrefix = todayIso.slice(0, 7);
+
+  // Filter orders by selected period using Thailand UTC+7 calendar dates
   const filteredOrders = scopedOrders.filter((ord) => {
-    const ordDate = parseDateRobust(ord.createdAt);
-    const now = new Date();
+    const ordIso = getThailandDateIso(ord.createdAt);
+    if (!ordIso) return period === 'all';
 
     if (period === 'today') {
-      return (
-        ordDate.getDate() === now.getDate() &&
-        ordDate.getMonth() === now.getMonth() &&
-        ordDate.getFullYear() === now.getFullYear()
-      );
+      return ordIso === todayIso;
     }
     if (period === '7days') {
-      const past7 = new Date(now);
-      past7.setDate(now.getDate() - 7);
-      return ordDate >= past7;
+      return ordIso >= past7StartIso && ordIso <= todayIso;
     }
     if (period === 'month') {
-      return (
-        ordDate.getMonth() === now.getMonth() &&
-        ordDate.getFullYear() === now.getFullYear()
-      );
+      return ordIso.slice(0, 7) === currentMonthPrefix;
     }
     return true;
   });
@@ -155,15 +158,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   const validFilteredOrders = filteredOrders.filter((ord) => ord.status !== 'cancelled');
 
   // Calculate Today's specific metrics (excluding cancelled)
-  const today = new Date();
-  const todayOrders = validOrders.filter((ord) => {
-    const d = parseDateRobust(ord.createdAt);
-    return (
-      d.getDate() === today.getDate() &&
-      d.getMonth() === today.getMonth() &&
-      d.getFullYear() === today.getFullYear()
-    );
-  });
+  const todayOrders = validOrders.filter((ord) => getThailandDateIso(ord.createdAt) === todayIso);
   const todaySales = todayOrders.reduce((sum, ord) => sum + (ord.netAmount || 0), 0);
 
   // Period Metrics (excluding cancelled from sales/units/order count)
@@ -177,50 +172,100 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   const pendingDeliveries = filteredOrders.filter((ord) => ord.status === 'pending' || ord.status === 'delivering').length;
   const completedOrders = filteredOrders.filter((ord) => ord.status === 'completed').length;
 
-  // 1. Group sales by day (for bar chart)
-  const salesByDayMap: Record<string, { label: string; amount: number; count: number }> = {};
-  // Prepare last 7 days keys
-  for (let i = 6; i >= 0; i--) {
-    const d = new Date();
-    d.setDate(d.getDate() - i);
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    const key = `${year}-${month}-${day}`;
-    const label = d.toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short' });
-    salesByDayMap[key] = { label, amount: 0, count: 0 };
-  }
+  // Classify each order into Sale Preorder vs Sale Motocycle
+  const effectiveStaffList = useMemo(
+    () => (staffList && staffList.length > 0 ? staffList : getActiveStaffRegistry()),
+    [staffList]
+  );
+
+  const resolveOrderDivision = (ord: Order): 'preorder' | 'motorcycle' => {
+    if (
+      isSalesMotocycleOrderNumber(ord.orderNumber) ||
+      String(ord.id || '').startsWith('online-')
+    ) {
+      return 'motorcycle';
+    }
+    const matchedStaff = effectiveStaffList.find((staff) =>
+      matchesStaffRecordIdentity(staff, {
+        id: ord.salespersonId,
+        name: ord.salespersonName,
+        email: ord.salespersonEmail,
+      })
+    );
+    if (matchedStaff) {
+      const divs = getUserSalesDivisions(matchedStaff);
+      // Only default non-MC orders to motorcycle when the staff member belongs EXCLUSIVELY to Motocycle
+      if (divs.length === 1 && divs[0] === 'motorcycle') return 'motorcycle';
+      if (divs.includes('preorder')) return 'preorder';
+    }
+    return 'preorder';
+  };
+
+  // 1. Group 7-day daily sales separately for Sale Preorder and Sale Motocycle (Thailand UTC+7)
+  const buildEmptySevenDayMap = (): Record<string, { label: string; fullDate: string; amount: number; count: number }> => {
+    const map: Record<string, { label: string; fullDate: string; amount: number; count: number }> = {};
+    const thaiWeekdays = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+    for (let i = 6; i >= 0; i--) {
+      const iso = getOffsetThailandDateIso(-i);
+      const [yStr, mStr, dStr] = iso.split('-');
+      const utcDate = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr)));
+      const weekday = thaiWeekdays[utcDate.getUTCDay()] || '';
+      const dayNum = Number(dStr);
+      const monthShort = THAI_SHORT_MONTHS[Number(mStr) - 1] || '';
+      map[iso] = {
+        label: weekday,
+        fullDate: `${dayNum} ${monthShort}`,
+        amount: 0,
+        count: 0,
+      };
+    }
+    return map;
+  };
+
+  const preorderDayMap = buildEmptySevenDayMap();
+  const motorcycleDayMap = buildEmptySevenDayMap();
 
   validOrders.forEach((ord) => {
-    const d = parseDateRobust(ord.createdAt);
-    // Format to YYYY-MM-DD (local time)
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    const key = `${year}-${month}-${day}`;
-    
-    if (salesByDayMap[key]) {
-      salesByDayMap[key].amount += (ord.netAmount || 0);
-      salesByDayMap[key].count += 1;
+    const key = getThailandDateIso(ord.createdAt);
+    if (!key) return;
+    const division = resolveOrderDivision(ord);
+    const targetMap = division === 'motorcycle' ? motorcycleDayMap : preorderDayMap;
+    if (targetMap[key]) {
+      targetMap[key].amount += ord.netAmount || 0;
+      targetMap[key].count += 1;
     }
   });
 
-  const dailyChartData = Object.values(salesByDayMap);
-  const maxDayAmount = Math.max(...dailyChartData.map((d) => d.amount), 1);
+  const preorderDailyData = Object.values(preorderDayMap);
+  const motorcycleDailyData = Object.values(motorcycleDayMap);
+  const maxPreorderDayAmount = Math.max(...preorderDailyData.map((d) => d.amount), 1);
+  const maxMotorcycleDayAmount = Math.max(...motorcycleDailyData.map((d) => d.amount), 1);
+  const preorder7DayTotal = preorderDailyData.reduce((s, d) => s + d.amount, 0);
+  const preorder7DayCount = preorderDailyData.reduce((s, d) => s + d.count, 0);
+  const motorcycle7DayTotal = motorcycleDailyData.reduce((s, d) => s + d.amount, 0);
+  const motorcycle7DayCount = motorcycleDailyData.reduce((s, d) => s + d.count, 0);
 
-  // 2. Sales by Salesperson
-  const salesByPersonMap: Record<string, { name: string; revenue: number; ordersCount: number }> = {};
+  // 2. Sales by Salesperson split into Sale Preorder vs Sale Motocycle
+  const preorderPersonMap: Record<string, { name: string; revenue: number; ordersCount: number }> = {};
+  const motorcyclePersonMap: Record<string, { name: string; revenue: number; ordersCount: number }> = {};
+
   validFilteredOrders.forEach((ord) => {
-    const name = ord.salespersonName;
-    if (!salesByPersonMap[name]) {
-      salesByPersonMap[name] = { name, revenue: 0, ordersCount: 0 };
+    const name = String(ord.salespersonName || 'ไม่ระบุชื่อ').trim() || 'ไม่ระบุชื่อ';
+    const division = resolveOrderDivision(ord);
+    const targetMap = division === 'motorcycle' ? motorcyclePersonMap : preorderPersonMap;
+    if (!targetMap[name]) {
+      targetMap[name] = { name, revenue: 0, ordersCount: 0 };
     }
-    salesByPersonMap[name].revenue += (ord.netAmount || 0);
-    salesByPersonMap[name].ordersCount += 1;
+    targetMap[name].revenue += ord.netAmount || 0;
+    targetMap[name].ordersCount += 1;
   });
 
-  const salespersonData = Object.values(salesByPersonMap).sort((a, b) => b.revenue - a.revenue);
-  const maxSalespersonRevenue = Math.max(...salespersonData.map((s) => s.revenue), 1);
+  const preorderSalespersonData = Object.values(preorderPersonMap).sort((a, b) => b.revenue - a.revenue);
+  const motorcycleSalespersonData = Object.values(motorcyclePersonMap).sort((a, b) => b.revenue - a.revenue);
+  const maxPreorderSalespersonRevenue = Math.max(...preorderSalespersonData.map((s) => s.revenue), 1);
+  const maxMotorcycleSalespersonRevenue = Math.max(...motorcycleSalespersonData.map((s) => s.revenue), 1);
+  const preorderSalespersonTotal = preorderSalespersonData.reduce((s, p) => s + p.revenue, 0);
+  const motorcycleSalespersonTotal = motorcycleSalespersonData.reduce((s, p) => s + p.revenue, 0);
 
   // 3. Top Products
   const productSalesMap: Record<string, { name: string; quantity: number; revenue: number }> = {};
@@ -365,14 +410,14 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   }, [customers, routes, currentUser, isViewingMineOnly, isTeamScope, scopedOrders, customerChartMonths]);
 
   return (
-    <div className="space-y-4 sm:space-y-5 pb-8">
+    <div className="space-y-4 sm:space-y-5 pb-8 min-w-0 max-w-full">
       {/* Page Header & Period Filter */}
-      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+      <div className="bg-white rounded-2xl p-3.5 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 shrink-0">
             <BarChart3 className="w-5 h-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
               สรุปภาพรวมยอดขาย
             </h2>
@@ -388,13 +433,13 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0 min-w-0 max-w-full">
           {!isOwnScope && (
-            <div className="inline-flex nordic-segmented text-xs w-full sm:w-auto shrink-0">
+            <div className="grid grid-cols-2 sm:inline-flex nordic-segmented text-xs w-full sm:w-auto max-w-full">
               <button
                 type="button"
                 onClick={() => setOwnerViewMode('team')}
-                className={`flex-1 sm:flex-none text-center px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
+                className={`flex-1 sm:flex-none text-center px-2.5 sm:px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer truncate ${
                   ownerViewMode === 'team'
                     ? 'bg-white text-blue-700 shadow-xs font-semibold'
                     : 'text-slate-500 hover:text-[#0F172A]'
@@ -409,7 +454,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => setOwnerViewMode('mine')}
-                className={`flex-1 sm:flex-none text-center px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
+                className={`flex-1 sm:flex-none text-center px-2.5 sm:px-3 py-1.5 rounded-lg font-medium transition-all cursor-pointer truncate ${
                   ownerViewMode === 'mine'
                     ? 'bg-white text-blue-700 shadow-xs font-semibold'
                     : 'text-slate-500 hover:text-[#0F172A]'
@@ -420,7 +465,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
             </div>
           )}
 
-          <div className="inline-flex nordic-segmented text-xs w-full sm:w-auto shrink-0">
+          <div className="grid grid-cols-4 sm:inline-flex nordic-segmented text-[11px] sm:text-xs w-full sm:w-auto max-w-full">
             {(
               [
                 { id: 'today', label: 'วันนี้' },
@@ -433,7 +478,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                 key={item.id}
                 type="button"
                 onClick={() => setPeriod(item.id)}
-                className={`flex-1 sm:flex-none text-center px-3.5 py-1.5 rounded-lg font-medium transition-all cursor-pointer whitespace-nowrap ${
+                className={`flex-1 sm:flex-none text-center px-1.5 sm:px-3.5 py-1.5 rounded-lg font-medium transition-all cursor-pointer truncate ${
                   period === item.id
                     ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
                     : 'text-slate-500 hover:text-[#0F172A]'
@@ -447,79 +492,152 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       </div>
 
       {/* =========================================================================
-          BENTO ROW 1: 2-Column Focal Split (Sales Trend + Salesperson Progress)
+          BENTO ROW 1A: 2-Column Daily Sales Trend (Sale Preorder vs Sale Motocycle)
          ========================================================================= */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Left Focal Bento Tile (7 cols): 7-Day Sales Trend */}
-        <div className="lg:col-span-7 nordic-card p-5 sm:p-6 flex flex-col justify-between w-full overflow-hidden">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
-            <div>
-              <h3 className="text-[15px] font-semibold text-[#0F172A] tracking-tight">
-                แนวโน้มยอดขายรายวัน (7 วันล่าสุด)
-              </h3>
-              <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-                ยอดรวม 7 วัน · ฿{dailyChartData.reduce((s, d) => s + (d.amount || 0), 0).toLocaleString()}
-              </p>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch">
+        {(
+          [
+            {
+              key: 'preorder',
+              title: 'แนวโน้มยอดขายรายวัน — Sale Preorder',
+              data: preorderDailyData,
+              maxAmount: maxPreorderDayAmount,
+              totalAmount: preorder7DayTotal,
+              totalCount: preorder7DayCount,
+              todayBarClass: 'bg-[#2563EB]',
+              otherBarClass: 'bg-blue-200 group-hover:bg-[#2563EB]/75',
+              accentDotClass: 'bg-[#2563EB]',
+            },
+            {
+              key: 'motorcycle',
+              title: 'แนวโน้มยอดขายรายวัน — Sale Motocycle',
+              data: motorcycleDailyData,
+              maxAmount: maxMotorcycleDayAmount,
+              totalAmount: motorcycle7DayTotal,
+              totalCount: motorcycle7DayCount,
+              todayBarClass: 'bg-[#0891B2]',
+              otherBarClass: 'bg-cyan-200 group-hover:bg-[#0891B2]/75',
+              accentDotClass: 'bg-[#0891B2]',
+            },
+          ] as const
+        ).map((chart) => (
+          <div
+            key={chart.key}
+            className="nordic-card p-4 sm:p-6 flex flex-col justify-between w-full min-w-0 overflow-hidden"
+          >
+            <div className="flex items-start justify-between gap-2 mb-4 sm:mb-5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${chart.accentDotClass}`} />
+                  <h3 className="text-sm sm:text-[15px] font-semibold text-[#0F172A] tracking-tight truncate">
+                    {chart.title}
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                  ยอดรวม 7 วัน · ฿{chart.totalAmount.toLocaleString()} · {chart.totalCount.toLocaleString()} ออเดอร์
+                </p>
+              </div>
+              <span className="text-[11px] text-slate-400 shrink-0 whitespace-nowrap">7 วันล่าสุด</span>
             </div>
-          </div>
 
-          <div className="h-52 flex items-end gap-2 sm:gap-3.5 justify-between border-b border-slate-100 pb-2.5 pt-6 w-full">
-            {dailyChartData.map((d, idx) => {
-              const heightPercent = Math.max(8, Math.round((d.amount / maxDayAmount) * 100));
-              const isToday = idx === dailyChartData.length - 1;
+            <div className="h-48 sm:h-52 flex items-end gap-1.5 sm:gap-3 justify-between border-b border-slate-100 pb-2.5 pt-6 w-full">
+              {chart.data.map((d, idx) => {
+                const heightPercent = d.amount > 0 ? Math.max(10, Math.round((d.amount / chart.maxAmount) * 100)) : 6;
+                const isToday = idx === chart.data.length - 1;
 
-              return (
-                <div key={idx} className="flex-1 min-w-0 flex flex-col items-center gap-2 group h-full justify-end relative">
-                  <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2.5 py-1.5 rounded-lg shadow-md pointer-events-none whitespace-nowrap absolute -top-9 left-1/2 -translate-x-1/2 z-20 tabular-nums">
-                    ฿{(d.amount ?? 0).toLocaleString()} ({d.count} ออเดอร์)
-                  </div>
+                return (
+                  <div
+                    key={idx}
+                    className="flex-1 min-w-0 flex flex-col items-center gap-1.5 group h-full justify-end relative"
+                  >
+                    <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2 py-1 rounded-lg shadow-md pointer-events-none whitespace-nowrap absolute -top-9 left-1/2 -translate-x-1/2 z-20 tabular-nums">
+                      {d.fullDate} · ฿{(d.amount ?? 0).toLocaleString()} ({d.count} ออเดอร์)
+                    </div>
 
-                  <div className="w-full flex justify-center items-end h-full">
-                    <div
-                      style={{ height: `${heightPercent}%` }}
-                      className={`w-full max-w-[36px] sm:max-w-[46px] rounded-t-xl transition-all duration-200 relative ${
-                        d.amount === 0
-                          ? 'bg-slate-100'
-                          : isToday
-                          ? 'bg-[#2563EB]'
-                          : 'bg-blue-200 group-hover:bg-[#2563EB]/75'
+                    <div className="w-full flex justify-center items-end h-full">
+                      <div
+                        style={{ height: `${heightPercent}%` }}
+                        className={`w-full max-w-[32px] sm:max-w-[44px] rounded-t-xl transition-all duration-200 relative ${
+                          d.amount === 0
+                            ? 'bg-slate-100'
+                            : isToday
+                              ? chart.todayBarClass
+                              : chart.otherBarClass
+                        }`}
+                      >
+                        {d.amount > 0 && (
+                          <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-[9px] sm:text-[10px] font-semibold text-slate-600 tabular-nums whitespace-nowrap">
+                            ฿{d.amount >= 1000 ? `${Math.round(d.amount / 1000)}k` : d.amount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <span
+                      className={`text-[10px] sm:text-[11px] text-center truncate w-full ${
+                        isToday ? 'font-semibold text-[#0F172A]' : 'text-slate-400'
                       }`}
                     >
-                      {d.amount > 0 && (
-                        <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-[10px] font-semibold text-slate-600 tabular-nums">
-                          ฿{d.amount >= 1000 ? `${Math.round(d.amount / 1000)}k` : d.amount}
-                        </span>
-                      )}
-                    </div>
+                      {d.label}
+                    </span>
                   </div>
-
-                  <span className={`text-[11px] text-center truncate w-full ${isToday ? 'font-semibold text-[#0F172A]' : 'text-slate-400'}`}>
-                    {d.label.split(' ')[0]}
-                  </span>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
+        ))}
+      </div>
 
-        {/* Right Focal Bento Tile (5 cols): Sales by Salesperson */}
-        <div className="lg:col-span-5 nordic-card p-5 sm:p-6 flex flex-col w-full overflow-hidden">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-[15px] font-semibold text-[#0F172A] tracking-tight">
-                ยอดขายแยกตามพนักงานขาย
-              </h3>
-              <span className="text-xs text-slate-400">ผลงานตามช่วงเวลา</span>
+      {/* =========================================================================
+          BENTO ROW 1B: 2-Column Sales by Salesperson (Sale Preorder vs Sale Motocycle)
+         ========================================================================= */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch">
+        {(
+          [
+            {
+              key: 'preorder',
+              title: 'ยอดขายแยกตามพนักงานขาย — Sale Preorder',
+              items: preorderSalespersonData,
+              maxRevenue: maxPreorderSalespersonRevenue,
+              teamTotal: preorderSalespersonTotal,
+              barColor: 'bg-[#2563EB]',
+              accentDotClass: 'bg-[#2563EB]',
+            },
+            {
+              key: 'motorcycle',
+              title: 'ยอดขายแยกตามพนักงานขาย — Sale Motocycle',
+              items: motorcycleSalespersonData,
+              maxRevenue: maxMotorcycleSalespersonRevenue,
+              teamTotal: motorcycleSalespersonTotal,
+              barColor: 'bg-[#0891B2]',
+              accentDotClass: 'bg-[#0891B2]',
+            },
+          ] as const
+        ).map((section) => (
+          <div
+            key={section.key}
+            className="nordic-card p-4 sm:p-6 flex flex-col w-full min-w-0 overflow-hidden"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className={`w-2 h-2 rounded-full shrink-0 ${section.accentDotClass}`} />
+                <h3 className="text-sm sm:text-[15px] font-semibold text-[#0F172A] tracking-tight truncate">
+                  {section.title}
+                </h3>
+              </div>
+              <span className="text-xs text-slate-500 tabular-nums shrink-0">
+                ฿{section.teamTotal.toLocaleString()} · {section.items.length} คน
+              </span>
             </div>
 
             <div className="space-y-4 tabular-nums">
-              {salespersonData.length === 0 ? (
+              {section.items.length === 0 ? (
                 <p className="text-xs text-slate-400 text-center py-8">ยังไม่มีข้อมูลยอดขาย</p>
               ) : (
-                salespersonData.map((staff, idx) => {
-                  const percent = Math.round((staff.revenue / maxSalespersonRevenue) * 100);
+                section.items.map((staff, idx) => {
+                  const percent = Math.round((staff.revenue / section.maxRevenue) * 100);
                   return (
-                    <div key={idx} className="space-y-1.5">
+                    <div key={`${section.key}-${staff.name}`} className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs gap-2">
                         <span className="font-medium text-[#0F172A] truncate">
                           {idx + 1}. {staff.name}
@@ -532,12 +650,12 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                       <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                         <div
                           style={{ width: `${percent}%` }}
-                          className={`h-full rounded-full ${idx === 0 ? 'bg-[#0F172A]' : 'bg-[#2563EB]'}`}
+                          className={`h-full rounded-full ${idx === 0 ? 'bg-[#0F172A]' : section.barColor}`}
                         />
                       </div>
 
                       <div className="text-[11px] text-slate-400 text-right">
-                        {staff.ordersCount} ออเดอร์สำเร็จ
+                        {staff.ordersCount.toLocaleString()} ออเดอร์
                       </div>
                     </div>
                   );
@@ -545,7 +663,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
               )}
             </div>
           </div>
-        </div>
+        ))}
       </div>
 
       {/* =========================================================================

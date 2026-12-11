@@ -52,8 +52,10 @@ import {
   sanitizePermissionsList,
   sanitizeRoleColor,
   sanitizeScopesMap,
+  sanitizeSecondaryRoles,
   sanitizeTeamGroup,
   serializePermissionOverrides,
+  serializeSecondaryRoles,
 } from './permissions';
 
 export const USERS_TAB_NAME = 'Users';
@@ -763,22 +765,27 @@ export const fetchUsersFromSheets = async (id: string): Promise<StaffUser[]> => 
   const res = await gasRequest(id, 'getData', USERS_TAB_NAME);
   if (!res || !res.values || res.values.length <= 1) return [];
   const rows = res.values.slice(1);
-  return rows.map((row: any, idx: number) => ({
-    sheetsRowIndex: idx + 2,
-    id: row[0] ? String(row[0]) : 'user-' + idx,
-    name: String(row[1] || ''),
-    email: String(row[2] || ''),
-    role: String(row[3] || 'viewer') as StaffUser['role'],
-    phone: normalizeThaiPhone(row[4]),
-    password: String(row[5] || ''),
-    status: String(row[6] || 'active') as 'active' | 'inactive',
-    createdAt: String(row[7] || ''),
-    lastLogin: String(row[8] || ''),
-    avatar: String(row[9] || '').trim(),
-    position: String(row[10] || '').trim(),
-    permissionOverrides: parsePermissionOverridesJson(row[11]),
-    teamGroup: row[12] ? sanitizeTeamGroup(row[12]) : undefined,
-  }));
+  return rows.map((row: any, idx: number) => {
+    const primaryRole = String(row[3] || 'viewer') as StaffUser['role'];
+    const secondaryRoles = sanitizeSecondaryRoles(row[13], primaryRole);
+    return {
+      sheetsRowIndex: idx + 2,
+      id: row[0] ? String(row[0]) : 'user-' + idx,
+      name: String(row[1] || ''),
+      email: String(row[2] || ''),
+      role: primaryRole,
+      phone: normalizeThaiPhone(row[4]),
+      password: String(row[5] || ''),
+      status: String(row[6] || 'active') as 'active' | 'inactive',
+      createdAt: String(row[7] || ''),
+      lastLogin: String(row[8] || ''),
+      avatar: String(row[9] || '').trim(),
+      position: String(row[10] || '').trim(),
+      permissionOverrides: parsePermissionOverridesJson(row[11]),
+      teamGroup: row[12] ? sanitizeTeamGroup(row[12]) : undefined,
+      secondaryRoles: secondaryRoles.length > 0 ? secondaryRoles : undefined,
+    };
+  });
 };
 
 export const saveUserToSheet = async (id: string, u: StaffUser) => {
@@ -793,6 +800,8 @@ export const saveUserToSheet = async (id: string, u: StaffUser) => {
     u.permissionOverrides !== undefined ? u.permissionOverrides : found?.permissionOverrides;
   const teamGroupToSave =
     u.teamGroup !== undefined ? u.teamGroup : found?.teamGroup;
+  const secondaryRolesToSave =
+    u.secondaryRoles !== undefined ? u.secondaryRoles : found?.secondaryRoles;
 
   const rowData = [
     found?.id || u.id || Date.now().toString(),
@@ -808,6 +817,7 @@ export const saveUserToSheet = async (id: string, u: StaffUser) => {
     u.position !== undefined ? u.position : found?.position || '',
     serializePermissionOverrides(overridesToSave),
     teamGroupToSave || '',
+    serializeSecondaryRoles(secondaryRolesToSave, u.role || 'viewer'),
   ];
   if (found && (found as any).sheetsRowIndex) {
     await gasRequest(id, 'updateRow', USERS_TAB_NAME, (found as any).sheetsRowIndex, rowData);
@@ -2032,22 +2042,27 @@ export const deleteOrderFromSheet = async (
 // --- OPTIMIZATION: BATCH FETCH ---
 export const parseUsers = (values: any[]): StaffUser[] => {
   if (!values || values.length <= 1) return [];
-  return values.slice(1).map((row: any, idx: number) => ({
-    sheetsRowIndex: idx + 2,
-    id: row[0] ? String(row[0]) : 'user-' + idx,
-    name: String(row[1] || ''),
-    email: String(row[2] || ''),
-    role: (row[3] || 'sales_preorder') as import('../types').StaffRole,
-    phone: normalizeThaiPhone(row[4]),
-    password: String(row[5] || ''),
-    status: (row[6] || 'active') as 'active' | 'inactive',
-    createdAt: String(row[7] || ''),
-    lastLogin: String(row[8] || ''),
-    avatar: String(row[9] || '').trim(),
-    position: String(row[10] || '').trim(),
-    permissionOverrides: parsePermissionOverridesJson(row[11]),
-    teamGroup: row[12] ? sanitizeTeamGroup(row[12]) : undefined,
-  }));
+  return values.slice(1).map((row: any, idx: number) => {
+    const primaryRole = (row[3] || 'sales_preorder') as import('../types').StaffRole;
+    const secondaryRoles = sanitizeSecondaryRoles(row[13], primaryRole);
+    return {
+      sheetsRowIndex: idx + 2,
+      id: row[0] ? String(row[0]) : 'user-' + idx,
+      name: String(row[1] || ''),
+      email: String(row[2] || ''),
+      role: primaryRole,
+      phone: normalizeThaiPhone(row[4]),
+      password: String(row[5] || ''),
+      status: (row[6] || 'active') as 'active' | 'inactive',
+      createdAt: String(row[7] || ''),
+      lastLogin: String(row[8] || ''),
+      avatar: String(row[9] || '').trim(),
+      position: String(row[10] || '').trim(),
+      permissionOverrides: parsePermissionOverridesJson(row[11]),
+      teamGroup: row[12] ? sanitizeTeamGroup(row[12]) : undefined,
+      secondaryRoles: secondaryRoles.length > 0 ? secondaryRoles : undefined,
+    };
+  });
 };
 
 export const parseRoutes = (values: any[]): Route[] => {

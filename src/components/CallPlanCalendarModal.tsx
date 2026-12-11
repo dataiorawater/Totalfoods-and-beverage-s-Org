@@ -887,16 +887,16 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
            ========================================================================= */}
         <div className="p-3 sm:p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
           {/* Month / Year Navigator */}
-          <div className="flex items-center gap-1.5 bg-white px-2 py-1 rounded-2xl border border-slate-200 shadow-2xs">
+          <div className="flex items-center gap-1 sm:gap-1.5 bg-white px-2 py-1 rounded-2xl border border-slate-200 shadow-2xs max-w-full">
             <button
               type="button"
               onClick={handlePrevMonth}
-              className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+              className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer shrink-0"
               title="เดือนก่อนหน้า"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <div className="px-3 py-1 font-bold text-slate-800 text-sm whitespace-nowrap min-w-[170px] text-center">
+            <div className="px-2 sm:px-3 py-1 font-bold text-slate-800 text-xs sm:text-sm whitespace-nowrap min-w-[120px] sm:min-w-[170px] text-center">
               {THAI_MONTHS[currentMonth]} {currentYear + 543}
             </div>
             <button
@@ -988,7 +988,8 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
             CALENDAR GRID (Scrollable)
            ========================================================================= */}
         <div className="p-2 sm:p-4 overflow-y-auto flex-1 bg-slate-100/70">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-x-auto">
+            <div className="min-w-[460px] sm:min-w-0">
             {/* Days of Week Headers */}
             <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50 text-center text-xs font-bold divide-x divide-slate-100">
               {THAI_DAYS.map((day) => {
@@ -1122,6 +1123,7 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
                   })}
                 </div>
               ))}
+            </div>
             </div>
           </div>
         </div>

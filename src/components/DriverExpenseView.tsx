@@ -1175,7 +1175,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                   </div>
                 </div>
 
-                <div className="min-w-[220px]">
+                <div className="min-w-0 sm:min-w-[220px]">
                   <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 mb-1.5">
                     <Lock className="w-3.5 h-3.5 text-slate-400" />
                     <span>ผู้ทำเอกสาร / พนักงานขับรถ</span>

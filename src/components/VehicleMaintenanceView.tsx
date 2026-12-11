@@ -3317,7 +3317,8 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
                   <div className="font-bold text-slate-800 mb-1.5">
                     รายการอะไหล่ & อุปกรณ์ที่เปลี่ยน:
                   </div>
-                  <table className="w-full border-collapse border border-slate-300 text-left">
+                  <div className="overflow-x-auto">
+                  <table className="w-full min-w-[440px] border-collapse border border-slate-300 text-left">
                     <thead>
                       <tr className="bg-slate-100 font-bold border-b border-slate-300">
                         <th className="p-2 border-r border-slate-300">ลำดับ</th>
@@ -3343,6 +3344,7 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               )}
 
@@ -3435,17 +3437,17 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
               </div>
             </div>
 
-            <div className="p-8 space-y-5 text-slate-900 bg-white" id="printable-all-maintenance-report">
-              <div className="border-b pb-4 border-slate-300 flex items-center justify-between">
+            <div className="p-4 sm:p-8 space-y-5 text-slate-900 bg-white" id="printable-all-maintenance-report">
+              <div className="border-b pb-4 border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-lg font-black text-slate-900">
+                  <h2 className="text-base sm:text-lg font-black text-slate-900">
                     รายงานสรุปการบำรุงรักษารถขนส่งน้ำดื่ม (IORA Water)
                   </h2>
                   <p className="text-xs text-slate-500">
                     ข้อมูล ณ วันที่ {formatThaiDate(new Date().toISOString().slice(0, 10))} • รวมทั้งสิ้น {sortedRecords.length} รายการ
                   </p>
                 </div>
-                <div className="text-right">
+                <div className="sm:text-right">
                   <div className="text-xs text-slate-400">ยอดรวมค่าซ่อมบำรุง</div>
                   <div className="text-xl font-black text-blue-700">
                     ฿{stats.totalCost.toLocaleString()}
@@ -3454,7 +3456,8 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
               </div>
 
               {/* Table of Records */}
-              <table className="w-full text-xs border-collapse border border-slate-300 text-left">
+              <div className="overflow-x-auto">
+              <table className="w-full min-w-[600px] text-xs border-collapse border border-slate-300 text-left">
                 <thead>
                   <tr className="bg-slate-100 font-bold border-b border-slate-300">
                     <th className="p-2 border-r border-slate-300">วันที่</th>
@@ -3494,8 +3497,9 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
                   ))}
                 </tbody>
               </table>
+              </div>
 
-              <div className="flex justify-between items-center pt-4 border-t border-slate-200 text-xs">
+              <div className="flex flex-wrap justify-between items-center gap-2 pt-4 border-t border-slate-200 text-xs">
                 <span className="text-slate-500">ฝ่ายยานพาหนะและจัดส่งน้ำดื่มไอโอร่า</span>
                 <span className="font-bold text-slate-800">
                   รวมค่าใช้จ่ายทั้งสิ้น: ฿{stats.totalCost.toLocaleString()} บาทถ้วน

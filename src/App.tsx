@@ -31,11 +31,14 @@ import {
   hasAnyPermission,
   hasPermission,
   isMotorcycleSalesRole,
+  isOrderInUserSalesScope,
   isOwnerInUserScope,
   isPreorderSalesRole,
   mergeRolesWithDefaults,
   setActiveRolesRegistry,
   setActiveStaffRegistry,
+  shouldShowMobileBottomNav,
+  userHasSalesDivision,
 } from './services/permissions';
 import {
   INITIAL_ORDERS,
@@ -238,6 +241,7 @@ import {
   Phone,
   Store,
   Loader2,
+  Menu,
   RefreshCw,
 } from 'lucide-react';
 
@@ -1181,43 +1185,15 @@ export default function App() {
   });
 
   // Division & team-scoped orders exposed to Sales views (OrderList, DashboardView, ExportReportView, Navbar)
+  // Supports dual-role users (e.g. supervisor_motorcycle + secondary sales_preorder):
+  // - Motocycle division orders are scoped to 'team', while Pre-Order orders are scoped to 'own'
+  // - supervisor_preorder sees all Pre-Order orders of Pre-Order team members (including dual-role users), never MC- orders
   const ordersForCurrentView = useMemo(() => {
     const salesScope = getDataScope(currentUser, 'sales', roleList);
-    const isMcRole = isMotorcycleSalesRole(currentUser?.role);
-    const isPreorderRole = isPreorderSalesRole(currentUser?.role);
-
-    let scoped = orders;
-    if (isMcRole) {
-      scoped = scoped.filter(
-        (o) =>
-          isSalesMotocycleOrderNumber(o.orderNumber) ||
-          String(o.id || '').startsWith('online-')
-      );
-    } else if (isPreorderRole) {
-      scoped = scoped.filter(
-        (o) =>
-          !isSalesMotocycleOrderNumber(o.orderNumber) &&
-          !String(o.id || '').startsWith('online-')
-      );
-    }
-
-    if (salesScope === 'team') {
-      scoped = scoped.filter((o) =>
-        isOwnerInUserScope(
-          currentUser,
-          'sales',
-          {
-            id: o.salespersonId,
-            name: o.salespersonName,
-            email: o.salespersonEmail,
-          },
-          staffList,
-          roleList
-        )
-      );
-    }
-
-    return scoped;
+    if (salesScope === 'all') return orders;
+    return orders.filter((o) =>
+      isOrderInUserSalesScope(currentUser, o, staffList, roleList)
+    );
   }, [orders, currentUser, staffList, roleList]);
 
   const handleSelectNotification = useCallback(
@@ -2458,7 +2434,13 @@ export default function App() {
     }
     const dateStr = formatNowUtcPlus7Iso().slice(0, 10).replace(/-/g, '');
     const randomSuffix = Math.floor(100 + Math.random() * 900);
-    const isSalesMotocycleUser = isMotorcycleSalesRole(currentUser?.role);
+    const isSalesMotocycleUser =
+      orderData.salesChannel === 'motorcycle'
+        ? true
+        : orderData.salesChannel === 'preorder'
+          ? false
+          : userHasSalesDivision(currentUser, 'motorcycle') &&
+            !userHasSalesDivision(currentUser, 'preorder');
     const orderNumber = isSalesMotocycleUser
       ? `${SALES_MOTOCYCLE_ORDER_PREFIX}${dateStr}-${randomSuffix}`
       : `ORD-${dateStr}-${randomSuffix}`;
@@ -2500,8 +2482,10 @@ export default function App() {
     if (sheetsConfig?.spreadsheetId) {
       const currentRoleDef = roleList.find((r) => r.id === currentUser?.role);
       const isSalesPreorderUser =
-        isPreorderSalesRole(currentUser?.role) ||
-        (currentRoleDef?.baseTeam === 'sales' && !isSalesMotocycleUser);
+        !isSalesMotocycleUser &&
+        (userHasSalesDivision(currentUser, 'preorder') ||
+          isPreorderSalesRole(currentUser?.role) ||
+          currentRoleDef?.baseTeam === 'sales');
       if (isSalesMotocycleUser) {
         // Sales Motocycle writes EXCLUSIVELY to Total_DB_Online -> OnlineDeliveryPlan (never duplicates into Total_DB_Sales)
         const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
@@ -2655,7 +2639,9 @@ export default function App() {
     if (sheetsConfig?.spreadsheetId) {
       const isSalesMotocycleOrder =
         isSalesMotocycleOrderNumber(updatedOrder.orderNumber) ||
-        isMotorcycleSalesRole(currentUser?.role);
+        String(updatedOrder.id || '').startsWith('online-') ||
+        (userHasSalesDivision(currentUser, 'motorcycle') &&
+          !userHasSalesDivision(currentUser, 'preorder'));
 
       if (isSalesMotocycleOrder) {
         // Sales Motocycle edits update EXCLUSIVELY in Total_DB_Online -> OnlineDeliveryPlan
@@ -2699,6 +2685,7 @@ export default function App() {
           }
           const currentRoleDefForEdit = roleList.find((r) => r.id === currentUser?.role);
           const shouldMirrorPreorderEdit =
+            userHasSalesDivision(currentUser, 'preorder') ||
             isPreorderSalesRole(currentUser?.role) ||
             (currentRoleDefForEdit?.baseTeam === 'sales' && !isMotorcycleSalesRole(currentUser?.role));
           if (shouldMirrorPreorderEdit) {
@@ -4767,20 +4754,25 @@ export default function App() {
   }
 
   const isFullViewportMapTab = activeTab === 'driver_map';
+  const showMobileBottomNav = shouldShowMobileBottomNav(currentUser);
 
   return (
     <div
       className={`${
         isFullViewportMapTab
-          ? 'h-[100dvh] overflow-hidden pb-[60px] lg:pb-0'
-          : 'min-h-screen pb-20 lg:pb-0'
-      } bg-[#F1F5F9] text-[#0F172A] font-sans flex flex-col lg:flex-row selection:bg-[#1D4ED8] selection:text-white`}
+          ? showMobileBottomNav
+            ? 'h-[100dvh] overflow-hidden pb-[60px] lg:pb-0'
+            : 'h-[100dvh] overflow-hidden pb-0'
+          : showMobileBottomNav
+            ? 'min-h-screen pb-20 lg:pb-0 overflow-x-clip'
+            : 'min-h-screen pb-0 overflow-x-clip'
+      } w-full max-w-full bg-[#F1F5F9] text-[#0F172A] font-sans flex flex-col lg:flex-row selection:bg-[#1D4ED8] selection:text-white`}
     >
       {/* Toast Notification Alert */}
       {toast && (
         <div
           id="app-toast-banner"
-          className="fixed top-4 right-4 z-50 max-w-sm w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
+          className="fixed top-3 inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-50 sm:max-w-sm sm:w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-3.5 sm:p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
         >
           <div
             className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
@@ -4841,8 +4833,8 @@ export default function App() {
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 min-w-0 flex flex-col ${
-          isFullViewportMapTab ? 'h-full min-h-0 overflow-hidden' : 'min-h-screen'
+        className={`flex-1 min-w-0 max-w-full flex flex-col ${
+          isFullViewportMapTab ? 'h-full min-h-0 overflow-hidden' : 'min-h-screen overflow-x-clip'
         }`}
       >
         {/* Top Header Bar (Mobile: Dark Obsidian #0F172A matching bottom menubar | Desktop: Crisp White) */}
@@ -4862,7 +4854,20 @@ export default function App() {
 
           return (
             <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-3 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2.5 w-full max-w-full">
-              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                {/* Mobile Sidebar Menu Button for roles navigating via sidebar */}
+                {!showMobileBottomNav && (
+                  <button
+                    id="mobile-header-sidebar-btn"
+                    type="button"
+                    onClick={() => setIsMobileMenuOpen(true)}
+                    aria-label="เปิดแถบเมนู"
+                    className="lg:hidden w-9 h-9 rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                  >
+                    <Menu className="w-5 h-5" />
+                  </button>
+                )}
+
                 {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
                 <div className="flex lg:hidden items-center shrink-0">
                   <div className="w-8 h-8 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
@@ -4929,12 +4934,12 @@ export default function App() {
           ref={mainContentRef}
           className={
             isFullViewportMapTab
-              ? 'flex-1 min-h-0 flex flex-col w-full max-w-[1600px] mx-auto px-2 sm:px-4 lg:px-6 pt-2 pb-[68px] lg:py-2.5 overflow-hidden'
+              ? `flex-1 min-w-0 min-h-0 flex flex-col w-full max-w-[1600px] mx-auto px-2 sm:px-4 lg:px-6 pt-2 ${showMobileBottomNav ? 'pb-[68px]' : 'pb-2'} lg:py-2.5 overflow-hidden`
               : activeTab === 'driver_jobs' ||
                 activeTab === 'driver_summary' ||
                 activeTab === 'driver_expenses'
-              ? 'flex-1 w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-6 pb-24 lg:pb-8'
-              : 'flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-24 sm:py-7 lg:pb-8'
+              ? `flex-1 min-w-0 w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-6 ${showMobileBottomNav ? 'pb-24' : 'pb-8'} lg:pb-8 overflow-x-clip`
+              : `flex-1 min-w-0 w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 pt-4 ${showMobileBottomNav ? 'pb-24' : 'pb-8'} sm:py-7 lg:pb-8 overflow-x-clip`
           }
         >
           <Suspense fallback={<ViewLoadingFallback />}>
@@ -5317,6 +5322,7 @@ export default function App() {
               orders={ordersForCurrentView}
               customers={customers}
               routes={routes}
+              staffList={staffList}
               currentUser={currentUser}
               onOpenNewOrder={() => { setEditingOrder(null); setPreselectedCustomerForOrder(null); handleSelectTab('new_order'); }}
               onNavigateToLogistics={() => handleSelectTab('logistics')}

@@ -119,6 +119,7 @@ export interface Order {
   deliveryProofPhoto?: string;
   deliveryProofNote?: string;
   deliveredAt?: string;
+  salesChannel?: SalesDivision; // ช่องทางงานขาย ('preorder' | 'motorcycle') สำหรับพนักงานที่ถือ 2 บทบาท
 }
 
 export interface TaxInvoiceDetails {
@@ -295,6 +296,7 @@ export interface StaffUser {
   password?: string;
   permissionOverrides?: UserPermissionOverrides;
   teamGroup?: TeamGroup;
+  secondaryRoles?: StaffRole[]; // บทบาทรอง / ตำแหน่งควบ เช่น หัวหน้างาน (Motocycle) ควบ พนักงานขาย (Pre-Order)
 }
 
 export interface Product {

@@ -3430,8 +3430,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                     ไม่พบรายชื่อผู้รับงาน
                   </p>
                 ) : (
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-xs border-collapse">
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                    <table className="w-full min-w-[460px] text-xs border-collapse">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
                           <th className="py-2 px-3 text-left font-semibold">ชื่อผู้รับงาน</th>
@@ -3707,8 +3707,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                 </div>
               ) : (
                 <div className="border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="max-h-[340px] overflow-y-auto">
-                    <table className="w-full text-xs border-collapse">
+                  <div className="max-h-[340px] overflow-auto">
+                    <table className="w-full min-w-[520px] text-xs border-collapse">
                       <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-slate-600">
                         <tr>
                           <th className="py-2 px-2.5 text-center font-semibold w-10">#</th>
@@ -4326,11 +4326,11 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
               {/* Product Name Summary Table in Print Preview (summed by product name, no SKU column) */}
               {isAccountingView && printProductNameSummaryRows.length > 0 && (
-                <div className="border border-slate-300 rounded-lg overflow-hidden">
+                <div className="border border-slate-300 rounded-lg overflow-x-auto">
                   <div className="bg-slate-100 border-b border-slate-300 px-3 py-1.5 text-[11px] font-bold text-slate-900">
                     สรุปยอดรวมตามชื่อสินค้า
                   </div>
-                  <table className="w-full text-[10.5px] border-collapse">
+                  <table className="w-full min-w-[460px] text-[10.5px] border-collapse">
                     <thead>
                       <tr className="bg-slate-50 text-slate-700">
                         <th className="border border-slate-300 py-1 px-2 text-left font-semibold">ชื่อสินค้า</th>
@@ -4459,20 +4459,20 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                   <input
                     type="text"
                     value={coverVoucherForText}
                     onChange={(e) => setCoverVoucherForText(e.target.value)}
                     placeholder="สำหรับ (ไม่บังคับ)..."
-                    className="h-8 w-44 px-2.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+                    className="h-8 w-full sm:w-44 px-2.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
                   />
                   <input
                     type="text"
                     value={coverVoucherNo}
                     onChange={(e) => setCoverVoucherNo(e.target.value)}
                     placeholder="เลขที่ (ไม่บังคับ)..."
-                    className="h-8 w-36 px-2.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+                    className="h-8 w-full sm:w-36 px-2.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
                   />
                 </div>
               </div>
@@ -4511,8 +4511,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
             </div>
 
             {/* Live AC.01_041202 Preview Sheet (Half-A4 on A4 Portrait) */}
-            <div className="p-6 overflow-y-auto bg-slate-100/70">
-              <div className="bg-white border border-slate-300 shadow-sm p-5 mx-auto max-w-[760px] text-black">
+            <div className="p-3 sm:p-6 overflow-auto bg-slate-100/70">
+              <div className="bg-white border border-slate-300 shadow-sm p-4 sm:p-5 mx-auto min-w-[600px] sm:min-w-0 max-w-[760px] text-black">
                 <div className="text-right text-[11px] font-bold text-black mb-1 tracking-wide">
                   AC.01_041202
                 </div>

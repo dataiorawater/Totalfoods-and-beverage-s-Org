@@ -1226,7 +1226,7 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
                   id="online-delivery-tab-select"
                   role="tablist"
                   aria-label="เลือกแท็บ Google Sheet"
-                  className="inline-flex items-center bg-slate-100 p-1 rounded-xl gap-1 shrink-0 overflow-x-auto"
+                  className="inline-flex items-center bg-slate-100 p-1 rounded-xl gap-1 shrink-0 max-w-full overflow-x-auto no-scrollbar"
                 >
                   <button
                     type="button"

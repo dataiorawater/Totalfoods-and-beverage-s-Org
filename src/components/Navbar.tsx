@@ -34,6 +34,7 @@ import {
   canAccessTab,
   getActiveRolesRegistry,
   hasPermission,
+  shouldShowMobileBottomNav,
 } from '../services/permissions';
 
 export type NavTabId =
@@ -517,6 +518,11 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     onOpenSettings,
   ]);
 
+  const showMobileBottomNav = useMemo(
+    () => shouldShowMobileBottomNav(currentUser),
+    [currentUser]
+  );
+
   // Build adaptive mobile bottom navigation based on user's actual permitted tabs
   const hasFullSalesMobileBar = useMemo(
     () =>
@@ -542,11 +548,12 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       navGroups.every((g) => g.key === 'driver'));
 
   const dynamicMobileBottomItems = useMemo(() => {
+    if (!showMobileBottomNav) return [] as NavItemConfig[];
     if (useDriverMobileBar) return driverMobileBottomItems.slice(0, 4);
     if (hasFullSalesMobileBar) return [] as NavItemConfig[];
     const flatTabItems = navGroups.flatMap((g) => g.items).filter((i) => Boolean(i.tab));
     return flatTabItems.slice(0, 5);
-  }, [useDriverMobileBar, driverMobileBottomItems, hasFullSalesMobileBar, navGroups]);
+  }, [showMobileBottomNav, useDriverMobileBar, driverMobileBottomItems, hasFullSalesMobileBar, navGroups]);
 
   const mobileShortLabelMap: Record<string, string> = {
     dashboard: 'ยอดขาย',
@@ -807,8 +814,9 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       </aside>
 
       {/* =========================================================================
-          2. MOBILE BOTTOM NAVIGATION BAR (Thumb-Friendly Dark Obsidian Bar — No "เพิ่มเติม" Button)
+          2. MOBILE BOTTOM NAVIGATION BAR (Only for Pre-Order/Motocycle Sales & Supervisors and Drivers)
          ========================================================================= */}
+      {showMobileBottomNav && (
       <nav
         aria-label="แถบเมนูหลักด้านล่าง"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0F172A]/95 backdrop-blur-md gpu-layer border-t border-slate-800 px-1.5 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.35)]"
@@ -940,8 +948,9 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           </div>
         )}
       </nav>
+      )}
 
-      {/* MOBILE MORE MENU: Backdrop + Smooth Slide-Out Left Drawer with Edge Pull-Tab ("ติ่งขอบจอ") */}
+      {/* MOBILE SIDEBAR MENU: Backdrop + Smooth Slide-Out Left Drawer with Edge Pull-Tab ("ติ่งขอบจอ") */}
       <div
         aria-hidden={!isMobileMenuOpen}
         onClick={() => setIsMobileMenuOpen(false)}
@@ -999,11 +1008,13 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           }`}
         >
           <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between sticky top-0 bg-[#0F172A] z-10">
-            <h2 className="text-base font-semibold text-white">เมนูเพิ่มเติม</h2>
+            <h2 className="text-base font-semibold text-white">
+              {showMobileBottomNav ? 'เมนูเพิ่มเติม' : 'เมนูระบบ'}
+            </h2>
             <button
               type="button"
               onClick={() => setIsMobileMenuOpen(false)}
-              aria-label="ปิดเมนูเพิ่มเติม"
+              aria-label="ปิดเมนู"
               tabIndex={isMobileMenuOpen ? 0 : -1}
               className="p-2 text-slate-400 hover:text-white hover:bg-white/[0.08] rounded-full transition-colors cursor-pointer"
             >

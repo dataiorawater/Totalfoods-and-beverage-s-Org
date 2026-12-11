@@ -5,9 +5,9 @@ import { calculateDistanceMeters, extractCustomerCoords, formatDistance } from '
 import { parseDateRobust } from '../utils/dateUtils';
 import {
   getDataScope,
-  getSalesDivisionLabel,
   getScopedTeamMembers,
-  getUserSalesDivision,
+  getUserSalesDivisionsLabel,
+  isOrderInUserSalesScope,
   isOwnerInUserScope,
   isUserInTeam,
 } from '../services/permissions';
@@ -68,7 +68,7 @@ export const ExportReportView: React.FC<ExportReportViewProps> = ({
   const salesScope = currentUser ? getDataScope(currentUser, 'sales', roleList) : 'all';
   const isRestrictedSales = Boolean(currentUser && salesScope === 'own');
   const isTeamSalesScope = Boolean(currentUser && salesScope === 'team');
-  const divisionLabel = getSalesDivisionLabel(getUserSalesDivision(currentUser));
+  const divisionLabel = getUserSalesDivisionsLabel(currentUser);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
   const [selectedSalesperson, setSelectedSalesperson] = useState<string>(
@@ -84,13 +84,7 @@ export const ExportReportView: React.FC<ExportReportViewProps> = ({
   const scopedOrders = useMemo(() => {
     if (!currentUser || salesScope === 'all') return orders;
     return orders.filter((o) =>
-      isOwnerInUserScope(
-        currentUser,
-        'sales',
-        { id: o.salespersonId, name: o.salespersonName, email: o.salespersonEmail },
-        staffList,
-        roleList
-      )
+      isOrderInUserSalesScope(currentUser, o, staffList, roleList)
     );
   }, [orders, salesScope, currentUser, staffList, roleList]);
 

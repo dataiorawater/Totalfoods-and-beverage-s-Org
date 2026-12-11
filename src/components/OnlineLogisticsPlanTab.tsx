@@ -7965,8 +7965,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
                         {/* Orders Table inside Truck (Fixed-Width Viewport Fit — No Horizontal Overflow) */}
                         {isTripExpanded && (
-                        <div className="w-full overflow-hidden">
-                          <table className="w-full table-fixed text-left border-collapse">
+                        <div className="w-full overflow-x-auto">
+                          <table className="w-full min-w-[780px] lg:min-w-0 table-fixed text-left border-collapse">
                             <colgroup>
                               <col className="w-[28px]" />
                               <col className="w-[14%]" />
@@ -10465,7 +10465,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 </button>
               </div>
 
-              <table className="w-full text-left border-collapse border border-slate-200 rounded-xl overflow-hidden">
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full min-w-[460px] text-left border-collapse">
                 <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
                   <tr>
                     <th className="py-2 px-3">SKU Prefix</th>
@@ -10506,6 +10507,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   ))}
                 </tbody>
               </table>
+              </div>
 
               {detectedSkusInDataset.length > 0 && (
                 <div className="space-y-2 pt-2 border-t border-slate-100">
@@ -10661,13 +10663,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               </span>
             </div>
 
-            <div className="flex-1 overflow-y-auto">
+            <div className="flex-1 overflow-auto">
               {filteredMappingsModal.length === 0 ? (
                 <div className="p-10 text-center text-xs text-slate-500">
                   ยังไม่มีรายการจับคู่รหัสไปรษณีย์ในชีต OnlinePostalRoutes
                 </div>
               ) : (
-                <table className="w-full text-left border-collapse text-xs">
+                <table className="w-full min-w-[460px] text-left border-collapse text-xs">
                   <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
                     <tr>
                       <th className="py-2 pl-4 pr-2">รหัสไปรษณีย์</th>
@@ -11524,8 +11526,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             )}
 
             {/* Duplicate Orders Table */}
-            <div className="flex-1 overflow-y-auto">
-              <table className="w-full text-left border-collapse text-xs">
+            <div className="flex-1 overflow-auto">
+              <table className="w-full min-w-[460px] text-left border-collapse text-xs">
                 <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
                   <tr>
                     <th className="py-2 pl-5 pr-2 w-10">#</th>

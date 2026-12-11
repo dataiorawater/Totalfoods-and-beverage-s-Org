@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Product, StaffUser, WarehouseSaleItem, WarehouseSaleRecord } from '../types';
+import { compareProductDisplayOrder } from '../utils/productSortUtils';
 import { logAuditEvent } from '../services/auditLogger';
 import {
   deleteWarehouseSaleFromSheet,
@@ -265,9 +266,7 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
       }
     }
 
-    return Array.from(byName.values()).sort((a, b) =>
-      String(a.name || '').localeCompare(String(b.name || ''), 'th')
-    );
+    return Array.from(byName.values()).sort(compareProductDisplayOrder);
   }, [products]);
 
   const categories = useMemo(() => {
@@ -774,7 +773,7 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
           </div>
 
           {/* Sub-tab Switcher */}
-          <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 border border-slate-200">
+          <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 border border-slate-200 max-w-full overflow-x-auto no-scrollbar">
             {canEdit && (
               <button
                 type="button"
@@ -844,7 +843,7 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => printWarehouseBillReceipt(lastSavedBill)}

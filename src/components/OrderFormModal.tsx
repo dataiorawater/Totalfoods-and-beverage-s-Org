@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { TotalEmblem } from './TotalLogo';
-import { Order, OrderItem, Product, StaffUser, Customer, FreebieItem, TaxInvoiceDetails, Route } from '../types';
+import { Order, OrderItem, Product, StaffUser, Customer, FreebieItem, TaxInvoiceDetails, Route, SalesDivision } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
+import { compareProductDisplayOrder } from '../utils/productSortUtils';
 import {
   getOffsetThailandDateIso,
   getTodayThailandDateIso,
@@ -11,11 +12,10 @@ import {
   getActiveStaffRegistry,
   getDataScope,
   getRoleShortDisplayName,
-  getSalesDivisionLabel,
   getScopedTeamMembers,
-  getUserSalesDivision,
-  isMotorcycleSalesRole,
-  isPreorderSalesRole,
+  getUserSalesDivisionsLabel,
+  isDualSalesDivisionUser,
+  userHasSalesDivision,
 } from '../services/permissions';
 import {
   doesRouteBelongToUser,
@@ -70,76 +70,6 @@ interface OrderFormModalProps {
   sheetsConnected?: boolean;
 }
 
-function getOrderProductSortMeta(p: Product): {
-  isBGrade: boolean;
-  brandRank: number;
-  sizeRank: number;
-  name: string;
-} {
-  const name = String(p.name || '').replace(/\s+/g, ' ').trim();
-  const sku = String(p.sku || '').trim();
-  const combined = `${name} ${sku}`;
-
-  // 1. Check B-grade suffix/label FIRST so e.g. "ไอโอร่า 600 เกรดบี" always sorts last
-  const isBGrade = /(?:เกรด\s*บี|เกรด\s*b|b[\s-]*grade|\bgrade\s*b\b|\(\s*b\s*\)|[-–]\s*b\s*$)/i.test(
-    combined
-  );
-
-  // 2. Brand priority: ไอโอร่า -> ฮาวาย -> Momo -> Crystal -> Others
-  let brandRank = 4;
-  if (/ไอโอร่า|iora/i.test(combined)) {
-    brandRank = 0;
-  } else if (/ฮาวาย|hawaii/i.test(combined)) {
-    brandRank = 1;
-  } else if (/momo|โมโม่|โมโม/i.test(combined)) {
-    brandRank = 2;
-  } else if (/crystal|คริสตัล/i.test(combined)) {
-    brandRank = 3;
-  }
-
-  // 3. Size priority: 350 -> 600 -> 1,500 (1.5L) -> ascending ml -> fallback
-  const normalizedSizeText = name.replace(/(\d),(\d{3})/g, '$1$2');
-  let sizeRank = 999999;
-  if (/(?:^|[^\d])350(?:\s*(?:มล|ml|cc)|[^\d]|$)/i.test(normalizedSizeText)) {
-    sizeRank = 1;
-  } else if (/(?:^|[^\d])600(?:\s*(?:มล|ml|cc)|[^\d]|$)/i.test(normalizedSizeText)) {
-    sizeRank = 2;
-  } else if (
-    /(?:^|[^\d])1500(?:\s*(?:มล|ml|cc)|[^\d]|$)/i.test(normalizedSizeText) ||
-    /(?:^|[^\d])1\.5\s*(?:ลิตร|ล\.?|l\b)/i.test(normalizedSizeText)
-  ) {
-    sizeRank = 3;
-  } else {
-    const mlMatch = normalizedSizeText.match(/(\d+(?:\.\d+)?)\s*(?:มล\.?|ml|cc)/i);
-    if (mlMatch) {
-      sizeRank = 100 + parseFloat(mlMatch[1]);
-    } else {
-      const literMatch = normalizedSizeText.match(/(\d+(?:\.\d+)?)\s*(?:ลิตร|ล\.?|l\b)/i);
-      if (literMatch) {
-        sizeRank = 100 + parseFloat(literMatch[1]) * 1000;
-      }
-    }
-  }
-
-  return { isBGrade, brandRank, sizeRank, name };
-}
-
-function compareOrderProductOrder(a: Product, b: Product): number {
-  const mA = getOrderProductSortMeta(a);
-  const mB = getOrderProductSortMeta(b);
-
-  if (mA.isBGrade !== mB.isBGrade) {
-    return mA.isBGrade ? 1 : -1;
-  }
-  if (mA.brandRank !== mB.brandRank) {
-    return mA.brandRank - mB.brandRank;
-  }
-  if (mA.sizeRank !== mB.sizeRank) {
-    return mA.sizeRank - mB.sizeRank;
-  }
-  return mA.name.localeCompare(mB.name, 'th');
-}
-
 function stripPaymentNotePrefix(rawNote?: string): string {
   return String(rawNote || '')
     .trim()
@@ -172,11 +102,39 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   // 1. Salesperson: Auto loaded from login
   const [salespersonName, setSalespersonName] = useState(currentUser.name);
   const [isRefreshingCatalog, setIsRefreshingCatalog] = useState(false);
-  const isSalesMotocycleOrder =
-    isMotorcycleSalesRole(currentUser?.role) ||
-    isSalesMotocycleOrderNumber(editingOrder?.orderNumber);
+  const isDualSalesUser = isDualSalesDivisionUser(currentUser);
+  const [orderSalesChannel, setOrderSalesChannel] = useState<SalesDivision>(() => {
+    if (editingOrder) {
+      return isSalesMotocycleOrderNumber(editingOrder.orderNumber) ||
+        String(editingOrder.id || '').startsWith('online-')
+        ? 'motorcycle'
+        : 'preorder';
+    }
+    // Dual-division user defaults to Pre-Order (user-confirmed)
+    if (isDualSalesUser) return 'preorder';
+    if (userHasSalesDivision(currentUser, 'motorcycle')) return 'motorcycle';
+    return 'preorder';
+  });
+
+  useEffect(() => {
+    if (editingOrder) {
+      setOrderSalesChannel(
+        isSalesMotocycleOrderNumber(editingOrder.orderNumber) ||
+          String(editingOrder.id || '').startsWith('online-')
+          ? 'motorcycle'
+          : 'preorder'
+      );
+    }
+  }, [editingOrder]);
+
+  const isSalesMotocycleOrder = editingOrder
+    ? isSalesMotocycleOrderNumber(editingOrder.orderNumber) ||
+      String(editingOrder.id || '').startsWith('online-')
+    : isDualSalesUser
+      ? orderSalesChannel === 'motorcycle'
+      : userHasSalesDivision(currentUser, 'motorcycle');
   const isSalesPreorderOrder =
-    !isSalesMotocycleOrder && isPreorderSalesRole(currentUser?.role);
+    !isSalesMotocycleOrder && userHasSalesDivision(currentUser, 'preorder');
   const isPiggybackDeliveryOrder = isSalesMotocycleOrder || isSalesPreorderOrder;
 
   // 2. Order Date & Time: Auto-filled with current Thailand (UTC+7) date/time
@@ -198,7 +156,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   );
   const salesScope = getDataScope(currentUser, 'sales');
   const isTeamScope = salesScope === 'team';
-  const salesDivisionLabel = getSalesDivisionLabel(getUserSalesDivision(currentUser));
+  const salesDivisionLabel = getUserSalesDivisionsLabel(currentUser);
 
   const scopedTeamMembers = useMemo(() => {
     if (!isTeamScope) return [];
@@ -541,7 +499,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       }
     }
 
-    return Array.from(byName.values()).sort(compareOrderProductOrder);
+    return Array.from(byName.values()).sort(compareProductDisplayOrder);
   }, [products]);
 
   // Resolve dropdown value for a product/freebie row
@@ -1026,6 +984,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
           mapsUrl: finalMapsUrl,
         },
         status: 'pending',
+        salesChannel: isSalesMotocycleOrder ? 'motorcycle' : 'preorder',
       });
       onClose();
     } catch (err: any) {
@@ -1075,6 +1034,46 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
             <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
             <span>{errorMessage}</span>
           </div>
+        )}
+
+        {/* Dual-Division Channel Switcher (for users holding both Pre-Order and Motocycle roles) */}
+        {isDualSalesUser && !editingOrder && (
+          <section className="bg-white p-4 sm:p-5 rounded-2xl border border-blue-200/80 shadow-xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#0F172A]">ช่องทางเปิดออเดอร์ (บัญชี 2 บทบาท)</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  ค่าเริ่มต้นเป็น Pre-Order — สามารถสลับเป็น Motocycle ได้ก่อนกดบันทึกออเดอร์
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200/80 shrink-0">
+                <button
+                  id="btn-channel-preorder"
+                  type="button"
+                  onClick={() => setOrderSalesChannel('preorder')}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    orderSalesChannel === 'preorder'
+                      ? 'bg-[#2563EB] text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Pre-Order (ORD-)
+                </button>
+                <button
+                  id="btn-channel-motorcycle"
+                  type="button"
+                  onClick={() => setOrderSalesChannel('motorcycle')}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    orderSalesChannel === 'motorcycle'
+                      ? 'bg-cyan-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Motocycle (MC-)
+                </button>
+              </div>
+            </div>
+          </section>
         )}
 
         {/* Card 1 & Card 2: Salesperson and Order Date (Separate Cards) */}

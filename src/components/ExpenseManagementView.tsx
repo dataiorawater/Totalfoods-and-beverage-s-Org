@@ -28,8 +28,7 @@ import { compressImageFile } from '../utils/geoUtils';
 import { readOdometerFromImage } from '../services/geminiOcr';
 import {
   getDataScope,
-  getSalesDivisionLabel,
-  getUserSalesDivision,
+  getUserSalesDivisionsLabel,
   hasPermission,
   isOwnerInUserScope,
   matchesStaffRecordIdentity,
@@ -110,7 +109,7 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
   const expenseScope = getDataScope(currentUser, 'expenses');
   const isRestrictedRole = expenseScope === 'own';
   const isTeamScope = expenseScope === 'team';
-  const divisionLabel = getSalesDivisionLabel(getUserSalesDivision(currentUser));
+  const divisionLabel = getUserSalesDivisionsLabel(currentUser);
   const canCreateExpense = hasPermission(currentUser, 'expenses:create');
   const canEditExpense = hasPermission(currentUser, 'expenses:edit');
   const canDeleteExpense = hasPermission(currentUser, 'expenses:delete');
@@ -434,43 +433,43 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
       {/* Main Container */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200/80 overflow-hidden">
         {/* Navigation Tabs */}
-        <div className="flex border-b border-slate-100 px-4 pt-2 bg-slate-50/50">
+        <div className="flex border-b border-slate-100 px-3 sm:px-4 pt-2 bg-slate-50/50 overflow-x-auto no-scrollbar">
           <button
             id="tab-expense-list"
             onClick={() => setActiveTab('list')}
-            className={`px-4 py-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-2 cursor-pointer ${
+            className={`px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold border-b-2 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'list'
                 ? 'border-blue-600 text-blue-700 bg-white rounded-t-lg'
                 : 'border-transparent text-slate-500 hover:text-slate-700'
             }`}
           >
-            <Wallet className="w-4 h-4" />
+            <Wallet className="w-4 h-4 shrink-0" />
             <span>รายการค่าใช้จ่าย</span>
           </button>
           <button
             id="tab-expense-export"
             onClick={() => setActiveTab('export')}
-            className={`px-4 py-3 text-sm font-bold border-b-2 transition-colors flex items-center gap-2 cursor-pointer ${
+            className={`px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold border-b-2 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'export'
                 ? 'border-blue-600 text-blue-700 bg-white rounded-t-lg'
                 : 'border-transparent text-slate-500 hover:text-slate-700'
             }`}
           >
-            <FileSpreadsheet className="w-4 h-4" />
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
             <span>ส่งออกรายงาน</span>
           </button>
         </div>
 
         {activeTab === 'list' && (
-          <div className="p-4 sm:p-5 space-y-4">
+          <div className="p-3.5 sm:p-5 space-y-4">
             {/* My vs Team/All Switcher */}
             {!isRestrictedRole && (
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl gap-1 w-full sm:w-auto">
+                <div className="grid grid-cols-2 sm:inline-flex items-center p-1 bg-slate-100 rounded-xl gap-1 w-full sm:w-auto max-w-full">
                   <button
                     type="button"
                     onClick={() => setOwnerViewMode('team')}
-                    className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    className={`min-w-0 flex-1 sm:flex-none px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer truncate ${
                       ownerViewMode === 'team'
                         ? 'bg-white text-blue-700 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -478,14 +477,14 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
                   >
                     {isTeamScope
                       ? divisionLabel
-                        ? `ค่าใช้จ่ายทีม ${divisionLabel} (${scopeAuthorizedExpenses.length})`
-                        : `ค่าใช้จ่ายทั้งทีม (${scopeAuthorizedExpenses.length})`
-                      : `ค่าใช้จ่ายทั้งหมด (${scopeAuthorizedExpenses.length})`}
+                        ? `ทีม ${divisionLabel} (${scopeAuthorizedExpenses.length})`
+                        : `ทั้งทีม (${scopeAuthorizedExpenses.length})`
+                      : `ทั้งหมด (${scopeAuthorizedExpenses.length})`}
                   </button>
                   <button
                     type="button"
                     onClick={() => setOwnerViewMode('mine')}
-                    className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    className={`min-w-0 flex-1 sm:flex-none px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer truncate ${
                       ownerViewMode === 'mine'
                         ? 'bg-white text-blue-700 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'

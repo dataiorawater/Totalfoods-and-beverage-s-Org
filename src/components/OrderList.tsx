@@ -9,12 +9,11 @@ import {
 } from '../utils/dateUtils';
 import {
   getDataScope,
-  getSalesDivisionLabel,
-  getUserSalesDivision,
+  getUserSalesDivisionsLabel,
   hasPermission,
-  isMotorcycleSalesRole,
-  isOwnerInUserScope,
+  isOrderInUserSalesScope,
   matchesStaffRecordIdentity,
+  userHasSalesDivision,
 } from '../services/permissions';
 import {
   Search,
@@ -75,18 +74,14 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   const salesScope = getDataScope(currentUser, 'sales');
   const isOwnScope = salesScope === 'own';
   const isTeamScope = salesScope === 'team';
-  const isSalesMotocycleRole = isMotorcycleSalesRole(currentUser.role);
-  const divisionLabel = getSalesDivisionLabel(getUserSalesDivision(currentUser));
+  const isSalesMotocycleRole =
+    userHasSalesDivision(currentUser, 'motorcycle') &&
+    !userHasSalesDivision(currentUser, 'preorder');
+  const divisionLabel = getUserSalesDivisionsLabel(currentUser);
 
   const scopeAuthorizedOrders = useMemo(() => {
     if (salesScope === 'all') return orders;
-    return orders.filter((ord) =>
-      isOwnerInUserScope(currentUser, 'sales', {
-        id: ord.salespersonId,
-        name: ord.salespersonName,
-        email: ord.salespersonEmail,
-      })
-    );
+    return orders.filter((ord) => isOrderInUserSalesScope(currentUser, ord));
   }, [orders, currentUser, salesScope]);
 
   const myOwnOrders = useMemo(() => {
@@ -271,26 +266,26 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
         {/* My Orders vs Team/All Orders Switcher */}
         {!isOwnScope && (
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl gap-1 w-full sm:w-auto">
+            <div className="grid grid-cols-2 sm:inline-flex items-center p-1 bg-slate-100 rounded-xl gap-1 w-full sm:w-auto max-w-full">
               <button
                 type="button"
                 onClick={() => setOwnerViewMode('team')}
-                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`min-w-0 flex-1 sm:flex-none inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
                   ownerViewMode === 'team'
                     ? 'bg-white text-blue-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Users className="w-3.5 h-3.5 shrink-0" />
-                <span>
+                <span className="truncate">
                   {isTeamScope
                     ? divisionLabel
-                      ? `ออเดอร์ทีม ${divisionLabel}`
+                      ? `ทีม ${divisionLabel}`
                       : 'ออเดอร์ทั้งทีม'
                     : 'ออเดอร์ทั้งหมด'}
                 </span>
                 <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold tabular-nums ${
+                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold tabular-nums shrink-0 ${
                     ownerViewMode === 'team'
                       ? 'bg-blue-50 text-blue-700'
                       : 'bg-slate-200/80 text-slate-600'
@@ -305,16 +300,16 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
                   setOwnerViewMode('mine');
                   setSalespersonFilter('all');
                 }}
-                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                className={`min-w-0 flex-1 sm:flex-none inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
                   ownerViewMode === 'mine'
                     ? 'bg-white text-blue-700 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <User className="w-3.5 h-3.5 shrink-0" />
-                <span>เฉพาะออเดอร์ของฉัน</span>
+                <span className="truncate">ของฉัน</span>
                 <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold tabular-nums ${
+                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold tabular-nums shrink-0 ${
                     ownerViewMode === 'mine'
                       ? 'bg-blue-50 text-blue-700'
                       : 'bg-slate-200/80 text-slate-600'
@@ -358,15 +353,15 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
           </div>
 
           {/* Filter Dropdowns (Date & Salesperson) */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 w-full sm:w-auto min-w-0 shrink-0">
             {/* Date Filter */}
-            <div className="relative flex-1 sm:w-40">
+            <div className="relative flex-1 min-w-0 sm:w-40">
               <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <select
                 id="filter-date-select"
                 value={dateFilter}
                 onChange={(e) => setDateFilter(e.target.value)}
-                className="w-full pl-8 pr-2.5 py-1.5 sm:py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-pointer focus:ring-2 focus:ring-blue-500 focus:bg-white shadow-2xs"
+                className="w-full min-w-0 pl-8 pr-2.5 py-1.5 sm:py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-pointer focus:ring-2 focus:ring-blue-500 focus:bg-white shadow-2xs truncate"
               >
                 <option value="all">ทุกช่วงเวลา</option>
                 <option value="today">วันนี้</option>
@@ -377,13 +372,13 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
 
             {/* Team / Company Salesperson Filter */}
             {!isOwnScope && ownerViewMode !== 'mine' && (
-              <div className="relative flex-1 sm:w-48">
+              <div className="relative flex-1 min-w-0 sm:w-48">
                 <User className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <select
                   id="filter-sales-select"
                   value={salespersonFilter}
                   onChange={(e) => setSalespersonFilter(e.target.value)}
-                  className="w-full pl-8 pr-2.5 py-1.5 sm:py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-pointer focus:ring-2 focus:ring-blue-500 focus:bg-white shadow-2xs truncate"
+                  className="w-full min-w-0 pl-8 pr-2.5 py-1.5 sm:py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-pointer focus:ring-2 focus:ring-blue-500 focus:bg-white shadow-2xs truncate"
                 >
                   <option value="all">
                     {isTeamScope

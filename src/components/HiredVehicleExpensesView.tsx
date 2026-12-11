@@ -2462,7 +2462,8 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
               )}
 
               {/* Itemized Table */}
-              <table className="w-full text-xs border border-slate-300 border-collapse mb-5">
+              <div className="overflow-x-auto mb-5">
+              <table className="w-full min-w-[460px] text-xs border border-slate-300 border-collapse">
                 <thead>
                   <tr className="bg-slate-100 font-bold text-slate-700 border-b border-slate-300">
                     <th className="p-2 border-r border-slate-300 text-left">รายการค่าใช้จ่าย / การคำนวณ</th>
@@ -2618,6 +2619,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
                   </tr>
                 </tbody>
               </table>
+              </div>
 
               {/* Thai Baht Text */}
               <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs mb-8">
@@ -2628,7 +2630,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
               </div>
 
               {/* Signatures 4-box layout */}
-              <div className="grid grid-cols-4 gap-3 text-center text-xs mt-10 pt-4 border-t border-slate-200">
+              <div className="grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 gap-3 text-center text-xs mt-10 pt-4 border-t border-slate-200">
                 <div className="space-y-8">
                   <div className="h-10 border-b border-dashed border-slate-400"></div>
                   <div>

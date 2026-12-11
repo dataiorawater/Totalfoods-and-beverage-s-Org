@@ -714,7 +714,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
           </div>
 
           {/* Search Input */}
-          <div className="relative flex-1 min-w-[200px]">
+          <div className="relative flex-1 min-w-0 w-full sm:min-w-[200px]">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -1013,8 +1013,8 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
                 </h3>
 
                 {selectedEntry.changes && Object.keys(selectedEntry.changes).length > 0 ? (
-                  <div className="rounded-xl border border-slate-200 overflow-hidden">
-                    <table className="w-full text-left border-collapse">
+                  <div className="rounded-xl border border-slate-200 overflow-x-auto">
+                    <table className="w-full min-w-[440px] text-left border-collapse">
                       <thead>
                         <tr className="bg-slate-100 text-[11px] font-semibold text-slate-600 border-b border-slate-200">
                           <th className="py-2 px-3 w-1/4">ฟิลด์ข้อมูล</th>

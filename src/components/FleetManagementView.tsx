@@ -1056,9 +1056,9 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             {/* Ownership Segmented Control */}
-            <div className="nordic-segmented inline-flex text-xs">
+            <div className="nordic-segmented inline-flex text-xs max-w-full overflow-x-auto no-scrollbar">
               {(
                 [
                   { id: 'all', label: 'ทั้งหมด' },
@@ -1071,7 +1071,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
                   key={item.id}
                   type="button"
                   onClick={() => setOwnershipFilter(item.id)}
-                  className={`px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer ${
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                     ownershipFilter === item.id
                       ? 'bg-white text-[#111827] shadow-xs'
                       : 'text-slate-500 hover:text-[#111827]'
@@ -1086,7 +1086,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | FleetVehicleStatus)}
-              className="px-3 py-2 rounded-xl border border-slate-200/80 bg-[#F8FAFC] text-xs font-medium text-[#111827] focus:border-[#2563EB] focus:bg-white focus:outline-none cursor-pointer"
+              className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200/80 bg-[#F8FAFC] text-xs font-medium text-[#111827] focus:border-[#2563EB] focus:bg-white focus:outline-none cursor-pointer"
             >
               <option value="all">สถานะ: ทั้งหมด</option>
               <option value="active">พร้อมใช้งาน</option>
@@ -1098,7 +1098,7 @@ export const FleetManagementView: React.FC<FleetManagementViewProps> = React.mem
             <select
               value={complianceFilter}
               onChange={(e) => setComplianceFilter(e.target.value as 'all' | 'warning' | 'expired')}
-              className="px-3 py-2 rounded-xl border border-slate-200/80 bg-[#F8FAFC] text-xs font-medium text-[#111827] focus:border-[#2563EB] focus:bg-white focus:outline-none cursor-pointer"
+              className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200/80 bg-[#F8FAFC] text-xs font-medium text-[#111827] focus:border-[#2563EB] focus:bg-white focus:outline-none cursor-pointer"
             >
               <option value="all">เอกสาร: ทั้งหมด</option>
               <option value="warning">ใกล้หมดอายุ / หมดอายุ (≤30 วัน)</option>

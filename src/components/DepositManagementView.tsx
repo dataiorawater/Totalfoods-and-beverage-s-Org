@@ -737,7 +737,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
           )}
         </div>
 
-        <div className="nordic-segmented inline-flex text-xs overflow-x-auto">
+        <div className="nordic-segmented inline-flex text-xs max-w-full overflow-x-auto no-scrollbar">
           {(
             [
               { id: 'ALL', label: `ทั้งหมด (${kpis.totalVehicles})` },
@@ -1129,11 +1129,11 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
         </div>
 
         {/* Ledger Sub-tabs */}
-        <div className="px-5 sm:px-6 pt-3 border-b border-slate-100 bg-[#F8FAFC]/60 flex items-center gap-6">
+        <div className="px-4 sm:px-6 pt-3 border-b border-slate-100 bg-[#F8FAFC]/60 flex items-center gap-4 sm:gap-6 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setHistoryTab('deductions')}
-            className={`pb-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer tabular-nums ${
+            className={`pb-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
               historyTab === 'deductions'
                 ? 'border-[#2563EB] text-[#111827]'
                 : 'border-transparent text-slate-400 hover:text-[#111827]'
@@ -1144,7 +1144,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
           <button
             type="button"
             onClick={() => setHistoryTab('withdrawals')}
-            className={`pb-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer tabular-nums ${
+            className={`pb-3 text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer tabular-nums whitespace-nowrap shrink-0 ${
               historyTab === 'withdrawals'
                 ? 'border-red-600 text-[#111827]'
                 : 'border-transparent text-slate-400 hover:text-[#111827]'

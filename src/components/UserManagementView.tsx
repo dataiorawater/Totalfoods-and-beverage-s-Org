@@ -67,6 +67,7 @@ import {
   mergeRolesWithDefaults,
   normalizeUserOverridesAgainstRole,
   resolveRoleDefinition,
+  sanitizeSecondaryRoles,
 } from '../services/permissions';
 
 interface UserManagementViewProps {
@@ -103,6 +104,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const [formEmail, setFormEmail] = useState('');
   const [formName, setFormName] = useState('');
   const [formRole, setFormRole] = useState<StaffRole>('sales_preorder');
+  const [formSecondaryRoles, setFormSecondaryRoles] = useState<StaffRole[]>([]);
   const [formTeamGroup, setFormTeamGroup] = useState<TeamGroup>('sales');
   const [formPhone, setFormPhone] = useState('');
   const [formPosition, setFormPosition] = useState('');
@@ -167,6 +169,12 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     for (const u of staffList) {
       const def = resolveRoleDefinition(u.role, normalizedRoles);
       counts.set(def.id, (counts.get(def.id) || 0) + 1);
+      for (const secId of sanitizeSecondaryRoles(u.secondaryRoles, def.id)) {
+        const secDef = resolveRoleDefinition(secId, normalizedRoles);
+        if (secDef.id !== def.id) {
+          counts.set(secDef.id, (counts.get(secDef.id) || 0) + 1);
+        }
+      }
     }
     return counts;
   }, [staffList, normalizedRoles]);
@@ -175,9 +183,25 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     const q = userSearch.trim().toLowerCase();
     return visibleStaffPool.filter((u) => {
       const roleDef = resolveRoleDefinition(u.role, normalizedRoles);
-      if (userRoleFilter !== 'all' && roleDef.id !== userRoleFilter) return false;
+      const secDefs = sanitizeSecondaryRoles(u.secondaryRoles, roleDef.id).map((id) =>
+        resolveRoleDefinition(id, normalizedRoles)
+      );
+      if (
+        userRoleFilter !== 'all' &&
+        roleDef.id !== userRoleFilter &&
+        !secDefs.some((sd) => sd.id === userRoleFilter)
+      ) {
+        return false;
+      }
       if (!q) return true;
-      const hay = [u.name, u.email, u.phone, u.position, roleDef.name]
+      const hay = [
+        u.name,
+        u.email,
+        u.phone,
+        u.position,
+        roleDef.name,
+        ...secDefs.map((sd) => sd.name),
+      ]
         .filter(Boolean)
         .join(' ')
         .toLowerCase();
@@ -189,6 +213,34 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     () => resolveRoleDefinition(formRole, normalizedRoles),
     [formRole, normalizedRoles]
   );
+
+  const selectedFormSecondaryRoleDefs = useMemo(
+    () =>
+      sanitizeSecondaryRoles(formSecondaryRoles, selectedFormRoleDef.id).map((id) =>
+        resolveRoleDefinition(id, normalizedRoles)
+      ),
+    [formSecondaryRoles, selectedFormRoleDef.id, normalizedRoles]
+  );
+
+  const combinedFormBaseRoleDef = useMemo<RoleDefinition>(() => {
+    if (selectedFormSecondaryRoleDefs.length === 0) return selectedFormRoleDef;
+    const permSet = new Set<PermissionKey>(selectedFormRoleDef.permissions);
+    const scopeRank: Record<DataScope, number> = { own: 1, team: 2, all: 3 };
+    let salesScope = selectedFormRoleDef.scopes.sales;
+    let expensesScope = selectedFormRoleDef.scopes.expenses;
+    for (const sec of selectedFormSecondaryRoleDefs) {
+      sec.permissions.forEach((p) => permSet.add(p));
+      if (scopeRank[sec.scopes.sales] > scopeRank[salesScope]) salesScope = sec.scopes.sales;
+      if (scopeRank[sec.scopes.expenses] > scopeRank[expensesScope]) {
+        expensesScope = sec.scopes.expenses;
+      }
+    }
+    return {
+      ...selectedFormRoleDef,
+      permissions: ALL_PERMISSION_KEYS.filter((k) => permSet.has(k)),
+      scopes: { sales: salesScope, expenses: expensesScope },
+    };
+  }, [selectedFormRoleDef, selectedFormSecondaryRoleDefs]);
 
   // Close open edit modal on Escape key
   useEffect(() => {
@@ -221,6 +273,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setFormEmail('');
     setFormName('');
     setFormRole(defaultRole.id);
+    setFormSecondaryRoles([]);
     setFormTeamGroup(defaultRole.baseTeam);
     setFormPhone('');
     setFormPosition('');
@@ -234,11 +287,13 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
   const handleStartEditUser = (user: StaffUser) => {
     const roleDef = resolveRoleDefinition(user.role, normalizedRoles);
+    const cleanedSecondary = sanitizeSecondaryRoles(user.secondaryRoles, roleDef.id);
     const cleanedOverrides = normalizeUserOverridesAgainstRole(user.permissionOverrides, roleDef);
     setEditingUser(user);
     setFormEmail(user.email);
     setFormName(user.name);
     setFormRole(roleDef.id);
+    setFormSecondaryRoles(cleanedSecondary);
     setFormTeamGroup(user.teamGroup || roleDef.baseTeam);
     setFormPhone(user.phone || '');
     setFormPosition(user.position || '');
@@ -253,10 +308,22 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     const prevRoleDef = resolveRoleDefinition(formRole, normalizedRoles);
     const nextRoleDef = resolveRoleDefinition(nextRoleId, normalizedRoles);
     setFormRole(nextRoleDef.id);
+    setFormSecondaryRoles((prev) => sanitizeSecondaryRoles(prev, nextRoleDef.id));
     if (!editingUser || formTeamGroup === prevRoleDef.baseTeam) {
       setFormTeamGroup(nextRoleDef.baseTeam);
     }
     setFormOverrides((prev) => normalizeUserOverridesAgainstRole(prev, nextRoleDef));
+  };
+
+  const handleToggleSecondaryRole = (roleId: string) => {
+    if (roleId === formRole) return;
+    setFormSecondaryRoles((prev) => {
+      const exists = prev.some((r) => r.toLowerCase() === roleId.toLowerCase());
+      if (exists) {
+        return prev.filter((r) => r.toLowerCase() !== roleId.toLowerCase());
+      }
+      return sanitizeSecondaryRoles([...prev, roleId], formRole);
+    });
   };
 
   const handleSaveUser = async (e: React.FormEvent) => {
@@ -281,15 +348,19 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       );
       return;
     }
+    const cleanedSecondaryRoles = isTeamScopedManager
+      ? sanitizeSecondaryRoles(editingUser?.secondaryRoles, roleDef.id)
+      : sanitizeSecondaryRoles(formSecondaryRoles, roleDef.id);
     const cleanedOverrides = isTeamScopedManager
       ? editingUser?.permissionOverrides
-      : normalizeUserOverridesAgainstRole(formOverrides, roleDef);
+      : normalizeUserOverridesAgainstRole(formOverrides, combinedFormBaseRoleDef);
 
     const userToSave: StaffUser = {
       id: isEdit ? editingUser!.id : `staff-${Date.now()}`,
       email: cleanEmail,
       name: formName.trim(),
       role: roleDef.id,
+      secondaryRoles: cleanedSecondaryRoles.length > 0 ? cleanedSecondaryRoles : undefined,
       teamGroup: formTeamGroup,
       phone: formPhone.trim(),
       position: formPosition.trim(),
@@ -327,10 +398,17 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setIsUserFormOpen(false);
     setEditingUser(null);
 
+    const secondarySummaryText =
+      cleanedSecondaryRoles.length > 0
+        ? ` + ${cleanedSecondaryRoles
+            .map((id) => formatRoleShortName(resolveRoleDefinition(id, normalizedRoles).name))
+            .join(', ')}`
+        : '';
+
     onShowToast(
       'success',
       isEdit ? 'บันทึกข้อมูลผู้ใช้งานสำเร็จ' : 'เพิ่มผู้ใช้งานใหม่สำเร็จ',
-      `${userToSave.name} · ${formatRoleShortName(roleDef.name)}`
+      `${userToSave.name} · ${formatRoleShortName(roleDef.name)}${secondarySummaryText}`
     );
 
     logAuditEvent({
@@ -340,13 +418,14 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       entityId: userToSave.id || userToSave.email,
       entityLabel: `${userToSave.name} (${userToSave.email})`,
       summary: isEdit
-        ? `แก้ไขข้อมูล/สิทธิ์ผู้ใช้งาน "${userToSave.name}" (บทบาท: ${formatRoleShortName(roleDef.name)})`
-        : `เพิ่มผู้ใช้งานใหม่ "${userToSave.name}" (${userToSave.email}) บทบาท: ${formatRoleShortName(roleDef.name)}`,
+        ? `แก้ไขข้อมูล/สิทธิ์ผู้ใช้งาน "${userToSave.name}" (บทบาท: ${formatRoleShortName(roleDef.name)}${secondarySummaryText})`
+        : `เพิ่มผู้ใช้งานใหม่ "${userToSave.name}" (${userToSave.email}) บทบาท: ${formatRoleShortName(roleDef.name)}${secondarySummaryText}`,
       changes: isEdit
         ? computeAuditDiff(editingUser as any, userToSave as any, [
             'name',
             'email',
             'role',
+            'secondaryRoles',
             'status',
             'phone',
             'position',
@@ -845,6 +924,14 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                               <span className={`font-bold ${colorStyle.textClass}`}>
                                 {formatRoleShortName(access.roleDef.name)}
                               </span>
+                              {access.secondaryRoleDefs.length > 0 && (
+                                <span className="font-semibold text-indigo-700">
+                                  +{' '}
+                                  {access.secondaryRoleDefs
+                                    .map((sec) => formatRoleShortName(sec.name))
+                                    .join(' + ')}
+                                </span>
+                              )}
                               <span aria-hidden="true" className="text-slate-300">
                                 ·
                               </span>
@@ -1258,10 +1345,83 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 </div>
               </div>
 
+              {/* Secondary Roles / Dual-Position Selector */}
+              <div className="rounded-xl border border-slate-200/90 bg-white p-3.5 sm:p-4 space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      บทบาทรอง / ตำแหน่งควบ (เลือกได้หลายตำแหน่ง)
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      ใช้กรณีพนักงานรับผิดชอบมากกว่า 1 ทีม เช่น หัวหน้างาน (Motocycle) ควบ พนักงานขาย (Pre-Order) เพื่อให้หัวหน้าทีม Pre-Order ตั้งค่า Route Plan และเห็นลูกค้า/เช็คอิน/ค่าใช้จ่ายของพนักงานคนนี้ได้
+                    </p>
+                  </div>
+                  {selectedFormSecondaryRoleDefs.length > 0 && !isTeamScopedManager && selectedFormRoleDef.id !== 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => setFormSecondaryRoles([])}
+                      className="text-[11px] font-semibold text-slate-500 hover:text-rose-600 transition-colors cursor-pointer shrink-0"
+                    >
+                      ล้างบทบาทรอง
+                    </button>
+                  )}
+                </div>
+
+                {selectedFormRoleDef.id === 'admin' ? (
+                  <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+                    ผู้ดูแลระบบสูงสุด (Admin) มีสิทธิ์เข้าถึงทุกทีมและทุกเมนูอยู่แล้ว ไม่จำเป็นต้องเพิ่มบทบาทรอง
+                  </p>
+                ) : isTeamScopedManager ? (
+                  <p className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+                    {selectedFormSecondaryRoleDefs.length > 0
+                      ? `บทบาทรองปัจจุบัน: ${selectedFormSecondaryRoleDefs.map((r) => formatRoleShortName(r.name)).join(', ')} (ติดต่อ Admin หรือผู้จัดการฝ่ายหากต้องการแก้ไขตำแหน่งควบข้ามทีม)`
+                      : 'การกำหนดบทบาทรองข้ามทีมสงวนสิทธิ์เฉพาะ Admin หรือผู้จัดการฝ่ายเท่านั้น'}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {normalizedRoles
+                      .filter(
+                        (r) =>
+                          r.id !== selectedFormRoleDef.id &&
+                          (r.id !== 'admin' || currentUser.role === 'admin')
+                      )
+                      .map((r) => {
+                        const checked = formSecondaryRoles.some(
+                          (id) => id.toLowerCase() === r.id.toLowerCase()
+                        );
+                        return (
+                          <label
+                            key={r.id}
+                            className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer select-none ${
+                              checked
+                                ? 'border-blue-500 bg-blue-50/70 text-blue-900 font-semibold'
+                                : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => handleToggleSecondaryRole(r.id)}
+                              className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500/30 shrink-0 cursor-pointer"
+                            />
+                            <span className="truncate">{formatRoleShortName(r.name)}</span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+
               {/* Role Template Summary */}
               <div className="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200/80 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="font-bold text-slate-900">{selectedFormRoleDef.name}</span>
+                  {selectedFormSecondaryRoleDefs.length > 0 && (
+                    <span className="font-semibold text-indigo-700">
+                      {' '}
+                      + {selectedFormSecondaryRoleDefs.map((r) => formatRoleShortName(r.name)).join(' + ')}
+                    </span>
+                  )}
                   {selectedFormRoleDef.description && (
                     <span className="text-slate-500"> · {selectedFormRoleDef.description}</span>
                   )}
@@ -1281,7 +1441,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                       <span>ปรับสิทธิ์เฉพาะบุคคล (Override จากบทบาทหลัก)</span>
                     </div>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      ไม่ต้องตั้งค่าก็ได้ — หากไม่ปรับ ระบบจะสืบทอดสิทธิ์ตามบทบาทหลักอัตโนมัติเมื่อมีการแก้แม่แบบ
+                      ไม่ต้องตั้งค่าก็ได้ — หากไม่ปรับ ระบบจะสืบทอดสิทธิ์ตามบทบาทหลักและบทบาทรองอัตโนมัติ
                     </p>
                   </div>
                   {showUserOverrides ? (
@@ -1295,7 +1455,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                   <div className="p-4 border-t border-slate-200/80 bg-slate-50/40">
                     <PermissionMatrixEditor
                       mode="user_override"
-                      baseRole={selectedFormRoleDef}
+                      baseRole={combinedFormBaseRoleDef}
                       overrides={formOverrides}
                       disabled={selectedFormRoleDef.id === 'admin' || isTeamScopedManager}
                       disabledNotice={
