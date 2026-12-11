@@ -28,9 +28,14 @@ import {
   OnlineGroupedOrder,
   PlannedTruckTrip,
   SALES_DELIVERY_ROUNDS,
+  SALES_NORMAL_ROUND_BUCKET,
+  SALES_STAGING_ROUND_BUCKETS,
   SalesDeliveryRoundName,
+  SalesStagingRoundBucket,
   SlaPriorityLevel,
+  buildSalesRoundSlotGroups,
   compareZoneNumberFirst,
+  extractSalesPreferredTimeSlot,
   isPiggybackSalesRow,
   suggestSalesRoundForOrder,
 } from '../utils/onlineOrderCsv';
@@ -171,8 +176,12 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
   const [salesBulkRound, setSalesBulkRound] = useState<SalesDeliveryRoundName>(
     SALES_DELIVERY_ROUNDS[0]
   );
+  const [salesBucketFilter, setSalesBucketFilter] = useState<'ALL' | SalesStagingRoundBucket>('ALL');
   const [salesOrderRoundOverrides, setSalesOrderRoundOverrides] = useState<
     Record<string, SalesDeliveryRoundName>
+  >({});
+  const [salesOrderVehicleOverrides, setSalesOrderVehicleOverrides] = useState<
+    Record<string, string>
   >({});
 
   // Prune selection when orders are matched/removed
@@ -614,27 +623,130 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
       ? '__AUTO__'
       : bulkVehicleSelection.defaultVehicleId;
 
-  const salesRoundSummary = useMemo(() => {
-    return SALES_DELIVERY_ROUNDS.map((roundName) => {
-      const trip = plannedTrips.find((t) => t.tripId === roundName);
+  const salesRoundSlotGroups = useMemo(() => {
+    if (!isSalesPlanMode) return [];
+    return buildSalesRoundSlotGroups({
+      plannedTrips,
+      fleetVehicles,
+      unavailableVehicleIds: todayUnavailableVehicleIds,
+    });
+  }, [isSalesPlanMode, plannedTrips, fleetVehicles, todayUnavailableVehicleIds]);
+
+  const salesRoundSlotGroupMap = useMemo(() => {
+    const map = new Map<SalesDeliveryRoundName, (typeof salesRoundSlotGroups)[number]>();
+    for (const g of salesRoundSlotGroups) {
+      map.set(g.roundName, g);
+    }
+    return map;
+  }, [salesRoundSlotGroups]);
+
+  // Vehicles already occupied (1/1) in each sales round
+  const occupiedVehicleIdsByRound = useMemo(() => {
+    const map = new Map<SalesDeliveryRoundName, Set<string>>();
+    for (const roundName of SALES_DELIVERY_ROUNDS) {
+      map.set(roundName, new Set<string>());
+    }
+    for (const g of salesRoundSlotGroups) {
+      const set = map.get(g.roundName)!;
+      for (const slot of g.slots) {
+        if (!slot.isEmpty && slot.vehicle?.id) {
+          set.add(slot.vehicle.id);
+        }
+      }
+    }
+    return map;
+  }, [salesRoundSlotGroups]);
+
+  const getVacantVehiclesForRound = (roundName: SalesDeliveryRoundName): FleetVehicle[] => {
+    const occupied = occupiedVehicleIdsByRound.get(roundName) || new Set<string>();
+    return availableTodayVehicles.filter((v) => !occupied.has(v.id));
+  };
+
+  // Group waiting sales orders by salesperson's chosen "ช่วงเวลาจัดส่งที่สะดวก"
+  const salesWaitingRoundGroups = useMemo(() => {
+    if (!isSalesPlanMode) return [];
+    const bucketMap = new Map<
+      SalesStagingRoundBucket,
+      Array<{ ord: OnlineGroupedOrder; timeSlotLabel: string }>
+    >();
+    for (const b of SALES_STAGING_ROUND_BUCKETS) {
+      bucketMap.set(b, []);
+    }
+    for (const ord of unassignedOrders) {
+      const info = extractSalesPreferredTimeSlot(ord);
+      bucketMap.get(info.bucket)!.push({ ord, timeSlotLabel: info.timeSlotLabel });
+    }
+    return SALES_STAGING_ROUND_BUCKETS.map((bucket) => {
+      const entries = bucketMap.get(bucket) || [];
+      const totalPacks = entries.reduce((s, e) => s + e.ord.totalPacks, 0);
+      const isNormalBucket = bucket === SALES_NORMAL_ROUND_BUCKET;
+      const slotGroup = !isNormalBucket
+        ? salesRoundSlotGroupMap.get(bucket as SalesDeliveryRoundName)
+        : undefined;
       return {
-        roundName,
-        stopCount: trip?.stopCount || 0,
-        totalPacks: trip?.totalPacks || 0,
-        vehiclePlate: trip?.vehiclePlate || '',
-        driverName: trip?.driverName || '',
+        bucket,
+        isNormalBucket,
+        entries,
+        totalPacks,
+        dailyVehicleQuota: slotGroup?.dailyVehicleQuota ?? availableTodayVehicles.length,
+        occupiedCount: slotGroup?.occupiedCount ?? 0,
+        vacantCount: slotGroup?.vacantCount ?? availableTodayVehicles.length,
       };
     });
-  }, [plannedTrips]);
+  }, [isSalesPlanMode, unassignedOrders, salesRoundSlotGroupMap, availableTodayVehicles.length]);
+
+  const visibleSalesWaitingRoundGroups = useMemo(() => {
+    return salesWaitingRoundGroups.filter((g) => {
+      if (g.entries.length === 0) return false;
+      if (salesBucketFilter !== 'ALL' && g.bucket !== salesBucketFilter) return false;
+      return true;
+    });
+  }, [salesWaitingRoundGroups, salesBucketFilter]);
+
+  const salesRoundSummary = useMemo(() => {
+    return SALES_DELIVERY_ROUNDS.map((roundName) => {
+      const slotGroup = salesRoundSlotGroupMap.get(roundName);
+      const waitingGroup = salesWaitingRoundGroups.find((g) => g.bucket === roundName);
+      return {
+        roundName,
+        dailyVehicleQuota: slotGroup?.dailyVehicleQuota ?? availableTodayVehicles.length,
+        occupiedCount: slotGroup?.occupiedCount ?? 0,
+        vacantCount: slotGroup?.vacantCount ?? availableTodayVehicles.length,
+        overflowCount: slotGroup?.overflowCount ?? 0,
+        stopCount: slotGroup?.totalOrders ?? 0,
+        totalPacks: slotGroup?.totalPacks ?? 0,
+        waitingCount: waitingGroup?.entries.length ?? 0,
+      };
+    });
+  }, [salesRoundSlotGroupMap, salesWaitingRoundGroups, availableTodayVehicles.length]);
+
+  const normalWaitingCount = useMemo(
+    () =>
+      salesWaitingRoundGroups.find((g) => g.bucket === SALES_NORMAL_ROUND_BUCKET)?.entries.length ??
+      0,
+    [salesWaitingRoundGroups]
+  );
 
   const getSalesRoundForOrder = (ord: OnlineGroupedOrder): SalesDeliveryRoundName => {
-    return salesOrderRoundOverrides[ord.orderGroupKey] || suggestSalesRoundForOrder(ord);
+    if (salesOrderRoundOverrides[ord.orderGroupKey]) {
+      return salesOrderRoundOverrides[ord.orderGroupKey];
+    }
+    const info = extractSalesPreferredTimeSlot(ord);
+    if (info.suggestedRound) return info.suggestedRound;
+    // For 'ตามรอบปกติ', suggest the first round that still has a vacant vehicle today
+    const firstRoundWithVacancy = SALES_DELIVERY_ROUNDS.find(
+      (r) => getVacantVehiclesForRound(r).length > 0
+    );
+    return firstRoundWithVacancy || SALES_DELIVERY_ROUNDS[0];
   };
 
   const handleConfirmBulkMatch = async () => {
     if (selectedOrders.length === 0) return;
     const chosenVehicleId =
-      effectiveBulkVehicleValue === '__AUTO__' ? undefined : effectiveBulkVehicleValue;
+      effectiveBulkVehicleValue === '__AUTO__' ||
+      (isSalesPlanMode && selectedOrders.length > 1)
+        ? undefined
+        : effectiveBulkVehicleValue;
     await onMatchOrdersToTrucks(selectedOrders, {
       overrideTargetRoute: isSalesPlanMode ? salesBulkRound : undefined,
       overrideVehicleId: chosenVehicleId,
@@ -738,28 +850,37 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
 
   const renderBulkVehicleOptions = () => {
     if (isSalesPlanMode) {
-      const statusTag = (v: FleetVehicle) => {
-        if (v.status === 'maintenance') return 'ซ่อมบำรุง';
-        if (v.status === 'inactive') return 'งดใช้งาน';
-        return 'หยุดวิ่งวันนี้';
-      };
+      const occupiedInBulkRound =
+        occupiedVehicleIdsByRound.get(salesBulkRound) || new Set<string>();
+      const vacantInBulkRound = availableTodayVehicles.filter(
+        (v) => !occupiedInBulkRound.has(v.id)
+      );
+      const occupiedVehicles = availableTodayVehicles.filter((v) =>
+        occupiedInBulkRound.has(v.id)
+      );
       return (
         <>
-          <option value="__AUTO__">จัดรถงานเซลล์อัตโนมัติ (ตามรถพร้อมวิ่ง)</option>
-          {availableTodayVehicles.length > 0 && (
-            <optgroup label="รถงานเซลล์พร้อมวิ่งวันนี้">
-              {availableTodayVehicles.map((v) => (
-                <option key={`sales-avail::${v.id}`} value={v.id}>
-                  {formatVehicleOptionLabel(v)}
+          <option value="__AUTO__">
+            {selectedOrders.length > 1
+              ? `กระจายลงรถว่างอัตโนมัติ (1 ออเดอร์/คัน · ว่าง ${vacantInBulkRound.length}/${availableTodayVehicles.length})`
+              : `จัดลงรถว่างอัตโนมัติในรอบนี้ (ว่าง ${vacantInBulkRound.length}/${availableTodayVehicles.length} คัน)`}
+          </option>
+          {selectedOrders.length <= 1 && vacantInBulkRound.length > 0 && (
+            <optgroup label={`รถว่างใน ${salesBulkRound}`}>
+              {vacantInBulkRound.map((v) => (
+                <option key={`sales-vacant::${v.id}`} value={v.id}>
+                  {v.plateNumber}
+                  {v.driverName ? ` · ${v.driverName}` : ''} (ว่างในรอบนี้)
                 </option>
               ))}
             </optgroup>
           )}
-          {unavailableOrInactiveVehicles.length > 0 && (
-            <optgroup label="รถหยุดวิ่งวันนี้ / ซ่อม">
-              {unavailableOrInactiveVehicles.map((v) => (
-                <option key={`sales-unavail::${v.id}`} value={v.id}>
-                  {formatVehicleOptionLabel(v, statusTag(v))}
+          {selectedOrders.length <= 1 && occupiedVehicles.length > 0 && (
+            <optgroup label={`มีงานแล้ว (1/1) ใน ${salesBulkRound}`}>
+              {occupiedVehicles.map((v) => (
+                <option key={`sales-occ::${v.id}`} value={v.id} disabled>
+                  {v.plateNumber}
+                  {v.driverName ? ` · ${v.driverName}` : ''} (เต็ม 1/1 ในรอบนี้)
                 </option>
               ))}
             </optgroup>
@@ -1077,32 +1198,107 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
         )}
       </div>
 
-      {/* 3B. Sales Plan 4-Round Load Strip */}
+      {/* 3B. Sales Plan 4-Round Daily Vehicle Quota & Filter Strip */}
       {isSalesPlanMode && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
-          {salesRoundSummary.map((r, idx) => (
-            <div
-              key={r.roundName}
-              className="bg-white rounded-xl border border-slate-200 px-3 py-2 flex items-center justify-between gap-2 text-xs tabular-nums"
-            >
-              <div className="min-w-0">
-                <div className="font-bold text-slate-900 truncate">
-                  {idx + 1}. {r.roundName}
-                </div>
-                <div className="text-[11px] text-slate-500 truncate">
-                  {r.vehiclePlate
-                    ? `${r.vehiclePlate}${r.driverName ? ` · ${r.driverName}` : ''}`
-                    : 'ยังไม่กำหนดรถ'}
-                </div>
-              </div>
-              <div className="text-right shrink-0">
-                <div className="font-mono font-bold text-[#0F766E]">{r.stopCount} จุด</div>
-                <div className="font-mono text-[11px] text-slate-500">
-                  {r.totalPacks.toLocaleString()} แพค
-                </div>
-              </div>
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
+            {salesRoundSummary.map((r, idx) => {
+              const isSelected = salesBucketFilter === r.roundName;
+              const isFull = r.dailyVehicleQuota > 0 && r.vacantCount === 0;
+              return (
+                <button
+                  key={r.roundName}
+                  type="button"
+                  onClick={() =>
+                    setSalesBucketFilter((prev) => (prev === r.roundName ? 'ALL' : r.roundName))
+                  }
+                  className={`text-left rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2 text-xs tabular-nums transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-teal-50/80 border-[#0F766E] text-slate-900'
+                      : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-900'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900 truncate">
+                      {idx + 1}. {r.roundName}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={`font-semibold ${
+                          r.dailyVehicleQuota === 0
+                            ? 'text-rose-600'
+                            : isFull
+                            ? 'text-rose-600'
+                            : 'text-[#0F766E]'
+                        }`}
+                      >
+                        ใช้รถ {r.occupiedCount}/{r.dailyVehicleQuota} เที่ยว
+                      </span>
+                      <span aria-hidden="true" className="text-slate-300">
+                        ·
+                      </span>
+                      <span>
+                        {r.dailyVehicleQuota === 0
+                          ? 'ยังไม่เปิดรถวันนี้'
+                          : isFull
+                          ? 'เต็มรอบนี้'
+                          : `ว่าง ${r.vacantCount} คัน`}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-mono font-bold text-amber-700">
+                      รอ {r.waitingCount}
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500">
+                      {r.totalPacks.toLocaleString()} แพค
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Filter pills for All / Normal Round */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSalesBucketFilter('ALL')}
+                className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                  salesBucketFilter === 'ALL'
+                    ? 'bg-[#0F766E] text-white border-[#0F766E]'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                แสดงทุกกลุ่ม ({unassignedOrders.length})
+              </button>
+              {normalWaitingCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSalesBucketFilter((prev) =>
+                      prev === SALES_NORMAL_ROUND_BUCKET ? 'ALL' : SALES_NORMAL_ROUND_BUCKET
+                    )
+                  }
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                    salesBucketFilter === SALES_NORMAL_ROUND_BUCKET
+                      ? 'bg-amber-600 text-white border-amber-600'
+                      : 'bg-amber-50/80 text-amber-900 border-amber-200 hover:bg-amber-100/70'
+                  }`}
+                >
+                  {SALES_NORMAL_ROUND_BUCKET} ({normalWaitingCount})
+                </button>
+              )}
             </div>
-          ))}
+            <div className="text-[11px] text-slate-500">
+              รถวิ่งงานเซลล์วันนี้{' '}
+              <strong className="font-mono font-bold text-slate-800">
+                {availableTodayVehicles.length}
+              </strong>{' '}
+              คัน · จำกัด <strong className="font-mono font-bold text-slate-800">1</strong> ออเดอร์ / 1 เที่ยว (วิ่งซ้ำข้ามรอบได้)
+            </div>
+          </div>
         </div>
       )}
 
@@ -1751,8 +1947,384 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
             );
           })}
         </div>
+      ) : isSalesPlanMode ? (
+        /* 6B-SALES. ROUND-GROUPED STAGING QUEUE (Grouped by salesperson's preferred delivery time slot) */
+        visibleSalesWaitingRoundGroups.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2">
+            <div className="text-sm font-bold text-slate-800">
+              ไม่มีออเดอร์รอจัดแผนในกลุ่มรอบที่เลือก
+            </div>
+            <button
+              type="button"
+              onClick={() => setSalesBucketFilter('ALL')}
+              className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+            >
+              แสดงออเดอร์รอจัดแผนทุกกลุ่ม
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {visibleSalesWaitingRoundGroups.map((group) => {
+              const groupOrders = group.entries.map((e) => e.ord);
+              const targetRoundForBatch = !group.isNormalBucket
+                ? (group.bucket as SalesDeliveryRoundName)
+                : null;
+              const vacantInGroupRound = targetRoundForBatch
+                ? getVacantVehiclesForRound(targetRoundForBatch)
+                : [];
+              const batchMatchCount = Math.min(groupOrders.length, vacantInGroupRound.length);
+
+              return (
+                <section
+                  key={group.bucket}
+                  className="bg-white rounded-2xl border border-slate-200 overflow-hidden"
+                >
+                  {/* Group Header */}
+                  <div
+                    className={`px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                      group.isNormalBucket ? 'bg-amber-50/50' : 'bg-slate-50/80'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5">
+                        <h4 className="text-sm font-bold text-slate-900">{group.bucket}</h4>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <span className="text-xs font-semibold text-slate-700 tabular-nums">
+                          รอจัด {group.entries.length} ออเดอร์
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <span className="text-xs font-mono font-bold text-[#1D4ED8] tabular-nums">
+                          {group.totalPacks.toLocaleString()} แพค
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 flex items-center flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
+                        {group.isNormalBucket ? (
+                          <span className="text-amber-800 font-medium">
+                            เซลล์ระบุ &ldquo;ตามรอบปกติ&rdquo; — เลือกรอบจัดส่ง (รอบ 1–4) และรถว่างให้แต่ละออเดอร์ด้านล่าง
+                          </span>
+                        ) : (
+                          <>
+                            <span>
+                              โควตารถรอบนี้:{' '}
+                              <strong className="font-mono text-slate-800">
+                                ใช้ไปแล้ว {group.occupiedCount}/{group.dailyVehicleQuota} เที่ยว
+                              </strong>
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300">
+                              ·
+                            </span>
+                            <span
+                              className={`font-semibold ${
+                                group.dailyVehicleQuota === 0 || group.vacantCount === 0
+                                  ? 'text-rose-600'
+                                  : 'text-[#0F766E]'
+                              }`}
+                            >
+                              {group.dailyVehicleQuota === 0
+                                ? 'ยังไม่เปิดรถวิ่งงานวันนี้'
+                                : group.vacantCount === 0
+                                ? 'รถในรอบนี้เต็มแล้ว (ย้ายไปรอบอื่นได้)'
+                                : `เหลือรถว่าง ${group.vacantCount} คัน`}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {!group.isNormalBucket && targetRoundForBatch && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={
+                            isMatching ||
+                            isTransferringOrderKey !== null ||
+                            batchMatchCount === 0
+                          }
+                          onClick={() =>
+                            void onMatchOrdersToTrucks(groupOrders.slice(0, batchMatchCount), {
+                              overrideTargetRoute: targetRoundForBatch,
+                              label: `${targetRoundForBatch} (${batchMatchCount} ออเดอร์)`,
+                            })
+                          }
+                          title={
+                            batchMatchCount === 0
+                              ? 'ไม่มีรถว่างเหลือในรอบนี้แล้ว กรุณาย้ายออเดอร์ไปรอบอื่นหรือเพิ่มรถวิ่งงาน'
+                              : `จับคู่ ${batchMatchCount} ออเดอร์ลงรถว่างใน ${targetRoundForBatch} (1 ออเดอร์ต่อ 1 คัน)`
+                          }
+                          className="h-8 px-3 rounded-xl bg-[#0F766E] hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap tabular-nums"
+                        >
+                          {isMatching ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Wand2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {batchMatchCount > 0
+                              ? `จัดลงรถว่างอัตโนมัติ (${batchMatchCount}/${groupOrders.length})`
+                              : 'รถรอบนี้เต็มแล้ว'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Group Orders Table */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-white border-b border-slate-100 text-[11px] font-semibold text-slate-500">
+                          <th className="py-2 pl-4 pr-2 w-8">เลือก</th>
+                          <th className="py-2 px-2">เลขออเดอร์ / ช่วงเวลาที่ขอ</th>
+                          <th className="py-2 px-2">ผู้รับ / ที่อยู่</th>
+                          <th className="py-2 px-2">สินค้า</th>
+                          <th className="py-2 px-2 text-right">แพค</th>
+                          <th className="py-2 px-2">เลือกรอบจัดส่ง</th>
+                          <th className="py-2 px-2">เลือกรถว่างในรอบ (1 ออเดอร์/เที่ยว)</th>
+                          <th className="py-2 pl-2 pr-4 text-right">จัดการ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {group.entries.map(({ ord, timeSlotLabel }) => {
+                          const isChecked = selectedOrderKeys.has(ord.orderGroupKey);
+                          const isCarryoverRow = ord.carryoverMeta.isCarryover;
+                          const deferRound = isCarryoverRow
+                            ? Math.max(1, ord.carryoverMeta.round)
+                            : 0;
+                          const deferReasonText =
+                            ord.carryoverMeta.reason || ord.carryoverMeta.deferredReason || '';
+                          const chosenSalesRound = getSalesRoundForOrder(ord);
+                          const occupiedInChosenRound =
+                            occupiedVehicleIdsByRound.get(chosenSalesRound) || new Set<string>();
+                          const vacantInChosenRound = availableTodayVehicles.filter(
+                            (v) => !occupiedInChosenRound.has(v.id)
+                          );
+                          const occupiedVehiclesInChosenRound = availableTodayVehicles.filter((v) =>
+                            occupiedInChosenRound.has(v.id)
+                          );
+                          const rawSelectedVeh =
+                            salesOrderVehicleOverrides[ord.orderGroupKey] || '__AUTO__';
+                          const selectedVehValue =
+                            rawSelectedVeh !== '__AUTO__' &&
+                            occupiedInChosenRound.has(rawSelectedVeh)
+                              ? '__AUTO__'
+                              : rawSelectedVeh;
+                          const { inlineLabel, tooltip } = resolveProductDisplay(ord);
+                          const compactAddr = compactThaiAddress(
+                            ord.address,
+                            ord.city,
+                            ord.postalCode
+                          );
+
+                          return (
+                            <tr
+                              key={ord.orderGroupKey}
+                              className={`transition-colors ${
+                                isChecked
+                                  ? 'bg-teal-50/40'
+                                  : isCarryoverRow
+                                  ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                                  : 'hover:bg-slate-50/80'
+                              }`}
+                            >
+                              <td className="py-2.5 pl-4 pr-2 align-middle">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => toggleSelectOrder(ord.orderGroupKey)}
+                                  aria-label={`เลือกออเดอร์ ${ord.orderNumber}`}
+                                  className="w-4 h-4 rounded border-slate-300 text-[#0F766E] focus:ring-teal-500 cursor-pointer"
+                                />
+                              </td>
+                              <td className="py-2.5 px-2 whitespace-nowrap">
+                                <div className="font-mono font-bold text-slate-900 tabular-nums">
+                                  {ord.orderNumber}
+                                </div>
+                                <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                                  <span>{ord.platform || '-'}</span>
+                                  <span aria-hidden="true" className="text-slate-300">
+                                    ·
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center gap-1 font-semibold ${
+                                      group.isNormalBucket ? 'text-amber-700' : 'text-[#0F766E]'
+                                    }`}
+                                  >
+                                    <Clock className="w-3 h-3 shrink-0" />
+                                    {timeSlotLabel}
+                                  </span>
+                                  {renderOrderTaxBadge(ord)}
+                                </div>
+                                {isCarryoverRow && (
+                                  <div
+                                    className={`text-[11px] font-bold tabular-nums mt-0.5 max-w-[230px] truncate ${
+                                      deferRound >= 2 ? 'text-[#DC2626]' : 'text-[#D97706]'
+                                    }`}
+                                    title={ord.carryoverMeta.detailLabel}
+                                  >
+                                    เลื่อนส่งรอบที่ {deferRound}
+                                    {ord.carryoverMeta.fromDateLabel
+                                      ? ` · จาก ${ord.carryoverMeta.fromDateLabel}`
+                                      : ''}
+                                    {deferReasonText ? ` · ${deferReasonText}` : ''}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-2 min-w-[160px] max-w-[250px]">
+                                <div className="font-semibold text-slate-800 truncate">
+                                  {ord.recipientName || '-'}
+                                </div>
+                                <div
+                                  className="text-[11px] text-slate-500 truncate"
+                                  title={ord.address}
+                                >
+                                  {compactAddr || '-'}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-2 min-w-[120px] max-w-[190px]">
+                                <div className="text-slate-700 font-medium truncate" title={tooltip}>
+                                  {inlineLabel}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-2 text-right font-mono font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                                <span className="inline-flex items-center gap-1">
+                                  <Package className="w-3 h-3 text-slate-400" />
+                                  {ord.totalPacks}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-2 min-w-[165px] max-w-[205px]">
+                                <select
+                                  value={chosenSalesRound}
+                                  onChange={(e) => {
+                                    const nextRound = e.target.value as SalesDeliveryRoundName;
+                                    setSalesOrderRoundOverrides((prev) => ({
+                                      ...prev,
+                                      [ord.orderGroupKey]: nextRound,
+                                    }));
+                                    setSalesOrderVehicleOverrides((prev) => {
+                                      const next = { ...prev };
+                                      delete next[ord.orderGroupKey];
+                                      return next;
+                                    });
+                                  }}
+                                  aria-label={`เลือกรอบจัดส่งสำหรับ ${ord.orderNumber}`}
+                                  className={`h-8 w-full px-2 text-[11px] font-semibold border rounded-lg text-slate-800 focus:outline-none cursor-pointer ${
+                                    group.isNormalBucket
+                                      ? 'bg-amber-50/70 border-amber-300 focus:border-amber-500'
+                                      : 'bg-teal-50/50 border-teal-200 focus:border-[#0F766E]'
+                                  }`}
+                                >
+                                  {SALES_DELIVERY_ROUNDS.map((roundName) => {
+                                    const freeCnt = getVacantVehiclesForRound(roundName).length;
+                                    return (
+                                      <option key={roundName} value={roundName}>
+                                        {roundName} (ว่าง {freeCnt}/{availableTodayVehicles.length})
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                              </td>
+                              <td className="py-2.5 px-2 min-w-[175px] max-w-[230px]">
+                                <select
+                                  value={selectedVehValue}
+                                  onChange={(e) =>
+                                    setSalesOrderVehicleOverrides((prev) => ({
+                                      ...prev,
+                                      [ord.orderGroupKey]: e.target.value,
+                                    }))
+                                  }
+                                  aria-label={`เลือกรถสำหรับ ${ord.orderNumber}`}
+                                  className="h-8 w-full px-2 text-[11px] font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-[#0F766E] cursor-pointer"
+                                >
+                                  <option value="__AUTO__">
+                                    {vacantInChosenRound.length > 0
+                                      ? `อัตโนมัติ (รถว่าง ${vacantInChosenRound.length}/${availableTodayVehicles.length} คัน)`
+                                      : 'รถในรอบนี้เต็มแล้ว (0 คันว่าง)'}
+                                  </option>
+                                  {vacantInChosenRound.length > 0 && (
+                                    <optgroup label="รถว่างในรอบนี้">
+                                      {vacantInChosenRound.map((v) => (
+                                        <option key={v.id} value={v.id}>
+                                          {v.plateNumber}
+                                          {v.driverName ? ` · ${v.driverName}` : ''} (ว่าง)
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                  {occupiedVehiclesInChosenRound.length > 0 && (
+                                    <optgroup label="มีงานแล้วในรอบนี้ (1/1)">
+                                      {occupiedVehiclesInChosenRound.map((v) => (
+                                        <option key={v.id} value={v.id} disabled>
+                                          {v.plateNumber}
+                                          {v.driverName ? ` · ${v.driverName}` : ''} (เต็ม 1/1)
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                </select>
+                              </td>
+                              <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {onTransferOrderToPiggyback && (
+                                    <button
+                                      type="button"
+                                      disabled={isMatching || isTransferringOrderKey !== null}
+                                      onClick={() => void onTransferOrderToPiggyback(ord)}
+                                      title="ย้ายออเดอร์นี้ไปเข้าแถบงานพ่วงของแผนจัดส่งออนไลน์"
+                                      className="h-8 px-2.5 rounded-lg bg-white hover:bg-cyan-50 text-cyan-700 border border-slate-200 hover:border-cyan-300 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                    >
+                                      {isTransferringOrderKey === ord.orderGroupKey ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <ArrowLeftRight className="w-3 h-3" />
+                                      )}
+                                      <span>ส่งไปงานพ่วง</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      isMatching ||
+                                      isTransferringOrderKey !== null ||
+                                      vacantInChosenRound.length === 0
+                                    }
+                                    onClick={() =>
+                                      void onMatchOrdersToTrucks([ord], {
+                                        overrideTargetRoute: chosenSalesRound,
+                                        overrideVehicleId:
+                                          selectedVehValue === '__AUTO__'
+                                            ? undefined
+                                            : selectedVehValue,
+                                        label: `${chosenSalesRound} · ${ord.orderNumber}`,
+                                      })
+                                    }
+                                    title={
+                                      vacantInChosenRound.length === 0
+                                        ? 'รถในรอบนี้เต็มแล้วทุกคัน (จำกัด 1 ออเดอร์ต่อ 1 เที่ยว) กรุณาเปลี่ยนรอบหรือเพิ่มรถวิ่งงานวันนี้'
+                                        : `จัด ${ord.orderNumber} ลง ${chosenSalesRound}`
+                                    }
+                                    className="h-8 px-3 rounded-lg bg-[#0F766E] hover:bg-teal-700 text-white text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                                  >
+                                    {vacantInChosenRound.length === 0 ? 'รอบนี้เต็ม' : 'จัดลงรถ'}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        )
       ) : (
-        /* 6B. FLAT LIST VIEW (Default 4-Round Staging Table for Sales Plan; Optional Flat View for Online Plan) */
+        /* 6B. FLAT LIST VIEW (Optional Flat View for Online Plan) */
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">

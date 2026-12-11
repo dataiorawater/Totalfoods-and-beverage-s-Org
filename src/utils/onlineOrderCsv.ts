@@ -20,12 +20,58 @@ export const SALES_DELIVERY_ROUNDS = [
   'งานรอบที่ 4 (รอบเสริม)',
 ] as const;
 export type SalesDeliveryRoundName = (typeof SALES_DELIVERY_ROUNDS)[number];
+export const SALES_NORMAL_ROUND_BUCKET = 'ตามรอบปกติ (รอระบุรอบ)' as const;
+export type SalesStagingRoundBucket = SalesDeliveryRoundName | typeof SALES_NORMAL_ROUND_BUCKET;
+export const SALES_STAGING_ROUND_BUCKETS: readonly SalesStagingRoundBucket[] = [
+  ...SALES_DELIVERY_ROUNDS,
+  SALES_NORMAL_ROUND_BUCKET,
+];
+
+export interface SalesPreferredTimeSlotInfo {
+  bucket: SalesStagingRoundBucket;
+  suggestedRound: SalesDeliveryRoundName | null;
+  timeSlotLabel: string;
+  kind: 'morning' | 'afternoon' | 'custom_morning' | 'custom_afternoon' | 'explicit_round' | 'normal';
+}
+
 export const MC_PULLED_TAG = '[ดึงเข้าแผนแล้ว]';
 const MC_PULLED_TAG_REGEX = /\[ดึงเข้าแผนแล้ว\]/g;
 export const MANUAL_PIGGYBACK_TAG = '[ย้ายไปงานพ่วง]';
 const MANUAL_PIGGYBACK_TAG_REGEX = /\[ย้ายไปงานพ่วง\]/g;
 export const MANUAL_SALES_PLAN_TAG = '[ย้ายเข้าแผนเซลล์]';
 const MANUAL_SALES_PLAN_TAG_REGEX = /\[ย้ายเข้าแผนเซลล์\]/g;
+
+export const SALES_SLOT_ID_SEPARATOR = '::';
+
+export function buildSalesSlotTripId(roundName: SalesDeliveryRoundName, vehicleId: string): string {
+  return `${roundName}${SALES_SLOT_ID_SEPARATOR}${vehicleId}`;
+}
+
+export function parseSalesSlotTripId(tripId?: string | null): {
+  roundName: SalesDeliveryRoundName | null;
+  vehicleId: string;
+  isOverflow: boolean;
+} {
+  const raw = String(tripId || '').trim();
+  if (!raw) return { roundName: null, vehicleId: '', isOverflow: false };
+  const sepIdx = raw.indexOf(SALES_SLOT_ID_SEPARATOR);
+  if (sepIdx >= 0) {
+    const left = raw.slice(0, sepIdx).trim();
+    const right = raw.slice(sepIdx + SALES_SLOT_ID_SEPARATOR.length).trim();
+    const roundName = resolveSalesDeliveryRound(left);
+    const isOverflow = right.startsWith('overflow-');
+    return {
+      roundName,
+      vehicleId: isOverflow ? '' : right,
+      isOverflow,
+    };
+  }
+  return {
+    roundName: resolveSalesDeliveryRound(raw),
+    vehicleId: '',
+    isOverflow: false,
+  };
+}
 
 export function isSalesDeliveryRound(raw?: string): raw is SalesDeliveryRoundName {
   return (SALES_DELIVERY_ROUNDS as readonly string[]).includes(String(raw || '').trim());
@@ -34,8 +80,11 @@ export function isSalesDeliveryRound(raw?: string): raw is SalesDeliveryRoundNam
 export function resolveSalesDeliveryRound(raw?: string): SalesDeliveryRoundName | null {
   const s = String(raw || '').trim();
   if (!s) return null;
-  if (isSalesDeliveryRound(s)) return s;
-  const lower = s.toLowerCase();
+  const basePart = s.includes(SALES_SLOT_ID_SEPARATOR)
+    ? s.slice(0, s.indexOf(SALES_SLOT_ID_SEPARATOR)).trim()
+    : s;
+  if (isSalesDeliveryRound(basePart)) return basePart;
+  const lower = basePart.toLowerCase();
   if (lower.includes('รอบที่ 1') || lower.includes('รอบ 1') || lower.includes('งานเช้า') || lower.includes('ช่วงเช้า')) {
     return SALES_DELIVERY_ROUNDS[0];
   }
@@ -51,22 +100,118 @@ export function resolveSalesDeliveryRound(raw?: string): SalesDeliveryRoundName 
   return null;
 }
 
+/**
+ * Resolves the salesperson's chosen "ช่วงเวลาจัดส่งที่สะดวก" into a staging round bucket:
+ * - ช่วงเช้า / custom time < 12:00 -> งานรอบที่ 1 (งานเช้า)
+ * - ช่วงบ่าย / custom time >= 12:00 -> งานรอบที่ 2 (งานบ่าย)
+ * - Explicit รอบ 3 / รอบ 4 -> งานรอบที่ 3/4 (รอบเสริม)
+ * - ตามรอบปกติ (no time tag) -> ตามรอบปกติ (รอระบุรอบ)
+ */
+export function extractSalesPreferredTimeSlot(
+  ord: Pick<OnlineGroupedOrder, 'assignedRoute' | 'buyerNote' | 'sellerNote'>
+): SalesPreferredTimeSlotInfo {
+  const combinedNotes = `${ord.buyerNote || ''} ${ord.sellerNote || ''}`.trim();
+
+  // Extract display label from parenthesized time slot if present (e.g. "(ช่วงเช้า 08:30 - 12:00)" or "(เวลา 10:30 น.)")
+  const morningParenMatch = combinedNotes.match(/\(\s*(ช่วงเช้า[^)]*)\)/);
+  const afternoonParenMatch = combinedNotes.match(/\(\s*(ช่วงบ่าย[^)]*)\)/);
+  const customTimeParenMatch = combinedNotes.match(/\(\s*เวลา\s*(\d{1,2})[:.](\d{2})(?:\s*น\.?)?\s*\)/);
+  const inlineCustomTimeMatch =
+    customTimeParenMatch ||
+    combinedNotes.match(/เวลา\s*(\d{1,2})[:.](\d{2})\s*น\.?/);
+
+  let detectedTimeLabel = '';
+  if (morningParenMatch) detectedTimeLabel = morningParenMatch[1].trim();
+  else if (afternoonParenMatch) detectedTimeLabel = afternoonParenMatch[1].trim();
+  else if (inlineCustomTimeMatch) {
+    const hh = String(parseInt(inlineCustomTimeMatch[1], 10)).padStart(2, '0');
+    const mm = inlineCustomTimeMatch[2];
+    detectedTimeLabel = `เวลา ${hh}:${mm} น.`;
+  }
+
+  // 1. Explicit round already assigned on route (e.g. moved/returned from a specific round)
+  const fromRoute = resolveSalesDeliveryRound(ord.assignedRoute);
+  if (fromRoute) {
+    return {
+      bucket: fromRoute,
+      suggestedRound: fromRoute,
+      timeSlotLabel: detectedTimeLabel || fromRoute,
+      kind: 'explicit_round',
+    };
+  }
+
+  // 2. Explicit extra rounds (Round 3 / Round 4) in notes
+  if (/รอบที่\s*3|รอบ\s*3/.test(combinedNotes)) {
+    return {
+      bucket: SALES_DELIVERY_ROUNDS[2],
+      suggestedRound: SALES_DELIVERY_ROUNDS[2],
+      timeSlotLabel: detectedTimeLabel || 'รอบที่ 3 (รอบเสริม)',
+      kind: 'explicit_round',
+    };
+  }
+  if (/รอบที่\s*4|รอบ\s*4/.test(combinedNotes)) {
+    return {
+      bucket: SALES_DELIVERY_ROUNDS[3],
+      suggestedRound: SALES_DELIVERY_ROUNDS[3],
+      timeSlotLabel: detectedTimeLabel || 'รอบที่ 4 (รอบเสริม)',
+      kind: 'explicit_round',
+    };
+  }
+
+  // 3. Morning / Afternoon tags from OrderFormModal ("ช่วงเช้า (ก่อนเที่ยง)" / "ช่วงบ่าย (13-17 น.)")
+  if (/ช่วงเช้า|งานเช้า|ก่อนเที่ยง|รอบที่\s*1|รอบ\s*1/.test(combinedNotes)) {
+    return {
+      bucket: SALES_DELIVERY_ROUNDS[0],
+      suggestedRound: SALES_DELIVERY_ROUNDS[0],
+      timeSlotLabel: detectedTimeLabel || 'ช่วงเช้า (ก่อนเที่ยง)',
+      kind: 'morning',
+    };
+  }
+  if (/ช่วงบ่าย|งานบ่าย|รอบที่\s*2|รอบ\s*2/.test(combinedNotes)) {
+    return {
+      bucket: SALES_DELIVERY_ROUNDS[1],
+      suggestedRound: SALES_DELIVERY_ROUNDS[1],
+      timeSlotLabel: detectedTimeLabel || 'ช่วงบ่าย (13:00 - 17:00)',
+      kind: 'afternoon',
+    };
+  }
+
+  // 4. Custom time ("ระบุเวลาเฉพาะ" -> < 12:00 goes to Round 1 Morning, >= 12:00 goes to Round 2 Afternoon)
+  if (inlineCustomTimeMatch) {
+    const hour = parseInt(inlineCustomTimeMatch[1], 10);
+    const hh = String(hour).padStart(2, '0');
+    const mm = inlineCustomTimeMatch[2];
+    const label = `เวลา ${hh}:${mm} น.`;
+    if (Number.isFinite(hour) && hour >= 12) {
+      return {
+        bucket: SALES_DELIVERY_ROUNDS[1],
+        suggestedRound: SALES_DELIVERY_ROUNDS[1],
+        timeSlotLabel: label,
+        kind: 'custom_afternoon',
+      };
+    }
+    return {
+      bucket: SALES_DELIVERY_ROUNDS[0],
+      suggestedRound: SALES_DELIVERY_ROUNDS[0],
+      timeSlotLabel: label,
+      kind: 'custom_morning',
+    };
+  }
+
+  // 5. Default ("ตามรอบปกติ") -> kept in its own waiting group for dispatchers to assign a round
+  return {
+    bucket: SALES_NORMAL_ROUND_BUCKET,
+    suggestedRound: null,
+    timeSlotLabel: 'ตามรอบปกติ',
+    kind: 'normal',
+  };
+}
+
 export function suggestSalesRoundForOrder(
   ord: Pick<OnlineGroupedOrder, 'assignedRoute' | 'buyerNote' | 'sellerNote'>
 ): SalesDeliveryRoundName {
-  const fromRoute = resolveSalesDeliveryRound(ord.assignedRoute);
-  if (fromRoute) return fromRoute;
-  const combinedNotes = `${ord.buyerNote || ''} ${ord.sellerNote || ''}`;
-  if (/ช่วงบ่าย|งานบ่าย|รอบที่\s*2|รอบ\s*2/.test(combinedNotes)) {
-    return SALES_DELIVERY_ROUNDS[1];
-  }
-  if (/รอบที่\s*3|รอบ\s*3/.test(combinedNotes)) {
-    return SALES_DELIVERY_ROUNDS[2];
-  }
-  if (/รอบที่\s*4|รอบ\s*4/.test(combinedNotes)) {
-    return SALES_DELIVERY_ROUNDS[3];
-  }
-  return SALES_DELIVERY_ROUNDS[0];
+  const info = extractSalesPreferredTimeSlot(ord);
+  return info.suggestedRound || SALES_DELIVERY_ROUNDS[0];
 }
 
 export function isSalesMotocyclePlatform(platform?: string): boolean {
@@ -1416,6 +1561,143 @@ export interface PlannedTruckTrip {
   isOverPacks: boolean;
 }
 
+export interface SalesRoundVehicleSlot {
+  slotKey: string;
+  roundName: SalesDeliveryRoundName;
+  slotIndex: number;
+  vehicle?: FleetVehicle;
+  trip?: PlannedTruckTrip;
+  isEmpty: boolean;
+  isOverflow: boolean;
+  isOffRosterVehicle: boolean;
+}
+
+export interface SalesRoundSlotGroup {
+  roundName: SalesDeliveryRoundName;
+  roundIndex: number;
+  dailyVehicleQuota: number;
+  occupiedCount: number;
+  vacantCount: number;
+  overflowCount: number;
+  totalOrders: number;
+  totalPacks: number;
+  slots: SalesRoundVehicleSlot[];
+}
+
+function matchVehicleByDriverOrPlate(
+  driverText: string,
+  fleetVehicles: FleetVehicle[]
+): FleetVehicle | undefined {
+  const norm = String(driverText || '').trim().toLowerCase();
+  if (!norm) return undefined;
+  return fleetVehicles.find(
+    (v) =>
+      String(v.driverName || '').trim().toLowerCase() === norm ||
+      String(v.plateNumber || '').trim().toLowerCase() === norm
+  );
+}
+
+function buildSingleOrderSalesTrip(params: {
+  tripId: string;
+  roundName: SalesDeliveryRoundName;
+  tripIndex: number;
+  order: OnlineGroupedOrder;
+  chosenVehicle?: FleetVehicle;
+  fallbackDriverName?: string;
+  matchReason: TripVehicleMatchReason;
+  matchLabel: string;
+  defaultMaxPacks: number;
+}): PlannedTruckTrip {
+  const {
+    tripId,
+    roundName,
+    tripIndex,
+    order,
+    chosenVehicle,
+    fallbackDriverName = '',
+    matchReason,
+    matchLabel,
+    defaultMaxPacks,
+  } = params;
+
+  // Strictly 1 order per 1 trip in Sales Delivery Plan
+  const maxStops = 1;
+  const maxPacks = chosenVehicle?.maxPacksPerDay ?? defaultMaxPacks;
+  const orders = [order];
+
+  const totalPacks = order.totalPacks;
+  const totalUnits = order.totalQuantity;
+  const criticalCount = order.sla.priority === 'critical' || order.sla.isOverdue ? 1 : 0;
+  const dueSoonCount = !criticalCount && order.sla.priority === 'due_soon' ? 1 : 0;
+  const normalCount = !criticalCount && !dueSoonCount ? 1 : 0;
+  const taxInvoiceCount = order.noteFlags?.needsTaxInvoice ? 1 : 0;
+
+  const postalCodes =
+    order.postalCode && order.postalCode !== 'MASKED' && order.postalCode !== 'UNKNOWN'
+      ? [order.postalCode]
+      : [];
+  const districts: string[] = [];
+  if (order.city && !/^\*+$/.test(order.city)) {
+    const cleanCity = order.city.split('/')[0].trim();
+    if (cleanCity) districts.push(cleanCity);
+  }
+
+  const skuMap = new Map<string, { sku: string; productName: string; units: number; packs: number }>();
+  for (const item of order.items) {
+    const key = (item.sku || item.productName || 'UNKNOWN').trim();
+    const prev = skuMap.get(key);
+    if (prev) {
+      prev.units += item.quantity;
+      prev.packs += item.totalPacks;
+    } else {
+      skuMap.set(key, {
+        sku: item.sku || key,
+        productName: item.productName || key,
+        units: item.quantity,
+        packs: item.totalPacks,
+      });
+    }
+  }
+
+  const stopCount = 1;
+  const stopsRatio = stopCount / maxStops;
+  const packsRatio = maxPacks > 0 ? totalPacks / maxPacks : 0;
+
+  return {
+    tripId,
+    baseZone: roundName,
+    tripIndex,
+    vehicleId: chosenVehicle?.id || '',
+    vehiclePlate: chosenVehicle?.plateNumber || '',
+    driverName: chosenVehicle?.driverName || fallbackDriverName || '',
+    matchReason,
+    matchLabel,
+    maxStops,
+    maxPacks,
+    orders,
+    stopCount,
+    totalPacks,
+    totalUnits,
+    criticalCount,
+    dueSoonCount,
+    normalCount,
+    taxInvoiceCount,
+    postalCodes,
+    districts,
+    skuSummary: Array.from(skuMap.values()).sort((a, b) => b.packs - a.packs),
+    stopsRatio,
+    packsRatio,
+    isOverStops: stopCount > maxStops,
+    isOverPacks: totalPacks > maxPacks,
+  };
+}
+
+/**
+ * Plans Sales Delivery trips using a 4-Round × Active Daily Vehicles matrix:
+ * - Strictly 1 order per 1 trip slot within a round (maxStops = 1)
+ * - A single vehicle can run across all 4 rounds (Round 1, 2, 3, 4) in the same day
+ * - If assigned orders in a round exceed today's active vehicles, overflow trips are preserved with a clear warning
+ */
 export function planSalesRoundTrips(params: {
   waterOrders: OnlineGroupedOrder[];
   fleetVehicles: FleetVehicle[];
@@ -1430,14 +1712,32 @@ export function planSalesRoundTrips(params: {
     waterOrders,
     fleetVehicles,
     unavailableVehicleIds = [],
-    defaultMaxStops = DEFAULT_VEHICLE_MAX_STOPS,
     defaultMaxPacks = DEFAULT_VEHICLE_MAX_PACKS,
     orderTripOverrides = {},
     tripVehicleOverrides = {},
     ignorePersistedDraftAssignments = false,
   } = params;
 
-  const roundBuckets = new Map<SalesDeliveryRoundName, OnlineGroupedOrder[]>();
+  const unavailableSet = new Set(unavailableVehicleIds);
+  const availableFleet = fleetVehicles
+    .filter((v) => v.status === 'active' && !unavailableSet.has(v.id))
+    .sort((a, b) => a.plateNumber.localeCompare(b.plateNumber, 'th'));
+  const availableFleetIdSet = new Set(availableFleet.map((v) => v.id));
+
+  const fleetById = new Map<string, FleetVehicle>();
+  for (const v of fleetVehicles) {
+    fleetById.set(v.id, v);
+  }
+
+  interface OrderRoundIntent {
+    order: OnlineGroupedOrder;
+    roundName: SalesDeliveryRoundName;
+    preferredVehicleId: string;
+    fallbackDriverName: string;
+    isExplicitOverride: boolean;
+  }
+
+  const roundBuckets = new Map<SalesDeliveryRoundName, OrderRoundIntent[]>();
   for (const roundName of SALES_DELIVERY_ROUNDS) {
     roundBuckets.set(roundName, []);
   }
@@ -1445,175 +1745,304 @@ export function planSalesRoundTrips(params: {
   for (const ord of waterOrders) {
     const isLockedStatus =
       ord.deliveryStatus === 'delivering' || ord.deliveryStatus === 'completed';
-    const overrideRound = resolveSalesDeliveryRound(orderTripOverrides[ord.orderGroupKey]);
+    const rawOverride = orderTripOverrides[ord.orderGroupKey];
+    const parsedOverride = parseSalesSlotTripId(rawOverride);
     const persistedRound =
       !ignorePersistedDraftAssignments || isLockedStatus
         ? resolveSalesDeliveryRound(ord.assignedRoute)
         : null;
-    const chosenRound = overrideRound || persistedRound || suggestSalesRoundForOrder(ord);
-    roundBuckets.get(chosenRound)!.push(ord);
+
+    const chosenRound =
+      parsedOverride.roundName || persistedRound || suggestSalesRoundForOrder(ord);
+
+    // Resolve preferred vehicle (override composite tripId -> tripVehicleOverrides -> persisted driver/plate)
+    let preferredVehicleId = '';
+    let fallbackDriverName = '';
+    let isExplicitOverride = false;
+
+    if (parsedOverride.vehicleId && fleetById.has(parsedOverride.vehicleId)) {
+      preferredVehicleId = parsedOverride.vehicleId;
+      isExplicitOverride = true;
+    } else if (rawOverride && tripVehicleOverrides[rawOverride] && fleetById.has(tripVehicleOverrides[rawOverride])) {
+      preferredVehicleId = tripVehicleOverrides[rawOverride];
+      isExplicitOverride = true;
+    } else if (!ignorePersistedDraftAssignments || isLockedStatus) {
+      const persistedDrv = String(ord.assignedDriver || '').trim();
+      if (persistedDrv) {
+        fallbackDriverName = persistedDrv;
+        const matchedVeh = matchVehicleByDriverOrPlate(persistedDrv, fleetVehicles);
+        if (matchedVeh) {
+          preferredVehicleId = matchedVeh.id;
+        }
+      }
+    }
+
+    roundBuckets.get(chosenRound)!.push({
+      order: ord,
+      roundName: chosenRound,
+      preferredVehicleId,
+      fallbackDriverName,
+      isExplicitOverride,
+    });
   }
 
-  const unavailableSet = new Set(unavailableVehicleIds);
-  const availableFleet = fleetVehicles.filter(
-    (v) => v.status === 'active' && !unavailableSet.has(v.id)
-  );
-  const fleetById = new Map<string, FleetVehicle>();
-  for (const v of fleetVehicles) {
-    fleetById.set(v.id, v);
-  }
-
-  const usedVehicleIds = new Set<string>();
   const trips: PlannedTruckTrip[] = [];
 
-  SALES_DELIVERY_ROUNDS.forEach((roundName, idx) => {
-    const rawOrders = roundBuckets.get(roundName) || [];
-    if (rawOrders.length === 0) return;
+  SALES_DELIVERY_ROUNDS.forEach((roundName) => {
+    const intents = roundBuckets.get(roundName) || [];
+    if (intents.length === 0) return;
 
-    const orders = [...rawOrders].sort((a, b) => {
-      const aCarry = a.carryoverMeta.isCarryover ? Math.max(1, a.carryoverMeta.round) : 0;
-      const bCarry = b.carryoverMeta.isCarryover ? Math.max(1, b.carryoverMeta.round) : 0;
+    // Sort deterministically: explicit/locked & carryover & urgent first
+    intents.sort((a, b) => {
+      if (a.isExplicitOverride !== b.isExplicitOverride) return a.isExplicitOverride ? -1 : 1;
+      const aHasPref = a.preferredVehicleId ? 1 : 0;
+      const bHasPref = b.preferredVehicleId ? 1 : 0;
+      if (aHasPref !== bHasPref) return bHasPref - aHasPref;
+      const aCarry = a.order.carryoverMeta.isCarryover
+        ? Math.max(1, a.order.carryoverMeta.round)
+        : 0;
+      const bCarry = b.order.carryoverMeta.isCarryover
+        ? Math.max(1, b.order.carryoverMeta.round)
+        : 0;
       if (aCarry !== bCarry) return bCarry - aCarry;
-      if (a.sla.priorityRank !== b.sla.priorityRank) {
-        return a.sla.priorityRank - b.sla.priorityRank;
+      if (a.order.sla.priorityRank !== b.order.sla.priorityRank) {
+        return a.order.sla.priorityRank - b.order.sla.priorityRank;
       }
-      return a.orderNumber.localeCompare(b.orderNumber);
+      return a.order.orderNumber.localeCompare(b.order.orderNumber);
     });
 
-    // Resolve vehicle assignment for this round
-    let chosenVehicle: FleetVehicle | undefined;
-    let matchReason: TripVehicleMatchReason = 'unassigned';
-    let matchLabel = 'รอเลือกรถ';
-    let fallbackDriverName = '';
-
-    const explicitVehId = tripVehicleOverrides[roundName];
-    if (explicitVehId && fleetById.has(explicitVehId)) {
-      chosenVehicle = fleetById.get(explicitVehId);
-      matchReason = 'manual';
-      matchLabel = 'กำหนดรถเอง';
-    } else {
-      // Check persisted driver/plate on orders in this round
-      const driverCounts = new Map<string, number>();
-      for (const ord of orders) {
-        const drv = String(ord.assignedDriver || '').trim();
-        if (drv) {
-          driverCounts.set(drv, (driverCounts.get(drv) || 0) + 1);
-        }
+    // Track vehicles already occupied in THIS round (each vehicle max 1 order per round)
+    const occupiedVehicleIdsInRound = new Set<string>();
+    const assignedSlots = new Map<
+      string,
+      {
+        order: OnlineGroupedOrder;
+        vehicle?: FleetVehicle;
+        fallbackDriverName: string;
+        matchReason: TripVehicleMatchReason;
+        matchLabel: string;
       }
-      const topPersistedDriver = Array.from(driverCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
-      if (topPersistedDriver) {
-        fallbackDriverName = topPersistedDriver;
-        const normDrv = topPersistedDriver.toLowerCase();
-        const matchedPersistedVeh = fleetVehicles.find(
-          (v) =>
-            String(v.driverName || '').trim().toLowerCase() === normDrv ||
-            String(v.plateNumber || '').trim().toLowerCase() === normDrv
-        );
-        if (matchedPersistedVeh) {
-          chosenVehicle = matchedPersistedVeh;
-          matchReason = 'route_primary';
-          matchLabel = 'รถที่บันทึกไว้';
-        }
-      }
+    >();
+    const unplaced: OrderRoundIntent[] = [];
 
-      if (!chosenVehicle && availableFleet.length > 0) {
-        const roundMatched = availableFleet.find(
-          (v) =>
-            !usedVehicleIds.has(v.id) &&
-            (v.assignedRoutes || []).some((rt) => resolveSalesDeliveryRound(rt) === roundName)
-        );
-        const freeVeh =
-          roundMatched || availableFleet.find((v) => !usedVehicleIds.has(v.id));
-        if (freeVeh) {
-          chosenVehicle = freeVeh;
-          matchReason = roundMatched ? 'route_primary' : 'overflow_free';
-          matchLabel = roundMatched ? 'รถประจำรอบ' : 'รถงานเซลล์พร้อมวิ่ง';
-        }
+    // Pass 1: Honor preferred/persisted vehicle if not yet occupied in THIS round
+    for (const intent of intents) {
+      const prefId = intent.preferredVehicleId;
+      if (prefId && fleetById.has(prefId) && !occupiedVehicleIdsInRound.has(prefId)) {
+        const veh = fleetById.get(prefId)!;
+        const isInTodayFleet = availableFleetIdSet.has(prefId);
+        occupiedVehicleIdsInRound.add(prefId);
+        assignedSlots.set(prefId, {
+          order: intent.order,
+          vehicle: veh,
+          fallbackDriverName: intent.fallbackDriverName,
+          matchReason: intent.isExplicitOverride
+            ? 'manual'
+            : isInTodayFleet
+            ? 'route_primary'
+            : 'manual',
+          matchLabel: intent.isExplicitOverride
+            ? 'กำหนดรถเอง'
+            : isInTodayFleet
+            ? 'รถที่บันทึกไว้'
+            : 'รถนอกตารางวันนี้',
+        });
+      } else {
+        unplaced.push(intent);
       }
     }
 
-    if (chosenVehicle) {
-      usedVehicleIds.add(chosenVehicle.id);
-    }
+    // Pass 2: Place remaining orders onto free active daily vehicles in THIS round (1 order = 1 truck)
+    const overflowIntents: OrderRoundIntent[] = [];
+    for (const intent of unplaced) {
+      const roundMatchedVeh = availableFleet.find(
+        (v) =>
+          !occupiedVehicleIdsInRound.has(v.id) &&
+          (v.assignedRoutes || []).some((rt) => resolveSalesDeliveryRound(rt) === roundName)
+      );
+      const freeVeh =
+        roundMatchedVeh || availableFleet.find((v) => !occupiedVehicleIdsInRound.has(v.id));
 
-    const maxStops = chosenVehicle?.maxStopsPerDay ?? defaultMaxStops;
-    const maxPacks = chosenVehicle?.maxPacksPerDay ?? defaultMaxPacks;
-
-    let totalPacks = 0;
-    let totalUnits = 0;
-    let criticalCount = 0;
-    let dueSoonCount = 0;
-    let normalCount = 0;
-    let taxInvoiceCount = 0;
-    const postalSet = new Set<string>();
-    const districtSet = new Set<string>();
-    const skuMap = new Map<string, { sku: string; productName: string; units: number; packs: number }>();
-
-    for (const ord of orders) {
-      totalPacks += ord.totalPacks;
-      totalUnits += ord.totalQuantity;
-      if (ord.sla.priority === 'critical' || ord.sla.isOverdue) criticalCount++;
-      else if (ord.sla.priority === 'due_soon') dueSoonCount++;
-      else normalCount++;
-      if (ord.noteFlags?.needsTaxInvoice) taxInvoiceCount++;
-      if (ord.postalCode && ord.postalCode !== 'MASKED' && ord.postalCode !== 'UNKNOWN') {
-        postalSet.add(ord.postalCode);
-      }
-      if (ord.city && !/^\*+$/.test(ord.city)) {
-        const cleanCity = ord.city.split('/')[0].trim();
-        if (cleanCity) districtSet.add(cleanCity);
-      }
-      for (const item of ord.items) {
-        const key = (item.sku || item.productName || 'UNKNOWN').trim();
-        const prev = skuMap.get(key);
-        if (prev) {
-          prev.units += item.quantity;
-          prev.packs += item.totalPacks;
-        } else {
-          skuMap.set(key, {
-            sku: item.sku || key,
-            productName: item.productName || key,
-            units: item.quantity,
-            packs: item.totalPacks,
-          });
-        }
+      if (freeVeh) {
+        occupiedVehicleIdsInRound.add(freeVeh.id);
+        assignedSlots.set(freeVeh.id, {
+          order: intent.order,
+          vehicle: freeVeh,
+          fallbackDriverName: intent.fallbackDriverName,
+          matchReason: roundMatchedVeh ? 'route_primary' : 'overflow_free',
+          matchLabel: roundMatchedVeh ? 'รถประจำรอบ' : 'รถงานเซลล์พร้อมวิ่ง',
+        });
+      } else {
+        overflowIntents.push(intent);
       }
     }
 
-    const stopCount = orders.length;
-    const stopsRatio = maxStops > 0 ? stopCount / maxStops : 0;
-    const packsRatio = maxPacks > 0 ? totalPacks / maxPacks : 0;
+    // Emit occupied trips ordered cleanly by daily fleet order, then off-roster persisted vehicles, then overflow
+    let tripSeqInRound = 0;
 
-    trips.push({
-      tripId: roundName,
-      baseZone: roundName,
-      tripIndex: idx + 1,
-      vehicleId: chosenVehicle?.id || '',
-      vehiclePlate: chosenVehicle?.plateNumber || '',
-      driverName: chosenVehicle?.driverName || fallbackDriverName || '',
-      matchReason,
-      matchLabel,
-      maxStops,
-      maxPacks,
-      orders,
-      stopCount,
-      totalPacks,
-      totalUnits,
-      criticalCount,
-      dueSoonCount,
-      normalCount,
-      taxInvoiceCount,
-      postalCodes: Array.from(postalSet).sort(),
-      districts: Array.from(districtSet),
-      skuSummary: Array.from(skuMap.values()).sort((a, b) => b.packs - a.packs),
-      stopsRatio,
-      packsRatio,
-      isOverStops: stopCount > maxStops,
-      isOverPacks: totalPacks > maxPacks,
+    for (const veh of availableFleet) {
+      const slot = assignedSlots.get(veh.id);
+      if (!slot) continue;
+      tripSeqInRound++;
+      const tripId = buildSalesSlotTripId(roundName, veh.id);
+      const manualOverrideVehId = tripVehicleOverrides[tripId];
+      const finalVeh =
+        manualOverrideVehId && fleetById.has(manualOverrideVehId)
+          ? fleetById.get(manualOverrideVehId)!
+          : veh;
+      trips.push(
+        buildSingleOrderSalesTrip({
+          tripId,
+          roundName,
+          tripIndex: tripSeqInRound,
+          order: slot.order,
+          chosenVehicle: finalVeh,
+          fallbackDriverName: slot.fallbackDriverName,
+          matchReason: slot.matchReason,
+          matchLabel: slot.matchLabel,
+          defaultMaxPacks,
+        })
+      );
+    }
+
+    // Off-roster vehicles that already have persisted orders in this round
+    for (const [vehId, slot] of assignedSlots.entries()) {
+      if (availableFleetIdSet.has(vehId)) continue;
+      tripSeqInRound++;
+      trips.push(
+        buildSingleOrderSalesTrip({
+          tripId: buildSalesSlotTripId(roundName, vehId),
+          roundName,
+          tripIndex: tripSeqInRound,
+          order: slot.order,
+          chosenVehicle: slot.vehicle,
+          fallbackDriverName: slot.fallbackDriverName,
+          matchReason: slot.matchReason,
+          matchLabel: slot.matchLabel,
+          defaultMaxPacks,
+        })
+      );
+    }
+
+    // Overflow orders (exceeded active daily vehicles in this round)
+    overflowIntents.forEach((intent, ovIdx) => {
+      tripSeqInRound++;
+      trips.push(
+        buildSingleOrderSalesTrip({
+          tripId: buildSalesSlotTripId(roundName, `overflow-${ovIdx + 1}`),
+          roundName,
+          tripIndex: tripSeqInRound,
+          order: intent.order,
+          chosenVehicle: undefined,
+          fallbackDriverName: intent.fallbackDriverName,
+          matchReason: 'unassigned',
+          matchLabel: 'เกินจำนวนรถวิ่งวันนี้',
+          defaultMaxPacks,
+        })
+      );
     });
   });
 
   return trips;
+}
+
+/**
+ * Builds the 4-Round × Daily Active Vehicles slot matrix for the Assigned view:
+ * Every round displays 1 slot per active daily vehicle (both occupied 1/1 and vacant 0/1)
+ * plus any persisted off-roster or overflow trips.
+ */
+export function buildSalesRoundSlotGroups(params: {
+  plannedTrips: PlannedTruckTrip[];
+  fleetVehicles: FleetVehicle[];
+  unavailableVehicleIds?: string[];
+}): SalesRoundSlotGroup[] {
+  const { plannedTrips, fleetVehicles, unavailableVehicleIds = [] } = params;
+  const unavailableSet = new Set(unavailableVehicleIds);
+  const availableFleet = fleetVehicles
+    .filter((v) => v.status === 'active' && !unavailableSet.has(v.id))
+    .sort((a, b) => a.plateNumber.localeCompare(b.plateNumber, 'th'));
+  const availableFleetIdSet = new Set(availableFleet.map((v) => v.id));
+
+  return SALES_DELIVERY_ROUNDS.map((roundName, roundIndex) => {
+    const roundTrips = plannedTrips.filter(
+      (t) => resolveSalesDeliveryRound(t.baseZone || t.tripId) === roundName
+    );
+    const tripByVehicleId = new Map<string, PlannedTruckTrip>();
+    const extraTrips: PlannedTruckTrip[] = [];
+
+    for (const trip of roundTrips) {
+      if (trip.vehicleId && !tripByVehicleId.has(trip.vehicleId)) {
+        tripByVehicleId.set(trip.vehicleId, trip);
+      } else {
+        extraTrips.push(trip);
+      }
+    }
+
+    const slots: SalesRoundVehicleSlot[] = [];
+
+    // 1. One slot for every active daily vehicle (occupied OR vacant)
+    availableFleet.forEach((vehicle, idx) => {
+      const matchedTrip = tripByVehicleId.get(vehicle.id);
+      slots.push({
+        slotKey: buildSalesSlotTripId(roundName, vehicle.id),
+        roundName,
+        slotIndex: idx + 1,
+        vehicle,
+        trip: matchedTrip,
+        isEmpty: !matchedTrip,
+        isOverflow: false,
+        isOffRosterVehicle: false,
+      });
+    });
+
+    // 2. Any occupied trip whose vehicle is off-roster (disabled/maintenance)
+    for (const [vehId, trip] of tripByVehicleId.entries()) {
+      if (availableFleetIdSet.has(vehId)) continue;
+      const offVeh = fleetVehicles.find((v) => v.id === vehId);
+      slots.push({
+        slotKey: trip.tripId,
+        roundName,
+        slotIndex: slots.length + 1,
+        vehicle: offVeh,
+        trip,
+        isEmpty: false,
+        isOverflow: false,
+        isOffRosterVehicle: true,
+      });
+    }
+
+    // 3. Overflow trips (more orders in this round than active daily vehicles)
+    extraTrips.forEach((trip) => {
+      slots.push({
+        slotKey: trip.tripId,
+        roundName,
+        slotIndex: slots.length + 1,
+        vehicle: undefined,
+        trip,
+        isEmpty: false,
+        isOverflow: true,
+        isOffRosterVehicle: false,
+      });
+    });
+
+    const occupiedCount = slots.filter((s) => !s.isEmpty && !s.isOverflow).length;
+    const vacantCount = slots.filter((s) => s.isEmpty).length;
+    const overflowCount = slots.filter((s) => s.isOverflow).length;
+    const totalOrders = roundTrips.reduce((s, t) => s + t.stopCount, 0);
+    const totalPacks = roundTrips.reduce((s, t) => s + t.totalPacks, 0);
+
+    return {
+      roundName,
+      roundIndex: roundIndex + 1,
+      dailyVehicleQuota: availableFleet.length,
+      occupiedCount,
+      vacantCount,
+      overflowCount,
+      totalOrders,
+      totalPacks,
+      slots,
+    };
+  });
 }
 
 export const SAMPLE_ONLINE_CSV_PATH =

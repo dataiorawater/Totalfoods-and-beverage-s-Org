@@ -89,8 +89,12 @@ import {
   SAMPLE_ONLINE_CSV_PATH,
   SALES_DELIVERY_MIN_PAID_PACKS,
   SALES_DELIVERY_ROUNDS,
+  SALES_NORMAL_ROUND_BUCKET,
   SALES_MOTOCYCLE_PLATFORM,
   SALES_PREORDER_PLATFORM,
+  SalesDeliveryRoundName,
+  SalesRoundSlotGroup,
+  SalesRoundVehicleSlot,
   SkuPackRule,
   SlaPriorityLevel,
   TripVehicleMatchReason,
@@ -100,9 +104,13 @@ import {
   buildOnlineDeliveryPlanRowsFromSalesOrder,
   buildOnlineRowDedupKey,
   buildOrderGroupKey,
+  buildSalesRoundSlotGroups,
+  buildSalesSlotTripId,
   calculateRowsPaidMainPacks,
   compareRouteNameNatural,
   enrichOnlineOrderRow,
+  extractSalesPreferredTimeSlot,
+  parseSalesSlotTripId,
   planSalesRoundTrips,
   resolveSalesDeliveryRound,
   suggestSalesRoundForOrder,
@@ -959,6 +967,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   // Daily Trip Planner overrides (per-order trip reassignment, per-trip fleet vehicle; stop/pack limits come strictly from FleetVehicle)
   const [orderTripOverrides, setOrderTripOverrides] = useState<Record<string, string>>({});
   const [tripVehicleOverrides, setTripVehicleOverrides] = useState<Record<string, string>>({});
+  // Inline quick-assign picker on vacant sales vehicle slots (key = slotKey)
+  const [activeQuickAssignSlotKey, setActiveQuickAssignSlotKey] = useState<string | null>(null);
 
   // Printable dispatch & warehouse pick-list modal
   const [printSheet, setPrintSheet] = useState<PrintableDispatchSheet | null>(null);
@@ -2708,6 +2718,69 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return map;
   }, [plannedTrips]);
 
+  // Clean route value to persist to Google Sheets / Driver POD / CSV (Sales plan stores clean round name without ::vehicleId)
+  const getPersistableTripRoute = useCallback(
+    (trip: PlannedTruckTrip): string =>
+      isSalesPlanMode
+        ? resolveSalesDeliveryRound(trip.baseZone || trip.tripId) || trip.baseZone || trip.tripId
+        : trip.tripId,
+    [isSalesPlanMode]
+  );
+
+  // User-facing label for a trip (never exposes internal ::vehicleId separator)
+  const getDisplayTripTitle = useCallback(
+    (trip: PlannedTruckTrip, salesSlot?: SalesRoundVehicleSlot): string => {
+      if (!isSalesPlanMode) return trip.tripId;
+      const roundName = resolveSalesDeliveryRound(trip.baseZone || trip.tripId) || trip.baseZone || trip.tripId;
+      if (salesSlot) {
+        if (salesSlot.isOverflow) return `เกินโควตารถวันนี้ (${roundName})`;
+        return `เที่ยวที่ ${salesSlot.slotIndex}`;
+      }
+      return trip.vehiclePlate ? `${roundName} · ${trip.vehiclePlate}` : roundName;
+    },
+    [isSalesPlanMode]
+  );
+
+  // Active daily vehicles available today (status === 'active' and not marked unavailable today)
+  const availableSalesVehiclesToday = useMemo(
+    () => readyStatusFleetVehicles.filter((v) => !todayUnavailableSet.has(v.id)),
+    [readyStatusFleetVehicles, todayUnavailableSet]
+  );
+
+  // Grouped 4-Round × Daily Active Vehicle Slots for Sales Delivery Plan (occupied + vacant slots)
+  const salesRoundSlotGroups: SalesRoundSlotGroup[] = useMemo(() => {
+    if (!isSalesPlanMode) return [];
+    return buildSalesRoundSlotGroups({
+      plannedTrips,
+      fleetVehicles,
+      unavailableVehicleIds: todayUnavailableVehicleIds,
+    });
+  }, [isSalesPlanMode, plannedTrips, fleetVehicles, todayUnavailableVehicleIds]);
+
+  // Fast lookup: per round -> Map<vehicleId, tripId> (for enforcing 1 order per trip per vehicle per round)
+  const salesOccupiedVehicleIdsByRound = useMemo(() => {
+    const map = new Map<SalesDeliveryRoundName, Map<string, string>>();
+    for (const roundName of SALES_DELIVERY_ROUNDS) {
+      map.set(roundName, new Map<string, string>());
+    }
+    if (!isSalesPlanMode) return map;
+    for (const trip of plannedTrips) {
+      const roundName = resolveSalesDeliveryRound(trip.baseZone || trip.tripId);
+      if (!roundName || !trip.vehicleId) continue;
+      map.get(roundName)?.set(trip.vehicleId, trip.tripId);
+    }
+    return map;
+  }, [isSalesPlanMode, plannedTrips]);
+
+  // Fast lookup: per round -> remaining vacant vehicle count today
+  const salesVacantCountByRound = useMemo(() => {
+    const map = new Map<SalesDeliveryRoundName, number>();
+    for (const group of salesRoundSlotGroups) {
+      map.set(group.roundName, group.vacantCount);
+    }
+    return map;
+  }, [salesRoundSlotGroups]);
+
   // Per-truck save status against Google Sheets (tracks unsaved pending rows or changed route/driver per truck)
   const tripSaveStatusMap = useMemo(() => {
     const map = new Map<
@@ -2737,7 +2810,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       let savedRowCount = 0;
       let pendingRowCount = 0;
       let changedSavedCount = 0;
-      const nextRoute = trip.tripId;
+      const nextRoute = getPersistableTripRoute(trip);
       for (const ord of trip.orders) {
         const savedRows = savedByOrderKey.get(ord.orderGroupKey) || [];
         savedRowCount += savedRows.length;
@@ -2766,7 +2839,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
 
     return map;
-  }, [plannedTrips, savedRowsForSelectedDate, enrichedPendingRows]);
+  }, [plannedTrips, savedRowsForSelectedDate, enrichedPendingRows, getPersistableTripRoute]);
 
   // Top-level KPIs (strictly separated: water ready vs unassigned staging vs deferred backlog vs masked vs non-water)
   const datasetSummary = useMemo(() => {
@@ -3096,10 +3169,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const draftUpdates = new Map<string, { assignedRoute: string; assignedDriver: string }>();
     for (const trip of freshTrips) {
       const drv = trip.driverName || trip.vehiclePlate || '';
+      const persistRoute = getPersistableTripRoute(trip);
       for (const ord of trip.orders) {
         if (ord.deliveryStatus === 'delivering' || ord.deliveryStatus === 'completed') continue;
         draftUpdates.set(ord.orderGroupKey, {
-          assignedRoute: trip.tripId,
+          assignedRoute: persistRoute,
           assignedDriver: drv,
         });
       }
@@ -3143,51 +3217,69 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
 
     if (isSalesPlanMode) {
-      const currentRoundIdx = SALES_DELIVERY_ROUNDS.indexOf(
-        trip.tripId as (typeof SALES_DELIVERY_ROUNDS)[number]
-      );
-      const nextRoundIdx = currentRoundIdx >= 0 ? currentRoundIdx + 1 : 1;
-      if (nextRoundIdx >= SALES_DELIVERY_ROUNDS.length) {
+      const currentRound =
+        resolveSalesDeliveryRound(trip.baseZone || trip.tripId) || SALES_DELIVERY_ROUNDS[0];
+      const currentRoundIdx = SALES_DELIVERY_ROUNDS.indexOf(currentRound);
+      if (currentRoundIdx < 0 || currentRoundIdx + 1 >= SALES_DELIVERY_ROUNDS.length) {
         onShowToast?.(
           'info',
           'อยู่ที่รอบสุดท้ายแล้ว',
-          'งานรอบที่ 4 (รอบเสริม) เป็นเที่ยวสุดท้ายของแผนจัดส่งงานเซลล์ กรุณาย้ายออเดอร์สลับไปรอบอื่นหรือส่งไปงานพ่วง'
+          'งานรอบที่ 4 (รอบเสริม) เป็นเที่ยวสุดท้ายของแผนจัดส่งงานเซลล์ กรุณาย้ายออเดอร์สลับไปรอบอื่นหรือเพิ่มรถที่วิ่งวันนี้'
         );
         return;
       }
-      const nextRoundName = SALES_DELIVERY_ROUNDS[nextRoundIdx];
-      const nextRoundTrip = plannedTrips.find((t) => t.tripId === nextRoundName);
-      const nextRoundDriver = nextRoundTrip?.driverName || nextRoundTrip?.vehiclePlate || '';
-      let stopsAcc = 0;
-      let packsAcc = 0;
-      let movedCount = 0;
 
-      for (const ord of trip.orders) {
-        const fitsPrimary =
-          stopsAcc + 1 <= trip.maxStops &&
-          (stopsAcc === 0 || packsAcc + ord.totalPacks <= trip.maxPacks);
-        if (fitsPrimary) {
-          stopsAcc++;
-          packsAcc += ord.totalPacks;
-        } else {
-          nextOverrides[ord.orderGroupKey] = nextRoundName;
-          persistMap.set(ord.orderGroupKey, {
-            assignedRoute: nextRoundName,
-            assignedDriver: nextRoundDriver,
-          });
-          movedCount++;
+      // Track occupied vehicles per round so we move overflow/extra orders into genuinely vacant vehicle slots
+      const occupiedByRound = new Map<SalesDeliveryRoundName, Set<string>>();
+      for (const r of SALES_DELIVERY_ROUNDS) {
+        occupiedByRound.set(r, new Set(salesOccupiedVehicleIdsByRound.get(r)?.keys() || []));
+      }
+
+      const ordersToMove =
+        trip.matchReason === 'unassigned' ? trip.orders : trip.orders.slice(1);
+      let movedCount = 0;
+      let lastTargetRound: SalesDeliveryRoundName | null = null;
+
+      for (const ord of ordersToMove) {
+        let assignedTarget: { round: SalesDeliveryRoundName; veh: FleetVehicle } | null = null;
+        for (let rIdx = currentRoundIdx + 1; rIdx < SALES_DELIVERY_ROUNDS.length; rIdx++) {
+          const candRound = SALES_DELIVERY_ROUNDS[rIdx];
+          const occSet = occupiedByRound.get(candRound) || new Set<string>();
+          const freeVeh = availableSalesVehiclesToday.find((v) => !occSet.has(v.id));
+          if (freeVeh) {
+            occSet.add(freeVeh.id);
+            occupiedByRound.set(candRound, occSet);
+            assignedTarget = { round: candRound, veh: freeVeh };
+            break;
+          }
         }
+        if (!assignedTarget) break;
+        const slotId = buildSalesSlotTripId(assignedTarget.round, assignedTarget.veh.id);
+        nextOverrides[ord.orderGroupKey] = slotId;
+        persistMap.set(ord.orderGroupKey, {
+          assignedRoute: assignedTarget.round,
+          assignedDriver: assignedTarget.veh.driverName || assignedTarget.veh.plateNumber || '',
+        });
+        movedCount++;
+        lastTargetRound = assignedTarget.round;
+      }
+
+      if (movedCount === 0) {
+        onShowToast?.(
+          'info',
+          'ไม่มีรถว่างในรอบถัดไป',
+          'รถในรอบถัดไปเต็มครบทุกคันแล้ว (จำกัด 1 ออเดอร์ต่อ 1 เที่ยว) กรุณาเพิ่มรถที่วิ่งวันนี้หรือย้ายไปงานพ่วง'
+        );
+        return;
       }
 
       setOrderTripOverrides(nextOverrides);
-      if (movedCount > 0) {
-        void persistTripReassignments(persistMap);
-        onShowToast?.(
-          'success',
-          'ย้ายออเดอร์ไปรอบถัดไปสำเร็จ',
-          `ย้าย ${movedCount} จุดที่เกินลิมิตจาก ${trip.tripId} ไปยัง ${nextRoundName} แล้ว`
-        );
-      }
+      void persistTripReassignments(persistMap);
+      onShowToast?.(
+        'success',
+        'ย้ายออเดอร์ไปรอบถัดไปสำเร็จ',
+        `ย้าย ${movedCount} ออเดอร์จาก ${currentRound} ไปยัง ${lastTargetRound || 'รอบถัดไป'} แล้ว`
+      );
       return;
     }
 
@@ -3276,15 +3368,79 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onShowToast?.('info', 'สร้างคันใหม่แล้ว', `ย้ายออเดอร์ ${order.orderNumber} ไปยัง ${freshTripId}`);
       return;
     }
-    const resolvedTargetId = isSalesPlanMode
-      ? resolveSalesDeliveryRound(targetTripId) || SALES_DELIVERY_ROUNDS[0]
-      : targetTripId;
-    const targetTrip = plannedTrips.find((t) => t.tripId === resolvedTargetId);
+
+    if (isSalesPlanMode) {
+      const parsed = parseSalesSlotTripId(targetTripId);
+      const targetRound =
+        parsed.roundName || resolveSalesDeliveryRound(targetTripId) || SALES_DELIVERY_ROUNDS[0];
+      const currentTrip = orderToTripMap.get(order.orderGroupKey);
+      const currentRound = currentTrip
+        ? resolveSalesDeliveryRound(currentTrip.baseZone || currentTrip.tripId)
+        : null;
+
+      if (currentRound === targetRound && (!parsed.vehicleId || parsed.vehicleId === currentTrip?.vehicleId)) {
+        return;
+      }
+
+      const occMap = salesOccupiedVehicleIdsByRound.get(targetRound) || new Map<string, string>();
+      const isOccupiedByOther = (vehId: string) => {
+        const ownerTripId = occMap.get(vehId);
+        return Boolean(ownerTripId && ownerTripId !== currentTrip?.tripId);
+      };
+
+      let targetVeh: FleetVehicle | undefined;
+      if (parsed.vehicleId) {
+        const cand = fleetVehicles.find((v) => v.id === parsed.vehicleId);
+        if (cand && !isOccupiedByOther(cand.id)) {
+          targetVeh = cand;
+        }
+      }
+      if (!targetVeh && currentTrip?.vehicleId) {
+        const sameVeh = availableSalesVehiclesToday.find(
+          (v) => v.id === currentTrip.vehicleId && !isOccupiedByOther(v.id)
+        );
+        if (sameVeh) targetVeh = sameVeh;
+      }
+      if (!targetVeh) {
+        targetVeh = availableSalesVehiclesToday.find((v) => !isOccupiedByOther(v.id));
+      }
+
+      if (!targetVeh && availableSalesVehiclesToday.length > 0) {
+        onShowToast?.(
+          'error',
+          'รอบเป้าหมายรถเต็มแล้ว',
+          `${targetRound} ใช้รถครบทุกคันแล้ว (จำกัด 1 ออเดอร์ต่อ 1 เที่ยว) กรุณาเลือกรอบอื่นหรือเพิ่มรถที่วิ่งวันนี้`
+        );
+        return;
+      }
+
+      const slotTripId = targetVeh
+        ? buildSalesSlotTripId(targetRound, targetVeh.id)
+        : targetRound;
+      const targetDriver = targetVeh?.driverName || targetVeh?.plateNumber || '';
+      setOrderTripOverrides((prev) => ({ ...prev, [order.orderGroupKey]: slotTripId }));
+      const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
+      persistMap.set(order.orderGroupKey, {
+        assignedRoute: targetRound,
+        assignedDriver: targetDriver,
+      });
+      void persistTripReassignments(persistMap);
+      onShowToast?.(
+        'success',
+        'ย้ายรอบจัดส่งเรียบร้อย',
+        `ย้ายออเดอร์ ${order.orderNumber} → ${targetRound}${
+          targetVeh ? ` (${targetVeh.plateNumber})` : ''
+        }`
+      );
+      return;
+    }
+
+    const targetTrip = plannedTrips.find((t) => t.tripId === targetTripId);
     const targetDriver = targetTrip?.driverName || targetTrip?.vehiclePlate || '';
-    setOrderTripOverrides((prev) => ({ ...prev, [order.orderGroupKey]: resolvedTargetId }));
+    setOrderTripOverrides((prev) => ({ ...prev, [order.orderGroupKey]: targetTripId }));
     const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
     persistMap.set(order.orderGroupKey, {
-      assignedRoute: resolvedTargetId,
+      assignedRoute: targetTripId,
       assignedDriver: targetDriver,
     });
     void persistTripReassignments(persistMap);
@@ -3292,11 +3448,56 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   // Change assigned FleetVehicle on a trip (persists driver/plate immediately so vehicle stays locked on reload)
   const handleChangeTripVehicle = (tripId: string, vehicleId: string) => {
-    setTripVehicleOverrides((prev) => ({ ...prev, [tripId]: vehicleId }));
     const trip = plannedTrips.find((t) => t.tripId === tripId);
-    if (!trip || trip.orders.length === 0) return;
+    if (!trip || trip.orders.length === 0) {
+      setTripVehicleOverrides((prev) => ({ ...prev, [tripId]: vehicleId }));
+      return;
+    }
     const selectedVeh = fleetVehicles.find((v) => v.id === vehicleId);
     const nextDriver = selectedVeh?.driverName || selectedVeh?.plateNumber || '';
+
+    if (isSalesPlanMode) {
+      const roundName =
+        resolveSalesDeliveryRound(trip.baseZone || trip.tripId) || SALES_DELIVERY_ROUNDS[0];
+      if (vehicleId) {
+        const existingOwnerTripId = salesOccupiedVehicleIdsByRound.get(roundName)?.get(vehicleId);
+        if (existingOwnerTripId && existingOwnerTripId !== trip.tripId) {
+          onShowToast?.(
+            'error',
+            'รถคันนี้มีงานแล้วในรอบนี้',
+            `${selectedVeh?.plateNumber || 'รถที่เลือก'} ถูกใช้งานครบ 1/1 ออเดอร์แล้วใน ${roundName} กรุณาเลือกรถว่างคันอื่น`
+          );
+          return;
+        }
+      }
+      const nextSlotTripId = vehicleId ? buildSalesSlotTripId(roundName, vehicleId) : roundName;
+      setOrderTripOverrides((prev) => {
+        const next = { ...prev };
+        for (const ord of trip.orders) {
+          next[ord.orderGroupKey] = nextSlotTripId;
+        }
+        return next;
+      });
+      setTripVehicleOverrides((prev) => {
+        const next = { ...prev };
+        delete next[tripId];
+        if (vehicleId) {
+          next[nextSlotTripId] = vehicleId;
+        }
+        return next;
+      });
+      const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
+      for (const ord of trip.orders) {
+        persistMap.set(ord.orderGroupKey, {
+          assignedRoute: roundName,
+          assignedDriver: nextDriver,
+        });
+      }
+      void persistTripReassignments(persistMap);
+      return;
+    }
+
+    setTripVehicleOverrides((prev) => ({ ...prev, [tripId]: vehicleId }));
     const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
     for (const ord of trip.orders) {
       persistMap.set(ord.orderGroupKey, {
@@ -3319,7 +3520,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
 
     const tripOrderGroupKeys = new Set(trip.orders.map((o) => o.orderGroupKey));
-    const nextRoute = trip.tripId;
+    const nextRoute = getPersistableTripRoute(trip);
+    const tripDisplayLabel = getDisplayTripTitle(trip);
 
     // 1. Any staged (pending upload) rows assigned to this truck
     const tripPendingRows = enrichedPendingRows.filter(
@@ -3360,7 +3562,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onShowToast?.(
         'info',
         'แผนรถคันนี้เป็นปัจจุบันแล้ว',
-        `${trip.tripId}${trip.vehiclePlate ? ` (${trip.vehiclePlate})` : ''} มีข้อมูลใน Google Sheets ตรงกับหน้าจอแล้ว`
+        `${tripDisplayLabel}${trip.vehiclePlate && !tripDisplayLabel.includes(trip.vehiclePlate) ? ` (${trip.vehiclePlate})` : ''} มีข้อมูลใน Google Sheets ตรงกับหน้าจอแล้ว`
       );
       return;
     }
@@ -3430,11 +3632,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
       onShowToast?.(
         'success',
-        `บันทึกแผนรถ ${trip.tripId} เรียบร้อย`,
+        `บันทึกแผนรถ ${tripDisplayLabel} เรียบร้อย`,
         `${trip.vehiclePlate ? `${trip.vehiclePlate}${trip.driverName ? ` (${trip.driverName})` : ''} · ` : ''}${trip.stopCount} จุด (${summaryParts.join(' / ') || 'ซิงค์เรียบร้อย'})`
       );
     } catch (err: any) {
-      onShowToast?.('error', `บันทึกแผนรถ ${trip.tripId} ไม่สำเร็จ`, err?.message || 'กรุณาลองใหม่อีกครั้ง');
+      onShowToast?.('error', `บันทึกแผนรถ ${tripDisplayLabel} ไม่สำเร็จ`, err?.message || 'กรุณาลองใหม่อีกครั้ง');
     } finally {
       activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setSavingTripId(null);
@@ -3469,7 +3671,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             row.deliveryStatus === 'carryover';
           return {
             ...row,
-            assignedRoute: trip.tripId,
+            assignedRoute: getPersistableTripRoute(trip),
             assignedDriver: trip.driverName || trip.vehiclePlate || driverAssignments[row.postalCode] || '',
             deliveryStatus: shouldSetDelivering
               ? ('delivering' as OnlineDeliveryStatus)
@@ -3498,7 +3700,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         if ((row.isMasked && !isPiggybackSalesRow(row)) || row.isNonWater || row.deliveryStatus === 'deferred') continue;
         const trip = orderToTripMap.get(row.orderGroupKey || row.orderNumber);
         if (!trip) continue;
-        const nextRoute = trip.tripId;
+        const nextRoute = getPersistableTripRoute(trip);
         const nextDriver = trip.driverName || trip.vehiclePlate || row.assignedDriver || '';
         const needsDispatchStatus =
           row.deliveryStatus === 'pending' || row.deliveryStatus === 'carryover';
@@ -4298,129 +4500,164 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
     }
 
-    // Simulate combined auto-plan so newly matched orders respect live stop/pack limits of today's trucks
-    const nextOverridesForSim: Record<string, string> = { ...orderTripOverrides };
-    const nextTripVehicleOverridesForSim: Record<string, string> = { ...tripVehicleOverrides };
+    const assignByGroupKey = new Map<
+      string,
+      { route: string; driver: string; nextStatus: OnlineDeliveryStatus; tripOverride?: string }
+    >();
+    let effectiveMatchedOrders: OnlineGroupedOrder[] = orders;
+    let skippedFullCount = 0;
 
     if (isSalesPlanMode) {
+      // Strictly enforce 1 order per 1 trip per vehicle in each round, while allowing unlimited cross-round vehicle reuse
+      const occupiedByRound = new Map<SalesDeliveryRoundName, Set<string>>();
+      for (const r of SALES_DELIVERY_ROUNDS) {
+        occupiedByRound.set(r, new Set(salesOccupiedVehicleIdsByRound.get(r)?.keys() || []));
+      }
+
+      const matchedSalesOrders: OnlineGroupedOrder[] = [];
+      const skippedSalesOrders: OnlineGroupedOrder[] = [];
+
+      for (const ord of orders) {
+        const gk =
+          ord.orderGroupKey || buildOrderGroupKey(ord.orderNumber, ord.recipientName, ord.postalCode);
+        if (!gk) continue;
+
+        const chosenRound: SalesDeliveryRoundName =
+          resolvedSalesTargetRound || suggestSalesRoundForOrder(ord);
+        const occSet = occupiedByRound.get(chosenRound) || new Set<string>();
+
+        let chosenVeh: FleetVehicle | undefined;
+        if (selectedVehicle && !occSet.has(selectedVehicle.id)) {
+          chosenVeh = selectedVehicle;
+        } else if (selectedVehicle && orders.length === 1) {
+          onShowToast?.(
+            'error',
+            'รถคันนี้มีงานแล้วในรอบนี้',
+            `${selectedVehicle.plateNumber} ถูกใช้งานครบ 1/1 ออเดอร์แล้วใน ${chosenRound} กรุณาเลือกรถว่างคันอื่น`
+          );
+          return;
+        } else {
+          chosenVeh = availableSalesVehiclesToday.find((v) => !occSet.has(v.id));
+        }
+
+        if (!chosenVeh) {
+          skippedSalesOrders.push(ord);
+          continue;
+        }
+
+        occSet.add(chosenVeh.id);
+        occupiedByRound.set(chosenRound, occSet);
+        const slotTripId = buildSalesSlotTripId(chosenRound, chosenVeh.id);
+
+        assignByGroupKey.set(gk, {
+          route: chosenRound,
+          driver: chosenVeh.driverName || chosenVeh.plateNumber || '',
+          nextStatus: ord.carryoverMeta.isCarryover ? 'carryover' : 'pending',
+          tripOverride: slotTripId,
+        });
+        matchedSalesOrders.push(ord);
+      }
+
+      if (matchedSalesOrders.length === 0) {
+        onShowToast?.(
+          'error',
+          availableSalesVehiclesToday.length === 0
+            ? 'ยังไม่ได้เลือกรถที่เข้าวิ่งงานวันนี้'
+            : 'รถในรอบเป้าหมายเต็มครบทุกคันแล้ว',
+          availableSalesVehiclesToday.length === 0
+            ? 'กรุณากดตั้งค่ารถเข้าวิ่งงานประจำวันก่อนจัดออเดอร์ลงเที่ยว'
+            : 'จำกัด 1 ออเดอร์ต่อ 1 เที่ยวในแต่ละรอบ กรุณาย้ายไปรอบอื่นหรือเพิ่มรถที่เข้าวิ่งวันนี้'
+        );
+        return;
+      }
+
+      effectiveMatchedOrders = matchedSalesOrders;
+      skippedFullCount = skippedSalesOrders.length;
+    } else {
+      // Simulate combined auto-plan so newly matched online orders respect live stop/pack limits of today's trucks
+      const nextOverridesForSim: Record<string, string> = { ...orderTripOverrides };
+      const nextTripVehicleOverridesForSim: Record<string, string> = { ...tripVehicleOverrides };
+
       if (selectedVehicle && resolvedVehicleTripId) {
         nextTripVehicleOverridesForSim[resolvedVehicleTripId] = selectedVehicle.id;
         for (const ord of orders) {
           nextOverridesForSim[ord.orderGroupKey] = resolvedVehicleTripId;
         }
-      } else if (resolvedSalesTargetRound) {
+      } else if (overrideTarget && targetTripByOverride) {
         for (const ord of orders) {
-          nextOverridesForSim[ord.orderGroupKey] = resolvedSalesTargetRound;
-        }
-      } else {
-        for (const ord of orders) {
-          nextOverridesForSim[ord.orderGroupKey] = suggestSalesRoundForOrder(ord);
+          nextOverridesForSim[ord.orderGroupKey] = targetTripByOverride.tripId;
         }
       }
-    } else if (selectedVehicle && resolvedVehicleTripId) {
-      nextTripVehicleOverridesForSim[resolvedVehicleTripId] = selectedVehicle.id;
-      for (const ord of orders) {
-        nextOverridesForSim[ord.orderGroupKey] = resolvedVehicleTripId;
-      }
-    } else if (overrideTarget && targetTripByOverride) {
-      for (const ord of orders) {
-        nextOverridesForSim[ord.orderGroupKey] = targetTripByOverride.tripId;
-      }
-    }
 
-    const simulatedTrips = isSalesPlanMode
-      ? planSalesRoundTrips({
-          waterOrders: [...fullGroupedDataset.waterOrders, ...orders],
-          fleetVehicles,
-          unavailableVehicleIds: todayUnavailableVehicleIds,
-          defaultMaxStops: DEFAULT_VEHICLE_MAX_STOPS,
-          defaultMaxPacks: DEFAULT_VEHICLE_MAX_PACKS,
-          orderTripOverrides: nextOverridesForSim,
-          tripVehicleOverrides: nextTripVehicleOverridesForSim,
-        })
-      : autoPlanOnlineTruckTrips({
-          waterOrders: [...fullGroupedDataset.waterOrders, ...orders],
-          getZoneForPostalCode: (zip) => {
-            if (!selectedVehicle && overrideTarget && !targetTripByOverride) {
-              const isInBatch = orders.some((o) => o.postalCode === zip);
-              if (isInBatch) return overrideTarget;
-            }
-            return getZoneForPostal(zip);
-          },
-          getDriverForPostalCode: getDriverForPostal,
-          fleetVehicles,
-          unavailableVehicleIds: todayUnavailableVehicleIds,
-          defaultMaxStops: DEFAULT_VEHICLE_MAX_STOPS,
-          defaultMaxPacks: DEFAULT_VEHICLE_MAX_PACKS,
-          orderTripOverrides: nextOverridesForSim,
-          tripVehicleOverrides: nextTripVehicleOverridesForSim,
-        });
-
-    const simTripByOrderKey = new Map<string, PlannedTruckTrip>();
-    for (const trip of simulatedTrips) {
-      for (const o of trip.orders) {
-        simTripByOrderKey.set(o.orderGroupKey, trip);
-      }
-    }
-
-    const assignByGroupKey = new Map<
-      string,
-      { route: string; driver: string; nextStatus: OnlineDeliveryStatus; tripOverride?: string }
-    >();
-
-    for (const ord of orders) {
-      const gk = ord.orderGroupKey || buildOrderGroupKey(ord.orderNumber, ord.recipientName, ord.postalCode);
-      if (!gk) continue;
-
-      const simTrip = simTripByOrderKey.get(ord.orderGroupKey);
-      let resolvedRoute = '';
-      let resolvedDriver = '';
-      let tripOverride: string | undefined;
-
-      if (isSalesPlanMode) {
-        const chosenRound =
-          resolvedVehicleTripId ||
-          resolvedSalesTargetRound ||
-          simTrip?.tripId ||
-          suggestSalesRoundForOrder(ord);
-        resolvedRoute = chosenRound;
-        resolvedDriver =
-          selectedVehicle?.driverName ||
-          selectedVehicle?.plateNumber ||
-          simTrip?.driverName ||
-          simTrip?.vehiclePlate ||
-          '';
-        tripOverride = chosenRound;
-      } else if (selectedVehicle && resolvedVehicleTripId) {
-        resolvedRoute = resolvedVehicleTripId;
-        resolvedDriver = selectedVehicle.driverName || selectedVehicle.plateNumber || '';
-        tripOverride = resolvedVehicleTripId;
-      } else if (targetTripByOverride) {
-        resolvedRoute = targetTripByOverride.tripId;
-        resolvedDriver = targetTripByOverride.driverName || targetTripByOverride.vehiclePlate || '';
-        tripOverride = targetTripByOverride.tripId;
-      } else if (overrideTarget) {
-        resolvedRoute = simTrip?.tripId || (overrideTarget.includes(' · คันที่ ') ? overrideTarget : `${overrideTarget} · คันที่ 1`);
-        const matchedMapping = postalMappings.find(
-          (m) => m.routeName === overrideTarget && m.driverName
-        );
-        resolvedDriver = simTrip?.driverName || simTrip?.vehiclePlate || matchedMapping?.driverName || '';
-        tripOverride = resolvedRoute;
-      } else {
-        const fallbackZone = getZoneForPostal(ord.postalCode);
-        resolvedRoute =
-          simTrip?.tripId ||
-          (fallbackZone.includes(' · คันที่ ') ? fallbackZone : `${fallbackZone} · คันที่ 1`);
-        resolvedDriver = simTrip?.driverName || simTrip?.vehiclePlate || getDriverForPostal(ord.postalCode) || '';
-        tripOverride = resolvedRoute;
-      }
-
-      assignByGroupKey.set(gk, {
-        route: resolvedRoute,
-        driver: resolvedDriver,
-        nextStatus: ord.carryoverMeta.isCarryover ? 'carryover' : 'pending',
-        tripOverride,
+      const simulatedTrips = autoPlanOnlineTruckTrips({
+        waterOrders: [...fullGroupedDataset.waterOrders, ...orders],
+        getZoneForPostalCode: (zip) => {
+          if (!selectedVehicle && overrideTarget && !targetTripByOverride) {
+            const isInBatch = orders.some((o) => o.postalCode === zip);
+            if (isInBatch) return overrideTarget;
+          }
+          return getZoneForPostal(zip);
+        },
+        getDriverForPostalCode: getDriverForPostal,
+        fleetVehicles,
+        unavailableVehicleIds: todayUnavailableVehicleIds,
+        defaultMaxStops: DEFAULT_VEHICLE_MAX_STOPS,
+        defaultMaxPacks: DEFAULT_VEHICLE_MAX_PACKS,
+        orderTripOverrides: nextOverridesForSim,
+        tripVehicleOverrides: nextTripVehicleOverridesForSim,
       });
+
+      const simTripByOrderKey = new Map<string, PlannedTruckTrip>();
+      for (const trip of simulatedTrips) {
+        for (const o of trip.orders) {
+          simTripByOrderKey.set(o.orderGroupKey, trip);
+        }
+      }
+
+      for (const ord of orders) {
+        const gk =
+          ord.orderGroupKey || buildOrderGroupKey(ord.orderNumber, ord.recipientName, ord.postalCode);
+        if (!gk) continue;
+
+        const simTrip = simTripByOrderKey.get(ord.orderGroupKey);
+        let resolvedRoute = '';
+        let resolvedDriver = '';
+        let tripOverride: string | undefined;
+
+        if (selectedVehicle && resolvedVehicleTripId) {
+          resolvedRoute = resolvedVehicleTripId;
+          resolvedDriver = selectedVehicle.driverName || selectedVehicle.plateNumber || '';
+          tripOverride = resolvedVehicleTripId;
+        } else if (targetTripByOverride) {
+          resolvedRoute = targetTripByOverride.tripId;
+          resolvedDriver = targetTripByOverride.driverName || targetTripByOverride.vehiclePlate || '';
+          tripOverride = targetTripByOverride.tripId;
+        } else if (overrideTarget) {
+          resolvedRoute =
+            simTrip?.tripId ||
+            (overrideTarget.includes(' · คันที่ ') ? overrideTarget : `${overrideTarget} · คันที่ 1`);
+          const matchedMapping = postalMappings.find(
+            (m) => m.routeName === overrideTarget && m.driverName
+          );
+          resolvedDriver = simTrip?.driverName || simTrip?.vehiclePlate || matchedMapping?.driverName || '';
+          tripOverride = resolvedRoute;
+        } else {
+          const fallbackZone = getZoneForPostal(ord.postalCode);
+          resolvedRoute =
+            simTrip?.tripId ||
+            (fallbackZone.includes(' · คันที่ ') ? fallbackZone : `${fallbackZone} · คันที่ 1`);
+          resolvedDriver =
+            simTrip?.driverName || simTrip?.vehiclePlate || getDriverForPostal(ord.postalCode) || '';
+          tripOverride = resolvedRoute;
+        }
+
+        assignByGroupKey.set(gk, {
+          route: resolvedRoute,
+          driver: resolvedDriver,
+          nextStatus: ord.carryoverMeta.isCarryover ? 'carryover' : 'pending',
+          tripOverride,
+        });
+      }
     }
 
     const nowStr = new Date().toLocaleString('th-TH');
@@ -4439,15 +4676,22 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       };
     };
 
-    const totalPacks = orders.reduce((s, o) => s + o.totalPacks, 0);
-    const remainingAfter = Math.max(0, fullGroupedDataset.unassignedOrders.length - orders.length);
+    const totalPacks = effectiveMatchedOrders.reduce((s, o) => s + o.totalPacks, 0);
+    const remainingAfter = Math.max(
+      0,
+      fullGroupedDataset.unassignedOrders.length - effectiveMatchedOrders.length
+    );
     const selectedVehicleDesc = selectedVehicle
       ? ` ลงรถ ${selectedVehicle.plateNumber}${
           selectedVehicle.driverName ? ` (${selectedVehicle.driverName})` : ''
         }`
       : '';
+    const skippedSuffix =
+      skippedFullCount > 0
+        ? ` (รถในรอบเต็มแล้ว เหลือ ${skippedFullCount} ออเดอร์ในคิวรอจัดแผน)`
+        : '';
 
-    if (selectedVehicle && resolvedVehicleTripId) {
+    if (!isSalesPlanMode && selectedVehicle && resolvedVehicleTripId) {
       setTripVehicleOverrides((prev) => ({
         ...prev,
         [resolvedVehicleTripId]: selectedVehicle.id,
@@ -4457,7 +4701,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     // Lock EVERY matched order to its resolved tripId immediately so it can never be re-shuffled
     setOrderTripOverrides((prev) => {
       const next = { ...prev };
-      for (const ord of orders) {
+      for (const ord of effectiveMatchedOrders) {
         const gk = ord.orderGroupKey || buildOrderGroupKey(ord.orderNumber, ord.recipientName, ord.postalCode);
         const assign = gk ? assignByGroupKey.get(gk) : undefined;
         if (assign?.tripOverride) {
@@ -4467,10 +4711,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return next;
     });
 
+    setActiveQuickAssignSlotKey(null);
+
     // Virtual Sales Preorder rows (>= 400 paid main packs) not yet persisted to SalesDeliveryPlan
     const newVirtualMatchedRows: OnlineOrderRawRow[] = [];
     if (isSalesPlanMode) {
-      for (const ord of orders) {
+      for (const ord of effectiveMatchedOrders) {
         const normNo = String(ord.orderNumber || '').trim().toUpperCase();
         const vRows = normNo ? virtualSalesPlanRowsByOrderNum.get(normNo) : undefined;
         if (!vRows || vRows.length === 0) continue;
@@ -4501,7 +4747,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onShowToast?.(
         'success',
         'จับคู่ลงรถเรียบร้อย',
-        `ย้าย ${options?.label || `${orders.length} ออเดอร์`} (${totalPacks.toLocaleString()} แพค)${selectedVehicleDesc} เข้าแถบ "จัดลงรถแล้ว"`
+        `ย้าย ${
+          skippedFullCount > 0
+            ? `${effectiveMatchedOrders.length} ออเดอร์`
+            : options?.label || `${effectiveMatchedOrders.length} ออเดอร์`
+        } (${totalPacks.toLocaleString()} แพค)${selectedVehicleDesc} เข้าแถบ "จัดลงรถแล้ว"${skippedSuffix}`
       );
       return;
     }
@@ -4543,7 +4793,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onShowToast?.(
         'success',
         'จับคู่ลงรถและบันทึกเรียบร้อย',
-        `ย้าย ${options?.label || `${orders.length} ออเดอร์`} (${totalPacks.toLocaleString()} แพค)${selectedVehicleDesc} เข้าแถบ "จัดลงรถแล้ว" แล้ว`
+        `ย้าย ${
+          skippedFullCount > 0
+            ? `${effectiveMatchedOrders.length} ออเดอร์`
+            : options?.label || `${effectiveMatchedOrders.length} ออเดอร์`
+        } (${totalPacks.toLocaleString()} แพค)${selectedVehicleDesc} เข้าแถบ "จัดลงรถแล้ว" แล้ว${skippedSuffix}`
       );
     } catch (err: any) {
       onShowToast?.(
@@ -4790,14 +5044,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         planDate: selectedPlanDate,
         deliveryStatus: 'pending' as OnlineDeliveryStatus,
         assignedRoute:
-          simTrip?.tripId ||
+          (simTrip ? getPersistableTripRoute(simTrip) : '') ||
           (isSalesPlanMode
             ? ord
               ? suggestSalesRoundForOrder(ord)
               : SALES_DELIVERY_ROUNDS[0]
             : getZoneForPostal(row.postalCode)),
         assignedDriver:
-          simTrip?.driverName || (isSalesPlanMode ? '' : getDriverForPostal(row.postalCode)) || '',
+          simTrip?.driverName || simTrip?.vehiclePlate || (isSalesPlanMode ? '' : getDriverForPostal(row.postalCode)) || '',
         sellerNote: isPiggybackSalesRow(row) ? stampMcPulledTag(row.sellerNote) : row.sellerNote,
         updatedAt: nowStr,
       };
@@ -5411,7 +5665,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       (currentUser as any)?.fullName?.trim() ||
       currentUser?.email?.trim() ||
       'แอดมิน';
-    const fallbackRoute = trip?.tripId || trip?.baseRoute || order.assignedRoute || '';
+    const fallbackRoute =
+      (trip ? getPersistableTripRoute(trip) : '') || trip?.baseRoute || order.assignedRoute || '';
     const fallbackDriver =
       trip?.driverName || trip?.vehiclePlate || order.assignedDriver || '';
     const nowIso = new Date().toISOString();
@@ -5733,7 +5988,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const openPrintForTrip = (trip: PlannedTruckTrip) => {
     const tripTaxCount = trip.orders.filter((o) => getOrderTaxStatus(o).needsTaxInvoice).length;
     setPrintSheet({
-      title: `ใบเบิกสินค้าขึ้นรถ & ใบจัดส่ง — ${trip.tripId}`,
+      title: `ใบเบิกสินค้าขึ้นรถ & ใบจัดส่ง — ${getDisplayTripTitle(trip)}`,
       subtitle: `รหัสไปรษณีย์: ${trip.postalCodes.join(', ')}${
         trip.districts.length > 0 ? ` (${trip.districts.slice(0, 5).join(', ')})` : ''
       }`,
@@ -5901,8 +6156,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   const visibleTrips = useMemo(() => {
     if (selectedTripId === 'ALL') return plannedTrips;
+    if (isSalesPlanMode) {
+      return plannedTrips.filter(
+        (t) =>
+          resolveSalesDeliveryRound(t.baseZone || t.tripId) === selectedTripId ||
+          t.tripId === selectedTripId
+      );
+    }
     return plannedTrips.filter((t) => t.tripId === selectedTripId);
-  }, [plannedTrips, selectedTripId]);
+  }, [plannedTrips, selectedTripId, isSalesPlanMode]);
 
   const visibleRawRows = useMemo(() => {
     if (selectedPostalCode === 'ALL') return baseFilteredRows;
@@ -5935,7 +6197,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (trip) {
         return {
           ...row,
-          assignedRoute: trip.tripId,
+          assignedRoute: getPersistableTripRoute(trip),
           assignedDriver: trip.driverName || trip.vehiclePlate || row.assignedDriver || '',
         };
       }
@@ -7207,7 +7469,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  <span>จัดลงรถแล้ว ({plannedTrips.length} คัน)</span>
+                  <span>
+                    {isSalesPlanMode
+                      ? `จัดลงรถแล้ว (${plannedTrips.length} เที่ยว)`
+                      : `จัดลงรถแล้ว (${plannedTrips.length} คัน)`}
+                  </span>
                 </button>
                 {!isSalesPlanMode && (
                   <button
@@ -7392,39 +7658,32 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   }`}
                 >
                   {isSalesPlanMode
-                    ? `ทุกเที่ยว (${plannedTrips.length}/4)`
+                    ? availableSalesVehiclesToday.length > 0
+                      ? `ทุกรอบ (${plannedTrips.length}/${availableSalesVehiclesToday.length * SALES_DELIVERY_ROUNDS.length} เที่ยว)`
+                      : `ทุกรอบ (${plannedTrips.length} เที่ยว)`
                     : `ทุกคัน (${plannedTrips.length})`}
                 </button>
                 {isSalesPlanMode
-                  ? SALES_DELIVERY_ROUNDS.map((roundName) => {
-                      const matchedTrip = plannedTrips.find((t) => t.tripId === roundName);
-                      const stopCount = matchedTrip?.stopCount || 0;
-                      const isOver = Boolean(matchedTrip?.isOverStops || matchedTrip?.isOverPacks);
-                      const isSelected = selectedTripId === roundName;
+                  ? salesRoundSlotGroups.map((group) => {
+                      const isOver = group.overflowCount > 0;
+                      const isSelected = selectedTripId === group.roundName;
                       return (
                         <button
-                          key={roundName}
+                          key={group.roundName}
                           type="button"
-                          onClick={() => {
-                            setSelectedTripId(roundName);
-                            setExpandedTripIds((prev) => ({ ...prev, [roundName]: true }));
-                          }}
-                          title={
-                            matchedTrip
-                              ? `${roundName} · ${matchedTrip.stopCount}/${matchedTrip.maxStops} จุด · ${matchedTrip.totalPacks}/${matchedTrip.maxPacks} แพค`
-                              : `${roundName} · ยังไม่มีออเดอร์ในรอบนี้`
-                          }
+                          onClick={() => setSelectedTripId(group.roundName)}
+                          title={`${group.roundName} · ใช้รถ ${group.occupiedCount}/${group.dailyVehicleQuota} คัน · ว่าง ${group.vacantCount} คัน · ${group.totalPacks.toLocaleString()} แพค`}
                           className={`h-8 px-2.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
                             isSelected
                               ? 'bg-[#0F766E] text-white border-[#0F766E]'
                               : isOver
                               ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100/70'
-                              : stopCount === 0
-                              ? 'bg-slate-50 text-slate-400 border-slate-200 hover:bg-slate-100 hover:text-slate-600'
+                              : group.occupiedCount === 0
+                              ? 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100 hover:text-slate-700'
                               : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                           }`}
                         >
-                          {roundName} ({stopCount})
+                          {group.roundName} ({group.occupiedCount}/{group.dailyVehicleQuota})
                         </button>
                       );
                     })
@@ -7455,55 +7714,33 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     })}
               </div>
 
-              {visibleTrips.length === 0 ? (
-                <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
-                  <div className="text-sm font-bold text-slate-800">
-                    ยังไม่มีออเดอร์ที่จัดลงรถแล้วตามเงื่อนไขที่กรอง
-                  </div>
-                  <p className="text-xs text-slate-500">
-                    {isSalesPlanMode
-                      ? 'กดจับคู่ลงรถจากแถบ "รอจัดแผน" เพื่อจัดรถสำหรับออเดอร์งานเซลล์'
-                      : 'อัปโหลดไฟล์ BigSeller แล้วกดจับคู่ลงรถจากแถบ "รอจัดแผน" หรือดึงออเดอร์จากแถบงานพ่วง'}
-                  </p>
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                    {datasetSummary.unassignedOrderCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setViewMode('unassigned')}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
-                      >
-                        <Inbox className="w-4 h-4" />
-                        <span>
-                          เปิดแถบรอจัดแผน ({datasetSummary.unassignedOrderCount} ออเดอร์รอจับคู่)
-                        </span>
-                      </button>
-                    )}
-                    {!isSalesPlanMode && mcInboxOrdersAllDates.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setViewMode('mc_inbox')}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold cursor-pointer"
-                      >
-                        <Bike className="w-4 h-4" />
-                        <span>
-                          เปิดแถบงานพ่วง ({mcInboxOrdersAllDates.length} ออเดอร์รอดึง)
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {visibleTrips.map((trip) => {
-                    const stopBar = getCapacityBarStyle(trip.stopsRatio);
-                    const packBar = getCapacityBarStyle(trip.packsRatio);
-                    const isOver = trip.isOverStops || trip.isOverPacks;
-                    const stopPct = Math.round(trip.stopsRatio * 100);
-                    const packPct = Math.round(trip.packsRatio * 100);
-                    const tripTaxInvoiceCount = trip.orders.filter(
-                      (o) => getOrderTaxStatus(o).needsTaxInvoice
-                    ).length;
-                    const isTripExpanded = Boolean(expandedTripIds[trip.tripId]);
+              {(() => {
+                const renderTripCard = (
+                  trip: PlannedTruckTrip,
+                  salesSlot?: SalesRoundVehicleSlot
+                ) => {
+                  const stopBar = getCapacityBarStyle(trip.stopsRatio);
+                  const packBar = getCapacityBarStyle(trip.packsRatio);
+                  const isOver = trip.isOverStops || trip.isOverPacks;
+                  const stopPct = Math.round(trip.stopsRatio * 100);
+                  const packPct = Math.round(trip.packsRatio * 100);
+                  const tripTaxInvoiceCount = trip.orders.filter(
+                    (o) => getOrderTaxStatus(o).needsTaxInvoice
+                  ).length;
+                  const isTripExpanded = Boolean(expandedTripIds[trip.tripId]);
+                  const tripDisplayTitle = getDisplayTripTitle(trip, salesSlot);
+                  const tripFullLabel = getDisplayTripTitle(trip);
+                  const tripSalesRound = isSalesPlanMode
+                    ? resolveSalesDeliveryRound(trip.baseZone || trip.tripId) ||
+                      SALES_DELIVERY_ROUNDS[0]
+                    : null;
+                  const firstSalesTimeSlot =
+                    isSalesPlanMode && trip.orders.length > 0
+                      ? extractSalesPreferredTimeSlot(trip.orders[0])
+                      : null;
+                  const occupiedInTripRound = tripSalesRound
+                    ? salesOccupiedVehicleIdsByRound.get(tripSalesRound)
+                    : undefined;
 
                     const tripActiveOrders = trip.orders.filter(
                       (o) => o.deliveryStatus !== 'completed' && o.deliveryStatus !== 'cancelled'
@@ -7614,8 +7851,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           >
                             <div
                               className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                                isOver || hasTripUrgentSla
+                                isOver || hasTripUrgentSla || salesSlot?.isOverflow
                                   ? 'bg-rose-600 text-white'
+                                  : isSalesPlanMode
+                                  ? 'bg-[#0F766E] text-white'
                                   : 'bg-[#1D4ED8] text-white'
                               }`}
                             >
@@ -7624,7 +7863,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap">
                                 <h3 className="text-sm font-bold text-slate-900 group-hover:text-[#1D4ED8] transition-colors">
-                                  {trip.tripId}
+                                  {tripDisplayTitle}
                                 </h3>
                                 <span
                                   className={`text-xs ${getMatchReasonTextClasses(trip.matchReason)}`}
@@ -7635,6 +7874,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                   <span className="text-xs font-semibold text-slate-700">
                                     · {trip.vehiclePlate}
                                     {trip.driverName ? ` (${trip.driverName})` : ''}
+                                  </span>
+                                )}
+                                {firstSalesTimeSlot && (
+                                  <span className="text-xs font-semibold text-teal-700">
+                                    · เวลานัด: {firstSalesTimeSlot.timeSlotLabel}
                                   </span>
                                 )}
                                 {tripOverdueCount > 0 && (
@@ -7659,12 +7903,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 )}
                               </div>
                               <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span>
-                                  ปณ.:{' '}
-                                  <strong className="font-mono text-slate-700">
-                                    {trip.postalCodes.join(', ')}
-                                  </strong>
-                                </span>
+                                {isSalesPlanMode && trip.orders[0] && (
+                                  <span className="font-semibold text-slate-700">
+                                    #{trip.orders[0].orderNumber} · {trip.orders[0].recipientName || '-'}
+                                  </span>
+                                )}
+                                {trip.postalCodes.length > 0 && (
+                                  <span>
+                                    {isSalesPlanMode && trip.orders[0] ? '· ' : ''}ปณ.:{' '}
+                                    <strong className="font-mono text-slate-700">
+                                      {trip.postalCodes.join(', ')}
+                                    </strong>
+                                  </span>
+                                )}
                                 {trip.districts.length > 0 && (
                                   <span>· {trip.districts.slice(0, 5).join(', ')}</span>
                                 )}
@@ -7678,28 +7929,42 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               value={trip.vehicleId}
                               onChange={(e) => handleChangeTripVehicle(trip.tripId, e.target.value)}
                               aria-label="เลือกรถจัดส่ง"
-                              className="h-7 px-2 text-[11px] font-semibold bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-blue-500 w-[180px] sm:w-[210px] shrink-0 cursor-pointer"
+                              className="h-7 px-2 text-[11px] font-semibold bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-blue-500 w-[180px] sm:w-[215px] shrink-0 cursor-pointer"
                             >
-                              <option value="">เลือกรถ (ค่าเริ่มต้น 45/450)</option>
+                              <option value="">
+                                {isSalesPlanMode
+                                  ? 'เลือกรถในรอบนี้ (1 ออเดอร์/เที่ยว)'
+                                  : 'เลือกรถ (ค่าเริ่มต้น 45/450)'}
+                              </option>
                               {activeFleetVehicles.map((v) => {
                                 const roleTag =
-                                  v.routeRole === 'backup'
+                                  !isSalesPlanMode && v.routeRole === 'backup'
                                     ? '[เสริม]'
-                                    : v.assignedRoutes && v.assignedRoutes.length > 0
+                                    : !isSalesPlanMode && v.assignedRoutes && v.assignedRoutes.length > 0
                                     ? `[${v.assignedRoutes[0].split('(')[0].trim()}]`
                                     : '';
-                                const availTag =
-                                  v.status === 'maintenance'
-                                    ? ' (ซ่อม)'
-                                    : todayUnavailableSet.has(v.id)
-                                    ? ' (หยุด)'
-                                    : '';
+                                const ownerInSameRound = occupiedInTripRound?.get(v.id);
+                                const isOccupiedInRound = Boolean(
+                                  isSalesPlanMode &&
+                                    ownerInSameRound &&
+                                    ownerInSameRound !== trip.tripId
+                                );
+                                const availTag = isOccupiedInRound
+                                  ? ' (เต็ม 1/1 ในรอบนี้)'
+                                  : v.status === 'maintenance'
+                                  ? ' (ซ่อม)'
+                                  : todayUnavailableSet.has(v.id)
+                                  ? ' (หยุด)'
+                                  : '';
                                 return (
-                                  <option key={v.id} value={v.id}>
+                                  <option key={v.id} value={v.id} disabled={isOccupiedInRound}>
                                     {v.plateNumber}
                                     {v.driverName ? ` · ${v.driverName}` : ''}
-                                    {roleTag ? ` ${roleTag}` : ''} ({v.maxStopsPerDay ?? 45}/
-                                    {v.maxPacksPerDay ?? 450}){availTag}
+                                    {roleTag ? ` ${roleTag}` : ''}{' '}
+                                    {isSalesPlanMode
+                                      ? `(${v.maxPacksPerDay ?? 450} แพค)`
+                                      : `(${v.maxStopsPerDay ?? 45}/${v.maxPacksPerDay ?? 450})`}
+                                    {availTag}
                                   </option>
                                 );
                               })}
@@ -7770,7 +8035,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         onClick={() =>
                                           void handleReturnOrdersToUnassigned(
                                             tripReturnableOrders,
-                                            `${trip.tripId} (${tripReturnableOrders.length} ออเดอร์)`
+                                            `${tripFullLabel} (${tripReturnableOrders.length} ออเดอร์)`
                                           )
                                         }
                                         className="h-7 inline-flex items-center gap-1 px-2 rounded-lg bg-white hover:bg-amber-50 text-slate-700 hover:text-amber-800 border border-slate-200 hover:border-amber-300 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
@@ -7787,7 +8052,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         disabled={isSyncingInline || isRollingOver}
                                         onClick={() =>
                                           setRolloverModalState({
-                                            title: `ยกยอดงานที่ส่งไม่หมด · ${trip.tripId}`,
+                                            title: `ยกยอดงานที่ส่งไม่หมด · ${tripFullLabel}`,
                                             subtitle:
                                               tripCompleted > 0
                                                 ? `คันนี้ส่งสำเร็จแล้ว ${tripCompleted} จุด · คงเหลือยังไม่สำเร็จ ${tripUnfinished.length} จุด`
@@ -7833,8 +8098,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         !canUseSheets
                                           ? 'กรุณาเชื่อมต่อ Google Sheets ก่อนบันทึกแผนรถ'
                                           : isAlreadySynced
-                                          ? `แผนรถ ${trip.tripId} บันทึกลง Google Sheets และปรับสถานะเป็นกำลังจัดส่งแล้ว`
-                                          : `บันทึกแผนรถเฉพาะคัน ${trip.tripId} ลง Google Sheets และเปลี่ยนสถานะออเดอร์ที่รอส่งเป็น "กำลังจัดส่ง"`
+                                          ? `แผนรถ ${tripFullLabel} บันทึกลง Google Sheets และปรับสถานะเป็นกำลังจัดส่งแล้ว`
+                                          : `บันทึกแผนรถเฉพาะคัน ${tripFullLabel} ลง Google Sheets และเปลี่ยนสถานะออเดอร์ที่รอส่งเป็น "กำลังจัดส่ง"`
                                       }
                                     >
                                       {isSavingThisTrip ? (
@@ -8301,7 +8566,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                           </select>
                                         )}
                                         <select
-                                          value={trip.tripId}
+                                          value={
+                                            isSalesPlanMode
+                                              ? tripSalesRound || SALES_DELIVERY_ROUNDS[0]
+                                              : trip.tripId
+                                          }
                                           onChange={(e) => handleMoveOrderToTrip(ord, e.target.value)}
                                           aria-label={
                                             isSalesPlanMode
@@ -8309,15 +8578,32 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                               : `ย้ายคัน ${ord.orderNumber}`
                                           }
                                           className={`${
-                                            isSalesPlanMode ? 'w-[138px]' : 'w-[82px]'
+                                            isSalesPlanMode ? 'w-[155px]' : 'w-[82px]'
                                           } h-6 px-1 text-[10px] bg-slate-50 border border-slate-200 rounded text-slate-600 focus:outline-none focus:border-blue-500 cursor-pointer`}
                                         >
                                           {isSalesPlanMode ? (
-                                            SALES_DELIVERY_ROUNDS.map((roundName) => (
-                                              <option key={roundName} value={roundName}>
-                                                {roundName}
-                                              </option>
-                                            ))
+                                            SALES_DELIVERY_ROUNDS.map((roundName) => {
+                                              const vacant =
+                                                salesVacantCountByRound.get(roundName) ?? 0;
+                                              const quota = availableSalesVehiclesToday.length;
+                                              const isCurrentRound = roundName === tripSalesRound;
+                                              const isFullTarget =
+                                                !isCurrentRound && quota > 0 && vacant === 0;
+                                              return (
+                                                <option
+                                                  key={roundName}
+                                                  value={roundName}
+                                                  disabled={isFullTarget}
+                                                >
+                                                  {roundName}
+                                                  {quota > 0
+                                                    ? isFullTarget
+                                                      ? ' (เต็ม)'
+                                                      : ` (ว่าง ${vacant}/${quota})`
+                                                    : ''}
+                                                </option>
+                                              );
+                                            })
                                           ) : (
                                             <>
                                               {plannedTrips.map((t) => (
@@ -8406,9 +8692,350 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         )}
                       </div>
                     );
-                  })}
-                </div>
-              )}
+                  };
+
+                if (isSalesPlanMode) {
+                  const visibleRoundGroups =
+                    selectedTripId === 'ALL'
+                      ? salesRoundSlotGroups
+                      : salesRoundSlotGroups.filter((g) => g.roundName === selectedTripId);
+
+                  if (availableSalesVehiclesToday.length === 0 && plannedTrips.length === 0) {
+                    return (
+                      <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-10 text-center space-y-3">
+                        <div className="text-sm font-bold text-slate-800">
+                          ยังไม่ได้เลือกรถที่เข้าวิ่งงานเซลล์ในวันที่ {formatThaiShortDate(selectedPlanDate)}
+                        </div>
+                        <p className="text-xs text-slate-500 max-w-md mx-auto">
+                          จำนวนเที่ยวในแต่ละรอบ (รอบ 1–4) จะคำนวณตามจำนวนรถที่เข้าวิ่งงานในวันนี้ โดยจำกัด 1 ออเดอร์ต่อ 1 เที่ยว และรถ 1 คันสามารถวิ่งซ้ำข้ามรอบได้ไม่จำกัด
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setIsFleetAvailabilityOpen(true)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0F766E] hover:bg-teal-800 text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Truck className="w-4 h-4" />
+                            <span>เลือกรถเข้าวิ่งงานวันนี้</span>
+                          </button>
+                          {datasetSummary.unassignedOrderCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setViewMode('unassigned')}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
+                            >
+                              <Inbox className="w-4 h-4" />
+                              <span>
+                                เปิดแถบรอจัดแผน ({datasetSummary.unassignedOrderCount} ออเดอร์)
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const waitingPool = fullGroupedDataset.unassignedOrders;
+
+                  return (
+                    <div className="space-y-4">
+                      {visibleRoundGroups.map((group) => {
+                        const sortedWaitingForRound =
+                          waitingPool.length > 0
+                            ? [...waitingPool].sort((a, b) => {
+                                const aInfo = extractSalesPreferredTimeSlot(a);
+                                const bInfo = extractSalesPreferredTimeSlot(b);
+                                const aScore =
+                                  aInfo.bucket === group.roundName
+                                    ? 0
+                                    : aInfo.bucket === SALES_NORMAL_ROUND_BUCKET
+                                    ? 1
+                                    : 2;
+                                const bScore =
+                                  bInfo.bucket === group.roundName
+                                    ? 0
+                                    : bInfo.bucket === SALES_NORMAL_ROUND_BUCKET
+                                    ? 1
+                                    : 2;
+                                if (aScore !== bScore) return aScore - bScore;
+                                return b.totalPacks - a.totalPacks;
+                              })
+                            : [];
+
+                        return (
+                          <section
+                            key={group.roundName}
+                            className="bg-white rounded-2xl border border-slate-200 overflow-hidden"
+                          >
+                            {/* Round Header */}
+                            <div className="px-4 py-3 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                              <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+                                <span className="w-6 h-6 rounded-md bg-[#0F766E] text-white text-xs font-bold inline-flex items-center justify-center shrink-0">
+                                  {group.roundIndex}
+                                </span>
+                                <h3 className="text-sm font-bold text-slate-900">
+                                  {group.roundName}
+                                </h3>
+                                <span className="text-xs font-semibold text-slate-600">
+                                  · ใช้รถ{' '}
+                                  <strong className="font-mono text-slate-900">
+                                    {group.occupiedCount}/{group.dailyVehicleQuota}
+                                  </strong>{' '}
+                                  เที่ยว
+                                </span>
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    group.vacantCount > 0 ? 'text-teal-700' : 'text-slate-500'
+                                  }`}
+                                >
+                                  · ว่าง {group.vacantCount} คัน
+                                </span>
+                                <span className="text-xs text-slate-600">
+                                  · {group.totalPacks.toLocaleString()} แพค
+                                </span>
+                                {group.overflowCount > 0 && (
+                                  <span className="text-xs font-bold text-[#DC2626]">
+                                    · เกินโควตารถวันนี้ {group.overflowCount} เที่ยว
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {group.dailyVehicleQuota === 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsFleetAvailabilityOpen(true)}
+                                    className="h-7 px-2.5 rounded-lg bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-300 text-teal-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                  >
+                                    ตั้งค่ารถวิ่งวันนี้
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Round Slots: Occupied Trip Cards + Vacant Daily Vehicle Slots */}
+                            <div className="p-3 sm:p-4 space-y-2.5">
+                              {group.slots.length === 0 ? (
+                                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/40 px-4 py-4 text-center text-xs text-slate-500">
+                                  ยังไม่มีรถเข้าวิ่งงานวันนี้ในรอบนี้ — กดปุ่ม &ldquo;ตั้งค่ารถวิ่งวันนี้&rdquo; เพื่อกำหนดจำนวนเที่ยวของรอบนี้
+                                </div>
+                              ) : (
+                                group.slots.map((slot) => {
+                                  if (!slot.isEmpty && slot.trip) {
+                                    return (
+                                      <React.Fragment key={slot.slotKey}>
+                                        {renderTripCard(slot.trip, slot)}
+                                      </React.Fragment>
+                                    );
+                                  }
+                                  if (!slot.vehicle) return null;
+                                  const isQuickPickerOpen =
+                                    activeQuickAssignSlotKey === slot.slotKey;
+
+                                  return (
+                                    <div
+                                      key={slot.slotKey}
+                                      className="rounded-xl border border-dashed border-slate-300 bg-slate-50/50 px-3.5 py-2.5 space-y-2.5 transition-colors"
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                                        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+                                          <div className="w-7 h-7 rounded-lg bg-slate-200/80 text-slate-500 flex items-center justify-center shrink-0">
+                                            <Truck className="w-3.5 h-3.5" />
+                                          </div>
+                                          <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap text-xs">
+                                            <span className="font-bold text-slate-700">
+                                              เที่ยวที่ {slot.slotIndex}
+                                            </span>
+                                            <span className="font-semibold text-slate-800">
+                                              · {slot.vehicle.plateNumber}
+                                              {slot.vehicle.driverName
+                                                ? ` (${slot.vehicle.driverName})`
+                                                : ''}
+                                            </span>
+                                            <span className="text-teal-700 font-semibold">
+                                              · ว่าง (0/1 ออเดอร์)
+                                            </span>
+                                            <span className="text-[11px] text-slate-500">
+                                              · รองรับสูงสุด{' '}
+                                              {(slot.vehicle.maxPacksPerDay ?? 450).toLocaleString()}{' '}
+                                              แพค
+                                            </span>
+                                          </div>
+                                        </div>
+
+                                        <div className="shrink-0">
+                                          {waitingPool.length > 0 ? (
+                                            <button
+                                              type="button"
+                                              disabled={isMatchingUnassigned || isSavingToSheets}
+                                              onClick={() =>
+                                                setActiveQuickAssignSlotKey(
+                                                  isQuickPickerOpen ? null : slot.slotKey
+                                                )
+                                              }
+                                              className={`min-h-[34px] px-3 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 inline-flex items-center gap-1.5 ${
+                                                isQuickPickerOpen
+                                                  ? 'bg-slate-800 text-white border-slate-800'
+                                                  : 'bg-white hover:bg-teal-50 text-teal-800 border-teal-300'
+                                              }`}
+                                            >
+                                              {isQuickPickerOpen ? (
+                                                <>
+                                                  <X className="w-3.5 h-3.5" />
+                                                  <span>ปิดรายการเลือก</span>
+                                                </>
+                                              ) : (
+                                                <>
+                                                  <Plus className="w-3.5 h-3.5" />
+                                                  <span>จัดออเดอร์ลงเที่ยวนี้</span>
+                                                </>
+                                              )}
+                                            </button>
+                                          ) : (
+                                            <span className="text-[11px] text-slate-400 font-medium">
+                                              ไม่มีออเดอร์รอจัดแผน
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      {/* Inline Quick-Assign Waiting Order Picker for this Exact Vacant Truck+Round Slot */}
+                                      {isQuickPickerOpen && sortedWaitingForRound.length > 0 && (
+                                        <div className="border-t border-slate-200 pt-2.5 space-y-1.5">
+                                          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                                            <span>
+                                              เลือก <strong className="text-slate-900">1 ออเดอร์</strong>{' '}
+                                              จากคิวรอจัดแผนลง{' '}
+                                              <strong className="text-teal-800">
+                                                {group.roundName} · {slot.vehicle.plateNumber}
+                                              </strong>
+                                            </span>
+                                            <span className="text-slate-400 tabular-nums">
+                                              รอจัดแผน {sortedWaitingForRound.length} ออเดอร์
+                                            </span>
+                                          </div>
+                                          <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+                                            {sortedWaitingForRound.map((ord) => {
+                                              const pref = extractSalesPreferredTimeSlot(ord);
+                                              const isExactRoundMatch =
+                                                pref.bucket === group.roundName;
+                                              return (
+                                                <div
+                                                  key={ord.orderGroupKey}
+                                                  className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-teal-50/40 text-xs tabular-nums"
+                                                >
+                                                  <div className="min-w-0 flex-1 space-y-0.5">
+                                                    <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap">
+                                                      <span className="font-mono font-bold text-slate-900">
+                                                        #{ord.orderNumber}
+                                                      </span>
+                                                      <span className="font-semibold text-slate-800 truncate max-w-[200px]">
+                                                        {ord.recipientName || '-'}
+                                                      </span>
+                                                      <span className="font-mono font-bold text-[#1D4ED8]">
+                                                        {ord.totalPacks.toLocaleString()} แพค
+                                                      </span>
+                                                      <span
+                                                        className={`text-[11px] font-semibold ${
+                                                          isExactRoundMatch
+                                                            ? 'text-teal-700'
+                                                            : pref.bucket ===
+                                                              SALES_NORMAL_ROUND_BUCKET
+                                                            ? 'text-slate-600'
+                                                            : 'text-amber-700'
+                                                        }`}
+                                                      >
+                                                        · {pref.timeSlotLabel}
+                                                      </span>
+                                                    </div>
+                                                    {ord.address && (
+                                                      <div className="text-[11px] text-slate-500 truncate max-w-xl">
+                                                        {ord.address}
+                                                      </div>
+                                                    )}
+                                                  </div>
+                                                  <button
+                                                    type="button"
+                                                    disabled={
+                                                      isMatchingUnassigned || isSavingToSheets
+                                                    }
+                                                    onClick={() =>
+                                                      void handleMatchUnassignedOrdersToTrucks(
+                                                        [ord],
+                                                        {
+                                                          overrideTargetRoute: group.roundName,
+                                                          overrideVehicleId: slot.vehicle!.id,
+                                                          label: `ออเดอร์ ${ord.orderNumber}`,
+                                                        }
+                                                      )
+                                                    }
+                                                    className="min-h-[32px] px-3 rounded-lg bg-[#0F766E] hover:bg-teal-800 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                                                  >
+                                                    เลือกใส่เที่ยวนี้
+                                                  </button>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })
+                              )}
+                            </div>
+                          </section>
+                        );
+                      })}
+                    </div>
+                  );
+                }
+
+                // Online Delivery Plan Mode (Preserved Exactly)
+                if (visibleTrips.length === 0) {
+                  return (
+                    <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
+                      <div className="text-sm font-bold text-slate-800">
+                        ยังไม่มีออเดอร์ที่จัดลงรถแล้วตามเงื่อนไขที่กรอง
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        อัปโหลดไฟล์ BigSeller แล้วกดจับคู่ลงรถจากแถบ &ldquo;รอจัดแผน&rdquo; หรือดึงออเดอร์จากแถบงานพ่วง
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        {datasetSummary.unassignedOrderCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setViewMode('unassigned')}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Inbox className="w-4 h-4" />
+                            <span>
+                              เปิดแถบรอจัดแผน ({datasetSummary.unassignedOrderCount} ออเดอร์รอจับคู่)
+                            </span>
+                          </button>
+                        )}
+                        {mcInboxOrdersAllDates.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setViewMode('mc_inbox')}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Bike className="w-4 h-4" />
+                            <span>
+                              เปิดแถบงานพ่วง ({mcInboxOrdersAllDates.length} ออเดอร์รอดึง)
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-4">
+                    {visibleTrips.map((trip) => renderTripCard(trip))}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
