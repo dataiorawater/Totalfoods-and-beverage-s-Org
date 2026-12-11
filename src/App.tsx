@@ -60,9 +60,11 @@ import { getRoleShortLabel } from './utils/roleUtils';
 import { getVehicleComplianceAlerts, EXPIRY_WARNING_DAYS } from './utils/fleetUtils';
 import {
   SALES_MOTOCYCLE_ORDER_PREFIX,
+  SALES_PREORDER_ONLINE_ID_PREFIX,
   SALES_PREORDER_PLATFORM,
   buildSalesOrdersFromOnlineDeliveryPlanRows,
   isSalesMotocycleOrderNumber,
+  isStoredInOnlinePlanOrder,
 } from './utils/onlineOrderCsv';
 import {
   DAILY_SESSION_STORAGE_KEY,
@@ -241,7 +243,6 @@ import {
   Phone,
   Store,
   Loader2,
-  Menu,
   RefreshCw,
 } from 'lucide-react';
 
@@ -1086,27 +1087,35 @@ export default function App() {
   const mergeOrdersWithOnlineMotocycle = useCallback(
     (
       salesOrders: Order[] | null,
-      onlineMcOrders: Order[] | null,
+      onlinePlanSalesOrders: Order[] | null,
       userRole?: StaffUser['role']
     ): Order[] | null => {
       if (userRole === 'sales_motorcycle') {
-        return onlineMcOrders !== null ? sanitizeOrderData(onlineMcOrders) : null;
+        if (onlinePlanSalesOrders === null) return null;
+        return sanitizeOrderData(
+          onlinePlanSalesOrders.filter(
+            (o) =>
+              isSalesMotocycleOrderNumber(o.orderNumber) ||
+              String(o.id || '').startsWith('online-')
+          )
+        );
       }
-      if (salesOrders === null && onlineMcOrders === null) return null;
-      const mcList = Array.isArray(onlineMcOrders) ? onlineMcOrders : [];
-      const salesList = Array.isArray(salesOrders) ? salesOrders : [];
+      if (salesOrders === null && onlinePlanSalesOrders === null) return null;
+      const onlinePlanList = Array.isArray(onlinePlanSalesOrders) ? onlinePlanSalesOrders : [];
+      const legacySalesList = Array.isArray(salesOrders) ? salesOrders : [];
       const onlineOrderNos = new Set(
-        mcList
+        onlinePlanList
           .map((o) => String(o.orderNumber || '').trim().toUpperCase())
           .filter(Boolean)
       );
-      // Prefer Total_DB_Online as single source of truth for any Sales Motocycle (MC-...) order
-      const nonDupSales = salesList.filter((o) => {
+      // Prefer Total_DB_Online (SalesDeliveryPlan + OnlineDeliveryPlan) as single source of truth for ALL Sales Motocycle & Sales Preorder orders;
+      // keep legacy Total_DB_Sales (Orders) rows strictly as read-only historical archive when not present in Total_DB_Online
+      const nonDupLegacySales = legacySalesList.filter((o) => {
         const key = String(o.orderNumber || '').trim().toUpperCase();
         if (!key) return true;
         return !onlineOrderNos.has(key);
       });
-      const merged = [...mcList, ...nonDupSales];
+      const merged = [...onlinePlanList, ...nonDupLegacySales];
       merged.sort((a, b) => {
         const tA = parseDateRobust(a.createdAt).getTime() || 0;
         const tB = parseDateRobust(b.createdAt).getTime() || 0;
@@ -1117,7 +1126,7 @@ export default function App() {
     []
   );
 
-  // Keep Sales Order list (and Total_DB_Sales for Preorder orders) synced when Logistics or Driver updates an order
+  // Keep in-memory Sales Order list synced when Logistics or Driver updates an order in Total_DB_Online
   const handleSalesOrderStatusSyncedFromOnline = useCallback(
     (orderNumber: string, newStatus: OrderStatus) => {
       const targetKey = String(orderNumber || '').trim().toUpperCase();
@@ -1134,13 +1143,8 @@ export default function App() {
           ? { ...prev, status: newStatus, updatedAt: new Date().toISOString() }
           : prev
       );
-      if (sheetsConfig?.spreadsheetId && !isSalesMotocycleOrderNumber(targetKey)) {
-        updateOrderStatusInSheet(sheetsConfig, targetKey, newStatus).catch((err) => {
-          console.warn('Sync Preorder status back to Total_DB_Sales failed:', err);
-        });
-      }
     },
-    [sheetsConfig]
+    []
   );
 
   const handleFreshOrdersFromNotif = useCallback(
@@ -1148,14 +1152,13 @@ export default function App() {
       if (currentUser?.role === 'sales_motorcycle') return;
       if (!Array.isArray(freshOrders) || freshOrders.length === 0) return;
       setOrders((prev) => {
-        const existingMcOrders = prev.filter(
-          (o) =>
-            isSalesMotocycleOrderNumber(o.orderNumber) ||
-            String(o.id || '').startsWith('online-')
-        );
+        const existingOnlinePlanOrders = prev.filter((o) => isStoredInOnlinePlanOrder(o));
         return (
-          mergeOrdersWithOnlineMotocycle(freshOrders, existingMcOrders, currentUser?.role) ||
-          sanitizeOrderData(freshOrders)
+          mergeOrdersWithOnlineMotocycle(
+            freshOrders,
+            existingOnlinePlanOrders,
+            currentUser?.role
+          ) || sanitizeOrderData(freshOrders)
         );
       });
     },
@@ -2446,7 +2449,7 @@ export default function App() {
       : `ORD-${dateStr}-${randomSuffix}`;
     const newId = isSalesMotocycleUser
       ? `online-${orderNumber.toLowerCase()}`
-      : `ord-${Date.now()}`;
+      : `${SALES_PREORDER_ONLINE_ID_PREFIX}${orderNumber.toLowerCase()}`;
 
     const newOrder: Order = {
       ...orderData,
@@ -2479,83 +2482,47 @@ export default function App() {
     });
 
     // Asynchronously sync to Google Sheets if configured
+    // Single Source of Truth: BOTH Sales Motocycle AND Sales Preorder write EXCLUSIVELY to Total_DB_Online
+    // (SalesDeliveryPlan if >= 400 paid main packs, else OnlineDeliveryPlan "งานพ่วง") — never duplicating into Total_DB_Sales (Orders)
     if (sheetsConfig?.spreadsheetId) {
-      const currentRoleDef = roleList.find((r) => r.id === currentUser?.role);
-      const isSalesPreorderUser =
-        !isSalesMotocycleUser &&
-        (userHasSalesDivision(currentUser, 'preorder') ||
-          isPreorderSalesRole(currentUser?.role) ||
-          currentRoleDef?.baseTeam === 'sales');
-      if (isSalesMotocycleUser) {
-        // Sales Motocycle writes EXCLUSIVELY to Total_DB_Online -> OnlineDeliveryPlan (never duplicates into Total_DB_Sales)
-        const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
-        if (onlineOpsId) {
-          upsertSalesMotocycleOrderToOnlinePlanSheet(onlineOpsId, newOrder, products)
-            .then((res) => {
-              if (res.syncedRows > 0) {
-                setOrders((current) =>
-                  current.map((o) => (o.id === newId ? { ...o, syncedToSheets: true } : o))
-                );
-                const routedToSalesPlan = res.targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME;
-                showToast(
-                  'info',
-                  routedToSalesPlan ? 'ส่งเข้าแผนจัดส่งงานเซลล์แล้ว' : 'ส่งเข้าแถบงานพ่วงแล้ว',
-                  routedToSalesPlan
-                    ? `${orderNumber} (${res.paidMainPacks.toLocaleString()} แพคหลัก ≥ 400) เข้าคิวรอจัดแผนในแท็บ "แผนจัดส่งงานเซลล์" แล้ว (วันที่ขอส่ง ${res.planDate})`
-                    : `${orderNumber} รอดึงเข้าแผนจัดรถในแถบงานพ่วง (${res.syncedRows} รายการ · วันที่ขอส่ง ${res.planDate})`
-                );
-              }
-            })
-            .catch((err) => {
-              console.warn('Sync Sales Motocycle order to delivery plan failed:', err);
-              showToast(
-                'error',
-                'บันทึกเข้า Total_DB_Online ไม่สำเร็จ',
-                `ไม่สามารถส่ง ${orderNumber} เข้าแผนจัดส่งได้ กรุณาตรวจสอบการเชื่อมต่อ`
+      const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+      if (onlineOpsId) {
+        upsertSalesMotocycleOrderToOnlinePlanSheet(
+          onlineOpsId,
+          newOrder,
+          products,
+          isSalesMotocycleUser ? undefined : { platformOverride: SALES_PREORDER_PLATFORM }
+        )
+          .then((res) => {
+            if (res.syncedRows > 0) {
+              setOrders((current) =>
+                current.map((o) => (o.id === newId ? { ...o, syncedToSheets: true } : o))
               );
-            });
-        } else {
-          showToast(
-            'error',
-            'ยังไม่ได้กำหนดฐานข้อมูล Total_DB_Online',
-            'กรุณาตั้งค่า Spreadsheet ID ของงานจัดส่งออนไลน์ในเมนูตั้งค่าระบบก่อนลงออเดอร์ Sales Motocycle'
-          );
-        }
-      } else {
-        appendOrderToSheet(sheetsConfig, newOrder)
-          .then(() => {
-            setOrders((current) =>
-              current.map((o) => (o.id === newId ? { ...o, syncedToSheets: true } : o))
-            );
+              const routedToSalesPlan = res.targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME;
+              const channelLabel = isSalesMotocycleUser ? 'Sales Motocycle' : 'Sales Preorder';
+              showToast(
+                'info',
+                routedToSalesPlan ? 'ส่งเข้าแผนจัดส่งงานเซลล์แล้ว' : 'ส่งเข้าแถบงานพ่วงแล้ว',
+                routedToSalesPlan
+                  ? `${orderNumber} (${channelLabel} · ${res.paidMainPacks.toLocaleString()} แพคหลัก ≥ 400) บันทึกลง SalesDeliveryPlan เรียบร้อย (วันที่ขอส่ง ${res.planDate})`
+                  : `${orderNumber} (${channelLabel}) บันทึกลงแถบงานพ่วง (OnlineDeliveryPlan) เรียบร้อย (${res.syncedRows} รายการ · วันที่ขอส่ง ${res.planDate})`
+              );
+            }
           })
           .catch((err) => {
-            console.warn('Sync to sheets failed:', err);
+            console.warn('Sync sales order to Total_DB_Online failed:', err);
+            showToast(
+              'error',
+              'บันทึกเข้า Total_DB_Online ไม่สำเร็จ',
+              `ไม่สามารถบันทึก ${orderNumber} ลงแผนจัดส่งได้ กรุณาตรวจสอบการเชื่อมต่อ`
+            );
           });
-
-        // Also mirror Sales Preorder orders into Total_DB_Online (SalesDeliveryPlan if >= 400 paid main packs, else OnlineDeliveryPlan "งานพ่วง")
-        if (isSalesPreorderUser) {
-          const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
-          if (onlineOpsId) {
-            upsertSalesMotocycleOrderToOnlinePlanSheet(onlineOpsId, newOrder, products, {
-              platformOverride: SALES_PREORDER_PLATFORM,
-            })
-              .then((res) => {
-                if (res.syncedRows > 0) {
-                  const routedToSalesPlan = res.targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME;
-                  showToast(
-                    'info',
-                    routedToSalesPlan ? 'ส่งเข้าแผนจัดส่งงานเซลล์แล้ว' : 'ส่งเข้าแถบงานพ่วงแล้ว',
-                    routedToSalesPlan
-                      ? `${orderNumber} (เซลล์ Preorder · ${res.paidMainPacks.toLocaleString()} แพคหลัก) เข้าคิวรอจัดแผนในแท็บ "แผนจัดส่งงานเซลล์" แล้ว`
-                      : `${orderNumber} (เซลล์ Preorder) รอดึงเข้าแผนจัดรถในแถบงานพ่วง (${res.syncedRows} รายการ)`
-                  );
-                }
-              })
-              .catch((err) => {
-                console.warn('Sync Sales Preorder order to delivery plan failed:', err);
-              });
-          }
-        }
+      } else {
+        showToast(
+          'error',
+          'ยังไม่ได้กำหนดฐานข้อมูล Total_DB_Online',
+          'กรุณาตั้งค่า Spreadsheet ID ของงานจัดส่งออนไลน์ในเมนูตั้งค่าระบบก่อนลงออเดอร์'
+        );
       }
     }
 
@@ -2636,42 +2603,38 @@ export default function App() {
     });
 
     // 2. Asynchronously sync updated order to Google Sheets if connected
+    // Single Source of Truth: Both Sales Motocycle AND Sales Preorder update EXCLUSIVELY in Total_DB_Online
     if (sheetsConfig?.spreadsheetId) {
       const isSalesMotocycleOrder =
         isSalesMotocycleOrderNumber(updatedOrder.orderNumber) ||
-        String(updatedOrder.id || '').startsWith('online-') ||
-        (userHasSalesDivision(currentUser, 'motorcycle') &&
-          !userHasSalesDivision(currentUser, 'preorder'));
-
-      if (isSalesMotocycleOrder) {
-        // Sales Motocycle edits update EXCLUSIVELY in Total_DB_Online -> OnlineDeliveryPlan
-        const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
-        if (onlineOpsId) {
-          try {
-            const res = await upsertSalesMotocycleOrderToOnlinePlanSheet(
-              onlineOpsId,
-              updatedOrder,
-              products
-            );
-            if (res.syncedRows > 0) {
-              const targetLabel =
-                res.targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME
-                  ? 'แผนจัดส่งงานเซลล์ (SalesDeliveryPlan)'
-                  : 'แผนจัดส่งออนไลน์ (OnlineDeliveryPlan)';
-              showToast(
-                'success',
-                'อัปเดตใน Total_DB_Online เรียบร้อย',
-                `อัปเดตแถวข้อมูลของ ${updatedOrder.orderNumber} ใน${targetLabel} (${res.syncedRows} รายการ) แล้ว`
-              );
-            }
-          } catch (err) {
-            console.warn('Sync updated Sales Motocycle order to delivery plan failed:', err);
+        String(updatedOrder.id || '').startsWith('online-');
+      const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+      if (onlineOpsId) {
+        try {
+          const res = await upsertSalesMotocycleOrderToOnlinePlanSheet(
+            onlineOpsId,
+            updatedOrder,
+            products,
+            isSalesMotocycleOrder ? undefined : { platformOverride: SALES_PREORDER_PLATFORM }
+          );
+          if (res.syncedRows > 0) {
+            const targetLabel =
+              res.targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME
+                ? 'แผนจัดส่งงานเซลล์ (SalesDeliveryPlan)'
+                : 'แผนจัดส่งออนไลน์ (OnlineDeliveryPlan)';
             showToast(
-              'error',
-              'อัปเดตใน Total_DB_Online ไม่สำเร็จ',
-              'ข้อมูลในระบบถูกอัปเดตแล้ว แต่ไม่สามารถบันทึกกลับไปยังแผนจัดส่งได้'
+              'success',
+              'อัปเดตใน Total_DB_Online เรียบร้อย',
+              `อัปเดตแถวข้อมูลของ ${updatedOrder.orderNumber} ใน${targetLabel} (${res.syncedRows} รายการ) แล้ว`
             );
           }
+        } catch (err) {
+          console.warn('Sync updated sales order to Total_DB_Online failed:', err);
+          showToast(
+            'error',
+            'อัปเดตใน Total_DB_Online ไม่สำเร็จ',
+            'ข้อมูลในระบบถูกอัปเดตแล้ว แต่ไม่สามารถบันทึกกลับไปยังแผนจัดส่งได้'
+          );
         }
       } else {
         try {
@@ -2682,21 +2645,6 @@ export default function App() {
               'ซิงค์กับ Sheets เรียบร้อย',
               `อัปเดตแถวข้อมูลของ ${updatedOrder.orderNumber} บน Google Sheets แล้ว`
             );
-          }
-          const currentRoleDefForEdit = roleList.find((r) => r.id === currentUser?.role);
-          const shouldMirrorPreorderEdit =
-            userHasSalesDivision(currentUser, 'preorder') ||
-            isPreorderSalesRole(currentUser?.role) ||
-            (currentRoleDefForEdit?.baseTeam === 'sales' && !isMotorcycleSalesRole(currentUser?.role));
-          if (shouldMirrorPreorderEdit) {
-            const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
-            if (onlineOpsId) {
-              upsertSalesMotocycleOrderToOnlinePlanSheet(onlineOpsId, updatedOrder, products, {
-                platformOverride: SALES_PREORDER_PLATFORM,
-              }).catch((err) => {
-                console.warn('Sync updated Sales Preorder order to OnlineDeliveryPlan failed:', err);
-              });
-            }
           }
         } catch (err) {
           console.warn('Update order in sheet failed:', err);
@@ -3194,8 +3142,8 @@ export default function App() {
       realtimeNotifications.markOrderSeenLocally({ ...ord, status: 'completed' });
     }
     if (ord && sheetsConfig?.spreadsheetId) {
-      if (isSalesMotocycleOrderNumber(ord.orderNumber)) {
-        // Sales Motocycle status changes write EXCLUSIVELY to Total_DB_Online -> OnlineDeliveryPlan
+      if (isStoredInOnlinePlanOrder(ord)) {
+        // Both Sales Motocycle & Sales Preorder orders stored in Total_DB_Online update exclusively there
         const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
         if (onlineOpsId) {
           syncOnlineDeliveryPlanStatusFromSalesOrder(
@@ -3204,12 +3152,13 @@ export default function App() {
             newStatus,
             currentUser?.name || 'ทีมขาย'
           ).catch((e) =>
-            console.warn('Sync Sales Motocycle status to OnlineDeliveryPlan failed:', e)
+            console.warn('Sync sales order status to Total_DB_Online failed:', e)
           );
         }
       } else {
+        // Legacy historical Preorder order that exists only in Total_DB_Sales -> Orders
         updateOrderStatusInSheet(sheetsConfig, ord, newStatus).catch((e) =>
-          console.warn('Update status in sheet failed:', e)
+          console.warn('Update legacy order status in sheet failed:', e)
         );
       }
     }
@@ -4855,19 +4804,6 @@ export default function App() {
           return (
             <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-3 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2.5 w-full max-w-full">
               <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-                {/* Mobile Sidebar Menu Button for roles navigating via sidebar */}
-                {!showMobileBottomNav && (
-                  <button
-                    id="mobile-header-sidebar-btn"
-                    type="button"
-                    onClick={() => setIsMobileMenuOpen(true)}
-                    aria-label="เปิดแถบเมนู"
-                    className="lg:hidden w-9 h-9 rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                  >
-                    <Menu className="w-5 h-5" />
-                  </button>
-                )}
-
                 {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
                 <div className="flex lg:hidden items-center shrink-0">
                   <div className="w-8 h-8 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">

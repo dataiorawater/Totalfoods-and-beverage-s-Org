@@ -1965,14 +1965,16 @@ export const deleteOrderFromSheet = async (
   const cleanOrderNo = String(order?.orderNumber || '').trim().toUpperCase();
   if (!cleanOrderNo) return 0;
 
-  if (isSalesMotocycleOrderNumber(cleanOrderNo)) {
-    const onlineOpsId = resolveDomainSpreadsheetId(config, 'onlineOps');
-    if (!onlineOpsId) return 0;
+  let deletedTotal = 0;
+
+  // 1. Always delete matching rows from Total_DB_Online (OnlineDeliveryPlan + SalesDeliveryPlan)
+  //    Single Source of Truth for BOTH Sales Motocycle AND Sales Preorder orders
+  const onlineOpsId = resolveDomainSpreadsheetId(config, 'onlineOps');
+  if (onlineOpsId) {
     const [onlineRows, salesPlanRows] = await Promise.all([
       fetchOnlineDeliveryPlanFromSheet(onlineOpsId, ONLINE_DELIVERY_PLAN_TAB_NAME).catch(() => []),
       fetchOnlineDeliveryPlanFromSheet(onlineOpsId, SALES_DELIVERY_PLAN_TAB_NAME).catch(() => []),
     ]);
-    let deletedTotal = 0;
     const onlineDeleteIndices = onlineRows
       .filter(
         (r) =>
@@ -2003,11 +2005,15 @@ export const deleteOrderFromSheet = async (
         salesDeleteIndices
       );
     }
+  }
+
+  if (isSalesMotocycleOrderNumber(cleanOrderNo)) {
     return deletedTotal;
   }
 
+  // 2. Also clean up any legacy historical rows in Total_DB_Sales -> Orders so deleted orders never reappear
   const targetSpreadsheetId = resolveDomainSpreadsheetId(config, 'sales');
-  if (!targetSpreadsheetId) return 0;
+  if (!targetSpreadsheetId) return deletedTotal;
 
   const primaryTab = config?.sheetName || ORDERS_TAB_NAME;
   let activeTab = primaryTab;
@@ -2034,9 +2040,9 @@ export const deleteOrderFromSheet = async (
     }
   }
   if (rowIndices.length > 0) {
-    return await deleteRowsDescending(targetSpreadsheetId, activeTab, rowIndices);
+    deletedTotal += await deleteRowsDescending(targetSpreadsheetId, activeTab, rowIndices);
   }
-  return 0;
+  return deletedTotal;
 };
 
 // --- OPTIMIZATION: BATCH FETCH ---

@@ -300,10 +300,7 @@ export function useRealtimeNotifications({
               seenMutated = true;
               if (!isBaseline) {
                 newlyDetected.push(createOnlinePodNotification(pod));
-                if (
-                  isSalesMotocycleOrderNumber(pod.orderNumber) &&
-                  onOnlineOrderStatusSyncedRef.current
-                ) {
+                if (pod.orderNumber && onOnlineOrderStatusSyncedRef.current) {
                   onOnlineOrderStatusSyncedRef.current(
                     pod.orderNumber,
                     mapOnlineStatusToSalesStatus(pod.status)

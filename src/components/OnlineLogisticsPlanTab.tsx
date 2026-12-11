@@ -1168,99 +1168,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [staffList]
   );
 
-  // Virtual un-synced Sales Preorder rows from Total_DB_Sales (split cleanly by >= 400 paid main packs threshold)
+  // Single source of truth: Sales Preorder and Sales Motocycle orders are stored directly in
+  // Total_DB_Online (SalesDeliveryPlan / OnlineDeliveryPlan). Do not synthesize virtual rows
+  // from Total_DB_Sales -> Orders to avoid duplicate reads across two databases.
   const virtualSalesPreorderSplit = useMemo(() => {
     const piggybackMap = new Map<string, OnlineOrderRawRow[]>();
     const salesPlanMap = new Map<string, OnlineOrderRawRow[]>();
-    if (!Array.isArray(effectiveSalesOrders) || effectiveSalesOrders.length === 0) {
-      return { piggybackMap, salesPlanMap };
-    }
-
-    const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
-    const existingPlanOrderNums = new Set<string>(otherSheetOrderNumbers);
-    for (const r of sourceRows) {
-      const key = String(r.orderNumber || '').trim().toUpperCase();
-      if (key) existingPlanOrderNums.add(key);
-    }
-
-    const mcStaffIds = new Set<string>();
-    const mcStaffEmails = new Set<string>();
-    const mcStaffNames = new Set<string>();
-    for (const u of staffList || []) {
-      const role = String(u.role || '').trim().toLowerCase();
-      if (role === 'sales_motorcycle' || role === 'supervisor_motorcycle') {
-        if (u.id) mcStaffIds.add(String(u.id).trim().toLowerCase());
-        if (u.email) mcStaffEmails.add(String(u.email).trim().toLowerCase());
-        if (u.name) mcStaffNames.add(String(u.name).trim().toLowerCase());
-      }
-    }
-
-    for (const ord of effectiveSalesOrders) {
-      const orderNoKey = String(ord?.orderNumber || '').trim().toUpperCase();
-      if (!orderNoKey) continue;
-      if (isSalesMotocycleOrderNumber(orderNoKey) || String(ord.id || '').startsWith('online-')) {
-        continue;
-      }
-      if (existingPlanOrderNums.has(orderNoKey)) continue;
-      if (ord.status && ord.status !== 'pending' && ord.status !== 'confirmed') continue;
-
-      const spId = String(ord.salespersonId || '').trim().toLowerCase();
-      const spEmail = String(ord.salespersonEmail || '').trim().toLowerCase();
-      const spName = String(ord.salespersonName || '').trim().toLowerCase();
-      const isMotorcycleStaff =
-        (spId && mcStaffIds.has(spId)) ||
-        (spEmail && mcStaffEmails.has(spEmail)) ||
-        (spName && mcStaffNames.has(spName));
-
-      const built = buildOnlineDeliveryPlanRowsFromSalesOrder(ord, effectiveProducts, {
-        platformOverride: isMotorcycleStaff ? SALES_MOTOCYCLE_PLATFORM : SALES_PREORDER_PLATFORM,
-      });
-      if (built.rows.length === 0) continue;
-      const paidMainPacks = calculateRowsPaidMainPacks(built.rows, skuRules);
-      const goesToSalesPlan = paidMainPacks >= SALES_DELIVERY_MIN_PAID_PACKS;
-
-      if (goesToSalesPlan) {
-        const salesRows = built.rows.map((r) =>
-          enrichOnlineOrderRow(
-            {
-              ...r,
-              deliveryStatus: 'unassigned',
-              assignedRoute: '',
-              assignedDriver: '',
-              sourceSheetTab: SALES_DELIVERY_PLAN_TAB_NAME,
-            },
-            skuRules
-          )
-        );
-        salesPlanMap.set(orderNoKey, salesRows);
-      } else {
-        const inboxRows = built.rows.map((r) =>
-          enrichOnlineOrderRow(
-            {
-              ...r,
-              deliveryStatus: 'mc_inbox',
-              assignedRoute: '',
-              assignedDriver: '',
-              sourceSheetTab: ONLINE_DELIVERY_PLAN_TAB_NAME,
-            },
-            skuRules
-          )
-        );
-        piggybackMap.set(orderNoKey, inboxRows);
-      }
-    }
-
     return { piggybackMap, salesPlanMap };
-  }, [
-    effectiveSalesOrders,
-    staffList,
-    sheetAllRows,
-    localCarryoverRows,
-    otherSheetOrderNumbers,
-    canUseSheets,
-    effectiveProducts,
-    skuRules,
-  ]);
+  }, []);
 
   const virtualPreorderInboxRowsByOrderNum = virtualSalesPreorderSplit.piggybackMap;
   const virtualSalesPlanRowsByOrderNum = virtualSalesPreorderSplit.salesPlanMap;
@@ -1665,16 +1580,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         setUploadError(null);
       }
       try {
-        const salesTargetId = salesSpreadsheetId || coreSpreadsheetId || '';
-        const shouldRefreshSalesOrders = Boolean(salesTargetId) && (mode === 'full' || !silent);
-
         if (mode === 'plan_only') {
-          const [planRows, oppositePlanRows, fetchedSalesOrders] = await Promise.all([
+          const [planRows, oppositePlanRows] = await Promise.all([
             fetchOnlineDeliveryPlanFromSheet(spreadsheetId, activeSheetTabName),
             fetchOnlineDeliveryPlanFromSheet(spreadsheetId, oppositeSheetTabName).catch(() => []),
-            shouldRefreshSalesOrders
-              ? fetchOrdersFromSheet({ spreadsheetId: salesTargetId }).catch(() => null)
-              : Promise.resolve<Order[] | null>(null),
           ]);
           // Guard against stale background poll overwriting an in-flight or newer optimistic mutation
           if (
@@ -1692,9 +1601,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 .filter(Boolean)
             )
           );
-          if (Array.isArray(fetchedSalesOrders)) {
-            setFreshSalesOrders(fetchedSalesOrders);
-          }
         } else {
           const configSheetId = coreSpreadsheetId || spreadsheetId;
           const [
@@ -1704,7 +1610,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             sheetTaxInvoices,
             fetchedProducts,
             sharedConfig,
-            fetchedSalesOrders,
           ] = await Promise.all([
             fetchOnlineDeliveryPlanFromSheet(spreadsheetId, activeSheetTabName),
             fetchOnlineDeliveryPlanFromSheet(spreadsheetId, oppositeSheetTabName).catch(() => []),
@@ -1716,9 +1621,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               ? fetchProductsFromSheet(configSheetId).catch(() => [])
               : Promise.resolve<Product[]>([]),
             fetchSharedSystemConfig(configSheetId).catch(() => null),
-            shouldRefreshSalesOrders
-              ? fetchOrdersFromSheet({ spreadsheetId: salesTargetId }).catch(() => null)
-              : Promise.resolve<Order[] | null>(null),
           ]);
           if (
             silent &&
@@ -1736,9 +1638,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             )
           );
           setPostalMappings(mappings);
-          if (Array.isArray(fetchedSalesOrders)) {
-            setFreshSalesOrders(fetchedSalesOrders);
-          }
           if (fetchedProducts.length > 0) {
             setSheetProducts(fetchedProducts);
           }

@@ -24,7 +24,10 @@ import {
   parseDateRobust,
   THAI_SHORT_MONTHS,
 } from '../utils/dateUtils';
-import { isSalesMotocycleOrderNumber } from '../utils/onlineOrderCsv';
+import {
+  isSalesMotocycleOrderNumber,
+  isSalesPreorderOnlinePlanId,
+} from '../utils/onlineOrderCsv';
 import {
   getActiveStaffRegistry,
   getDataScope,
@@ -179,6 +182,9 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   );
 
   const resolveOrderDivision = (ord: Order): 'preorder' | 'motorcycle' => {
+    if (isSalesPreorderOnlinePlanId(ord.id)) {
+      return 'preorder';
+    }
     if (
       isSalesMotocycleOrderNumber(ord.orderNumber) ||
       String(ord.id || '').startsWith('online-')

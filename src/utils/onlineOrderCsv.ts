@@ -233,6 +233,23 @@ export function isSalesMotocycleRow(row?: { platform?: string; orderNumber?: str
   return isSalesMotocyclePlatform(row.platform) || isSalesMotocycleOrderNumber(row.orderNumber);
 }
 
+export const SALES_PREORDER_ONLINE_ID_PREFIX = 'po-plan-';
+
+export function isSalesPreorderOnlinePlanId(orderId?: string | null): boolean {
+  return String(orderId || '').trim().toLowerCase().startsWith(SALES_PREORDER_ONLINE_ID_PREFIX);
+}
+
+export function isStoredInOnlinePlanOrder(
+  order?: { id?: string | null; orderNumber?: string | null } | null
+): boolean {
+  if (!order) return false;
+  return (
+    isSalesMotocycleOrderNumber(order.orderNumber || undefined) ||
+    String(order.id || '').startsWith('online-') ||
+    isSalesPreorderOnlinePlanId(order.id)
+  );
+}
+
 export function isSalesPreorderRow(row?: { platform?: string; orderNumber?: string } | null): boolean {
   if (!row) return false;
   return isSalesPreorderPlatform(row.platform);
@@ -3689,9 +3706,20 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
   ].filter(Boolean);
   const buyerNote = buyerNoteParts.join(' ');
 
+  const taxInvoiceNoteTag = order.requireTaxInvoice
+    ? order.taxInvoiceDetails?.companyName || order.taxInvoiceDetails?.taxId
+      ? `[ขอใบกำกับภาษี: ${order.taxInvoiceDetails.companyName || order.customerName}${
+          order.taxInvoiceDetails.taxId ? ` TaxID:${order.taxInvoiceDetails.taxId}` : ''
+        }${
+          order.taxInvoiceDetails.branchType === 'branch'
+            ? ` สาขา:${order.taxInvoiceDetails.branchNumber || '-'}`
+            : ''
+        }]`
+      : 'ขอใบกำกับภาษี'
+    : '';
   const baseSellerNoteParts = [
     order.salespersonName ? `เซลล์: ${order.salespersonName}` : '',
-    order.requireTaxInvoice ? 'ขอใบกำกับภาษี' : '',
+    taxInvoiceNoteTag,
   ].filter(Boolean);
   const baseSellerNote = baseSellerNoteParts.join(' · ');
   const discountVal = Math.max(0, Number(order.discount) || 0);
@@ -3989,12 +4017,23 @@ function parsePaymentAndNoteFromBuyerNote(buyerNote?: string): {
     text = text.replace(paymentRegex, '').trim();
   }
 
-  // Extract optional delivery time slot e.g. "(ช่วงเช้า 09:00-12:00)" or "ช่วงเช้า"
+  // Extract optional delivery time slot e.g. "ช่วงเช้า (ก่อนเที่ยง)", "ช่วงบ่าย (13-17 น.)", "เวลา 10:30 น.", "ตามรอบปกติ", or "(ช่วงเช้า ...)"
   let timeSlot = '';
-  const slotMatch = text.match(/\((?:ช่วงเช้า|ช่วงบ่าย|ตลอดวัน|เวลา)[^)]*\)/);
-  if (slotMatch) {
-    timeSlot = slotMatch[0].trim();
-    text = text.replace(slotMatch[0], '').trim();
+  const slotPatterns = [
+    /\((?:ช่วงเช้า|ช่วงบ่าย|ตลอดวัน|เวลา)[^)]*\)/,
+    /ช่วงเช้า\s*\([^)]*\)/,
+    /ช่วงบ่าย\s*\([^)]*\)/,
+    /เวลา\s*\d{1,2}[:.]\d{2}\s*น\.?/,
+    /ตามรอบปกติ(?:\s*\([^)]*\))?/,
+    /ช่วงเช้า|ช่วงบ่าย/,
+  ];
+  for (const pat of slotPatterns) {
+    const m = text.match(pat);
+    if (m) {
+      timeSlot = m[0].trim();
+      text = text.replace(m[0], '').trim();
+      break;
+    }
   }
 
   return {
@@ -4015,7 +4054,13 @@ function resolveCatalogProductForOnlineRow(
     .toUpperCase()
     .replace(/-FREE(?:-\d+)?$/i, '')
     .replace(/-\d+$/, '');
-  if (cleanSku && !cleanSku.startsWith('MC-ITEM') && !cleanSku.startsWith('MC-FREE')) {
+  if (
+    cleanSku &&
+    !cleanSku.startsWith('MC-ITEM') &&
+    !cleanSku.startsWith('MC-FREE') &&
+    !cleanSku.startsWith('PO-ITEM') &&
+    !cleanSku.startsWith('PO-FREE')
+  ) {
     const byExactSku = products.find((p) => String(p.sku || '').trim().toUpperCase() === cleanSku);
     if (byExactSku) return byExactSku;
   }
@@ -4033,20 +4078,23 @@ function resolveCatalogProductForOnlineRow(
 }
 
 /**
- * Reconstructs Sales Motocycle `Order` objects directly from `Total_DB_Online -> OnlineDeliveryPlan` rows
- * so Sales Motocycle OrderList and DashboardView read from a single source of truth with zero duplicates.
+ * Reconstructs Sales Motocycle (`online-...`) AND Sales Preorder (`po-plan-...`) `Order` objects
+ * directly from `Total_DB_Online` (`OnlineDeliveryPlan` + `SalesDeliveryPlan`) rows
+ * so OrderList, DashboardView, and Delivery Plans read from a single source of truth with zero duplicates.
  */
 export function buildSalesOrdersFromOnlineDeliveryPlanRows(
   rows: OnlineOrderRawRow[],
   products: Product[] = [],
   staffList: StaffUser[] = []
 ): Order[] {
-  const mcRows = (rows || []).filter((r) => isSalesMotocycleRow(r) && String(r.orderNumber || '').trim());
-  if (mcRows.length === 0) return [];
+  const salesRows = (rows || []).filter(
+    (r) => isPiggybackSalesRow(r) && String(r.orderNumber || '').trim()
+  );
+  if (salesRows.length === 0) return [];
 
   // Group by normalized orderNumber
   const byOrderKey = new Map<string, OnlineOrderRawRow[]>();
-  for (const row of mcRows) {
+  for (const row of salesRows) {
     const key = String(row.orderNumber || '').trim().toUpperCase();
     if (!key) continue;
     const list = byOrderKey.get(key) || [];
@@ -4088,9 +4136,29 @@ export function buildSalesOrdersFromOnlineDeliveryPlanRows(
     const { paymentMethod, taggedNetAmount, timeSlot, cleanNote } =
       parsePaymentAndNoteFromBuyerNote(primary.buyerNote);
 
+    const isMcOrder = orderRows.some((r) => isSalesMotocycleRow(r));
+
     // Extract seller metadata across all rows (salesperson, tax invoice, discount)
     const combinedSellerNote = orderRows.map((r) => String(r.sellerNote || '')).join(' ');
     const requireTaxInvoice = combinedSellerNote.includes('ขอใบกำกับภาษี');
+    let taxInvoiceDetails: Order['taxInvoiceDetails'];
+    const taxMatch = combinedSellerNote.match(/\[ขอใบกำกับภาษี:\s*([^\]]+)\]/);
+    if (taxMatch && taxMatch[1]) {
+      const inner = taxMatch[1].trim();
+      const taxIdMatch = inner.match(/TaxID:\s*([^\s\]]+)/i);
+      const branchMatch = inner.match(/สาขา:\s*([^\s\]]+)/);
+      const companyName = inner
+        .replace(/TaxID:\s*[^\s\]]+/i, '')
+        .replace(/สาขา:\s*[^\s\]]+/, '')
+        .trim();
+      taxInvoiceDetails = {
+        companyName: companyName || primary.recipientName || '',
+        taxId: taxIdMatch ? taxIdMatch[1].trim() : '',
+        branchType: branchMatch ? 'branch' : 'headquarters',
+        branchNumber: branchMatch ? branchMatch[1].trim() : undefined,
+        address: primary.address || '',
+      };
+    }
 
     let salespersonName = '';
     const salesMatch = combinedSellerNote.match(/เซลล์:\s*([^·\[\n]+)/);
@@ -4111,13 +4179,15 @@ export function buildSalesOrdersFromOnlineDeliveryPlanRows(
         );
     }
 
+    const salesPrefix = isMcOrder ? 'mc' : 'po';
     const salespersonId =
       matchedStaff?.id ||
       (salespersonName
-        ? `mc-sales-${salespersonName.toLowerCase().replace(/\s+/g, '-')}`
-        : 'mc-sales-unknown');
+        ? `${salesPrefix}-sales-${salespersonName.toLowerCase().replace(/\s+/g, '-')}`
+        : `${salesPrefix}-sales-unknown`);
     const salespersonEmail = matchedStaff?.email || '';
-    const resolvedSalespersonName = matchedStaff?.name || salespersonName || 'Sales Motocycle';
+    const resolvedSalespersonName =
+      matchedStaff?.name || salespersonName || (isMcOrder ? 'Sales Motocycle' : 'Sales Preorder');
 
     // Extract explicit discount tag if stored
     let explicitDiscount: number | null = null;
@@ -4225,7 +4295,9 @@ export function buildSalesOrdersFromOnlineDeliveryPlanRows(
       orderRows.find((r) => String(r.assignedDriver || '').trim())?.assignedDriver || '';
 
     reconstructed.push({
-      id: `online-${orderKey.toLowerCase()}`,
+      id: isMcOrder
+        ? `online-${orderKey.toLowerCase()}`
+        : `${SALES_PREORDER_ONLINE_ID_PREFIX}${orderKey.toLowerCase()}`,
       orderNumber: primary.orderNumber.trim(),
       customerName: primary.recipientName || 'ลูกค้า',
       customerPhone: primary.phone || primary.rawPhone || '',
@@ -4239,6 +4311,7 @@ export function buildSalesOrdersFromOnlineDeliveryPlanRows(
       netAmount,
       paymentMethod,
       requireTaxInvoice,
+      taxInvoiceDetails,
       requestedDeliveryDate,
       note: (() => {
         const payWord =
