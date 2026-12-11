@@ -11,6 +11,7 @@ import {
   Lock,
   Mail,
   Package,
+  ShieldCheck,
 } from 'lucide-react';
 import { TotalEmblem } from './TotalLogo';
 
@@ -25,6 +26,8 @@ interface LoginScreenProps {
   }) => Promise<{ success: boolean; message: string }>;
   sheetsConnected: boolean;
   isLoadingData: boolean;
+  sessionNotice?: string | null;
+  onDismissSessionNotice?: () => void;
   onLoginComplete: () => void;
   onOpenTracking?: () => void;
 }
@@ -39,6 +42,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLoginAttempt,
   onPerformFullSync,
   sheetsConnected,
+  sessionNotice,
+  onDismissSessionNotice,
   onLoginComplete,
   onOpenTracking,
 }) => {
@@ -103,6 +108,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     setErrorMessage(null);
     setSuccessMessage(null);
+    onDismissSessionNotice?.();
 
     const cleanEmail = emailInput.trim().toLowerCase();
     if (!cleanEmail) {
@@ -284,6 +290,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </p>
             </div>
 
+            {sessionNotice && !errorMessage && (
+              <div
+                role="status"
+                className="mb-5 p-3.5 bg-amber-50/90 border border-amber-200/90 text-amber-900 rounded-xl text-xs flex items-start gap-2.5"
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                <div className="flex-1 leading-relaxed font-medium">{sessionNotice}</div>
+              </div>
+            )}
+
             {errorMessage && (
               <div
                 role="alert"
@@ -427,6 +443,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </button>
               </div>
             )}
+
+            <div className="mt-5 flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
+              <ShieldCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span>ระบบรีเซ็ตการเข้าสู่ระบบอัตโนมัติทุกวันเวลา 00:00 น. เพื่อความปลอดภัย</span>
+            </div>
 
             {!sheetsConnected && (
               <div className="mt-4 text-center">

@@ -264,7 +264,28 @@ async function startServer() {
     res.json({
       status: 'ok',
       timestamp: new Date().toISOString(),
-      routes: ['drive-upload', 'read-odometer', 'read-maintenance-quote'],
+      routes: ['drive-upload', 'read-odometer', 'read-maintenance-quote', 'session-time'],
+    });
+  });
+
+  // Authoritative server clock for daily midnight (00:00 Asia/Bangkok) login reset
+  app.get('/api/session/time', (_req, res) => {
+    const THAILAND_OFFSET_MS = 7 * 60 * 60 * 1000;
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const serverTimeMs = Date.now();
+    const shifted = serverTimeMs + THAILAND_OFFSET_MS;
+    const bkk = new Date(shifted);
+    const bangkokDateKey = `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
+    const nextMidnightMs = Math.floor(shifted / DAY_MS) * DAY_MS + DAY_MS - THAILAND_OFFSET_MS;
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json({
+      serverTimeMs,
+      bangkokDateKey,
+      nextMidnightMs,
+      timezone: 'Asia/Bangkok',
     });
   });
 
