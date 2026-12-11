@@ -55,8 +55,12 @@ import {
   Link2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
-import { DeliveryPlanOrderDetailModal } from './DeliveryPlanOrderDetailModal';
+import {
+  DeliveryPlanOrderDetailModal,
+  OnlineOrderEditPayload,
+} from './DeliveryPlanOrderDetailModal';
 import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
+import { hasAnyPermission } from '../services/permissions';
 import {
   BigSellerUploadSummary,
   PriorDayUnassignedEntry,
@@ -198,6 +202,7 @@ interface OnlineLogisticsPlanTabProps {
     tripCount: number;
     piggybackCount: number;
   }) => void;
+  onEditSalesOrder?: (order: Order) => void;
 }
 
 const DEFAULT_TRUCK_ROUTES = DEFAULT_ONLINE_TRUCK_ROUTES;
@@ -708,7 +713,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   refreshSignal = 0,
   onCrossTabTransferred,
   onSummaryCountsChange,
+  onEditSalesOrder,
 }) => {
+  const canEditDeliveryOrders = currentUser
+    ? hasAnyPermission(currentUser, ['logistics:edit', 'orders:edit'])
+    : true;
   const isSalesPlanMode = planMode === 'sales';
   const activeSheetTabName = isSalesPlanMode
     ? SALES_DELIVERY_PLAN_TAB_NAME
@@ -3044,7 +3053,92 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     ]
   );
 
-  // Auto-Route action: re-matches ONLY unsaved draft orders (Sales = 4 fixed rounds; Online = regular routes & postal codes)
+  // Real-time 1-click round switch for an unassigned Sales order in the staging queue ("รอจัดแผน")
+  const handleSwitchUnassignedSalesOrderRound = useCallback(
+    async (order: OnlineGroupedOrder, targetRound: SalesDeliveryRoundName) => {
+      if (!isSalesPlanMode) return;
+      const nowStr = new Date().toLocaleString('th-TH');
+      const applyUpdate = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
+        if (row.planDate !== selectedPlanDate) return row;
+        if (row.deliveryStatus !== 'unassigned') return row;
+        const gk =
+          row.orderGroupKey ||
+          buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
+        if (gk !== order.orderGroupKey) return row;
+        if (row.assignedRoute === targetRound) return row;
+        return {
+          ...row,
+          assignedRoute: targetRound,
+          updatedAt: nowStr,
+        };
+      };
+
+      setPendingRows((prev) => prev.map(applyUpdate));
+
+      if (!canUseSheets || !spreadsheetId) {
+        const nextLocal = localCarryoverRows.map(applyUpdate);
+        setLocalCarryoverRows(nextLocal);
+        saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
+        onShowToast?.(
+          'success',
+          'สลับรอบจัดส่งเรียบร้อย',
+          `ย้ายออเดอร์ #${order.orderNumber} → ${targetRound}`
+        );
+        return;
+      }
+
+      const affectedRows: OnlineOrderRawRow[] = [];
+      for (const r of sheetAllRows) {
+        const updated = applyUpdate(r);
+        if (updated !== r) affectedRows.push(updated);
+      }
+
+      if (affectedRows.length === 0) {
+        onShowToast?.(
+          'success',
+          'สลับรอบจัดส่งเรียบร้อย',
+          `ย้ายออเดอร์ #${order.orderNumber} → ${targetRound}`
+        );
+        return;
+      }
+
+      setSheetAllRows((prev) => prev.map(applyUpdate));
+      activeMutationCountRef.current += 1;
+      mutationEpochRef.current += 1;
+      try {
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+        onShowToast?.(
+          'success',
+          'สลับรอบจัดส่งเรียบร้อย',
+          `ย้ายออเดอร์ #${order.orderNumber} → ${targetRound}`
+        );
+      } catch (err: any) {
+        onShowToast?.(
+          'error',
+          'สลับรอบจัดส่งไม่สำเร็จ',
+          err?.message || 'กรุณาลองใหม่อีกครั้ง'
+        );
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+      } finally {
+        activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
+      }
+    },
+    [
+      isSalesPlanMode,
+      selectedPlanDate,
+      canUseSheets,
+      spreadsheetId,
+      localCarryoverRows,
+      localCarryoverStorageKey,
+      sheetAllRows,
+      activeSheetTabName,
+      loadFromGoogleSheets,
+      onShowToast,
+    ]
+  );
+
+  // Auto-Route action: re-matches ONLY unsaved draft orders (Sales = 3 fixed rounds; Online = regular routes & postal codes)
   const handleRunAutoRoute = () => {
     setOrderTripOverrides({});
     setTripVehicleOverrides({});
@@ -3091,7 +3185,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (isSalesPlanMode) {
       onShowToast?.(
         'success',
-        'จัดเที่ยวงานเซลล์ 4 รอบเรียบร้อย',
+        'จัดเที่ยวงานเซลล์ 3 รอบเรียบร้อย',
         `จัด ${datasetSummary.totalWaterStops} จุด (${datasetSummary.totalWaterPacks.toLocaleString()} แพค) ลง ${freshTrips.length} เที่ยวเรียบร้อยแล้ว`
       );
       return;
@@ -3130,7 +3224,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         onShowToast?.(
           'info',
           'อยู่ที่รอบสุดท้ายแล้ว',
-          'งานรอบที่ 4 (รอบเสริม) เป็นเที่ยวสุดท้ายของแผนจัดส่งงานเซลล์ กรุณาย้ายออเดอร์สลับไปรอบอื่นหรือเพิ่มรถที่วิ่งวันนี้'
+          'งานรอบที่ 3 (รอบเสริม) เป็นเที่ยวสุดท้ายของแผนจัดส่งงานเซลล์ กรุณาย้ายออเดอร์สลับไปรอบอื่นหรือเพิ่มรถที่วิ่งวันนี้'
         );
         return;
       }
@@ -3887,6 +3981,184 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       effectiveSalesOrders.find((o) => normalizeShopeeOrderNumber(o.orderNumber) === normNo) || null
     );
   }, [resolvedDetailModalOrder, effectiveSalesOrders]);
+
+  // Save inline edits made inside DeliveryPlanOrderDetailModal (for Online / non-sales orders)
+  const handleSaveEditedOnlineOrder = useCallback(
+    async (
+      order: OnlineGroupedOrder,
+      payload: OnlineOrderEditPayload
+    ): Promise<boolean> => {
+      const matchOrderRow = createOrdersRowMatcher([order]);
+      const cleanCustomNote = payload.customSellerNote
+        .replace(/\r?\n+/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      const cleanBuyerNote = payload.buyerNote
+        .replace(/\r?\n+/g, ' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      const cleanPostal = payload.postalCode.replace(/\D/g, '').slice(0, 5);
+      const hasValidPostal = /^\d{5}$/.test(cleanPostal);
+
+      const isOrderInMcInbox = isPendingMcInboxRow(order);
+      const matchedMcEntry = isOrderInMcInbox
+        ? mcInboxOrdersAllDates.find((e) => e.order.orderGroupKey === order.orderGroupKey)
+        : undefined;
+      const sourcePlanDate =
+        detailModalState?.planDate || matchedMcEntry?.planDate || selectedPlanDate;
+      const nextPlanDate = payload.planDate || sourcePlanDate;
+
+      const applyEditsToRowList = (
+        rows: OnlineOrderRawRow[],
+        filterByDate: boolean
+      ): { nextRows: OnlineOrderRawRow[]; mutatedRows: OnlineOrderRawRow[] } => {
+        const mutatedRows: OnlineOrderRawRow[] = [];
+        let matchedIdx = 0;
+
+        const nextRows = rows.map((r) => {
+          if (filterByDate && r.planDate && r.planDate !== sourcePlanDate) return r;
+          if (!matchOrderRow(r)) return r;
+
+          // Match this raw row to the corresponding edited item draft
+          const bySheetIdx =
+            typeof r.sheetsRowIndex === 'number'
+              ? payload.items.find((it) => it.sheetsRowIndex === r.sheetsRowIndex)
+              : undefined;
+          const bySku =
+            !bySheetIdx && r.sku
+              ? payload.items.find(
+                  (it) =>
+                    it.sku &&
+                    it.sku.trim().toUpperCase() === String(r.sku).trim().toUpperCase()
+                )
+              : undefined;
+          const matchedItem = bySheetIdx || bySku || payload.items[matchedIdx];
+          matchedIdx += 1;
+
+          const nextQty = matchedItem
+            ? Math.max(1, Number(matchedItem.quantity) || 1)
+            : r.quantity;
+          const nextIsNonWater = matchedItem ? matchedItem.isNonWater : Boolean(r.isNonWater);
+          const nextPacksPerUnit = nextIsNonWater
+            ? 0
+            : matchedItem
+            ? Math.max(1, Number(matchedItem.packsPerUnit) || 1)
+            : r.packsPerUnit || 1;
+          const nextTotalPacks = nextIsNonWater ? 0 : nextQty * nextPacksPerUnit;
+          const nextPostalCode = hasValidPostal
+            ? cleanPostal
+            : r.isMasked
+            ? 'MASKED'
+            : '';
+
+          const updatedRow: OnlineOrderRawRow = {
+            ...r,
+            planDate: nextPlanDate,
+            recipientName: payload.recipientName,
+            phone: payload.phone,
+            rawPhone: payload.phone,
+            address: payload.address,
+            city: payload.city,
+            postalCode: nextPostalCode,
+            rawPostalCode: hasValidPostal ? cleanPostal : r.rawPostalCode,
+            isMasked: !hasValidPostal,
+            buyerNote: cleanBuyerNote,
+            sellerNote: replaceManualSellerNote(r.sellerNote, cleanCustomNote),
+            quantity: nextQty,
+            packsPerUnit: nextPacksPerUnit,
+            totalPacks: nextTotalPacks,
+            orderGroupKey: buildOrderGroupKey(
+              r.orderNumber,
+              payload.recipientName,
+              nextPostalCode
+            ),
+          };
+          mutatedRows.push(updatedRow);
+          return updatedRow;
+        });
+
+        return { nextRows, mutatedRows };
+      };
+
+      if (pendingRows.length > 0) {
+        const { nextRows } = applyEditsToRowList(pendingRows, false);
+        setPendingRows(nextRows);
+      }
+
+      if (!canUseSheets) {
+        const { nextRows } = applyEditsToRowList(localCarryoverRows, true);
+        setLocalCarryoverRows(nextRows);
+        saveLocalCarryoverRows(nextRows, localCarryoverStorageKey);
+        setDetailModalState((prev) =>
+          prev
+            ? {
+                ...prev,
+                planDate: nextPlanDate,
+              }
+            : null
+        );
+        onShowToast?.(
+          'success',
+          'บันทึกการแก้ไขออเดอร์แล้ว',
+          `อัปเดตออเดอร์ ${order.orderNumber} เรียบร้อยแล้ว`
+        );
+        return true;
+      }
+
+      const { nextRows: nextSheetRows, mutatedRows } = applyEditsToRowList(sheetAllRows, true);
+
+      if (mutatedRows.length > 0 && spreadsheetId) {
+        setSheetAllRows(nextSheetRows);
+        setIsSyncingInline(true);
+        activeMutationCountRef.current += 1;
+        mutationEpochRef.current += 1;
+        try {
+          await updateOnlinePlanRowsInSheet(spreadsheetId, mutatedRows, activeSheetTabName);
+          await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+        } catch (err: any) {
+          onShowToast?.(
+            'error',
+            'บันทึกการแก้ไขลง Sheets ไม่สำเร็จ',
+            err?.message || 'กรุณาลองใหม่อีกครั้ง'
+          );
+          await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+          return false;
+        } finally {
+          activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
+          setIsSyncingInline(false);
+        }
+      }
+
+      setDetailModalState((prev) =>
+        prev
+          ? {
+              ...prev,
+              planDate: nextPlanDate,
+            }
+          : null
+      );
+      onShowToast?.(
+        'success',
+        'บันทึกการแก้ไขออเดอร์สำเร็จ',
+        `อัปเดตข้อมูลออเดอร์ ${order.orderNumber} ลง Google Sheets เรียบร้อยแล้ว`
+      );
+      return true;
+    },
+    [
+      detailModalState?.planDate,
+      mcInboxOrdersAllDates,
+      selectedPlanDate,
+      pendingRows,
+      canUseSheets,
+      localCarryoverRows,
+      localCarryoverStorageKey,
+      sheetAllRows,
+      spreadsheetId,
+      activeSheetTabName,
+      loadFromGoogleSheets,
+      onShowToast,
+    ]
+  );
 
   // Open custom note editor modal for an order
   const openNoteEditorModal = useCallback((ord: OnlineGroupedOrder) => {
@@ -6312,12 +6584,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 title={
                   isSalesPlanMode
-                    ? 'จัดเรียงออเดอร์งานเซลล์ลงเที่ยวรถ 4 รอบหลักอัตโนมัติ'
+                    ? 'จัดเรียงออเดอร์งานเซลล์ลงเที่ยวรถ 3 รอบหลักอัตโนมัติ'
                     : 'จัดเรียงงานยกยอดและ SLA จับคู่รถประจำสาย และแตกคันอัตโนมัติ'
                 }
               >
                 <Wand2 className="w-3.5 h-3.5" />
-                <span>{isSalesPlanMode ? 'จัดเที่ยว 4 รอบ' : 'จัดรถอัตโนมัติ'}</span>
+                <span>{isSalesPlanMode ? 'จัดเที่ยว 3 รอบ' : 'จัดรถอัตโนมัติ'}</span>
               </button>
             )}
 
@@ -7524,6 +7796,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               onPullPriorDayUnassigned={handlePullPriorDayUnassigned}
               planMode={planMode}
               onTransferOrderToPiggyback={isSalesPlanMode ? handleTransferOrderToPiggyback : undefined}
+              onSwitchSalesOrderRound={isSalesPlanMode ? handleSwitchUnassignedSalesOrderRound : undefined}
               isTransferringOrderKey={transferringOrderKey}
               onOpenOrderDetail={(ord) => openOrderDetailModal(ord, selectedPlanDate)}
               resolveProductDisplay={(ord) => {
@@ -8674,7 +8947,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           ยังไม่ได้เลือกรถที่เข้าวิ่งงานเซลล์ในวันที่ {formatThaiShortDate(selectedPlanDate)}
                         </div>
                         <p className="text-xs text-slate-500 max-w-md mx-auto">
-                          จำนวนเที่ยวในแต่ละรอบ (รอบ 1–4) จะคำนวณตามจำนวนรถที่เข้าวิ่งงานในวันนี้ โดยจำกัด 1 ออเดอร์ต่อ 1 เที่ยว และรถ 1 คันสามารถวิ่งซ้ำข้ามรอบได้ไม่จำกัด
+                          จำนวนช่องตารางในแต่ละรอบ (รอบ 1–3) จะแสดงตามจำนวนรถที่เข้าวิ่งงานในวันนี้ โดยจำกัด 1 ออเดอร์ต่อ 1 ช่อง และรถ 1 คันสามารถวิ่งซ้ำข้ามรอบได้ไม่จำกัด
                         </p>
                         <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                           <button
@@ -8729,6 +9002,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               })
                             : [];
 
+                        const activeVacantSlot = group.slots.find(
+                          (s) => s.isEmpty && s.vehicle && s.slotKey === activeQuickAssignSlotKey
+                        );
+                        const roundOccupiedVehMap =
+                          salesOccupiedVehicleIdsByRound.get(group.roundName) ||
+                          new Map<string, string>();
+
                         return (
                           <section
                             key={group.roundName}
@@ -8744,29 +9024,32 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                   {group.roundName}
                                 </h3>
                                 <span className="text-xs font-semibold text-slate-600">
-                                  · ใช้รถ{' '}
+                                  · จัดลงแล้ว{' '}
                                   <strong className="font-mono text-slate-900">
                                     {group.occupiedCount}/{group.dailyVehicleQuota}
                                   </strong>{' '}
-                                  เที่ยว
+                                  ช่อง
                                 </span>
                                 <span
                                   className={`text-xs font-semibold ${
                                     group.vacantCount > 0 ? 'text-teal-700' : 'text-slate-500'
                                   }`}
                                 >
-                                  · ว่าง {group.vacantCount} คัน
+                                  · ช่องว่าง {group.vacantCount} ช่อง
                                 </span>
                                 <span className="text-xs text-slate-600">
                                   · {group.totalPacks.toLocaleString()} แพค
                                 </span>
                                 {group.overflowCount > 0 && (
                                   <span className="text-xs font-bold text-[#DC2626]">
-                                    · เกินโควตารถวันนี้ {group.overflowCount} เที่ยว
+                                    · เกินโควตารถวันนี้ {group.overflowCount} งาน
                                   </span>
                                 )}
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
+                                <span className="text-[11px] text-slate-500 hidden sm:inline">
+                                  กดปุ่ม รอบ 1 / 2 / 3 บนการ์ดเพื่อสลับรอบทันที
+                                </span>
                                 {group.dailyVehicleQuota === 0 && (
                                   <button
                                     type="button"
@@ -8779,57 +9062,379 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               </div>
                             </div>
 
-                            {/* Round Slots: Occupied Trip Cards + Vacant Daily Vehicle Slots */}
-                            <div className="p-3 sm:p-4 space-y-2.5">
+                            {/* Round Slot Grid: N Daily Vehicle Slots (Occupied Order Cards + Empty Dashed Slots) */}
+                            <div className="p-3 sm:p-4 space-y-3">
                               {group.slots.length === 0 ? (
-                                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/40 px-4 py-4 text-center text-xs text-slate-500">
-                                  ยังไม่มีรถเข้าวิ่งงานวันนี้ในรอบนี้ — กดปุ่ม &ldquo;ตั้งค่ารถวิ่งวันนี้&rdquo; เพื่อกำหนดจำนวนเที่ยวของรอบนี้
+                                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/40 px-4 py-5 text-center text-xs text-slate-500">
+                                  ยังไม่มีรถเข้าวิ่งงานวันนี้ในรอบนี้ — กดปุ่ม &ldquo;ตั้งค่ารถวิ่งวันนี้&rdquo; เพื่อกำหนดจำนวนช่องตารางของรอบนี้
                                 </div>
                               ) : (
-                                group.slots.map((slot) => {
-                                  if (!slot.isEmpty && slot.trip) {
-                                    return (
-                                      <React.Fragment key={slot.slotKey}>
-                                        {renderTripCard(slot.trip, slot)}
-                                      </React.Fragment>
-                                    );
-                                  }
-                                  if (!slot.vehicle) return null;
-                                  const isQuickPickerOpen =
-                                    activeQuickAssignSlotKey === slot.slotKey;
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5">
+                                  {group.slots.map((slot) => {
+                                    if (!slot.isEmpty && slot.trip) {
+                                      const trip = slot.trip;
+                                      const ord = trip.orders[0];
+                                      if (!ord) return null;
 
-                                  return (
-                                    <div
-                                      key={slot.slotKey}
-                                      className="rounded-xl border border-dashed border-slate-300 bg-slate-50/50 px-3.5 py-2.5 space-y-2.5 transition-colors"
-                                    >
-                                      <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
-                                        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-                                          <div className="w-7 h-7 rounded-lg bg-slate-200/80 text-slate-500 flex items-center justify-center shrink-0">
-                                            <Truck className="w-3.5 h-3.5" />
+                                      const pref = extractSalesPreferredTimeSlot(ord);
+                                      const saveStatus = tripSaveStatusMap.get(trip.tripId);
+                                      const isSavingThisTrip = savingTripId === trip.tripId;
+                                      const isAlreadySynced = Boolean(
+                                        canUseSheets &&
+                                          saveStatus &&
+                                          !saveStatus.hasUnsaved &&
+                                          saveStatus.savedRowCount > 0
+                                      );
+                                      const tripReturnableOrders = trip.orders.filter(
+                                        (o) =>
+                                          o.deliveryStatus === 'pending' ||
+                                          o.deliveryStatus === 'carryover' ||
+                                          o.deliveryStatus === 'delivering'
+                                      );
+                                      const isCompleted = ord.deliveryStatus === 'completed';
+                                      const isDelivering = ord.deliveryStatus === 'delivering';
+                                      const isCarryover = ord.deliveryStatus === 'carryover';
+
+                                      const statusLabel = isCompleted
+                                        ? 'ส่งสำเร็จ'
+                                        : isDelivering
+                                        ? 'กำลังส่ง'
+                                        : isCarryover
+                                        ? 'ยกยอด'
+                                        : 'จัดลงรถแล้ว';
+                                      const statusStyle = isCompleted
+                                        ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                        : isDelivering
+                                        ? 'text-indigo-700 bg-indigo-50 border-indigo-200'
+                                        : isCarryover
+                                        ? 'text-amber-700 bg-amber-50 border-amber-200'
+                                        : 'text-teal-800 bg-teal-50 border-teal-200';
+
+                                      const isOverLimit = trip.isOverPacks || slot.isOverflow;
+
+                                      return (
+                                        <div
+                                          key={slot.slotKey}
+                                          className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition-all bg-white tabular-nums ${
+                                            isOverLimit
+                                              ? 'border-rose-300 ring-1 ring-rose-100'
+                                              : isCompleted
+                                              ? 'border-emerald-200 bg-emerald-50/20'
+                                              : 'border-slate-200 hover:border-teal-300'
+                                          }`}
+                                        >
+                                          {/* Top: Slot Index + Status */}
+                                          <div className="space-y-1.5 min-w-0">
+                                            <div className="flex items-center justify-between gap-1.5">
+                                              <span
+                                                className={`text-[11px] font-bold truncate ${
+                                                  slot.isOverflow
+                                                    ? 'text-rose-700'
+                                                    : 'text-slate-500'
+                                                }`}
+                                              >
+                                                {slot.isOverflow
+                                                  ? `เกินโควต้า #${slot.slotIndex}`
+                                                  : `ช่องที่ ${slot.slotIndex}`}
+                                              </span>
+                                              <span
+                                                className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold whitespace-nowrap shrink-0 ${statusStyle}`}
+                                              >
+                                                {statusLabel}
+                                              </span>
+                                            </div>
+
+                                            {/* Order Number (Clickable for Detail/Edit) + Packs */}
+                                            <div className="flex items-baseline justify-between gap-2">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  openOrderDetailModal(ord, selectedPlanDate)
+                                                }
+                                                title="คลิกเพื่อดูรายละเอียดและแก้ไขออเดอร์"
+                                                className="font-mono text-xs font-extrabold text-[#0F766E] hover:text-teal-900 hover:underline underline-offset-2 cursor-pointer text-left truncate"
+                                              >
+                                                #{ord.orderNumber}
+                                              </button>
+                                              <span
+                                                className={`font-mono text-xs font-extrabold whitespace-nowrap shrink-0 ${
+                                                  trip.isOverPacks
+                                                    ? 'text-[#DC2626]'
+                                                    : 'text-[#1D4ED8]'
+                                                }`}
+                                              >
+                                                {trip.totalPacks.toLocaleString()} แพค
+                                              </span>
+                                            </div>
+
+                                            {trip.orders.length > 1 && (
+                                              <div className="flex flex-wrap gap-1 pt-0.5">
+                                                {trip.orders.slice(1).map((extraOrd) => (
+                                                  <button
+                                                    key={extraOrd.orderGroupKey}
+                                                    type="button"
+                                                    onClick={() =>
+                                                      openOrderDetailModal(
+                                                        extraOrd,
+                                                        selectedPlanDate
+                                                      )
+                                                    }
+                                                    className="font-mono text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded cursor-pointer hover:underline"
+                                                  >
+                                                    +#{extraOrd.orderNumber}
+                                                  </button>
+                                                ))}
+                                              </div>
+                                            )}
+
+                                            {/* Customer + Address + Preferred Time */}
+                                            <div className="text-xs font-semibold text-slate-900 truncate">
+                                              {ord.recipientName || '-'}
+                                            </div>
+                                            <div
+                                              className="text-[11px] text-slate-500 truncate"
+                                              title={ord.address || ''}
+                                            >
+                                              {ord.address || '-'}
+                                              {ord.postalCode ? ` (${ord.postalCode})` : ''}
+                                            </div>
+                                            <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
+                                              <span className="inline-flex items-center gap-1 truncate">
+                                                <Clock className="w-3 h-3 text-slate-400 shrink-0" />
+                                                <span className="truncate">
+                                                  {pref.timeSlotLabel}
+                                                </span>
+                                              </span>
+                                              {renderOrderTaxInvoiceBadge(ord)}
+                                            </div>
                                           </div>
-                                          <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap text-xs">
-                                            <span className="font-bold text-slate-700">
-                                              เที่ยวที่ {slot.slotIndex}
-                                            </span>
-                                            <span className="font-semibold text-slate-800">
-                                              · {slot.vehicle.plateNumber}
-                                              {slot.vehicle.driverName
-                                                ? ` (${slot.vehicle.driverName})`
-                                                : ''}
-                                            </span>
-                                            <span className="text-teal-700 font-semibold">
-                                              · ว่าง (0/1 ออเดอร์)
-                                            </span>
-                                            <span className="text-[11px] text-slate-500">
-                                              · รองรับสูงสุด{' '}
-                                              {(slot.vehicle.maxPacksPerDay ?? 450).toLocaleString()}{' '}
-                                              แพค
-                                            </span>
+
+                                          {/* Middle: Truck Selector + Real-time 1-Click Round Switcher */}
+                                          <div className="space-y-2 pt-2 border-t border-slate-100">
+                                            {/* Vehicle Dropdown */}
+                                            <div className="flex items-center gap-1.5">
+                                              <Truck className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                                              <select
+                                                value={trip.vehicleId || ''}
+                                                disabled={isCompleted || isSyncingInline}
+                                                onChange={(e) =>
+                                                  handleChangeTripVehicle(
+                                                    trip.tripId,
+                                                    e.target.value
+                                                  )
+                                                }
+                                                aria-label="เลือกรถจัดส่งในช่องนี้"
+                                                className="h-7 flex-1 min-w-0 px-1.5 text-[11px] font-semibold bg-slate-50 border border-slate-200 rounded-md text-slate-800 focus:outline-none focus:border-teal-600 cursor-pointer disabled:opacity-60"
+                                              >
+                                                <option value="">-- ยังไม่ระบุรถ --</option>
+                                                {fleetVehicles.map((v) => {
+                                                  const occTripId = roundOccupiedVehMap.get(v.id);
+                                                  const isOccupiedByOther = Boolean(
+                                                    occTripId && occTripId !== trip.tripId
+                                                  );
+                                                  const isOffToday =
+                                                    todayUnavailableVehicleIds.includes(v.id);
+                                                  return (
+                                                    <option
+                                                      key={v.id}
+                                                      value={v.id}
+                                                      disabled={isOccupiedByOther}
+                                                    >
+                                                      {v.plateNumber}
+                                                      {v.driverName ? ` (${v.driverName})` : ''}
+                                                      {isOccupiedByOther
+                                                        ? ' [ใช้งานแล้วในรอบนี้]'
+                                                        : isOffToday
+                                                        ? ' [หยุดวันนี้]'
+                                                        : ''}
+                                                    </option>
+                                                  );
+                                                })}
+                                              </select>
+                                            </div>
+
+                                            {/* Real-Time 1-Click Round Switcher (รอบ 1 | รอบ 2 | รอบ 3) */}
+                                            <div>
+                                              <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 mb-1">
+                                                <span className="inline-flex items-center gap-1">
+                                                  <ArrowLeftRight className="w-2.5 h-2.5 text-teal-700" />
+                                                  สลับรอบส่ง
+                                                </span>
+                                                <span className="text-slate-400">
+                                                  {trip.vehiclePlate || 'รอรถ'}
+                                                </span>
+                                              </div>
+                                              <div className="grid grid-cols-3 gap-1">
+                                                {SALES_DELIVERY_ROUNDS.map((rName, rIdx) => {
+                                                  const isCurrentRound =
+                                                    rName === group.roundName;
+                                                  const targetVacant =
+                                                    salesVacantCountByRound.get(rName) ?? 0;
+                                                  const isTargetFull =
+                                                    !isCurrentRound &&
+                                                    availableSalesVehiclesToday.length > 0 &&
+                                                    targetVacant <= 0;
+                                                  return (
+                                                    <button
+                                                      key={rName}
+                                                      type="button"
+                                                      disabled={
+                                                        isCurrentRound ||
+                                                        isTargetFull ||
+                                                        isCompleted ||
+                                                        isSyncingInline ||
+                                                        isSavingToSheets
+                                                      }
+                                                      onClick={() =>
+                                                        handleMoveOrderToTrip(ord, rName)
+                                                      }
+                                                      title={
+                                                        isCurrentRound
+                                                          ? `อยู่ใน${rName}แล้ว`
+                                                          : isTargetFull
+                                                          ? `${rName} เต็มครบทุกช่องแล้ว`
+                                                          : `สลับออเดอร์ #${ord.orderNumber} ไป ${rName} (ว่าง ${targetVacant} ช่อง)`
+                                                      }
+                                                      className={`h-7 rounded-md text-[11px] font-bold border transition-colors whitespace-nowrap ${
+                                                        isCurrentRound
+                                                          ? 'bg-[#0F766E] text-white border-[#0F766E] cursor-default'
+                                                          : isTargetFull || isCompleted
+                                                          ? 'bg-slate-50 text-slate-300 border-slate-200 cursor-not-allowed'
+                                                          : 'bg-white hover:bg-teal-50 text-slate-700 hover:text-teal-800 border-slate-200 hover:border-teal-400 cursor-pointer'
+                                                      }`}
+                                                    >
+                                                      รอบ {rIdx + 1}
+                                                    </button>
+                                                  );
+                                                })}
+                                              </div>
+                                            </div>
+
+                                            {/* Compact Card Actions */}
+                                            <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100">
+                                              <div className="flex items-center gap-1">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setFocusedMapTripId(trip.tripId);
+                                                    setViewMode('route_map');
+                                                  }}
+                                                  title="ดูหมุดแผนที่"
+                                                  className="h-6 px-1.5 rounded-md bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-slate-200 text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer"
+                                                >
+                                                  <MapPin className="w-3 h-3" />
+                                                  <span>แผนที่</span>
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => openPrintForTrip(trip)}
+                                                  title="พิมพ์ใบเบิก/ใบจัดส่ง"
+                                                  className="h-6 px-1.5 rounded-md bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-slate-200 text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer"
+                                                >
+                                                  <Printer className="w-3 h-3" />
+                                                  <span>ใบเบิก</span>
+                                                </button>
+                                              </div>
+                                              <div className="flex items-center gap-1">
+                                                {tripReturnableOrders.length > 0 && (
+                                                  <button
+                                                    type="button"
+                                                    disabled={
+                                                      isSyncingInline || isMatchingUnassigned
+                                                    }
+                                                    onClick={() =>
+                                                      void handleReturnOrdersToUnassigned(
+                                                        tripReturnableOrders,
+                                                        `ออเดอร์ #${ord.orderNumber}`
+                                                      )
+                                                    }
+                                                    title="ถอดออเดอร์กลับไปแถบรอจัดแผน"
+                                                    className="h-6 px-1.5 rounded-md bg-white hover:bg-amber-50 text-slate-600 hover:text-amber-800 border border-slate-200 hover:border-amber-300 text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                                                  >
+                                                    <CornerUpLeft className="w-3 h-3" />
+                                                    <span>คืน</span>
+                                                  </button>
+                                                )}
+                                                <button
+                                                  type="button"
+                                                  disabled={
+                                                    isSyncingInline ||
+                                                    isSavingToSheets ||
+                                                    isRollingOver ||
+                                                    Boolean(savingTripId)
+                                                  }
+                                                  onClick={() =>
+                                                    void handleSaveSingleTripToSheets(trip)
+                                                  }
+                                                  title={
+                                                    isAlreadySynced
+                                                      ? 'ซิงก์กับ Google Sheets แล้ว (กดเพื่อบันทึกซ้ำ)'
+                                                      : 'บันทึกเที่ยวนี้ลง Google Sheets'
+                                                  }
+                                                  className={`h-6 px-2 rounded-md text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-50 ${
+                                                    isAlreadySynced
+                                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                                                      : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                                  }`}
+                                                >
+                                                  {isSavingThisTrip ? (
+                                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                                  ) : isAlreadySynced ? (
+                                                    <CheckCircle2 className="w-3 h-3" />
+                                                  ) : (
+                                                    <CloudUpload className="w-3 h-3" />
+                                                  )}
+                                                  <span>{isAlreadySynced ? 'แล้ว' : 'บันทึก'}</span>
+                                                </button>
+                                              </div>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      );
+                                    }
+
+                                    if (!slot.vehicle) return null;
+                                    const isQuickPickerOpen =
+                                      activeQuickAssignSlotKey === slot.slotKey;
+
+                                    return (
+                                      <div
+                                        key={slot.slotKey}
+                                        className={`rounded-xl border border-dashed p-3 flex flex-col justify-between gap-2.5 min-h-[218px] transition-colors tabular-nums ${
+                                          isQuickPickerOpen
+                                            ? 'border-[#0F766E] bg-teal-50/50 ring-1 ring-teal-200'
+                                            : 'border-slate-300 bg-slate-50/50 hover:border-teal-300 hover:bg-teal-50/20'
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-1.5">
+                                          <span className="text-[11px] font-bold text-slate-600">
+                                            ช่องที่ {slot.slotIndex}
+                                          </span>
+                                          <span className="px-1.5 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-teal-700">
+                                            ว่าง (0/1 งาน)
+                                          </span>
+                                        </div>
+
+                                        <div className="flex flex-col items-center text-center gap-1 py-2">
+                                          <div className="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-400 flex items-center justify-center">
+                                            <Truck className="w-4 h-4" />
+                                          </div>
+                                          <div className="text-xs font-bold text-slate-800 truncate max-w-full">
+                                            {slot.vehicle.plateNumber}
+                                          </div>
+                                          {slot.vehicle.driverName && (
+                                            <div className="text-[11px] text-slate-500 truncate max-w-full">
+                                              {slot.vehicle.driverName}
+                                            </div>
+                                          )}
+                                          <div className="text-[10px] text-slate-400">
+                                            รองรับสูงสุด{' '}
+                                            {(slot.vehicle.maxPacksPerDay ?? 450).toLocaleString()}{' '}
+                                            แพค
                                           </div>
                                         </div>
 
-                                        <div className="shrink-0">
+                                        <div>
                                           {waitingPool.length > 0 ? (
                                             <button
                                               type="button"
@@ -8839,9 +9444,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                                   isQuickPickerOpen ? null : slot.slotKey
                                                 )
                                               }
-                                              className={`min-h-[34px] px-3 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 inline-flex items-center gap-1.5 ${
+                                              className={`w-full h-8 px-2.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 inline-flex items-center justify-center gap-1 ${
                                                 isQuickPickerOpen
-                                                  ? 'bg-slate-800 text-white border-slate-800'
+                                                  ? 'bg-slate-900 text-white border-slate-900'
                                                   : 'bg-white hover:bg-teal-50 text-teal-800 border-teal-300'
                                               }`}
                                             >
@@ -8853,107 +9458,115 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                               ) : (
                                                 <>
                                                   <Plus className="w-3.5 h-3.5" />
-                                                  <span>จัดออเดอร์ลงเที่ยวนี้</span>
+                                                  <span>จัดออเดอร์ลงช่องนี้</span>
                                                 </>
                                               )}
                                             </button>
                                           ) : (
-                                            <span className="text-[11px] text-slate-400 font-medium">
-                                              ไม่มีออเดอร์รอจัดแผน
-                                            </span>
+                                            <div className="h-8 rounded-lg bg-slate-100/70 text-[11px] text-slate-400 font-medium flex items-center justify-center">
+                                              ช่องว่างพร้อมรับงาน
+                                            </div>
                                           )}
                                         </div>
                                       </div>
-
-                                      {/* Inline Quick-Assign Waiting Order Picker for this Exact Vacant Truck+Round Slot */}
-                                      {isQuickPickerOpen && sortedWaitingForRound.length > 0 && (
-                                        <div className="border-t border-slate-200 pt-2.5 space-y-1.5">
-                                          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
-                                            <span>
-                                              เลือก <strong className="text-slate-900">1 ออเดอร์</strong>{' '}
-                                              จากคิวรอจัดแผนลง{' '}
-                                              <strong className="text-teal-800">
-                                                {group.roundName} · {slot.vehicle.plateNumber}
-                                              </strong>
-                                            </span>
-                                            <span className="text-slate-400 tabular-nums">
-                                              รอจัดแผน {sortedWaitingForRound.length} ออเดอร์
-                                            </span>
-                                          </div>
-                                          <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
-                                            {sortedWaitingForRound.map((ord) => {
-                                              const pref = extractSalesPreferredTimeSlot(ord);
-                                              const isExactRoundMatch =
-                                                pref.bucket === group.roundName;
-                                              return (
-                                                <div
-                                                  key={ord.orderGroupKey}
-                                                  className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-teal-50/40 text-xs tabular-nums"
-                                                >
-                                                  <div className="min-w-0 flex-1 space-y-0.5">
-                                                    <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap">
-                                                      <button
-                                                        type="button"
-                                                        onClick={() => openOrderDetailModal(ord, selectedPlanDate)}
-                                                        title="คลิกเพื่อดูรายละเอียดออเดอร์"
-                                                        className="font-mono font-bold text-[#0F766E] hover:text-teal-800 hover:underline underline-offset-2 cursor-pointer text-left"
-                                                      >
-                                                        #{ord.orderNumber}
-                                                      </button>
-                                                      <span className="font-semibold text-slate-800 truncate max-w-[200px]">
-                                                        {ord.recipientName || '-'}
-                                                      </span>
-                                                      <span className="font-mono font-bold text-[#1D4ED8]">
-                                                        {ord.totalPacks.toLocaleString()} แพค
-                                                      </span>
-                                                      <span
-                                                        className={`text-[11px] font-semibold ${
-                                                          isExactRoundMatch
-                                                            ? 'text-teal-700'
-                                                            : pref.bucket ===
-                                                              SALES_NORMAL_ROUND_BUCKET
-                                                            ? 'text-slate-600'
-                                                            : 'text-amber-700'
-                                                        }`}
-                                                      >
-                                                        · {pref.timeSlotLabel}
-                                                      </span>
-                                                    </div>
-                                                    {ord.address && (
-                                                      <div className="text-[11px] text-slate-500 truncate max-w-xl">
-                                                        {ord.address}
-                                                      </div>
-                                                    )}
-                                                  </div>
-                                                  <button
-                                                    type="button"
-                                                    disabled={
-                                                      isMatchingUnassigned || isSavingToSheets
-                                                    }
-                                                    onClick={() =>
-                                                      void handleMatchUnassignedOrdersToTrucks(
-                                                        [ord],
-                                                        {
-                                                          overrideTargetRoute: group.roundName,
-                                                          overrideVehicleId: slot.vehicle!.id,
-                                                          label: `ออเดอร์ ${ord.orderNumber}`,
-                                                        }
-                                                      )
-                                                    }
-                                                    className="min-h-[32px] px-3 rounded-lg bg-[#0F766E] hover:bg-teal-800 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
-                                                  >
-                                                    เลือกใส่เที่ยวนี้
-                                                  </button>
-                                                </div>
-                                              );
-                                            })}
-                                          </div>
-                                        </div>
-                                      )}
-                                    </div>
-                                  );
-                                })
+                                    );
+                                  })}
+                                </div>
                               )}
+
+                              {/* Full-Width Inline Quick-Assign Picker Panel for the Selected Vacant Slot in this Round */}
+                              {activeVacantSlot &&
+                                activeVacantSlot.vehicle &&
+                                sortedWaitingForRound.length > 0 && (
+                                  <div className="rounded-xl border border-teal-300 bg-teal-50/40 p-3 space-y-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                      <span className="text-slate-700">
+                                        เลือก <strong className="text-slate-900">1 ออเดอร์</strong>{' '}
+                                        จากคิวรอจัดแผนลง{' '}
+                                        <strong className="text-teal-800">
+                                          {group.roundName} · ช่องที่ {activeVacantSlot.slotIndex} (
+                                          {activeVacantSlot.vehicle.plateNumber}
+                                          {activeVacantSlot.vehicle.driverName
+                                            ? ` · ${activeVacantSlot.vehicle.driverName}`
+                                            : ''}
+                                          )
+                                        </strong>
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveQuickAssignSlotKey(null)}
+                                        className="h-6 px-2 rounded-md bg-white hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-600 inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <X className="w-3 h-3" />
+                                        <span>ปิด</span>
+                                      </button>
+                                    </div>
+                                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+                                      {sortedWaitingForRound.map((ord) => {
+                                        const pref = extractSalesPreferredTimeSlot(ord);
+                                        const isExactRoundMatch = pref.bucket === group.roundName;
+                                        return (
+                                          <div
+                                            key={ord.orderGroupKey}
+                                            className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-teal-50/40 text-xs tabular-nums"
+                                          >
+                                            <div className="min-w-0 flex-1 space-y-0.5">
+                                              <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap">
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    openOrderDetailModal(ord, selectedPlanDate)
+                                                  }
+                                                  title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                                  className="font-mono font-bold text-[#0F766E] hover:text-teal-800 hover:underline underline-offset-2 cursor-pointer text-left"
+                                                >
+                                                  #{ord.orderNumber}
+                                                </button>
+                                                <span className="font-semibold text-slate-800 truncate max-w-[200px]">
+                                                  {ord.recipientName || '-'}
+                                                </span>
+                                                <span className="font-mono font-bold text-[#1D4ED8]">
+                                                  {ord.totalPacks.toLocaleString()} แพค
+                                                </span>
+                                                <span
+                                                  className={`text-[11px] font-semibold ${
+                                                    isExactRoundMatch
+                                                      ? 'text-teal-700'
+                                                      : pref.bucket === SALES_NORMAL_ROUND_BUCKET
+                                                      ? 'text-slate-600'
+                                                      : 'text-amber-700'
+                                                  }`}
+                                                >
+                                                  · {pref.timeSlotLabel}
+                                                </span>
+                                              </div>
+                                              {ord.address && (
+                                                <div className="text-[11px] text-slate-500 truncate max-w-xl">
+                                                  {ord.address}
+                                                </div>
+                                              )}
+                                            </div>
+                                            <button
+                                              type="button"
+                                              disabled={isMatchingUnassigned || isSavingToSheets}
+                                              onClick={() => {
+                                                setActiveQuickAssignSlotKey(null);
+                                                void handleMatchUnassignedOrdersToTrucks([ord], {
+                                                  overrideTargetRoute: group.roundName,
+                                                  overrideVehicleId: activeVacantSlot.vehicle!.id,
+                                                  label: `ออเดอร์ ${ord.orderNumber}`,
+                                                });
+                                              }}
+                                              className="min-h-[32px] px-3 rounded-lg bg-[#0F766E] hover:bg-teal-800 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                                            >
+                                              เลือกใส่ช่องนี้
+                                            </button>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
                             </div>
                           </section>
                         );
@@ -12282,6 +12895,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           onClose={() => setDetailModalState(null)}
           onEditNote={(ord) => openNoteEditorModal(ord)}
           onCopyTrackingLink={(ord) => void handleCopyOrderTrackingLink(ord)}
+          canEditOrder={canEditDeliveryOrders}
+          onEditSalesOrder={onEditSalesOrder}
+          onSaveOnlineOrderEdit={handleSaveEditedOnlineOrder}
         />
       )}
     </div>

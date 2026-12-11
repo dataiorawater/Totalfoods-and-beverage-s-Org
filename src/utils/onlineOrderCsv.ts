@@ -17,7 +17,6 @@ export const SALES_DELIVERY_ROUNDS = [
   'งานรอบที่ 1 (งานเช้า)',
   'งานรอบที่ 2 (งานบ่าย)',
   'งานรอบที่ 3 (รอบเสริม)',
-  'งานรอบที่ 4 (รอบเสริม)',
 ] as const;
 export type SalesDeliveryRoundName = (typeof SALES_DELIVERY_ROUNDS)[number];
 export const SALES_NORMAL_ROUND_BUCKET = 'ตามรอบปกติ (รอระบุรอบ)' as const;
@@ -91,11 +90,8 @@ export function resolveSalesDeliveryRound(raw?: string): SalesDeliveryRoundName 
   if (lower.includes('รอบที่ 2') || lower.includes('รอบ 2') || lower.includes('งานบ่าย') || lower.includes('ช่วงบ่าย')) {
     return SALES_DELIVERY_ROUNDS[1];
   }
-  if (lower.includes('รอบที่ 3') || lower.includes('รอบ 3')) {
+  if (lower.includes('รอบที่ 3') || lower.includes('รอบ 3') || lower.includes('รอบที่ 4') || lower.includes('รอบ 4')) {
     return SALES_DELIVERY_ROUNDS[2];
-  }
-  if (lower.includes('รอบที่ 4') || lower.includes('รอบ 4')) {
-    return SALES_DELIVERY_ROUNDS[3];
   }
   return null;
 }
@@ -140,20 +136,12 @@ export function extractSalesPreferredTimeSlot(
     };
   }
 
-  // 2. Explicit extra rounds (Round 3 / Round 4) in notes
-  if (/รอบที่\s*3|รอบ\s*3/.test(combinedNotes)) {
+  // 2. Explicit extra round (Round 3 / legacy Round 4) in notes
+  if (/รอบที่\s*[34]|รอบ\s*[34]/.test(combinedNotes)) {
     return {
       bucket: SALES_DELIVERY_ROUNDS[2],
       suggestedRound: SALES_DELIVERY_ROUNDS[2],
       timeSlotLabel: detectedTimeLabel || 'รอบที่ 3 (รอบเสริม)',
-      kind: 'explicit_round',
-    };
-  }
-  if (/รอบที่\s*4|รอบ\s*4/.test(combinedNotes)) {
-    return {
-      bucket: SALES_DELIVERY_ROUNDS[3],
-      suggestedRound: SALES_DELIVERY_ROUNDS[3],
-      timeSlotLabel: detectedTimeLabel || 'รอบที่ 4 (รอบเสริม)',
       kind: 'explicit_round',
     };
   }

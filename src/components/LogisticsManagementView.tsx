@@ -17,6 +17,8 @@ interface LogisticsManagementViewProps {
   onSalesOrderStatusSynced?: (orderNumber: string, newStatus: import('../types').OrderStatus) => void;
   sheetsConnected?: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
+  externalRefreshSignal?: number;
+  onEditSalesOrder?: (order: Order) => void;
 }
 
 interface PlanTabSummaryCounts {
@@ -39,6 +41,8 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
   onSalesOrderStatusSynced,
   sheetsConnected = false,
   onShowToast,
+  externalRefreshSignal = 0,
+  onEditSalesOrder,
 }) => {
   const [activePlanTab, setActivePlanTab] = useState<'online' | 'sales'>('online');
   const [refreshSignal, setRefreshSignal] = useState<number>(0);
@@ -146,9 +150,10 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
       <OnlineLogisticsPlanTab
         key={activePlanTab}
         planMode={activePlanTab}
-        refreshSignal={refreshSignal}
+        refreshSignal={refreshSignal + externalRefreshSignal}
         onCrossTabTransferred={handleCrossTabTransferred}
         onSummaryCountsChange={handleSummaryCountsChange}
+        onEditSalesOrder={onEditSalesOrder}
         routes={routes}
         staffList={staffList}
         fleetVehicles={fleetVehicles}

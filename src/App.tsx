@@ -1033,6 +1033,7 @@ export default function App() {
   // 4. Modals State
   const [isNewOrderOpen, setIsNewOrderOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [logisticsRefreshSignal, setLogisticsRefreshSignal] = useState(0);
   const [isNewCustomerOpen, setIsNewCustomerOpen] = useState(false);
   const [preselectedCustomerForOrder, setPreselectedCustomerForOrder] = useState<Customer | null>(null);
   const [preselectedCustomerForCheckIn, setPreselectedCustomerForCheckIn] = useState<Customer | null>(null);
@@ -2559,6 +2560,25 @@ export default function App() {
     handleSelectTab('new_order');
   };
 
+  // Open OrderFormModal as an overlay directly from LogisticsManagementView (keeps tab/date/filter state intact)
+  const handleEditOrderFromLogistics = (order: Order) => {
+    if (!hasAnyPermission(currentUser, ['orders:edit', 'logistics:edit'], roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขออเดอร์หรือแผนจัดส่ง');
+      return;
+    }
+    if (order.status === 'completed' || order.status === 'cancelled') {
+      showToast(
+        'error',
+        'ไม่สามารถแก้ไขออเดอร์ได้',
+        `ออเดอร์ ${order.orderNumber} อยู่ในสถานะ "${order.status === 'completed' ? 'ส่งมอบสำเร็จ' : 'ยกเลิกแล้ว'}" จึงไม่อนุญาตให้แก้ไขข้อมูล`
+      );
+      return;
+    }
+    setSelectedOrderForDetail(null);
+    setEditingOrder(order);
+    setIsNewOrderOpen(true);
+  };
+
   // Update existing order handler (syncs local state and Google Sheets)
   const handleUpdateOrder = async (updatedOrder: Order) => {
     if (!hasAnyPermission(currentUser, ['orders:edit', 'logistics:edit'], roleList)) {
@@ -2573,7 +2593,9 @@ export default function App() {
 
     setIsNewOrderOpen(false);
     setEditingOrder(null);
-    setSelectedOrderForDetail(updatedOrder);
+    if (activeTab !== 'logistics') {
+      setSelectedOrderForDetail(updatedOrder);
+    }
 
     playNotificationChime('success');
     showToast(
@@ -2618,6 +2640,7 @@ export default function App() {
             isSalesMotocycleOrder ? undefined : { platformOverride: SALES_PREORDER_PLATFORM }
           );
           if (res.syncedRows > 0) {
+            setLogisticsRefreshSignal((prev) => prev + 1);
             const targetLabel =
               res.targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME
                 ? 'แผนจัดส่งงานเซลล์ (SalesDeliveryPlan)'
@@ -5008,6 +5031,8 @@ export default function App() {
               publicTrackingBaseUrl={sheetsConfig.publicTrackingBaseUrl}
               onSalesOrderStatusSynced={handleSalesOrderStatusSyncedFromOnline}
               onShowToast={showToast}
+              externalRefreshSignal={logisticsRefreshSignal}
+              onEditSalesOrder={handleEditOrderFromLogistics}
             />
           ) : activeTab === 'deposits' ? (
             <DepositManagementView
@@ -5284,53 +5309,63 @@ export default function App() {
       )}
 
       {isNewOrderOpen && (
-        <OrderFormModal
-          isOpen={isNewOrderOpen}
-          currentUser={currentUser}
-          products={products}
-          customers={customers}
-          routes={routes}
-          staffList={staffList}
-          initialCustomer={preselectedCustomerForOrder}
-          editingOrder={editingOrder}
-          onClose={() => {
+        <div
+          className="fixed inset-0 z-[55] bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto p-2 sm:p-6"
+          onClick={() => {
             setIsNewOrderOpen(false);
             setEditingOrder(null);
             setPreselectedCustomerForOrder(null);
           }}
-          onSubmitOrder={handleCreateOrder}
-          onUpdateOrder={handleUpdateOrder}
-          onRefreshProducts={async () => {
-            const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
-            if (coreSpreadsheetId) {
-              const freshProducts = await fetchProductsFromSheet(coreSpreadsheetId);
-              if (freshProducts && freshProducts.length > 0) {
-                setProducts(freshProducts);
-                showToast(
-                  'success',
-                  'อัปเดตแคตตาล็อกสำเร็จ',
-                  `ดึงข้อมูลสินค้าจริงจาก Google Sheets แล้ว ${freshProducts.length} รายการ`
-                );
-              }
-            }
-          }}
-          onRefreshCustomers={async () => {
-            const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
-            if (salesSpreadsheetId) {
-              const freshCustomers = await fetchCustomersFromSheet(salesSpreadsheetId);
-              if (freshCustomers && freshCustomers.length > 0) {
-                setCustomers(sanitizeCustomerData(freshCustomers));
-                showToast(
-                  'success',
-                  'อัปเดตข้อมูลลูกค้าสำเร็จ',
-                  `ดึงข้อมูลลูกค้าจริงจาก Google Sheets แล้ว ${freshCustomers.length} รายการ`
-                );
-              }
-            }
-          }}
-          sheetsConnected={!!sheetsConfig?.spreadsheetId}
-          
-        />
+        >
+          <div className="my-2 sm:my-4" onClick={(e) => e.stopPropagation()}>
+            <OrderFormModal
+              isOpen={isNewOrderOpen}
+              currentUser={currentUser}
+              products={products}
+              customers={customers}
+              routes={routes}
+              staffList={staffList}
+              initialCustomer={preselectedCustomerForOrder}
+              editingOrder={editingOrder}
+              onClose={() => {
+                setIsNewOrderOpen(false);
+                setEditingOrder(null);
+                setPreselectedCustomerForOrder(null);
+              }}
+              onSubmitOrder={handleCreateOrder}
+              onUpdateOrder={handleUpdateOrder}
+              onRefreshProducts={async () => {
+                const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
+                if (coreSpreadsheetId) {
+                  const freshProducts = await fetchProductsFromSheet(coreSpreadsheetId);
+                  if (freshProducts && freshProducts.length > 0) {
+                    setProducts(freshProducts);
+                    showToast(
+                      'success',
+                      'อัปเดตแคตตาล็อกสำเร็จ',
+                      `ดึงข้อมูลสินค้าจริงจาก Google Sheets แล้ว ${freshProducts.length} รายการ`
+                    );
+                  }
+                }
+              }}
+              onRefreshCustomers={async () => {
+                const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+                if (salesSpreadsheetId) {
+                  const freshCustomers = await fetchCustomersFromSheet(salesSpreadsheetId);
+                  if (freshCustomers && freshCustomers.length > 0) {
+                    setCustomers(sanitizeCustomerData(freshCustomers));
+                    showToast(
+                      'success',
+                      'อัปเดตข้อมูลลูกค้าสำเร็จ',
+                      `ดึงข้อมูลลูกค้าจริงจาก Google Sheets แล้ว ${freshCustomers.length} รายการ`
+                    );
+                  }
+                }
+              }}
+              sheetsConnected={!!sheetsConfig?.spreadsheetId}
+            />
+          </div>
+        </div>
       )}
 
       {selectedOrderForDetail && (
