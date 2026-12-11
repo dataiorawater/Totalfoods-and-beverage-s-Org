@@ -90,6 +90,7 @@ interface UnassignedStagingQueueViewProps {
   planMode?: 'online' | 'sales';
   onTransferOrderToPiggyback?: (order: OnlineGroupedOrder) => Promise<void>;
   isTransferringOrderKey?: string | null;
+  onOpenOrderDetail?: (order: OnlineGroupedOrder) => void;
 }
 
 interface StagingZoneGroup {
@@ -163,6 +164,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
   planMode = 'online',
   onTransferOrderToPiggyback,
   isTransferringOrderKey = null,
+  onOpenOrderDetail,
 }) => {
   const isSalesPlanMode = planMode === 'sales';
   const [displayLayout, setDisplayLayout] = useState<'zone' | 'flat'>(() =>
@@ -1839,9 +1841,20 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                                 />
                               </td>
                               <td className="py-2 px-2 whitespace-nowrap">
-                                <div className="font-mono font-bold text-slate-900 tabular-nums">
-                                  {ord.orderNumber}
-                                </div>
+                                {onOpenOrderDetail ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenOrderDetail(ord)}
+                                    title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                    className="font-mono font-bold text-[#1D4ED8] hover:text-blue-800 hover:underline decoration-blue-400 underline-offset-2 tabular-nums text-left cursor-pointer"
+                                  >
+                                    {ord.orderNumber}
+                                  </button>
+                                ) : (
+                                  <div className="font-mono font-bold text-slate-900 tabular-nums">
+                                    {ord.orderNumber}
+                                  </div>
+                                )}
                                 <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
                                   <span>{ord.platform || '-'}</span>
                                   {renderOrderTaxBadge(ord)}
@@ -2140,9 +2153,20 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                                 />
                               </td>
                               <td className="py-2.5 px-2 whitespace-nowrap">
-                                <div className="font-mono font-bold text-slate-900 tabular-nums">
-                                  {ord.orderNumber}
-                                </div>
+                                {onOpenOrderDetail ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenOrderDetail(ord)}
+                                    title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                    className="font-mono font-bold text-[#0F766E] hover:text-teal-800 hover:underline decoration-teal-400 underline-offset-2 tabular-nums text-left cursor-pointer"
+                                  >
+                                    {ord.orderNumber}
+                                  </button>
+                                ) : (
+                                  <div className="font-mono font-bold text-slate-900 tabular-nums">
+                                    {ord.orderNumber}
+                                  </div>
+                                )}
                                 <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
                                   <span>{ord.platform || '-'}</span>
                                   <span aria-hidden="true" className="text-slate-300">
@@ -2390,9 +2414,24 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                         />
                       </td>
                       <td className="py-2 px-2 whitespace-nowrap">
-                        <div className="font-mono font-bold text-slate-900 tabular-nums">
-                          {ord.orderNumber}
-                        </div>
+                        {onOpenOrderDetail ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenOrderDetail(ord)}
+                            title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                            className={`font-mono font-bold hover:underline underline-offset-2 tabular-nums text-left cursor-pointer ${
+                              isSalesPlanMode
+                                ? 'text-[#0F766E] hover:text-teal-800 decoration-teal-400'
+                                : 'text-[#1D4ED8] hover:text-blue-800 decoration-blue-400'
+                            }`}
+                          >
+                            {ord.orderNumber}
+                          </button>
+                        ) : (
+                          <div className="font-mono font-bold text-slate-900 tabular-nums">
+                            {ord.orderNumber}
+                          </div>
+                        )}
                         <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
                           <span>{ord.platform || '-'}</span>
                           {renderOrderTaxBadge(ord)}

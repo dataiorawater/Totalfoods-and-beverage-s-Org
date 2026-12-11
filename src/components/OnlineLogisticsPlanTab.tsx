@@ -55,6 +55,7 @@ import {
   Link2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { DeliveryPlanOrderDetailModal } from './DeliveryPlanOrderDetailModal';
 import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
 import {
   BigSellerUploadSummary,
@@ -1011,6 +1012,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     draft: string;
   } | null>(null);
   const [isSavingCustomNote, setIsSavingCustomNote] = useState<boolean>(false);
+
+  // Order Detail Inspection Modal (click any order number across Online & Sales delivery plans)
+  const [detailModalState, setDetailModalState] = useState<{
+    order: OnlineGroupedOrder;
+    planDate?: string;
+  } | null>(null);
 
   // 1A + 3C + 4A: Compact UI controls state
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState<boolean>(false);
@@ -3855,6 +3862,31 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     },
     [skuRules]
   );
+
+  // Open Order Detail modal for any grouped order (with optional explicit planDate)
+  const openOrderDetailModal = useCallback((ord: OnlineGroupedOrder, explicitPlanDate?: string) => {
+    setDetailModalState({ order: ord, planDate: explicitPlanDate });
+  }, []);
+
+  // Keep the open Order Detail modal live-synced if notes/status/route are edited
+  const resolvedDetailModalOrder = useMemo(() => {
+    if (!detailModalState) return null;
+    const targetKey = detailModalState.order.orderGroupKey;
+    return (
+      fullGroupedDataset.groupedOrders.find((o) => o.orderGroupKey === targetKey) ||
+      mcInboxOrdersAllDates.find((e) => e.order.orderGroupKey === targetKey)?.order ||
+      detailModalState.order
+    );
+  }, [detailModalState, fullGroupedDataset.groupedOrders, mcInboxOrdersAllDates]);
+
+  const resolvedDetailSalesOrder = useMemo(() => {
+    if (!resolvedDetailModalOrder) return null;
+    const normNo = normalizeShopeeOrderNumber(resolvedDetailModalOrder.orderNumber);
+    if (!normNo) return null;
+    return (
+      effectiveSalesOrders.find((o) => normalizeShopeeOrderNumber(o.orderNumber) === normNo) || null
+    );
+  }, [resolvedDetailModalOrder, effectiveSalesOrders]);
 
   // Open custom note editor modal for an order
   const openNoteEditorModal = useCallback((ord: OnlineGroupedOrder) => {
@@ -7249,8 +7281,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         const meta = parseUrgentCancelMeta(ord.sellerNote, 'cancelled');
                         return (
                           <tr key={ord.orderGroupKey} className="hover:bg-rose-50/30">
-                            <td className="py-2 pl-4 pr-2 font-mono font-bold text-slate-900 whitespace-nowrap">
-                              #{ord.orderNumber}
+                            <td className="py-2 pl-4 pr-2 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openOrderDetailModal(ord)}
+                                title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                className="font-mono font-bold text-[#1D4ED8] hover:text-blue-800 hover:underline underline-offset-2 cursor-pointer text-left"
+                              >
+                                #{ord.orderNumber}
+                              </button>
                             </td>
                             <td className="py-2 px-2">
                               <div className="font-semibold text-slate-800 truncate max-w-[180px]">
@@ -7486,6 +7525,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               planMode={planMode}
               onTransferOrderToPiggyback={isSalesPlanMode ? handleTransferOrderToPiggyback : undefined}
               isTransferringOrderKey={transferringOrderKey}
+              onOpenOrderDetail={(ord) => openOrderDetailModal(ord, selectedPlanDate)}
               resolveProductDisplay={(ord) => {
                 const consolidatedProducts = aggregateOrderItemsByProductName(ord);
                 const hasMultiple = consolidatedProducts.length > 1;
@@ -7803,8 +7843,27 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               </div>
                               <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                 {isSalesPlanMode && trip.orders[0] && (
-                                  <span className="font-semibold text-slate-700">
-                                    #{trip.orders[0].orderNumber} · {trip.orders[0].recipientName || '-'}
+                                  <span className="font-semibold text-slate-700 inline-flex items-center gap-1">
+                                    <span
+                                      role="button"
+                                      tabIndex={0}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openOrderDetailModal(trip.orders[0], selectedPlanDate);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          openOrderDetailModal(trip.orders[0], selectedPlanDate);
+                                        }
+                                      }}
+                                      title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                      className="font-mono font-bold text-[#0F766E] hover:text-teal-800 hover:underline underline-offset-2 cursor-pointer"
+                                    >
+                                      #{trip.orders[0].orderNumber}
+                                    </span>
+                                    <span>· {trip.orders[0].recipientName || '-'}</span>
                                   </span>
                                 )}
                                 {trip.postalCodes.length > 0 && (
@@ -8245,9 +8304,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                       className="py-1.5 px-1.5 overflow-hidden tabular-nums"
                                       title={orderMetaTooltip}
                                     >
-                                      <div className="font-mono font-semibold text-slate-900 truncate leading-tight">
+                                      <button
+                                        type="button"
+                                        onClick={() => openOrderDetailModal(ord, selectedPlanDate)}
+                                        title={`คลิกเพื่อดูรายละเอียดออเดอร์ ${ord.orderNumber}`}
+                                        className={`font-mono font-semibold hover:underline underline-offset-2 truncate leading-tight text-left max-w-full block cursor-pointer ${
+                                          isSalesPlanMode
+                                            ? 'text-[#0F766E] hover:text-teal-800'
+                                            : 'text-[#1D4ED8] hover:text-blue-800'
+                                        }`}
+                                      >
                                         {ord.orderNumber}
-                                      </div>
+                                      </button>
                                       {hasOrderMetaFlags && (
                                         <div className="flex items-center gap-1 mt-0.5 leading-none truncate">
                                           {isSalesMotocycleRow(ord) && (
@@ -8824,9 +8892,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                                 >
                                                   <div className="min-w-0 flex-1 space-y-0.5">
                                                     <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap">
-                                                      <span className="font-mono font-bold text-slate-900">
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => openOrderDetailModal(ord, selectedPlanDate)}
+                                                        title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                                        className="font-mono font-bold text-[#0F766E] hover:text-teal-800 hover:underline underline-offset-2 cursor-pointer text-left"
+                                                      >
                                                         #{ord.orderNumber}
-                                                      </span>
+                                                      </button>
                                                       <span className="font-semibold text-slate-800 truncate max-w-[200px]">
                                                         {ord.recipientName || '-'}
                                                       </span>
@@ -9316,9 +9389,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                   title={`${ord.orderNumber} · ${ord.platform} · ${ord.sla.detailLabel}${ord.orderTime ? ` · สั่ง ${ord.orderTime}` : ''}`}
                                 >
                                   <div className="inline-flex items-center gap-1 leading-none">
-                                    <span className="font-mono font-semibold text-slate-900">
+                                    <button
+                                      type="button"
+                                      onClick={() => openOrderDetailModal(ord, selectedPlanDate)}
+                                      title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                      className={`font-mono font-semibold hover:underline underline-offset-2 cursor-pointer text-left ${
+                                        isSalesPlanMode
+                                          ? 'text-[#0F766E] hover:text-teal-800'
+                                          : 'text-[#1D4ED8] hover:text-blue-800'
+                                      }`}
+                                    >
                                       {ord.orderNumber}
-                                    </span>
+                                    </button>
                                     {isSalesMotocycleRow(ord) && (
                                       <span
                                         className="text-[9.5px] font-extrabold text-cyan-700 bg-cyan-50 border border-cyan-200 px-1 rounded"
@@ -9768,9 +9850,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               </td>
                               <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="font-mono font-bold text-slate-900 text-[11px] leading-tight">
+                                  <button
+                                    type="button"
+                                    onClick={() => openOrderDetailModal(ord, planDate)}
+                                    title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                    className="font-mono font-bold text-[#1D4ED8] hover:text-blue-800 hover:underline underline-offset-2 text-[11px] leading-tight cursor-pointer text-left"
+                                  >
                                     {ord.orderNumber}
-                                  </span>
+                                  </button>
                                   <span
                                     className={`text-[9.5px] font-extrabold ${
                                       isSalesPreorderRow(ord) ? 'text-indigo-700' : 'text-cyan-700'
@@ -9987,9 +10074,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             <tr key={ord.orderGroupKey} className="hover:bg-slate-50/60">
                               <td className="py-2 pl-4 pr-2 whitespace-nowrap">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="font-mono font-bold text-slate-900 text-[11px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => openOrderDetailModal(ord, selectedPlanDate)}
+                                    title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                    className="font-mono font-bold text-[#1D4ED8] hover:text-blue-800 hover:underline underline-offset-2 text-[11px] cursor-pointer text-left"
+                                  >
                                     {ord.orderNumber}
-                                  </span>
+                                  </button>
                                   <span
                                     className={`text-[9.5px] font-extrabold ${
                                       isSalesPreorderRow(ord) ? 'text-indigo-700' : 'text-cyan-700'
@@ -10185,9 +10277,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               )}
                             </td>
                             <td className="py-2.5 px-2 whitespace-nowrap">
-                              <div className="font-mono font-bold text-slate-900 tabular-nums">
+                              <button
+                                type="button"
+                                onClick={() => openOrderDetailModal(ord, planDate)}
+                                title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                className="font-mono font-bold text-[#1D4ED8] hover:text-blue-800 hover:underline underline-offset-2 tabular-nums cursor-pointer text-left"
+                              >
                                 #{ord.orderNumber}
-                              </div>
+                              </button>
                               <div className="text-[11px] text-slate-500">
                                 {ord.platform || '-'}
                               </div>
@@ -10395,9 +10492,18 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               </div>
                             </td>
                             <td className="py-2 px-2 whitespace-nowrap tabular-nums">
-                              <div className="font-mono font-semibold text-slate-900 text-[11px] leading-tight">
+                              <button
+                                type="button"
+                                onClick={() => openOrderDetailModal(ord, selectedPlanDate)}
+                                title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                className={`font-mono font-semibold hover:underline underline-offset-2 text-[11px] leading-tight cursor-pointer text-left ${
+                                  isSalesPlanMode
+                                    ? 'text-[#0F766E] hover:text-teal-800'
+                                    : 'text-[#1D4ED8] hover:text-blue-800'
+                                }`}
+                              >
                                 {ord.orderNumber}
-                              </div>
+                              </button>
                               <div
                                 className="mt-0.5 flex items-center gap-1 text-[11px] leading-tight"
                                 title={`${ord.sla.detailLabel}${ord.orderTime ? ` · สั่ง ${ord.orderTime}` : ''}`}
@@ -10600,9 +10706,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               </div>
                             </td>
                             <td className="py-2 px-2 whitespace-nowrap">
-                              <div className="font-mono font-bold text-slate-900">
+                              <button
+                                type="button"
+                                onClick={() => openOrderDetailModal(ord, selectedPlanDate)}
+                                title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                className="font-mono font-bold text-[#1D4ED8] hover:text-blue-800 hover:underline underline-offset-2 cursor-pointer text-left"
+                              >
                                 {ord.orderNumber}
-                              </div>
+                              </button>
                               {getOrderTaxStatus(ord).needsTaxInvoice && (
                                 <div className="mt-1">{renderOrderTaxInvoiceBadge(ord)}</div>
                               )}
@@ -10692,8 +10803,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             <td className="py-2 pl-4 pr-2 font-mono tabular-nums text-slate-400">
                               {idx + 1}
                             </td>
-                            <td className="py-2 px-2 font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {ord.orderNumber}
+                            <td className="py-2 px-2 whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openOrderDetailModal(ord, selectedPlanDate)}
+                                title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                className="font-mono font-bold text-[#1D4ED8] hover:text-blue-800 hover:underline underline-offset-2 cursor-pointer text-left"
+                              >
+                                {ord.orderNumber}
+                              </button>
                             </td>
                             <td className="py-2 px-2 text-slate-700 whitespace-nowrap">
                               {ord.platform}
@@ -10817,9 +10935,24 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                             {trip?.tripId || row.assignedRoute || getZoneForPostal(row.postalCode)}
                           </td>
                           <td className="py-2 px-2 whitespace-nowrap">
-                            <div className="font-mono text-[11px] font-semibold text-slate-900">
-                              {row.orderNumber}
-                            </div>
+                            {groupedOrd ? (
+                              <button
+                                type="button"
+                                onClick={() => openOrderDetailModal(groupedOrd, row.planDate || selectedPlanDate)}
+                                title="คลิกเพื่อดูรายละเอียดออเดอร์"
+                                className={`font-mono text-[11px] font-semibold hover:underline underline-offset-2 cursor-pointer text-left ${
+                                  isSalesPlanMode
+                                    ? 'text-[#0F766E] hover:text-teal-800'
+                                    : 'text-[#1D4ED8] hover:text-blue-800'
+                                }`}
+                              >
+                                {row.orderNumber}
+                              </button>
+                            ) : (
+                              <div className="font-mono text-[11px] font-semibold text-slate-900">
+                                {row.orderNumber}
+                              </div>
+                            )}
                             {groupedOrd &&
                               normOrderNo &&
                               taxInvoiceByOrderMap.has(normOrderNo) && (
@@ -12119,6 +12252,37 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* ========================================================================
+          MODAL 9: ORDER DETAIL VIEWER (คลิกที่หมายเลขออเดอร์)
+         ======================================================================== */}
+      {resolvedDetailModalOrder && (
+        <DeliveryPlanOrderDetailModal
+          order={resolvedDetailModalOrder}
+          matchedSalesOrder={resolvedDetailSalesOrder}
+          matchedTaxInvoice={
+            taxInvoiceByOrderMap.get(
+              normalizeShopeeOrderNumber(resolvedDetailModalOrder.orderNumber)
+            ) || null
+          }
+          trip={
+            orderToTripMap.get(
+              resolvedDetailModalOrder.orderGroupKey || resolvedDetailModalOrder.orderNumber
+            ) || null
+          }
+          zoneName={
+            resolvedDetailModalOrder.postalCode && resolvedDetailModalOrder.postalCode !== 'MASKED'
+              ? getZoneForPostal(resolvedDetailModalOrder.postalCode)
+              : undefined
+          }
+          planMode={planMode}
+          planDate={detailModalState?.planDate || selectedPlanDate}
+          formatThaiShortDate={formatThaiShortDate}
+          resolveProductName={resolveProductName}
+          onClose={() => setDetailModalState(null)}
+          onEditNote={(ord) => openNoteEditorModal(ord)}
+          onCopyTrackingLink={(ord) => void handleCopyOrderTrackingLink(ord)}
+        />
       )}
     </div>
   );
