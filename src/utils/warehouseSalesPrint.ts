@@ -331,15 +331,32 @@ export async function printWarehouseDailySummaryReport(params: {
         <tbody>
           ${bills
             .map((bill) => {
-              const itemsText = (bill.items || [])
-                .map((it) => `${it.productName} ×${it.quantity}`)
-                .join(', ');
+              const itemsHtml = (bill.items || [])
+                .map((it) => {
+                  const qty = Math.max(0, Number(it.quantity) || 0);
+                  const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+                  const lineTotal =
+                    Number.isFinite(Number(it.subtotal)) && Number(it.subtotal) >= 0
+                      ? Number(it.subtotal)
+                      : Math.round(unitPrice * qty * 100) / 100;
+                  const unitPriceText = unitPrice.toLocaleString('th-TH', {
+                    minimumFractionDigits: unitPrice % 1 === 0 ? 0 : 2,
+                    maximumFractionDigits: 2,
+                  });
+                  const lineTotalText = lineTotal.toLocaleString('th-TH', {
+                    minimumFractionDigits: lineTotal % 1 === 0 ? 0 : 2,
+                    maximumFractionDigits: 2,
+                  });
+                  const unitLabel = String(it.unit || '').trim();
+                  return `<div class="bill-item-line"><span>${escapeHtml(it.productName)}</span> <span class="num muted">(฿${unitPriceText} × ${qty.toLocaleString()}${unitLabel ? ` ${escapeHtml(unitLabel)}` : ''} = ฿${lineTotalText})</span></div>`;
+                })
+                .join('');
               return `
               <tr>
                 <td class="num">${escapeHtml(bill.billNumber)}</td>
                 <td class="num center">${escapeHtml(formatTimeHHMM(bill.soldAt))}</td>
                 <td>${escapeHtml(bill.customerName || 'ลูกค้าหน้าโกดัง')}</td>
-                <td>${escapeHtml(itemsText)}${bill.note ? `<div class="subnote">หมายเหตุ: ${escapeHtml(bill.note)}</div>` : ''}</td>
+                <td>${itemsHtml || '<span class="muted">-</span>'}${bill.note ? `<div class="subnote">หมายเหตุ: ${escapeHtml(bill.note)}</div>` : ''}</td>
                 <td>${escapeHtml(bill.paymentMethod || 'เงินสด')}${bill.slipPhotoUrl ? ' (แนบสลิป)' : ''}</td>
                 <td class="num right bold">฿${(Number(bill.netAmount) || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
               </tr>`;
@@ -508,6 +525,8 @@ export async function printWarehouseDailySummaryReport(params: {
     .bold { font-weight: 700; }
     .muted { color: #64748b; }
     .subnote { font-size: 10px; color: #475569; margin-top: 2px; }
+    .bill-item-line { line-height: 1.4; }
+    .bill-item-line + .bill-item-line { margin-top: 2px; }
     .signatures {
       display: grid;
       grid-template-columns: 1fr 1fr;

@@ -1,5 +1,6 @@
 import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem, DriverDailyDeliveryRow, DriverDailyExpenseLogRecord, WaterPaperPurchaseRecord, AuditLogEntry, AuditLogModule, AuditLogAction } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
+import { getThailandDateIso, getTodayThailandDateIso, parseDateRobust } from '../utils/dateUtils';
 import {
   normalizeCustomerNameKey,
   normalizeCustomerPhoneKey,
@@ -1505,50 +1506,56 @@ export const parseOrdersFromValues = (values: any[]): Order[] => {
     else if (rawStatus === 'จัดส่งสำเร็จ' || rawStatus === 'จัดส่งแล้ว') st = 'completed';
     else if (rawStatus === 'ยกเลิก' || rawStatus === 'ยกเลิกออเดอร์') st = 'cancelled';
 
-    // Robust Date & Time parsing into ISO format (YYYY-MM-DDTHH:mm:ss)
-    const rawDate = String(row[colDate] || '').trim();
-    const rawTime = String(row[colTime] || '').trim();
+    // Robust Date & Time parsing into unambiguous Thailand ISO format (YYYY-MM-DDTHH:mm:ss+07:00)
+    const rawDate = String(row[colDate] || '').trim().replace(/^'+/, '');
+    const rawTime = String(row[colTime] || '').trim().replace(/^'+/, '');
 
-    let isoDate = '';
-    if (rawDate.includes('/')) {
-      const parts = rawDate.split('/');
-      const d = parseInt(parts[0], 10) || 1;
-      const m = parseInt(parts[1], 10) || 1;
-      let y = parseInt(parts[2], 10) || new Date().getFullYear();
-      if (y > 2400) y -= 543;
-      isoDate = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    } else if (rawDate.includes('-')) {
-      const datePartOnly = rawDate.split('T')[0].trim();
-      const parts = datePartOnly.split('-');
-      if (parts[0].length === 4) {
-        let y = parseInt(parts[0], 10);
-        if (y > 2400) y -= 543;
-        isoDate = `${y}-${parts[1].padStart(2, '0')}-${parts[2].padStart(2, '0')}`;
-      } else if (parts[2]?.length === 4) {
-        let y = parseInt(parts[2], 10);
-        if (y > 2400) y -= 543;
-        isoDate = `${y}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
-      } else {
-        isoDate = datePartOnly;
+    const isoDate = getThailandDateIso(rawDate) || getTodayThailandDateIso();
+
+    const extractBangkokTimeFromIso = (isoStr: string): string | null => {
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return null;
+      try {
+        const parts = new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Bangkok',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+        }).formatToParts(d);
+        const h = parts.find((p) => p.type === 'hour')?.value || '00';
+        const m = parts.find((p) => p.type === 'minute')?.value || '00';
+        const s = parts.find((p) => p.type === 'second')?.value || '00';
+        const hNum = parseInt(h, 10);
+        const safeH = String(hNum === 24 ? 0 : Math.min(23, Math.max(0, isNaN(hNum) ? 0 : hNum))).padStart(2, '0');
+        return `${safeH}:${m}:${s}`;
+      } catch {
+        const bkk = new Date(d.getTime() + 7 * 60 * 60 * 1000);
+        return `${String(bkk.getUTCHours()).padStart(2, '0')}:${String(bkk.getUTCMinutes()).padStart(2, '0')}:${String(bkk.getUTCSeconds()).padStart(2, '0')}`;
       }
-    } else if (rawDate) {
-      isoDate = rawDate;
-    } else {
-      isoDate = new Date().toISOString().split('T')[0];
-    }
+    };
 
     let isoTime = '00:00:00';
     if (rawTime) {
-      const tParts = rawTime.split(':');
-      const hh = String(parseInt(tParts[0], 10) || 0).padStart(2, '0');
-      const mm = String(parseInt(tParts[1], 10) || 0).padStart(2, '0');
-      const ss = String(parseInt(tParts[2], 10) || 0).padStart(2, '0');
-      isoTime = `${hh}:${mm}:${ss}`;
-    } else if (rawDate.includes('T') && rawDate.split('T')[1]) {
-      isoTime = rawDate.split('T')[1];
+      if (rawTime.includes('T') && /^\d{4}-\d{2}-\d{2}T/.test(rawTime)) {
+        // Google Sheets time-only cell returned by GAS as "1899-12-30T..."
+        isoTime = extractBangkokTimeFromIso(rawTime) || '00:00:00';
+      } else {
+        const timeMatch = rawTime.match(/(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?/);
+        if (timeMatch) {
+          const hhNum = parseInt(timeMatch[1], 10);
+          const mmNum = parseInt(timeMatch[2], 10);
+          const ssNum = timeMatch[3] ? parseInt(timeMatch[3], 10) : 0;
+          if (hhNum >= 0 && hhNum <= 23 && mmNum >= 0 && mmNum <= 59 && ssNum >= 0 && ssNum <= 59) {
+            isoTime = `${String(hhNum).padStart(2, '0')}:${String(mmNum).padStart(2, '0')}:${String(ssNum).padStart(2, '0')}`;
+          }
+        }
+      }
+    } else if (rawDate.includes('T') && /^\d{4}-\d{2}-\d{2}T/.test(rawDate)) {
+      isoTime = extractBangkokTimeFromIso(rawDate) || '00:00:00';
     }
 
-    const createdAt = `${isoDate}T${isoTime}`;
+    const createdAt = `${isoDate}T${isoTime}+07:00`;
 
     // Handle Location & Maps URL vs Physical Address
     const rawMapsVal = String(row[colMaps] || '').trim();
@@ -1685,9 +1692,10 @@ export const fetchOrdersFromSheet = async (config: any): Promise<Order[]> => {
 };
 
 const buildOrderRowsData = (o: Order) => {
-  const dateObj = new Date(o.createdAt);
-  const dateStr = dateObj.toISOString().split('T')[0];
-  const timeStr = dateObj.toISOString().split('T')[1].substring(0, 5);
+  const parsedDate = parseDateRobust(o.createdAt);
+  const bkkDate = new Date(parsedDate.getTime() + 7 * 60 * 60 * 1000);
+  const dateStr = `${bkkDate.getUTCFullYear()}-${String(bkkDate.getUTCMonth() + 1).padStart(2, '0')}-${String(bkkDate.getUTCDate()).padStart(2, '0')}`;
+  const timeStr = `${String(bkkDate.getUTCHours()).padStart(2, '0')}:${String(bkkDate.getUTCMinutes()).padStart(2, '0')}`;
 
   let pay = 'เงินสด';
   if (o.paymentMethod === 'transfer') pay = 'โอนเงิน';

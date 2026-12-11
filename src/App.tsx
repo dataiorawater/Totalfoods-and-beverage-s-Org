@@ -1104,8 +1104,8 @@ export default function App() {
       });
       const merged = [...mcList, ...nonDupSales];
       merged.sort((a, b) => {
-        const tA = new Date(a.createdAt).getTime() || 0;
-        const tB = new Date(b.createdAt).getTime() || 0;
+        const tA = parseDateRobust(a.createdAt).getTime() || 0;
+        const tB = parseDateRobust(b.createdAt).getTime() || 0;
         return tB - tA;
       });
       return sanitizeOrderData(merged);
@@ -5274,6 +5274,8 @@ export default function App() {
               currentUser={currentUser}
               products={products}
               customers={customers}
+              routes={routes}
+              staffList={staffList}
               initialCustomer={preselectedCustomerForOrder}
               editingOrder={editingOrder}
               onClose={() => {
@@ -5345,6 +5347,8 @@ export default function App() {
           currentUser={currentUser}
           products={products}
           customers={customers}
+          routes={routes}
+          staffList={staffList}
           initialCustomer={preselectedCustomerForOrder}
           editingOrder={editingOrder}
           onClose={() => {

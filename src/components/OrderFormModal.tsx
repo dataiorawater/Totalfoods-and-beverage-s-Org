@@ -1,13 +1,27 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { TotalEmblem } from './TotalLogo';
-import { Order, OrderItem, Product, StaffUser, Customer, FreebieItem, TaxInvoiceDetails } from '../types';
+import { Order, OrderItem, Product, StaffUser, Customer, FreebieItem, TaxInvoiceDetails, Route } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
-import { parseDateRobust } from '../utils/dateUtils';
 import {
+  getOffsetThailandDateIso,
+  getTodayThailandDateIso,
+  parseDateRobust,
+} from '../utils/dateUtils';
+import {
+  getActiveStaffRegistry,
+  getDataScope,
   getRoleShortDisplayName,
+  getSalesDivisionLabel,
+  getScopedTeamMembers,
+  getUserSalesDivision,
   isMotorcycleSalesRole,
   isPreorderSalesRole,
 } from '../services/permissions';
+import {
+  doesRouteBelongToUser,
+  formatNowUtcPlus7Iso,
+  isCustomerBelongingToUser,
+} from '../utils/callPlanUtils';
 import {
   extractThaiDistrictFromText,
   extractThaiPostalCodeFromText,
@@ -44,6 +58,8 @@ interface OrderFormModalProps {
   currentUser: StaffUser;
   products: Product[];
   customers?: Customer[];
+  routes?: Route[];
+  staffList?: StaffUser[];
   initialCustomer?: Customer | null;
   editingOrder?: Order | null;
   onClose: () => void;
@@ -54,8 +70,75 @@ interface OrderFormModalProps {
   sheetsConnected?: boolean;
 }
 
+function getOrderProductSortMeta(p: Product): {
+  isBGrade: boolean;
+  brandRank: number;
+  sizeRank: number;
+  name: string;
+} {
+  const name = String(p.name || '').replace(/\s+/g, ' ').trim();
+  const sku = String(p.sku || '').trim();
+  const combined = `${name} ${sku}`;
 
+  // 1. Check B-grade suffix/label FIRST so e.g. "ไอโอร่า 600 เกรดบี" always sorts last
+  const isBGrade = /(?:เกรด\s*บี|เกรด\s*b|b[\s-]*grade|\bgrade\s*b\b|\(\s*b\s*\)|[-–]\s*b\s*$)/i.test(
+    combined
+  );
 
+  // 2. Brand priority: ไอโอร่า -> ฮาวาย -> Momo -> Crystal -> Others
+  let brandRank = 4;
+  if (/ไอโอร่า|iora/i.test(combined)) {
+    brandRank = 0;
+  } else if (/ฮาวาย|hawaii/i.test(combined)) {
+    brandRank = 1;
+  } else if (/momo|โมโม่|โมโม/i.test(combined)) {
+    brandRank = 2;
+  } else if (/crystal|คริสตัล/i.test(combined)) {
+    brandRank = 3;
+  }
+
+  // 3. Size priority: 350 -> 600 -> 1,500 (1.5L) -> ascending ml -> fallback
+  const normalizedSizeText = name.replace(/(\d),(\d{3})/g, '$1$2');
+  let sizeRank = 999999;
+  if (/(?:^|[^\d])350(?:\s*(?:มล|ml|cc)|[^\d]|$)/i.test(normalizedSizeText)) {
+    sizeRank = 1;
+  } else if (/(?:^|[^\d])600(?:\s*(?:มล|ml|cc)|[^\d]|$)/i.test(normalizedSizeText)) {
+    sizeRank = 2;
+  } else if (
+    /(?:^|[^\d])1500(?:\s*(?:มล|ml|cc)|[^\d]|$)/i.test(normalizedSizeText) ||
+    /(?:^|[^\d])1\.5\s*(?:ลิตร|ล\.?|l\b)/i.test(normalizedSizeText)
+  ) {
+    sizeRank = 3;
+  } else {
+    const mlMatch = normalizedSizeText.match(/(\d+(?:\.\d+)?)\s*(?:มล\.?|ml|cc)/i);
+    if (mlMatch) {
+      sizeRank = 100 + parseFloat(mlMatch[1]);
+    } else {
+      const literMatch = normalizedSizeText.match(/(\d+(?:\.\d+)?)\s*(?:ลิตร|ล\.?|l\b)/i);
+      if (literMatch) {
+        sizeRank = 100 + parseFloat(literMatch[1]) * 1000;
+      }
+    }
+  }
+
+  return { isBGrade, brandRank, sizeRank, name };
+}
+
+function compareOrderProductOrder(a: Product, b: Product): number {
+  const mA = getOrderProductSortMeta(a);
+  const mB = getOrderProductSortMeta(b);
+
+  if (mA.isBGrade !== mB.isBGrade) {
+    return mA.isBGrade ? 1 : -1;
+  }
+  if (mA.brandRank !== mB.brandRank) {
+    return mA.brandRank - mB.brandRank;
+  }
+  if (mA.sizeRank !== mB.sizeRank) {
+    return mA.sizeRank - mB.sizeRank;
+  }
+  return mA.name.localeCompare(mB.name, 'th');
+}
 
 function stripPaymentNotePrefix(rawNote?: string): string {
   return String(rawNote || '')
@@ -75,6 +158,8 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   currentUser,
   products,
   customers = [],
+  routes = [],
+  staffList = [],
   initialCustomer,
   editingOrder,
   onClose,
@@ -94,16 +179,64 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
     !isSalesMotocycleOrder && isPreorderSalesRole(currentUser?.role);
   const isPiggybackDeliveryOrder = isSalesMotocycleOrder || isSalesPreorderOrder;
 
-  // 2. Order Date & Time: Auto-filled with current date/time
-  const getNowFormatted = () => {
-    const d = new Date();
-    const offset = d.getTimezoneOffset() * 60000;
-    const localISOTime = new Date(d.getTime() - offset).toISOString().slice(0, 16);
-    return localISOTime;
+  // 2. Order Date & Time: Auto-filled with current Thailand (UTC+7) date/time
+  const getNowFormatted = (dateInput: Date = new Date()) => {
+    const bkk = new Date(dateInput.getTime() + 7 * 60 * 60 * 1000);
+    const yyyy = bkk.getUTCFullYear();
+    const mm = String(bkk.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(bkk.getUTCDate()).padStart(2, '0');
+    const hh = String(bkk.getUTCHours()).padStart(2, '0');
+    const min = String(bkk.getUTCMinutes()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
   };
-  const [orderDateTime, setOrderDateTime] = useState(getNowFormatted());
+  const [orderDateTime, setOrderDateTime] = useState(() => getNowFormatted());
 
-  // 3. Customer Info
+  // 3. Customer Info (scoped: salesperson sees own customers only; team supervisor sees their team; company-wide sees all)
+  const effectiveStaffList = useMemo(
+    () => (staffList && staffList.length > 0 ? staffList : getActiveStaffRegistry()),
+    [staffList]
+  );
+  const salesScope = getDataScope(currentUser, 'sales');
+  const isTeamScope = salesScope === 'team';
+  const salesDivisionLabel = getSalesDivisionLabel(getUserSalesDivision(currentUser));
+
+  const scopedTeamMembers = useMemo(() => {
+    if (!isTeamScope) return [];
+    return getScopedTeamMembers(currentUser, effectiveStaffList, 'sales');
+  }, [isTeamScope, currentUser, effectiveStaffList]);
+
+  const scopedRoutes = useMemo(() => {
+    if (salesScope === 'all') return routes;
+    if (isTeamScope) {
+      return routes.filter((r) =>
+        scopedTeamMembers.some((member) => doesRouteBelongToUser(r, member))
+      );
+    }
+    return routes.filter((r) => doesRouteBelongToUser(r, currentUser));
+  }, [salesScope, isTeamScope, scopedTeamMembers, routes, currentUser]);
+
+  const scopedCustomers = useMemo(() => {
+    if (!customers || customers.length === 0) return [];
+    if (salesScope === 'all') return customers;
+    if (isTeamScope) {
+      return customers.filter((c) =>
+        scopedTeamMembers.some((member) =>
+          isCustomerBelongingToUser(c, member, scopedRoutes, routes)
+        )
+      );
+    }
+    return customers.filter((c) =>
+      isCustomerBelongingToUser(c, currentUser, scopedRoutes, routes)
+    );
+  }, [customers, salesScope, isTeamScope, scopedTeamMembers, scopedRoutes, routes, currentUser]);
+
+  const customerScopeLabel =
+    salesScope === 'all'
+      ? 'ลูกค้าทั้งหมด'
+      : isTeamScope
+        ? `ลูกค้าทีม ${salesDivisionLabel}`
+        : 'ลูกค้าของคุณ';
+
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [isRefreshingCustomers, setIsRefreshingCustomers] = useState(false);
@@ -127,13 +260,13 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
     };
   }, []);
 
-  // Real-time matching customers as user types in customerName
+  // Real-time matching customers (strictly within user's authorized scope) as user types in customerName
   const matchingCustomers = useMemo(() => {
-    if (!customers || customers.length === 0) return [];
+    if (!scopedCustomers || scopedCustomers.length === 0) return [];
     const q = customerName.trim().toLowerCase();
     if (!q) return [];
     const cleanQ = q.replace(/[^0-9]/g, '');
-    return customers
+    return scopedCustomers
       .filter((c) => {
         const nameMatch = c?.name ? String(c.name).toLowerCase().includes(q) : false;
         const addrMatch = c.address ? String(c.address).toLowerCase().includes(q) : false;
@@ -143,7 +276,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
         return nameMatch || addrMatch || phoneMatch || numMatch;
       })
       .slice(0, 8); // Top 8 matching customers
-  }, [customers, customerName]);
+  }, [scopedCustomers, customerName]);
 
   const handleSelectCustomer = (c: Customer) => {
     setCustomerName(c.name ? String(c.name) : '');
@@ -215,12 +348,8 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
 
   // 5. Requested Delivery Date (วันที่ต้องการสินค้า)
-  const getTomorrowDate = () => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return d.toISOString().slice(0, 10);
-  };
-  const [requestedDeliveryDate, setRequestedDeliveryDate] = useState(getTomorrowDate());
+  const getTomorrowDate = () => getOffsetThailandDateIso(1);
+  const [requestedDeliveryDate, setRequestedDeliveryDate] = useState(() => getTomorrowDate());
   const [deliveryTimeSlot, setDeliveryTimeSlot] = useState<'anytime' | 'morning' | 'afternoon' | 'custom'>('anytime');
   const [customDeliveryTime, setCustomDeliveryTime] = useState('');
 
@@ -277,9 +406,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       if (editingOrder.createdAt) {
         try {
           const d = parseDateRobust(editingOrder.createdAt);
-          const offset = d.getTimezoneOffset() * 60000;
-          const localISOTime = new Date(d.getTime() - offset).toISOString().slice(0, 16);
-          setOrderDateTime(localISOTime);
+          setOrderDateTime(getNowFormatted(d));
         } catch {
           // ignore
         }
@@ -388,10 +515,14 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       setTaxPhone('');
       setTaxEmail('');
       setTaxNote('');
+    } else {
+      // Opened from a preselected customer: still refresh current timestamp and default delivery date
+      setOrderDateTime(getNowFormatted());
+      setRequestedDeliveryDate(getTomorrowDate());
     }
   }, [editingOrder, isOpen, initialCustomer]);
 
-  // Deduplicated product list (unique product names only)
+  // Deduplicated product list sorted strictly: ไอโอร่า (350,600,1500) -> ฮาวาย (350,600,1500) -> Momo -> Crystal -> อื่นๆ -> เกรดบี
   const uniqueProducts = useMemo(() => {
     const byName = new Map<string, Product>();
     const scoreProduct = (p: Product) =>
@@ -410,9 +541,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       }
     }
 
-    return Array.from(byName.values()).sort((a, b) =>
-      String(a.name || '').localeCompare(String(b.name || ''), 'th')
-    );
+    return Array.from(byName.values()).sort(compareOrderProductOrder);
   }, [products]);
 
   // Resolve dropdown value for a product/freebie row
@@ -874,7 +1003,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       }
 
       await onSubmitOrder({
-        createdAt: new Date(orderDateTime).toISOString(),
+        createdAt: formatNowUtcPlus7Iso(new Date()),
         requestedDeliveryDate: getFormattedDeliveryDate(),
         salespersonId: currentUser.id,
         salespersonEmail: currentUser.email,
@@ -1021,9 +1150,9 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
                 </span>
                 <span>ข้อมูลลูกค้าและเบอร์ติดต่อ</span>
               </h3>
-              <span className="text-[11px] text-[#1D4ED8] bg-blue-50 border border-blue-200/80 px-2.5 py-0.5 rounded-full font-semibold flex items-center gap-1.5 tabular-nums">
+              <span className="text-[11px] text-[#1D4ED8] bg-blue-50 border border-blue-200/80 px-2.5 py-0.5 rounded-lg font-semibold flex items-center gap-1.5 tabular-nums">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB]" />
-                มีข้อมูลลูกค้า {customers.length.toLocaleString()} ราย
+                {customerScopeLabel}: {scopedCustomers.length.toLocaleString()} ราย
               </span>
             </div>
           </div>
@@ -1793,40 +1922,28 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
               <div className="flex items-center gap-1.5 mt-2 flex-wrap text-xs">
                 <button
                   type="button"
-                  onClick={() => setRequestedDeliveryDate(new Date().toISOString().slice(0, 10))}
+                  onClick={() => setRequestedDeliveryDate(getTodayThailandDateIso())}
                   className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-blue-50 hover:text-[#1D4ED8] border border-slate-200/80 text-slate-600 font-medium transition-colors cursor-pointer"
                 >
                   วันนี้
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    const d = new Date();
-                    d.setDate(d.getDate() + 1);
-                    setRequestedDeliveryDate(d.toISOString().slice(0, 10));
-                  }}
+                  onClick={() => setRequestedDeliveryDate(getOffsetThailandDateIso(1))}
                   className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-blue-50 hover:text-[#1D4ED8] border border-slate-200/80 text-slate-600 font-medium transition-colors cursor-pointer"
                 >
                   พรุ่งนี้
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    const d = new Date();
-                    d.setDate(d.getDate() + 2);
-                    setRequestedDeliveryDate(d.toISOString().slice(0, 10));
-                  }}
+                  onClick={() => setRequestedDeliveryDate(getOffsetThailandDateIso(2))}
                   className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-blue-50 hover:text-[#1D4ED8] border border-slate-200/80 text-slate-600 font-medium transition-colors cursor-pointer"
                 >
                   อีก 2 วัน
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    const d = new Date();
-                    d.setDate(d.getDate() + 7);
-                    setRequestedDeliveryDate(d.toISOString().slice(0, 10));
-                  }}
+                  onClick={() => setRequestedDeliveryDate(getOffsetThailandDateIso(7))}
                   className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-blue-50 hover:text-[#1D4ED8] border border-slate-200/80 text-slate-600 font-medium transition-colors cursor-pointer"
                 >
                   อีก 1 สัปดาห์

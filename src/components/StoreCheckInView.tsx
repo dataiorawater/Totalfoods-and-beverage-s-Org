@@ -53,7 +53,6 @@ import {
   getDriveImageDisplayUrl,
 } from '../services/googleDrive';
 import {
-  getTodayDateIso,
   formatDateIso,
   formatThaiDate,
   formatDatabaseDateTime,
@@ -66,6 +65,7 @@ import {
   doesCheckInBelongToUser,
   getRouteColor,
 } from '../utils/callPlanUtils';
+import { getTodayThailandDateIso, resolveCheckInDateIso } from '../utils/dateUtils';
 
 interface StoreCheckInViewProps {
   customers: Customer[];
@@ -186,7 +186,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
   };
 
   // 3. Date Selection & Route Change Modal State
-  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayDateIso());
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayThailandDateIso());
   const [isRouteChangeModalOpen, setIsRouteChangeModalOpen] = useState<boolean>(false);
   const [editingRouteIds, setEditingRouteIds] = useState<string[]>([]);
 
@@ -309,7 +309,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
   } | null>(null);
   const [visibleHistoryCount, setVisibleHistoryCount] = useState<number>(20);
   const [historyDateFilter, setHistoryDateFilter] = useState<'today' | 'week' | 'month' | 'date' | 'all'>('today');
-  const [historySelectedDate, setHistorySelectedDate] = useState<string>(() => getTodayDateIso());
+  const [historySelectedDate, setHistorySelectedDate] = useState<string>(() => getTodayThailandDateIso());
   const [historySelectedSales, setHistorySelectedSales] = useState<string>(() =>
     getDataScope(currentUser, 'sales') === 'own' ? currentUser.name : 'all'
   );
@@ -461,7 +461,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
 
   // Call Plan & Daily Route Calculations
   const selectedDateThaiDay = useMemo(() => getThaiDayFromDate(selectedDate), [selectedDate]);
-  const isSelectedDateToday = useMemo(() => selectedDate === getTodayDateIso(), [selectedDate]);
+  const isSelectedDateToday = useMemo(() => selectedDate === getTodayThailandDateIso(), [selectedDate]);
 
   // Date Navigation handlers
   const handlePrevDay = () => {
@@ -670,35 +670,26 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
     return Array.from(salesSet);
   }, [isTeamScope, scopedTeamMembers, scopedRoutes, staffList, routes, customers]);
 
-  // Track check-ins performed on the SELECTED DATE (scoped to user role)
+  // Track check-ins performed strictly on the SELECTED DATE (Thailand UTC+7, scoped to user role)
   const selectedDateCheckInStatus = useMemo(() => {
     const checkedCustomerIds = new Set<string>();
     const checkedStoreNames = new Set<string>();
     const offRouteCustomerIds = new Set<string>();
     const offRouteStoreNames = new Set<string>();
-    const targetDayNum = selectedDate.split('-')[2];
 
     scopedCheckIns.forEach((ci) => {
-      let isMatch = false;
-      if (ci.createdAt) {
-        if (ci.createdAt.slice(0, 10) === selectedDate) {
-          isMatch = true;
-        }
+      const checkInDateIso = resolveCheckInDateIso(ci);
+      if (!checkInDateIso || checkInDateIso !== selectedDate) return;
+
+      const isOff = Boolean(ci.isOffRoute || ci.routeStatus === 'เช็คอินไม่ตรงสาย');
+      if (ci.customerId) {
+        checkedCustomerIds.add(ci.customerId);
+        if (isOff) offRouteCustomerIds.add(ci.customerId);
       }
-      if (!isMatch && ci.timestampStr && ci.timestampStr.includes(targetDayNum)) {
-        isMatch = true;
-      }
-      if (isMatch) {
-        const isOff = Boolean(ci.isOffRoute || ci.routeStatus === 'เช็คอินไม่ตรงสาย');
-        if (ci.customerId) {
-          checkedCustomerIds.add(ci.customerId);
-          if (isOff) offRouteCustomerIds.add(ci.customerId);
-        }
-        if (ci.storeName) {
-          const normalized = ci.storeName.trim().toLowerCase();
-          checkedStoreNames.add(normalized);
-          if (isOff) offRouteStoreNames.add(normalized);
-        }
+      if (ci.storeName) {
+        const normalized = ci.storeName.trim().toLowerCase();
+        checkedStoreNames.add(normalized);
+        if (isOff) offRouteStoreNames.add(normalized);
       }
     });
 
@@ -984,17 +975,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
   };
 
   const getCheckInDateIso = (ci: StoreCheckIn): string | null => {
-    const raw = String(ci.createdAt || '').trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
-      return raw;
-    }
-    if (raw) {
-      const d = new Date(raw);
-      if (!isNaN(d.getTime())) {
-        return formatDateIso(d);
-      }
-    }
-    return null;
+    return resolveCheckInDateIso(ci);
   };
 
   // Unique salesperson options for History tab dropdown (scoped to team when sales scope is 'team')
@@ -1050,12 +1031,12 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
   }, [scopedCheckIns, canFilterHistoryBySales, historySelectedSales, staffList]);
 
   const todayCheckIns = useMemo(() => {
-    const todayIso = getTodayDateIso();
+    const todayIso = getTodayThailandDateIso();
     return historySalesFilteredCheckIns.filter((c) => getCheckInDateIso(c) === todayIso);
   }, [historySalesFilteredCheckIns]);
 
   const thisWeekCheckIns = useMemo(() => {
-    const todayIso = getTodayDateIso();
+    const todayIso = getTodayThailandDateIso();
     const [y, m, d] = todayIso.split('-').map(Number);
     const nowDate = new Date(y, m - 1, d);
     const dayOfWeek = nowDate.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
@@ -1071,7 +1052,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
   }, [historySalesFilteredCheckIns]);
 
   const thisMonthCheckIns = useMemo(() => {
-    const currentMonthPrefix = getTodayDateIso().slice(0, 7);
+    const currentMonthPrefix = getTodayThailandDateIso().slice(0, 7);
     return historySalesFilteredCheckIns.filter((c) => {
       const dateIso = getCheckInDateIso(c);
       return dateIso ? dateIso.startsWith(currentMonthPrefix) : false;

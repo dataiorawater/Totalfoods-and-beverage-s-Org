@@ -3,17 +3,71 @@ import { FleetVehicle, FreebieItem, Order, OrderItem, Product, StaffUser } from 
 import { normalizeThaiPhone } from './phoneUtils';
 import { CarryoverMeta, parseCarryoverMeta } from './carryoverUtils';
 import { parseUrgentCancelMeta } from './urgentCancelUtils';
+import {
+  getThailandDateIso,
+  getTodayThailandDateIso,
+  parseDateRobust,
+} from './dateUtils';
 
 export const SALES_MOTOCYCLE_PLATFORM = 'Sales Motocycle';
 export const SALES_PREORDER_PLATFORM = 'Sales Preorder';
 export const SALES_MOTOCYCLE_ORDER_PREFIX = 'MC-';
 export const SALES_DELIVERY_MIN_PAID_PACKS = 400;
+export const SALES_DELIVERY_ROUNDS = [
+  'งานรอบที่ 1 (งานเช้า)',
+  'งานรอบที่ 2 (งานบ่าย)',
+  'งานรอบที่ 3 (รอบเสริม)',
+  'งานรอบที่ 4 (รอบเสริม)',
+] as const;
+export type SalesDeliveryRoundName = (typeof SALES_DELIVERY_ROUNDS)[number];
 export const MC_PULLED_TAG = '[ดึงเข้าแผนแล้ว]';
 const MC_PULLED_TAG_REGEX = /\[ดึงเข้าแผนแล้ว\]/g;
 export const MANUAL_PIGGYBACK_TAG = '[ย้ายไปงานพ่วง]';
 const MANUAL_PIGGYBACK_TAG_REGEX = /\[ย้ายไปงานพ่วง\]/g;
 export const MANUAL_SALES_PLAN_TAG = '[ย้ายเข้าแผนเซลล์]';
 const MANUAL_SALES_PLAN_TAG_REGEX = /\[ย้ายเข้าแผนเซลล์\]/g;
+
+export function isSalesDeliveryRound(raw?: string): raw is SalesDeliveryRoundName {
+  return (SALES_DELIVERY_ROUNDS as readonly string[]).includes(String(raw || '').trim());
+}
+
+export function resolveSalesDeliveryRound(raw?: string): SalesDeliveryRoundName | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (isSalesDeliveryRound(s)) return s;
+  const lower = s.toLowerCase();
+  if (lower.includes('รอบที่ 1') || lower.includes('รอบ 1') || lower.includes('งานเช้า') || lower.includes('ช่วงเช้า')) {
+    return SALES_DELIVERY_ROUNDS[0];
+  }
+  if (lower.includes('รอบที่ 2') || lower.includes('รอบ 2') || lower.includes('งานบ่าย') || lower.includes('ช่วงบ่าย')) {
+    return SALES_DELIVERY_ROUNDS[1];
+  }
+  if (lower.includes('รอบที่ 3') || lower.includes('รอบ 3')) {
+    return SALES_DELIVERY_ROUNDS[2];
+  }
+  if (lower.includes('รอบที่ 4') || lower.includes('รอบ 4')) {
+    return SALES_DELIVERY_ROUNDS[3];
+  }
+  return null;
+}
+
+export function suggestSalesRoundForOrder(
+  ord: Pick<OnlineGroupedOrder, 'assignedRoute' | 'buyerNote' | 'sellerNote'>
+): SalesDeliveryRoundName {
+  const fromRoute = resolveSalesDeliveryRound(ord.assignedRoute);
+  if (fromRoute) return fromRoute;
+  const combinedNotes = `${ord.buyerNote || ''} ${ord.sellerNote || ''}`;
+  if (/ช่วงบ่าย|งานบ่าย|รอบที่\s*2|รอบ\s*2/.test(combinedNotes)) {
+    return SALES_DELIVERY_ROUNDS[1];
+  }
+  if (/รอบที่\s*3|รอบ\s*3/.test(combinedNotes)) {
+    return SALES_DELIVERY_ROUNDS[2];
+  }
+  if (/รอบที่\s*4|รอบ\s*4/.test(combinedNotes)) {
+    return SALES_DELIVERY_ROUNDS[3];
+  }
+  return SALES_DELIVERY_ROUNDS[0];
+}
 
 export function isSalesMotocyclePlatform(platform?: string): boolean {
   const norm = String(platform || '').trim().toLowerCase();
@@ -1360,6 +1414,206 @@ export interface PlannedTruckTrip {
   packsRatio: number;
   isOverStops: boolean;
   isOverPacks: boolean;
+}
+
+export function planSalesRoundTrips(params: {
+  waterOrders: OnlineGroupedOrder[];
+  fleetVehicles: FleetVehicle[];
+  unavailableVehicleIds?: string[];
+  defaultMaxStops?: number;
+  defaultMaxPacks?: number;
+  orderTripOverrides?: Record<string, string>;
+  tripVehicleOverrides?: Record<string, string>;
+  ignorePersistedDraftAssignments?: boolean;
+}): PlannedTruckTrip[] {
+  const {
+    waterOrders,
+    fleetVehicles,
+    unavailableVehicleIds = [],
+    defaultMaxStops = DEFAULT_VEHICLE_MAX_STOPS,
+    defaultMaxPacks = DEFAULT_VEHICLE_MAX_PACKS,
+    orderTripOverrides = {},
+    tripVehicleOverrides = {},
+    ignorePersistedDraftAssignments = false,
+  } = params;
+
+  const roundBuckets = new Map<SalesDeliveryRoundName, OnlineGroupedOrder[]>();
+  for (const roundName of SALES_DELIVERY_ROUNDS) {
+    roundBuckets.set(roundName, []);
+  }
+
+  for (const ord of waterOrders) {
+    const isLockedStatus =
+      ord.deliveryStatus === 'delivering' || ord.deliveryStatus === 'completed';
+    const overrideRound = resolveSalesDeliveryRound(orderTripOverrides[ord.orderGroupKey]);
+    const persistedRound =
+      !ignorePersistedDraftAssignments || isLockedStatus
+        ? resolveSalesDeliveryRound(ord.assignedRoute)
+        : null;
+    const chosenRound = overrideRound || persistedRound || suggestSalesRoundForOrder(ord);
+    roundBuckets.get(chosenRound)!.push(ord);
+  }
+
+  const unavailableSet = new Set(unavailableVehicleIds);
+  const availableFleet = fleetVehicles.filter(
+    (v) => v.status === 'active' && !unavailableSet.has(v.id)
+  );
+  const fleetById = new Map<string, FleetVehicle>();
+  for (const v of fleetVehicles) {
+    fleetById.set(v.id, v);
+  }
+
+  const usedVehicleIds = new Set<string>();
+  const trips: PlannedTruckTrip[] = [];
+
+  SALES_DELIVERY_ROUNDS.forEach((roundName, idx) => {
+    const rawOrders = roundBuckets.get(roundName) || [];
+    if (rawOrders.length === 0) return;
+
+    const orders = [...rawOrders].sort((a, b) => {
+      const aCarry = a.carryoverMeta.isCarryover ? Math.max(1, a.carryoverMeta.round) : 0;
+      const bCarry = b.carryoverMeta.isCarryover ? Math.max(1, b.carryoverMeta.round) : 0;
+      if (aCarry !== bCarry) return bCarry - aCarry;
+      if (a.sla.priorityRank !== b.sla.priorityRank) {
+        return a.sla.priorityRank - b.sla.priorityRank;
+      }
+      return a.orderNumber.localeCompare(b.orderNumber);
+    });
+
+    // Resolve vehicle assignment for this round
+    let chosenVehicle: FleetVehicle | undefined;
+    let matchReason: TripVehicleMatchReason = 'unassigned';
+    let matchLabel = 'รอเลือกรถ';
+    let fallbackDriverName = '';
+
+    const explicitVehId = tripVehicleOverrides[roundName];
+    if (explicitVehId && fleetById.has(explicitVehId)) {
+      chosenVehicle = fleetById.get(explicitVehId);
+      matchReason = 'manual';
+      matchLabel = 'กำหนดรถเอง';
+    } else {
+      // Check persisted driver/plate on orders in this round
+      const driverCounts = new Map<string, number>();
+      for (const ord of orders) {
+        const drv = String(ord.assignedDriver || '').trim();
+        if (drv) {
+          driverCounts.set(drv, (driverCounts.get(drv) || 0) + 1);
+        }
+      }
+      const topPersistedDriver = Array.from(driverCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+      if (topPersistedDriver) {
+        fallbackDriverName = topPersistedDriver;
+        const normDrv = topPersistedDriver.toLowerCase();
+        const matchedPersistedVeh = fleetVehicles.find(
+          (v) =>
+            String(v.driverName || '').trim().toLowerCase() === normDrv ||
+            String(v.plateNumber || '').trim().toLowerCase() === normDrv
+        );
+        if (matchedPersistedVeh) {
+          chosenVehicle = matchedPersistedVeh;
+          matchReason = 'route_primary';
+          matchLabel = 'รถที่บันทึกไว้';
+        }
+      }
+
+      if (!chosenVehicle && availableFleet.length > 0) {
+        const roundMatched = availableFleet.find(
+          (v) =>
+            !usedVehicleIds.has(v.id) &&
+            (v.assignedRoutes || []).some((rt) => resolveSalesDeliveryRound(rt) === roundName)
+        );
+        const freeVeh =
+          roundMatched || availableFleet.find((v) => !usedVehicleIds.has(v.id));
+        if (freeVeh) {
+          chosenVehicle = freeVeh;
+          matchReason = roundMatched ? 'route_primary' : 'overflow_free';
+          matchLabel = roundMatched ? 'รถประจำรอบ' : 'รถงานเซลล์พร้อมวิ่ง';
+        }
+      }
+    }
+
+    if (chosenVehicle) {
+      usedVehicleIds.add(chosenVehicle.id);
+    }
+
+    const maxStops = chosenVehicle?.maxStopsPerDay ?? defaultMaxStops;
+    const maxPacks = chosenVehicle?.maxPacksPerDay ?? defaultMaxPacks;
+
+    let totalPacks = 0;
+    let totalUnits = 0;
+    let criticalCount = 0;
+    let dueSoonCount = 0;
+    let normalCount = 0;
+    let taxInvoiceCount = 0;
+    const postalSet = new Set<string>();
+    const districtSet = new Set<string>();
+    const skuMap = new Map<string, { sku: string; productName: string; units: number; packs: number }>();
+
+    for (const ord of orders) {
+      totalPacks += ord.totalPacks;
+      totalUnits += ord.totalQuantity;
+      if (ord.sla.priority === 'critical' || ord.sla.isOverdue) criticalCount++;
+      else if (ord.sla.priority === 'due_soon') dueSoonCount++;
+      else normalCount++;
+      if (ord.noteFlags?.needsTaxInvoice) taxInvoiceCount++;
+      if (ord.postalCode && ord.postalCode !== 'MASKED' && ord.postalCode !== 'UNKNOWN') {
+        postalSet.add(ord.postalCode);
+      }
+      if (ord.city && !/^\*+$/.test(ord.city)) {
+        const cleanCity = ord.city.split('/')[0].trim();
+        if (cleanCity) districtSet.add(cleanCity);
+      }
+      for (const item of ord.items) {
+        const key = (item.sku || item.productName || 'UNKNOWN').trim();
+        const prev = skuMap.get(key);
+        if (prev) {
+          prev.units += item.quantity;
+          prev.packs += item.totalPacks;
+        } else {
+          skuMap.set(key, {
+            sku: item.sku || key,
+            productName: item.productName || key,
+            units: item.quantity,
+            packs: item.totalPacks,
+          });
+        }
+      }
+    }
+
+    const stopCount = orders.length;
+    const stopsRatio = maxStops > 0 ? stopCount / maxStops : 0;
+    const packsRatio = maxPacks > 0 ? totalPacks / maxPacks : 0;
+
+    trips.push({
+      tripId: roundName,
+      baseZone: roundName,
+      tripIndex: idx + 1,
+      vehicleId: chosenVehicle?.id || '',
+      vehiclePlate: chosenVehicle?.plateNumber || '',
+      driverName: chosenVehicle?.driverName || fallbackDriverName || '',
+      matchReason,
+      matchLabel,
+      maxStops,
+      maxPacks,
+      orders,
+      stopCount,
+      totalPacks,
+      totalUnits,
+      criticalCount,
+      dueSoonCount,
+      normalCount,
+      taxInvoiceCount,
+      postalCodes: Array.from(postalSet).sort(),
+      districts: Array.from(districtSet),
+      skuSummary: Array.from(skuMap.values()).sort((a, b) => b.packs - a.packs),
+      stopsRatio,
+      packsRatio,
+      isOverStops: stopCount > maxStops,
+      isOverPacks: totalPacks > maxPacks,
+    });
+  });
+
+  return trips;
 }
 
 export const SAMPLE_ONLINE_CSV_PATH =
@@ -2893,25 +3147,22 @@ export function buildExportOnlinePlanCsv(
 }
 
 function getLocalIsoDateToday(): string {
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
+  return getTodayThailandDateIso();
 }
 
 function formatThaiOrderTimeShort(isoOrDate?: string): string {
-  const d = isoOrDate ? new Date(isoOrDate) : new Date();
+  const d = isoOrDate ? parseDateRobust(isoOrDate) : new Date();
   if (Number.isNaN(d.getTime())) return '';
+  const bkk = new Date(d.getTime() + 7 * 60 * 60 * 1000);
   const months = [
     'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
     'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
   ];
-  const day = String(d.getDate()).padStart(2, '0');
-  const month = months[d.getMonth()] || '';
-  const year = d.getFullYear();
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mi = String(d.getMinutes()).padStart(2, '0');
+  const day = String(bkk.getUTCDate()).padStart(2, '0');
+  const month = months[bkk.getUTCMonth()] || '';
+  const year = bkk.getUTCFullYear();
+  const hh = String(bkk.getUTCHours()).padStart(2, '0');
+  const mi = String(bkk.getUTCMinutes()).padStart(2, '0');
   return `${day} ${month} ${year} ${hh}:${mi}`;
 }
 
@@ -3178,59 +3429,111 @@ function parseThaiOrderTimeToIso(
   planDate?: string,
   updatedAt?: string
 ): string {
-  const raw = String(orderTime || '').trim();
+  const toUtcPlus7Iso = (
+    year: number,
+    month1To12: number,
+    day: number,
+    hh = 9,
+    mi = 0,
+    ss = 0
+  ): string | null => {
+    if (year < 2000 || year > 2100 || month1To12 < 1 || month1To12 > 12 || day < 1 || day > 31) {
+      return null;
+    }
+    const safeH = Math.min(23, Math.max(0, Number.isFinite(hh) ? hh : 0));
+    const safeM = Math.min(59, Math.max(0, Number.isFinite(mi) ? mi : 0));
+    const safeS = Math.min(59, Math.max(0, Number.isFinite(ss) ? ss : 0));
+    const iso = `${year}-${String(month1To12).padStart(2, '0')}-${String(day).padStart(2, '0')}T${String(safeH).padStart(2, '0')}:${String(safeM).padStart(2, '0')}:${String(safeS).padStart(2, '0')}+07:00`;
+    const check = new Date(iso);
+    return Number.isNaN(check.getTime()) ? null : iso;
+  };
+
+  const normalizeOrderYear = (rawYear: number): number => {
+    if (rawYear >= 2400) return rawYear - 543;
+    if (rawYear >= 100) return rawYear;
+    // 2-digit year: >= 40 is Thai BE short year (e.g. 69 -> 2569 -> 2026), < 40 is CE (e.g. 26 -> 2026)
+    return rawYear >= 40 ? 2500 + rawYear - 543 : 2000 + rawYear;
+  };
+
+  const raw = String(orderTime || '').trim().replace(/^'+/, '');
   if (raw) {
-    // 1. Thai short format produced by formatThaiOrderTimeShort: "06 ธ.ค. 2026 14:30"
+    // 1. Thai short/full format: "06 ธ.ค. 2026 14:30" or "06 ธ.ค. 69 14:30" or "06 ธ.ค. 2569"
     const thaiMatch = raw.match(
-      /^(\d{1,2})\s+([ก-๙.]+)\s+(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/
+      /^(\d{1,2})\s+([ก-๙.]+)\s+(\d{2,4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/
     );
     if (thaiMatch) {
       const day = Number(thaiMatch[1]);
       const monthIdx = THAI_MONTH_TO_INDEX[thaiMatch[2].trim()];
-      let year = Number(thaiMatch[3]);
-      if (year > 2400) year -= 543;
-      const hh = Number(thaiMatch[4] ?? 9);
-      const mi = Number(thaiMatch[5] ?? 0);
-      const ss = Number(thaiMatch[6] ?? 0);
-      if (monthIdx !== undefined && year >= 2000 && year <= 2100) {
-        const dt = new Date(year, monthIdx, day, hh, mi, ss);
-        if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+      const year = normalizeOrderYear(Number(thaiMatch[3]));
+      const hh = thaiMatch[4] !== undefined ? Number(thaiMatch[4]) : 9;
+      const mi = thaiMatch[5] !== undefined ? Number(thaiMatch[5]) : 0;
+      const ss = thaiMatch[6] !== undefined ? Number(thaiMatch[6]) : 0;
+      if (monthIdx !== undefined) {
+        const res = toUtcPlus7Iso(year, monthIdx + 1, day, hh, mi, ss);
+        if (res) return res;
       }
     }
 
-    // 2. Numeric dd/MM/yyyy HH:mm or dd-MM-yyyy HH:mm
+    // 2. Numeric dd/MM/yyyy HH:mm or dd-MM-yyyy HH:mm (supports 2-digit & 4-digit BE/CE years)
     const dmyMatch = raw.match(
-      /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/
+      /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/
     );
     if (dmyMatch) {
       const day = Number(dmyMatch[1]);
-      const monthIdx = Number(dmyMatch[2]) - 1;
-      let year = Number(dmyMatch[3]);
-      if (year > 2400) year -= 543;
-      const hh = Number(dmyMatch[4] ?? 9);
-      const mi = Number(dmyMatch[5] ?? 0);
-      const ss = Number(dmyMatch[6] ?? 0);
-      if (monthIdx >= 0 && monthIdx <= 11 && year >= 2000 && year <= 2100) {
-        const dt = new Date(year, monthIdx, day, hh, mi, ss);
-        if (!Number.isNaN(dt.getTime())) return dt.toISOString();
-      }
+      const month = Number(dmyMatch[2]);
+      const year = normalizeOrderYear(Number(dmyMatch[3]));
+      const hh = dmyMatch[4] !== undefined ? Number(dmyMatch[4]) : 9;
+      const mi = dmyMatch[5] !== undefined ? Number(dmyMatch[5]) : 0;
+      const ss = dmyMatch[6] !== undefined ? Number(dmyMatch[6]) : 0;
+      const res = toUtcPlus7Iso(year, month, day, hh, mi, ss);
+      if (res) return res;
     }
 
-    // 3. Direct ISO / Date parse
-    const direct = new Date(raw);
-    if (!Number.isNaN(direct.getTime())) return direct.toISOString();
+    // 3. ISO with timezone or YYYY-MM-DD (handles GAS Date cells accurately in UTC+7)
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+      const direct = new Date(raw);
+      if (!Number.isNaN(direct.getTime())) return direct.toISOString();
+    }
+    const isoNoTz = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+    if (isoNoTz) {
+      const year = normalizeOrderYear(Number(isoNoTz[1]));
+      const res = toUtcPlus7Iso(
+        year,
+        Number(isoNoTz[2]),
+        Number(isoNoTz[3]),
+        isoNoTz[4] !== undefined ? Number(isoNoTz[4]) : 9,
+        isoNoTz[5] !== undefined ? Number(isoNoTz[5]) : 0,
+        isoNoTz[6] !== undefined ? Number(isoNoTz[6]) : 0
+      );
+      if (res) return res;
+    }
+
+    // 4. Generic robust fallback (Sheets serial number, etc.)
+    const dateIso = getThailandDateIso(raw);
+    if (dateIso) {
+      const [y, m, d] = dateIso.split('-').map(Number);
+      const res = toUtcPlus7Iso(y, m, d, 9, 0, 0);
+      if (res) return res;
+    }
   }
 
-  // Fallback to planDate (YYYY-MM-DD)
-  const planMatch = String(planDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (planMatch) {
-    const dt = new Date(Number(planMatch[1]), Number(planMatch[2]) - 1, Number(planMatch[3]), 9, 0, 0);
-    if (!Number.isNaN(dt.getTime())) return dt.toISOString();
+  // Fallback to updatedAt BEFORE planDate (because planDate is requestedDeliveryDate, often tomorrow!)
+  const rawUpd = String(updatedAt || '').trim();
+  if (rawUpd) {
+    const updIso = getThailandDateIso(rawUpd);
+    if (updIso) {
+      const parsedUpd = parseDateRobust(rawUpd);
+      if (!Number.isNaN(parsedUpd.getTime())) return parsedUpd.toISOString();
+    }
   }
 
-  // Fallback to updatedAt
-  const upd = updatedAt ? new Date(updatedAt) : null;
-  if (upd && !Number.isNaN(upd.getTime())) return upd.toISOString();
+  // Last fallback to planDate (YYYY-MM-DD)
+  const planIso = getThailandDateIso(planDate);
+  if (planIso) {
+    const [y, m, d] = planIso.split('-').map(Number);
+    const res = toUtcPlus7Iso(y, m, d, 9, 0, 0);
+    if (res) return res;
+  }
 
   return new Date().toISOString();
 }

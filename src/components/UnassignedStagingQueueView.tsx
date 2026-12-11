@@ -27,9 +27,12 @@ import {
   DEFAULT_VEHICLE_MAX_STOPS,
   OnlineGroupedOrder,
   PlannedTruckTrip,
+  SALES_DELIVERY_ROUNDS,
+  SalesDeliveryRoundName,
   SlaPriorityLevel,
   compareZoneNumberFirst,
   isPiggybackSalesRow,
+  suggestSalesRoundForOrder,
 } from '../utils/onlineOrderCsv';
 import { compactThaiAddress } from '../services/onlineDispatchPrint';
 
@@ -157,12 +160,20 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
   isTransferringOrderKey = null,
 }) => {
   const isSalesPlanMode = planMode === 'sales';
-  const [displayLayout, setDisplayLayout] = useState<'zone' | 'flat'>('zone');
+  const [displayLayout, setDisplayLayout] = useState<'zone' | 'flat'>(() =>
+    planMode === 'sales' ? 'flat' : 'zone'
+  );
   const [zoneFilter, setZoneFilter] = useState<string>('ALL');
   const [selectedOrderKeys, setSelectedOrderKeys] = useState<Set<string>>(() => new Set());
   const [zoneVehicleOverrides, setZoneVehicleOverrides] = useState<Record<string, string>>({});
   const [bulkVehicleOverride, setBulkVehicleOverride] = useState<string | null>(null);
   const [expandedZones, setExpandedZones] = useState<Record<string, boolean>>({});
+  const [salesBulkRound, setSalesBulkRound] = useState<SalesDeliveryRoundName>(
+    SALES_DELIVERY_ROUNDS[0]
+  );
+  const [salesOrderRoundOverrides, setSalesOrderRoundOverrides] = useState<
+    Record<string, SalesDeliveryRoundName>
+  >({});
 
   // Prune selection when orders are matched/removed
   useEffect(() => {
@@ -597,15 +608,39 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
   ]);
 
   const effectiveBulkVehicleValue =
-    bulkVehicleOverride !== null ? bulkVehicleOverride : bulkVehicleSelection.defaultVehicleId;
+    bulkVehicleOverride !== null
+      ? bulkVehicleOverride
+      : isSalesPlanMode
+      ? '__AUTO__'
+      : bulkVehicleSelection.defaultVehicleId;
+
+  const salesRoundSummary = useMemo(() => {
+    return SALES_DELIVERY_ROUNDS.map((roundName) => {
+      const trip = plannedTrips.find((t) => t.tripId === roundName);
+      return {
+        roundName,
+        stopCount: trip?.stopCount || 0,
+        totalPacks: trip?.totalPacks || 0,
+        vehiclePlate: trip?.vehiclePlate || '',
+        driverName: trip?.driverName || '',
+      };
+    });
+  }, [plannedTrips]);
+
+  const getSalesRoundForOrder = (ord: OnlineGroupedOrder): SalesDeliveryRoundName => {
+    return salesOrderRoundOverrides[ord.orderGroupKey] || suggestSalesRoundForOrder(ord);
+  };
 
   const handleConfirmBulkMatch = async () => {
     if (selectedOrders.length === 0) return;
     const chosenVehicleId =
       effectiveBulkVehicleValue === '__AUTO__' ? undefined : effectiveBulkVehicleValue;
     await onMatchOrdersToTrucks(selectedOrders, {
+      overrideTargetRoute: isSalesPlanMode ? salesBulkRound : undefined,
       overrideVehicleId: chosenVehicleId,
-      label: `รายการที่เลือก ${selectedOrders.length} ออเดอร์`,
+      label: isSalesPlanMode
+        ? `${salesBulkRound} (${selectedOrders.length} ออเดอร์)`
+        : `รายการที่เลือก ${selectedOrders.length} ออเดอร์`,
     });
     setSelectedOrderKeys(new Set());
     setBulkVehicleOverride(null);
@@ -702,6 +737,37 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
   };
 
   const renderBulkVehicleOptions = () => {
+    if (isSalesPlanMode) {
+      const statusTag = (v: FleetVehicle) => {
+        if (v.status === 'maintenance') return 'ซ่อมบำรุง';
+        if (v.status === 'inactive') return 'งดใช้งาน';
+        return 'หยุดวิ่งวันนี้';
+      };
+      return (
+        <>
+          <option value="__AUTO__">จัดรถงานเซลล์อัตโนมัติ (ตามรถพร้อมวิ่ง)</option>
+          {availableTodayVehicles.length > 0 && (
+            <optgroup label="รถงานเซลล์พร้อมวิ่งวันนี้">
+              {availableTodayVehicles.map((v) => (
+                <option key={`sales-avail::${v.id}`} value={v.id}>
+                  {formatVehicleOptionLabel(v)}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {unavailableOrInactiveVehicles.length > 0 && (
+            <optgroup label="รถหยุดวิ่งวันนี้ / ซ่อม">
+              {unavailableOrInactiveVehicles.map((v) => (
+                <option key={`sales-unavail::${v.id}`} value={v.id}>
+                  {formatVehicleOptionLabel(v, statusTag(v))}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </>
+      );
+    }
+
     const {
       regularAvailableVehicles,
       otherAvailableVehicles,
@@ -928,13 +994,17 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
               </strong>{' '}
               แพค
             </span>
-            <span className="text-slate-300">·</span>
-            <span>
-              <strong className="font-mono text-sm font-bold text-slate-900">
-                {visibleZoneGroups.length}
-              </strong>{' '}
-              โซนแนะนำ
-            </span>
+            {!isSalesPlanMode && (
+              <>
+                <span className="text-slate-300">·</span>
+                <span>
+                  <strong className="font-mono text-sm font-bold text-slate-900">
+                    {visibleZoneGroups.length}
+                  </strong>{' '}
+                  โซนแนะนำ
+                </span>
+              </>
+            )}
             {totalVisibleUrgentCount > 0 && (
               <>
                 <span className="text-slate-300">·</span>
@@ -958,52 +1028,83 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {zoneGroups.length > 1 && (
-            <select
-              value={zoneFilter}
-              onChange={(e) => setZoneFilter(e.target.value)}
-              aria-label="กรองตามโซนแนะนำ"
-              className="h-8 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 max-w-[210px] cursor-pointer"
-            >
-              <option value="ALL">ทุกโซนแนะนำ ({zoneGroups.length})</option>
-              {zoneGroups.map((g) => (
-                <option key={g.zoneName} value={g.zoneName}>
-                  {g.zoneName} ({g.orders.length})
-                </option>
-              ))}
-            </select>
-          )}
+        {!isSalesPlanMode && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {zoneGroups.length > 1 && (
+              <select
+                value={zoneFilter}
+                onChange={(e) => setZoneFilter(e.target.value)}
+                aria-label="กรองตามโซนแนะนำ"
+                className="h-8 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:border-blue-500 max-w-[210px] cursor-pointer"
+              >
+                <option value="ALL">ทุกโซนแนะนำ ({zoneGroups.length})</option>
+                {zoneGroups.map((g) => (
+                  <option key={g.zoneName} value={g.zoneName}>
+                    {g.zoneName} ({g.orders.length})
+                  </option>
+                ))}
+              </select>
+            )}
 
-          {/* View Switcher: Zone Grouped vs Flat List */}
-          <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl border border-slate-200/80">
-            <button
-              type="button"
-              onClick={() => setDisplayLayout('zone')}
-              className={`h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                displayLayout === 'zone'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>แยกตามโซน</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setDisplayLayout('flat')}
-              className={`h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                displayLayout === 'flat'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <List className="w-3.5 h-3.5" />
-              <span>รายการทั้งหมด</span>
-            </button>
+            {/* View Switcher: Zone Grouped vs Flat List */}
+            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-xl border border-slate-200/80">
+              <button
+                type="button"
+                onClick={() => setDisplayLayout('zone')}
+                className={`h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                  displayLayout === 'zone'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>แยกตามโซน</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDisplayLayout('flat')}
+                className={`h-7 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                  displayLayout === 'flat'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                <span>รายการทั้งหมด</span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
+
+      {/* 3B. Sales Plan 4-Round Load Strip */}
+      {isSalesPlanMode && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2">
+          {salesRoundSummary.map((r, idx) => (
+            <div
+              key={r.roundName}
+              className="bg-white rounded-xl border border-slate-200 px-3 py-2 flex items-center justify-between gap-2 text-xs tabular-nums"
+            >
+              <div className="min-w-0">
+                <div className="font-bold text-slate-900 truncate">
+                  {idx + 1}. {r.roundName}
+                </div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  {r.vehiclePlate
+                    ? `${r.vehiclePlate}${r.driverName ? ` · ${r.driverName}` : ''}`
+                    : 'ยังไม่กำหนดรถ'}
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="font-mono font-bold text-[#0F766E]">{r.stopCount} จุด</div>
+                <div className="font-mono text-[11px] text-slate-500">
+                  {r.totalPacks.toLocaleString()} แพค
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* 4. Sticky Multi-Select Bulk Matching Bar */}
       {selectedOrders.length > 0 && (
@@ -1024,6 +1125,22 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isSalesPlanMode && (
+              <select
+                value={salesBulkRound}
+                onChange={(e) => setSalesBulkRound(e.target.value as SalesDeliveryRoundName)}
+                aria-label="เลือกรอบจัดส่งงานเซลล์"
+                title="เลือกรอบจัดส่ง (4 เที่ยวหลัก)"
+                className="h-8 px-2.5 text-xs font-semibold bg-slate-800 border border-teal-500/70 rounded-xl text-white focus:outline-none focus:border-teal-400 cursor-pointer"
+              >
+                {SALES_DELIVERY_ROUNDS.map((roundName) => (
+                  <option key={roundName} value={roundName}>
+                    {roundName}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <select
               value={effectiveBulkVehicleValue}
               onChange={(e) => setBulkVehicleOverride(e.target.value)}
@@ -1038,14 +1155,22 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
               type="button"
               disabled={isMatching}
               onClick={() => void handleConfirmBulkMatch()}
-              className="h-8 px-3.5 rounded-xl bg-[#1D4ED8] hover:bg-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap tabular-nums"
+              className={`h-8 px-3.5 rounded-xl text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap tabular-nums ${
+                isSalesPlanMode
+                  ? 'bg-[#0F766E] hover:bg-teal-700'
+                  : 'bg-[#1D4ED8] hover:bg-blue-600'
+              }`}
             >
               {isMatching ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Truck className="w-3.5 h-3.5" />
               )}
-              <span>จับคู่รถ ({selectedOrders.length})</span>
+              <span>
+                {isSalesPlanMode
+                  ? `จัดลงรอบที่เลือก (${selectedOrders.length})`
+                  : `จับคู่รถ (${selectedOrders.length})`}
+              </span>
             </button>
 
             <button
@@ -1114,8 +1239,8 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
             </button>
           )}
         </div>
-      ) : displayLayout === 'zone' ? (
-        /* 6A. ZONE-GROUPED VIEW */
+      ) : !isSalesPlanMode && displayLayout === 'zone' ? (
+        /* 6A. ZONE-GROUPED VIEW (Online Delivery Plan only) */
         <div className="space-y-3">
           {visibleZoneGroups.map((zone) => {
             const isExpanded = Boolean(expandedZones[zone.zoneName]);
@@ -1627,7 +1752,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
           })}
         </div>
       ) : (
-        /* 6B. FLAT LIST VIEW */
+        /* 6B. FLAT LIST VIEW (Default 4-Round Staging Table for Sales Plan; Optional Flat View for Online Plan) */
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
@@ -1642,13 +1767,19 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                       className="w-4 h-4 rounded border-slate-300 text-[#1D4ED8] focus:ring-blue-500 cursor-pointer"
                     />
                   </th>
-                  <th className="py-2.5 px-2">เลขออเดอร์</th>
-                  <th className="py-2.5 px-2">โซน / สายแนะนำ</th>
+                  <th className="py-2.5 px-2">
+                    {isSalesPlanMode ? 'เลขออเดอร์ / ทีมเซลล์' : 'เลขออเดอร์'}
+                  </th>
+                  <th className="py-2.5 px-2">
+                    {isSalesPlanMode ? 'เลือกรอบจัดส่ง (4 เที่ยว)' : 'โซน / สายแนะนำ'}
+                  </th>
                   <th className="py-2.5 px-2">ผู้รับ / ที่อยู่</th>
                   <th className="py-2.5 px-2">สินค้า</th>
                   <th className="py-2.5 px-2 text-right">แพค</th>
-                  <th className="py-2.5 px-2">SLA</th>
-                  <th className="py-2.5 pl-2 pr-4 text-right">จัดลงรถ</th>
+                  {!isSalesPlanMode && <th className="py-2.5 px-2">SLA</th>}
+                  <th className="py-2.5 pl-2 pr-4 text-right">
+                    {isSalesPlanMode ? 'จัดลงเที่ยว' : 'จัดลงรถ'}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1660,6 +1791,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                   const deferReasonText =
                     ord.carryoverMeta.reason || ord.carryoverMeta.deferredReason || '';
                   const suggestedZone = getZoneForPostal(ord.postalCode);
+                  const chosenSalesRound = getSalesRoundForOrder(ord);
                   const { inlineLabel, tooltip } = resolveProductDisplay(ord);
                   const compactAddr = compactThaiAddress(ord.address, ord.city, ord.postalCode);
 
@@ -1708,12 +1840,34 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                           </div>
                         )}
                       </td>
-                      <td className="py-2 px-2 min-w-[150px] max-w-[220px]">
-                        <div className="font-semibold text-slate-800 truncate">{suggestedZone}</div>
-                        <div className="text-[11px] font-mono text-[#1D4ED8] tabular-nums inline-flex items-center gap-1">
-                          <MapPin className="w-3 h-3" />
-                          <span>{ord.postalCode}</span>
-                        </div>
+                      <td className="py-2 px-2 min-w-[175px] max-w-[230px]">
+                        {isSalesPlanMode ? (
+                          <select
+                            value={chosenSalesRound}
+                            onChange={(e) =>
+                              setSalesOrderRoundOverrides((prev) => ({
+                                ...prev,
+                                [ord.orderGroupKey]: e.target.value as SalesDeliveryRoundName,
+                              }))
+                            }
+                            aria-label={`เลือกรอบจัดส่งสำหรับ ${ord.orderNumber}`}
+                            className="h-7 w-full px-2 text-[11px] font-semibold bg-teal-50/60 border border-teal-200 rounded-lg text-slate-800 focus:outline-none focus:border-[#0F766E] cursor-pointer"
+                          >
+                            {SALES_DELIVERY_ROUNDS.map((roundName) => (
+                              <option key={roundName} value={roundName}>
+                                {roundName}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <>
+                            <div className="font-semibold text-slate-800 truncate">{suggestedZone}</div>
+                            <div className="text-[11px] font-mono text-[#1D4ED8] tabular-nums inline-flex items-center gap-1">
+                              <MapPin className="w-3 h-3" />
+                              <span>{ord.postalCode}</span>
+                            </div>
+                          </>
+                        )}
                       </td>
                       <td className="py-2 px-2 min-w-[180px] max-w-[280px]">
                         <div className="font-semibold text-slate-800 truncate">
@@ -1734,11 +1888,13 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                           {ord.totalPacks}
                         </span>
                       </td>
-                      <td className="py-2 px-2 whitespace-nowrap tabular-nums">
-                        <span className={`text-[11px] ${getSlaTextClasses(ord.sla.priority)}`}>
-                          {ord.sla.shortLabel || '-'}
-                        </span>
-                      </td>
+                      {!isSalesPlanMode && (
+                        <td className="py-2 px-2 whitespace-nowrap tabular-nums">
+                          <span className={`text-[11px] ${getSlaTextClasses(ord.sla.priority)}`}>
+                            {ord.sla.shortLabel || '-'}
+                          </span>
+                        </td>
+                      )}
                       <td className="py-2 pl-2 pr-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5">
                           {isSalesPlanMode && onTransferOrderToPiggyback && (
@@ -1762,12 +1918,19 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                             disabled={isMatching || isTransferringOrderKey !== null}
                             onClick={() =>
                               void onMatchOrdersToTrucks([ord], {
-                                label: `ออเดอร์ ${ord.orderNumber}`,
+                                overrideTargetRoute: isSalesPlanMode ? chosenSalesRound : undefined,
+                                label: isSalesPlanMode
+                                  ? `${chosenSalesRound} · ${ord.orderNumber}`
+                                  : `ออเดอร์ ${ord.orderNumber}`,
                               })
                             }
-                            className="h-7 px-2.5 rounded-lg bg-white hover:bg-blue-50 text-[#1D4ED8] border border-slate-200 hover:border-blue-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            className={`h-7 px-2.5 rounded-lg bg-white border text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                              isSalesPlanMode
+                                ? 'hover:bg-teal-50 text-[#0F766E] border-teal-200 hover:border-teal-400'
+                                : 'hover:bg-blue-50 text-[#1D4ED8] border-slate-200 hover:border-blue-300'
+                            }`}
                           >
-                            จับคู่ลงรถ
+                            {isSalesPlanMode ? 'จัดลงรอบ' : 'จับคู่ลงรถ'}
                           </button>
                         </div>
                       </td>

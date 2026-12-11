@@ -1,7 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Order, OrderStatus, StaffUser } from '../types';
 import { getLineShareUrl } from '../services/lineNotify';
-import { parseDateRobust } from '../utils/dateUtils';
+import {
+  formatThaiDateShort,
+  getOffsetThailandDateIso,
+  getThailandDateIso,
+  getTodayThailandDateIso,
+} from '../utils/dateUtils';
 import {
   getDataScope,
   getSalesDivisionLabel,
@@ -130,29 +135,18 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
         }
       }
 
-      // Date filter
+      // Date filter (strict Thailand UTC+7 calendar date comparison)
       if (dateFilter !== 'all') {
-        const ordDate = parseDateRobust(ord.createdAt);
-        const today = new Date();
+        const ordIso = getThailandDateIso(ord.createdAt);
+        if (!ordIso) return false;
+        const todayIso = getTodayThailandDateIso();
         if (dateFilter === 'today') {
-          const isToday =
-            ordDate.getDate() === today.getDate() &&
-            ordDate.getMonth() === today.getMonth() &&
-            ordDate.getFullYear() === today.getFullYear();
-          if (!isToday) return false;
+          if (ordIso !== todayIso) return false;
         } else if (dateFilter === 'yesterday') {
-          const yesterday = new Date(today);
-          yesterday.setDate(today.getDate() - 1);
-          const isYesterday =
-            ordDate.getDate() === yesterday.getDate() &&
-            ordDate.getMonth() === yesterday.getMonth() &&
-            ordDate.getFullYear() === yesterday.getFullYear();
-          if (!isYesterday) return false;
+          const yesterdayIso = getOffsetThailandDateIso(-1);
+          if (ordIso !== yesterdayIso) return false;
         } else if (dateFilter === 'this_month') {
-          const isThisMonth =
-            ordDate.getMonth() === today.getMonth() &&
-            ordDate.getFullYear() === today.getFullYear();
-          if (!isThisMonth) return false;
+          if (!ordIso.startsWith(todayIso.slice(0, 7))) return false;
         }
       }
 
@@ -595,12 +589,8 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
                         {order.orderNumber}
                       </span>
                       <span>•</span>
-                      <span>
-                        {parseDateRobust(order.createdAt).toLocaleDateString('th-TH', {
-                          day: 'numeric',
-                          month: 'short',
-                          year: '2-digit',
-                        })}
+                      <span className="tabular-nums">
+                        {formatThaiDateShort(order.createdAt, { shortYear: true })}
                       </span>
                       <span>•</span>
                       <span className="text-slate-600 font-medium">

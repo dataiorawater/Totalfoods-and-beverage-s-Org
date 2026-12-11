@@ -40,6 +40,7 @@ import {
   RouteScheduleActionType,
 } from '../types';
 import { getRouteScheduleActionLabelThai } from '../services/googleSheets';
+import { resolveCheckInDateIso } from '../utils/dateUtils';
 import {
   THAI_DAYS,
   THAI_MONTHS,
@@ -409,16 +410,7 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
             return;
           }
         }
-        let matchDate = false;
-        if (ci.createdAt) {
-          const dIso = ci.createdAt.slice(0, 10);
-          if (dIso === dateStr) matchDate = true;
-        }
-        if (!matchDate && ci.timestampStr) {
-          const cellDayNum = String(cell.dayNumber).padStart(2, '0');
-          if (ci.timestampStr.includes(cellDayNum)) matchDate = true;
-        }
-        if (matchDate) {
+        if (resolveCheckInDateIso(ci) === dateStr) {
           completed++;
         }
       });
