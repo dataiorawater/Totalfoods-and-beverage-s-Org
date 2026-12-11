@@ -33,7 +33,7 @@ import {
 import {
   deleteDriverDailyExpenseLogFromSheet,
   fetchDriverDailyExpenseLogsFromSheet,
-  fetchOnlineDeliveryPlanFromSheet,
+  fetchAllDeliveryPlansFromSheet,
   fetchOnlineDeliveryPodsFromSheet,
   loadLocalDriverDailyExpenseLogs,
   loadLocalOnlineDeliveryPods,
@@ -412,7 +412,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       setLoadError(null);
       try {
         const [planRows, remotePods, remoteLogs] = await Promise.all([
-          fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId).catch(() => []),
+          fetchAllDeliveryPlansFromSheet(onlineOpsSpreadsheetId).catch(() => []),
           fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId, { throwOnError: true }).catch(
             () => null
           ),

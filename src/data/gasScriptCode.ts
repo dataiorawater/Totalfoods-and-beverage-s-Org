@@ -194,7 +194,14 @@ function doPost(e) {
       const opsBook = openBook(onlineOpsSid);
       const onlineBook = openBook(onlineSid);
 
-      const planHit = opsBook ? findRowsInTab(opsBook, "OnlineDeliveryPlan", 2, false) : null;
+      const onlinePlanHit = opsBook ? findRowsInTab(opsBook, "OnlineDeliveryPlan", 2, false) : null;
+      const salesPlanHit = opsBook ? findRowsInTab(opsBook, "SalesDeliveryPlan", 2, false) : null;
+      const planHit =
+        onlinePlanHit && onlinePlanHit.rows.length > 0
+          ? onlinePlanHit
+          : salesPlanHit && salesPlanHit.rows.length > 0
+          ? salesPlanHit
+          : onlinePlanHit || salesPlanHit;
       const podHit = opsBook ? findRowsInTab(opsBook, "OnlineDeliveryPOD", 3, false) : null;
       const completedHit = onlineBook ? findRowsInTab(onlineBook, "Completed_Jobs", 1, false) : null;
       const activeHit = onlineBook ? findRowsInTab(onlineBook, "Jobs", 1, false) : null;

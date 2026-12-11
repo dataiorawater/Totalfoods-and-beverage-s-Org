@@ -7,8 +7,13 @@ import { parseUrgentCancelMeta } from './urgentCancelUtils';
 export const SALES_MOTOCYCLE_PLATFORM = 'Sales Motocycle';
 export const SALES_PREORDER_PLATFORM = 'Sales Preorder';
 export const SALES_MOTOCYCLE_ORDER_PREFIX = 'MC-';
+export const SALES_DELIVERY_MIN_PAID_PACKS = 400;
 export const MC_PULLED_TAG = '[ดึงเข้าแผนแล้ว]';
 const MC_PULLED_TAG_REGEX = /\[ดึงเข้าแผนแล้ว\]/g;
+export const MANUAL_PIGGYBACK_TAG = '[ย้ายไปงานพ่วง]';
+const MANUAL_PIGGYBACK_TAG_REGEX = /\[ย้ายไปงานพ่วง\]/g;
+export const MANUAL_SALES_PLAN_TAG = '[ย้ายเข้าแผนเซลล์]';
+const MANUAL_SALES_PLAN_TAG_REGEX = /\[ย้ายเข้าแผนเซลล์\]/g;
 
 export function isSalesMotocyclePlatform(platform?: string): boolean {
   const norm = String(platform || '').trim().toLowerCase();
@@ -53,6 +58,41 @@ export function stripMcPulledTag(sellerNote?: string): string {
 export function stampMcPulledTag(sellerNote?: string): string {
   const base = stripMcPulledTag(sellerNote);
   return base ? `${base} ${MC_PULLED_TAG}` : MC_PULLED_TAG;
+}
+
+export function hasManualPiggybackTag(sellerNote?: string): boolean {
+  return String(sellerNote || '').includes(MANUAL_PIGGYBACK_TAG);
+}
+
+export function stripManualPlanTransferTags(sellerNote?: string): string {
+  return String(sellerNote || '')
+    .replace(MANUAL_PIGGYBACK_TAG_REGEX, '')
+    .replace(MANUAL_SALES_PLAN_TAG_REGEX, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function stampManualPiggybackTag(sellerNote?: string): string {
+  const base = stripManualPlanTransferTags(stripMcPulledTag(sellerNote));
+  return base ? `${base} ${MANUAL_PIGGYBACK_TAG}` : MANUAL_PIGGYBACK_TAG;
+}
+
+export function stampManualSalesPlanTag(sellerNote?: string): string {
+  const base = stripManualPlanTransferTags(sellerNote);
+  return base ? `${base} ${MANUAL_SALES_PLAN_TAG}` : MANUAL_SALES_PLAN_TAG;
+}
+
+export function isFreebieOnlineOrderRow(row?: {
+  sku?: string;
+  productName?: string;
+} | null): boolean {
+  if (!row) return false;
+  const sku = String(row.sku || '').trim().toUpperCase();
+  const name = String(row.productName || '').trim();
+  return (
+    sku.includes('-FREE') ||
+    /^\[(?:ของแถม|แถมฟรี)\]/i.test(name)
+  );
 }
 
 /**
@@ -425,6 +465,8 @@ export interface OnlineOrderRawRow {
   updatedAt?: string;
   sheetsRowIndex?: number;
   source?: 'sheets' | 'upload' | 'sample' | 'local_carryover';
+  /** Originating Google Sheets tab name (e.g. 'OnlineDeliveryPlan' or 'SalesDeliveryPlan') */
+  sourceSheetTab?: string;
 }
 
 export interface OnlineOrderItem {
@@ -465,6 +507,8 @@ export interface OnlineGroupedOrder {
   missingFromLatestUpload: boolean;
   sheetsRowIndices: number[];
   isSavedToSheets: boolean;
+  /** Originating Google Sheets tab name (e.g. 'OnlineDeliveryPlan' or 'SalesDeliveryPlan') */
+  sourceSheetTab?: string;
 }
 
 export function isScientificNotationOrderId(orderNumber: string): boolean {
@@ -1794,6 +1838,7 @@ export function groupOnlineOrdersByPostalCode(
         missingFromLatestUpload: Boolean(row.missingFromLatestUpload),
         sheetsRowIndices: row.sheetsRowIndex ? [row.sheetsRowIndex] : [],
         isSavedToSheets: Boolean(row.sheetsRowIndex),
+        sourceSheetTab: row.sourceSheetTab,
       });
     } else {
       const seenItems = seenItemKeysByGroup.get(groupKey) || new Set<string>();
@@ -1813,6 +1858,9 @@ export function groupOnlineOrdersByPostalCode(
       if (row.sheetsRowIndex && !existing.sheetsRowIndices.includes(row.sheetsRowIndex)) {
         existing.sheetsRowIndices.push(row.sheetsRowIndex);
         existing.isSavedToSheets = true;
+      }
+      if (!existing.sourceSheetTab && row.sourceSheetTab) {
+        existing.sourceSheetTab = row.sourceSheetTab;
       }
       if (row.missingFromLatestUpload && !isDuplicateLine) {
         existing.missingFromLatestUpload = true;
@@ -3492,5 +3540,48 @@ export function buildSalesOrdersFromOnlineDeliveryPlanRows(
 
   return reconstructed;
 }
+
+/**
+ * Sums total water packs across PAID / MAIN product rows only (strictly excludes freebie rows).
+ */
+export function calculateRowsPaidMainPacks(
+  rows: OnlineOrderRawRow[],
+  skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
+): number {
+  let total = 0;
+  for (const raw of rows || []) {
+    if (isFreebieOnlineOrderRow(raw)) continue;
+    const enriched = enrichOnlineOrderRow(raw, skuRules);
+    if (enriched.isNonWater) continue;
+    total += Math.max(0, Number(enriched.totalPacks) || 0);
+  }
+  return total;
+}
+
+/**
+ * Calculates total paid/main-product packs for a Sales Order (strictly excluding `order.freebies`),
+ * using the same SKU pack-multiplier rules as the delivery planner.
+ */
+export function calculateSalesOrderPaidMainPacks(
+  order: Order,
+  products: Product[] = [],
+  skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
+): number {
+  const built = buildOnlineDeliveryPlanRowsFromSalesOrder(order, products);
+  return calculateRowsPaidMainPacks(built.rows, skuRules);
+}
+
+/**
+ * Returns true if a Sales Order meets the >= 400 paid main-product packs threshold
+ * to route directly into the "แผนจัดส่งงานเซลล์" (SalesDeliveryPlan) tab.
+ */
+export function qualifiesForSalesDeliveryPlan(
+  order: Order,
+  products: Product[] = [],
+  skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
+): boolean {
+  return calculateSalesOrderPaidMainPacks(order, products, skuRules) >= SALES_DELIVERY_MIN_PAID_PACKS;
+}
+
 
 

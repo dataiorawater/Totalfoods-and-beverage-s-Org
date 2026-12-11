@@ -25,7 +25,7 @@ import {
   StaffUser,
 } from '../types';
 import {
-  fetchOnlineDeliveryPlanFromSheet,
+  fetchAllDeliveryPlansFromSheet,
   fetchOnlineDeliveryPodsFromSheet,
   fetchOnlineTaxInvoicesFromSheet,
   loadLocalOnlineDeliveryPods,
@@ -235,7 +235,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
       setLoadError(null);
       try {
         const [planRows, remotePodsResult, remoteTax] = await Promise.all([
-          fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId),
+          fetchAllDeliveryPlansFromSheet(onlineOpsSpreadsheetId),
           fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId, { throwOnError: true }).catch(
             () => null
           ),

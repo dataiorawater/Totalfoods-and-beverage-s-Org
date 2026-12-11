@@ -37,7 +37,8 @@ import {
   StaffUser,
 } from '../types';
 import {
-  fetchOnlineDeliveryPlanFromSheet,
+  SALES_DELIVERY_PLAN_TAB_NAME,
+  fetchAllDeliveryPlansFromSheet,
   fetchOnlineDeliveryPodsFromSheet,
   fetchOnlineTaxInvoicesFromSheet,
   fetchProductsFromSheet,
@@ -563,7 +564,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       setLoadError(null);
       try {
         const [planRows, remotePodsResult, remoteTax, remoteProducts] = await Promise.all([
-          fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId),
+          fetchAllDeliveryPlansFromSheet(onlineOpsSpreadsheetId),
           fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId, { throwOnError: true }).catch(
             () => null
           ),
@@ -2241,6 +2242,12 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
                         >
                           {ord.platform}
                         </span>
+                        {ord.sourceSheetTab === SALES_DELIVERY_PLAN_TAB_NAME && (
+                          <>
+                            <span className="text-slate-300">·</span>
+                            <span className="font-bold text-[#0F766E]">แผนงานเซลล์</span>
+                          </>
+                        )}
                         {ord.carryoverMeta.isCarryover && (
                           <>
                             <span className="text-slate-300">·</span>

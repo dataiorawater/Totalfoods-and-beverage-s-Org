@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   Check,
   CheckSquare,
@@ -78,6 +79,9 @@ interface UnassignedStagingQueueViewProps {
   ) => Promise<void>;
   resolveProductDisplay: (ord: OnlineGroupedOrder) => { inlineLabel: string; tooltip: string };
   renderOrderTaxBadge: (ord: OnlineGroupedOrder) => React.ReactNode;
+  planMode?: 'online' | 'sales';
+  onTransferOrderToPiggyback?: (order: OnlineGroupedOrder) => Promise<void>;
+  isTransferringOrderKey?: string | null;
 }
 
 interface StagingZoneGroup {
@@ -148,7 +152,11 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
   onPullPriorDayUnassigned,
   resolveProductDisplay,
   renderOrderTaxBadge,
+  planMode = 'online',
+  onTransferOrderToPiggyback,
+  isTransferringOrderKey = null,
 }) => {
+  const isSalesPlanMode = planMode === 'sales';
   const [displayLayout, setDisplayLayout] = useState<'zone' | 'flat'>('zone');
   const [zoneFilter, setZoneFilter] = useState<string>('ALL');
   const [selectedOrderKeys, setSelectedOrderKeys] = useState<Set<string>>(() => new Set());
@@ -765,7 +773,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
   return (
     <div className="space-y-4">
       {/* 1. Latest BigSeller Upload Confirmation Banner */}
-      {lastUploadSummary && (
+      {!isSalesPlanMode && lastUploadSummary && (
         <div className="bg-white rounded-2xl border border-emerald-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center shrink-0 mt-0.5">
@@ -890,10 +898,14 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
             </div>
             <div>
               <div className="font-bold text-slate-900">
-                คิวรอจัดแผน (BigSeller) · วันที่ {formatThaiShortDate(selectedPlanDate)}
+                {isSalesPlanMode
+                  ? `คิวรอจัดแผน (งานเซลล์ ≥ 400 แพค) · วันที่ ${formatThaiShortDate(selectedPlanDate)}`
+                  : `คิวรอจัดแผน (BigSeller) · วันที่ ${formatThaiShortDate(selectedPlanDate)}`}
               </div>
               <div className="text-[11px] text-slate-500">
-                ออเดอร์ในหน้านี้ถูกบันทึกพักไว้แล้ว ยังไม่ถูกส่งไปหน้าพนักงานขับรถจนกว่าจะกดจับคู่ลงรถ
+                {isSalesPlanMode
+                  ? 'ออเดอร์งานเซลล์ (Preorder & Motocycle ≥ 400 แพคสินค้าหลัก) เข้าคิวนี้โดยอัตโนมัติ — กดจับคู่ลงรถเพื่อส่งงานให้คนขับ หรือย้ายสลับไปงานพ่วงได้'
+                  : 'ออเดอร์ในหน้านี้ถูกบันทึกพักไว้แล้ว ยังไม่ถูกส่งไปหน้าพนักงานขับรถจนกว่าจะกดจับคู่ลงรถ'}
               </div>
             </div>
           </div>
@@ -1055,23 +1067,28 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
           </div>
           <div className="space-y-1">
             <h3 className="text-sm font-bold text-slate-900">
-              ไม่มีออเดอร์ BigSeller ค้างในคิวรอจัดแผน
+              {isSalesPlanMode
+                ? 'ไม่มีออเดอร์งานเซลล์ค้างในคิวรอจัดแผน'
+                : 'ไม่มีออเดอร์ BigSeller ค้างในคิวรอจัดแผน'}
             </h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              ออเดอร์ที่อัปโหลดเข้ามารอบวันที่ {formatThaiShortDate(selectedPlanDate)}{' '}
-              ถูกจับคู่ลงรถเรียบร้อยแล้ว หรือยังไม่ได้อัปโหลดไฟล์รอบใหม่
+              {isSalesPlanMode
+                ? `ออเดอร์งานเซลล์รอบวันที่ ${formatThaiShortDate(selectedPlanDate)} ถูกจับคู่ลงรถเรียบร้อยแล้ว หรือยังไม่มีออเดอร์เซลล์ ≥ 400 แพคเข้ามาในรอบนี้`
+                : `ออเดอร์ที่อัปโหลดเข้ามารอบวันที่ ${formatThaiShortDate(selectedPlanDate)} ถูกจับคู่ลงรถเรียบร้อยแล้ว หรือยังไม่ได้อัปโหลดไฟล์รอบใหม่`}
               {!canUseSheets ? ' (โหมดออฟไลน์)' : ''}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onTriggerBigSellerUpload}
-              className="h-9 px-4 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>อัปโหลดไฟล์ BigSeller</span>
-            </button>
+            {!isSalesPlanMode && (
+              <button
+                type="button"
+                onClick={onTriggerBigSellerUpload}
+                className="h-9 px-4 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>อัปโหลดไฟล์ BigSeller</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onSwitchToTruckTab}
@@ -1566,19 +1583,37 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                                 </span>
                               </td>
                               <td className="py-2 pl-2 pr-4 text-right whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  disabled={isMatching}
-                                  onClick={() =>
-                                    void onMatchOrdersToTrucks([ord], {
-                                      overrideVehicleId: selectedVehicleId || undefined,
-                                      label: `ออเดอร์ ${ord.orderNumber}`,
-                                    })
-                                  }
-                                  className="h-7 px-2.5 rounded-lg bg-white hover:bg-blue-50 text-[#1D4ED8] border border-slate-200 hover:border-blue-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                                >
-                                  จับคู่ลงรถ
-                                </button>
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {isSalesPlanMode && onTransferOrderToPiggyback && (
+                                    <button
+                                      type="button"
+                                      disabled={isMatching || isTransferringOrderKey !== null}
+                                      onClick={() => void onTransferOrderToPiggyback(ord)}
+                                      title="ย้ายออเดอร์นี้ไปเข้าแถบงานพ่วงของแผนจัดส่งออนไลน์"
+                                      className="h-7 px-2 rounded-lg bg-white hover:bg-cyan-50 text-cyan-700 border border-slate-200 hover:border-cyan-300 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                    >
+                                      {isTransferringOrderKey === ord.orderGroupKey ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <ArrowLeftRight className="w-3 h-3" />
+                                      )}
+                                      <span>ส่งไปงานพ่วง</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={isMatching || isTransferringOrderKey !== null}
+                                    onClick={() =>
+                                      void onMatchOrdersToTrucks([ord], {
+                                        overrideVehicleId: selectedVehicleId || undefined,
+                                        label: `ออเดอร์ ${ord.orderNumber}`,
+                                      })
+                                    }
+                                    className="h-7 px-2.5 rounded-lg bg-white hover:bg-blue-50 text-[#1D4ED8] border border-slate-200 hover:border-blue-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                  >
+                                    จับคู่ลงรถ
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1705,18 +1740,36 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                         </span>
                       </td>
                       <td className="py-2 pl-2 pr-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={isMatching}
-                          onClick={() =>
-                            void onMatchOrdersToTrucks([ord], {
-                              label: `ออเดอร์ ${ord.orderNumber}`,
-                            })
-                          }
-                          className="h-7 px-2.5 rounded-lg bg-white hover:bg-blue-50 text-[#1D4ED8] border border-slate-200 hover:border-blue-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                        >
-                          จับคู่ลงรถ
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {isSalesPlanMode && onTransferOrderToPiggyback && (
+                            <button
+                              type="button"
+                              disabled={isMatching || isTransferringOrderKey !== null}
+                              onClick={() => void onTransferOrderToPiggyback(ord)}
+                              title="ย้ายออเดอร์นี้ไปเข้าแถบงานพ่วงของแผนจัดส่งออนไลน์"
+                              className="h-7 px-2 rounded-lg bg-white hover:bg-cyan-50 text-cyan-700 border border-slate-200 hover:border-cyan-300 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {isTransferringOrderKey === ord.orderGroupKey ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <ArrowLeftRight className="w-3 h-3" />
+                              )}
+                              <span>ส่งไปงานพ่วง</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isMatching || isTransferringOrderKey !== null}
+                            onClick={() =>
+                              void onMatchOrdersToTrucks([ord], {
+                                label: `ออเดอร์ ${ord.orderNumber}`,
+                              })
+                            }
+                            className="h-7 px-2.5 rounded-lg bg-white hover:bg-blue-50 text-[#1D4ED8] border border-slate-200 hover:border-blue-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            จับคู่ลงรถ
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

@@ -9,20 +9,26 @@ import {
   OnlineDeliveryStatus,
   OnlineOrderRawRow,
   OnlinePostalRouteMapping,
+  SALES_DELIVERY_MIN_PAID_PACKS,
   buildCrossDateOrderSkuKey,
   buildOnlineDeliveryPlanRowsFromSalesOrder,
   buildOnlineRowDedupKey,
   buildOrderGroupKey,
   buildSalesOrdersFromOnlineDeliveryPlanRows,
+  calculateRowsPaidMainPacks,
   findDuplicateOnlinePlanRows,
   getOnlineStatusLabelThai,
+  hasManualPiggybackTag,
   hasMcPulledTag,
   isPendingMcInboxRow,
   isPiggybackSalesRow,
   isSalesMotocycleOrderNumber,
   mapSalesStatusToOnlineStatus,
   parseOnlineStatusFromThai,
+  stampManualPiggybackTag,
+  stampManualSalesPlanTag,
   stampMcPulledTag,
+  stripMcPulledTag,
 } from '../utils/onlineOrderCsv';
 import {
   isPriorDateWithinWindow,
@@ -68,6 +74,7 @@ export const MAINTENANCE_TAB_NAME = 'VehicleMaintenance';
 export const FLEET_VEHICLES_TAB_NAME = 'FleetVehicles';
 export const SYSTEM_CONFIG_TAB_NAME = 'SystemConfig';
 export const ONLINE_DELIVERY_PLAN_TAB_NAME = 'OnlineDeliveryPlan';
+export const SALES_DELIVERY_PLAN_TAB_NAME = 'SalesDeliveryPlan';
 export const ONLINE_POSTAL_ROUTES_TAB_NAME = 'OnlinePostalRoutes';
 export const ONLINE_CUSTOMER_CASES_TAB_NAME = 'OnlineCustomerCases';
 export const ONLINE_ADDRESS_PINS_TAB_NAME = 'OnlineAddressPins';
@@ -114,6 +121,7 @@ export const DOMAIN_SHEET_TABS: Record<SheetDatabaseDomain, readonly string[]> =
   ],
   onlineOps: [
     ONLINE_DELIVERY_PLAN_TAB_NAME,
+    SALES_DELIVERY_PLAN_TAB_NAME,
     ONLINE_POSTAL_ROUTES_TAB_NAME,
     'OnlineDeliveryPOD',
     ONLINE_ADDRESS_PINS_TAB_NAME,
@@ -360,6 +368,7 @@ export interface SharedSystemConfig {
   checkInPhotoFolderId?: string;
   publicTrackingBaseUrl?: string;
   onlineUnavailableVehiclesByDateJson?: string;
+  salesUnavailableVehiclesByDateJson?: string;
   updatedAt?: string;
 }
 
@@ -482,6 +491,8 @@ export const fetchSharedSystemConfig = async (
           config.publicTrackingBaseUrl = value;
         } else if (key === 'onlineUnavailableVehiclesByDate') {
           config.onlineUnavailableVehiclesByDateJson = value;
+        } else if (key === 'salesUnavailableVehiclesByDate') {
+          config.salesUnavailableVehiclesByDateJson = value;
         }
         if (updatedAt && (!config.updatedAt || updatedAt > config.updatedAt)) {
           config.updatedAt = updatedAt;
@@ -499,7 +510,8 @@ export const fetchSharedSystemConfig = async (
         config.storePhotoFolderId ||
         config.checkInPhotoFolderId ||
         config.publicTrackingBaseUrl !== undefined ||
-        config.onlineUnavailableVehiclesByDateJson !== undefined
+        config.onlineUnavailableVehiclesByDateJson !== undefined ||
+        config.salesUnavailableVehiclesByDateJson !== undefined
       ) {
         return config;
       }
@@ -673,6 +685,12 @@ export const saveSharedSystemConfig = async (
     entries.push([
       'onlineUnavailableVehiclesByDate',
       String(config.onlineUnavailableVehiclesByDateJson || '').trim(),
+    ]);
+  }
+  if (config.salesUnavailableVehiclesByDateJson !== undefined) {
+    entries.push([
+      'salesUnavailableVehiclesByDate',
+      String(config.salesUnavailableVehiclesByDateJson || '').trim(),
     ]);
   }
   if (entries.length === 0) return false;
@@ -1932,8 +1950,12 @@ export const deleteOrderFromSheet = async (
   if (isSalesMotocycleOrderNumber(cleanOrderNo)) {
     const onlineOpsId = resolveDomainSpreadsheetId(config, 'onlineOps');
     if (!onlineOpsId) return 0;
-    const existingPlanRows = await fetchOnlineDeliveryPlanFromSheet(onlineOpsId).catch(() => []);
-    const deleteIndices = existingPlanRows
+    const [onlineRows, salesPlanRows] = await Promise.all([
+      fetchOnlineDeliveryPlanFromSheet(onlineOpsId, ONLINE_DELIVERY_PLAN_TAB_NAME).catch(() => []),
+      fetchOnlineDeliveryPlanFromSheet(onlineOpsId, SALES_DELIVERY_PLAN_TAB_NAME).catch(() => []),
+    ]);
+    let deletedTotal = 0;
+    const onlineDeleteIndices = onlineRows
       .filter(
         (r) =>
           String(r.orderNumber || '').trim().toUpperCase() === cleanOrderNo &&
@@ -1941,8 +1963,29 @@ export const deleteOrderFromSheet = async (
           r.sheetsRowIndex >= 2
       )
       .map((r) => r.sheetsRowIndex as number);
-    if (deleteIndices.length === 0) return 0;
-    return await deleteRowsDescending(onlineOpsId, ONLINE_DELIVERY_PLAN_TAB_NAME, deleteIndices);
+    if (onlineDeleteIndices.length > 0) {
+      deletedTotal += await deleteRowsDescending(
+        onlineOpsId,
+        ONLINE_DELIVERY_PLAN_TAB_NAME,
+        onlineDeleteIndices
+      );
+    }
+    const salesDeleteIndices = salesPlanRows
+      .filter(
+        (r) =>
+          String(r.orderNumber || '').trim().toUpperCase() === cleanOrderNo &&
+          typeof r.sheetsRowIndex === 'number' &&
+          r.sheetsRowIndex >= 2
+      )
+      .map((r) => r.sheetsRowIndex as number);
+    if (salesDeleteIndices.length > 0) {
+      deletedTotal += await deleteRowsDescending(
+        onlineOpsId,
+        SALES_DELIVERY_PLAN_TAB_NAME,
+        salesDeleteIndices
+      );
+    }
+    return deletedTotal;
   }
 
   const targetSpreadsheetId = resolveDomainSpreadsheetId(config, 'sales');
@@ -2892,13 +2935,64 @@ const normalizeSheetsPostalCode = (val: unknown): { postalCode: string; rawPosta
   return { postalCode: 'MASKED', rawPostalCode: cleaned || '****', isMasked: true };
 };
 
+const DELIVERY_PLAN_SHEET_HEADERS = [
+  'รอบวันส่ง',
+  'เลขออเดอร์',
+  'แพลตฟอร์ม',
+  'ชื่อผู้รับ',
+  'เบอร์โทร',
+  'ที่อยู่จัดส่ง',
+  'เขต/อำเภอ',
+  'รหัสไปรษณีย์',
+  'ชื่อสินค้า',
+  'SKU',
+  'จำนวน',
+  'หมายเหตุผู้ซื้อ',
+  'หมายเหตุผู้ขาย',
+  'เวลาสั่งซื้อ',
+  'สายรถที่จัด',
+  'พนักงานขับรถ',
+  'สถานะจัดส่ง',
+  'อัปเดตล่าสุด',
+];
+
+const ensuredDeliveryPlanTabs = new Set<string>();
+
+const ensureDeliveryPlanTabReady = async (
+  spreadsheetId: string,
+  sheetTabName: string
+): Promise<void> => {
+  const cacheKey = `${extractSheetId(spreadsheetId)}::${sheetTabName}`;
+  if (ensuredDeliveryPlanTabs.has(cacheKey)) return;
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', sheetTabName);
+    const values: any[][] = Array.isArray(res?.values) ? res.values : [];
+    if (values.length > 0) {
+      ensuredDeliveryPlanTabs.add(cacheKey);
+      return;
+    }
+  } catch {
+    // Tab does not exist yet -> create it below
+  }
+  try {
+    await gasRequest(spreadsheetId, 'addSheet', sheetTabName);
+  } catch {
+    // Ignore if already exists
+  }
+  await gasRequest(spreadsheetId, 'appendRow', sheetTabName, undefined, DELIVERY_PLAN_SHEET_HEADERS);
+  ensuredDeliveryPlanTabs.add(cacheKey);
+};
+
 export const fetchOnlineDeliveryPlanFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  sheetTabName: string = ONLINE_DELIVERY_PLAN_TAB_NAME
 ): Promise<OnlineOrderRawRow[]> => {
   try {
-    const res = await gasRequest(spreadsheetId, 'getData', ONLINE_DELIVERY_PLAN_TAB_NAME);
+    const res = await gasRequest(spreadsheetId, 'getData', sheetTabName);
     const values: any[][] = res?.values || [];
     if (values.length <= 1) return [];
+
+    ensuredDeliveryPlanTabs.add(`${extractSheetId(spreadsheetId)}::${sheetTabName}`);
 
     const rows: OnlineOrderRawRow[] = [];
     for (let i = 1; i < values.length; i++) {
@@ -2936,6 +3030,7 @@ export const fetchOnlineDeliveryPlanFromSheet = async (
         deliveryStatus: parseOnlineStatusFromThai(String(r[16] ?? '')),
         updatedAt: String(r[17] ?? '').trim(),
         source: 'sheets',
+        sourceSheetTab: sheetTabName,
       });
     }
     return rows;
@@ -2947,6 +3042,20 @@ export const fetchOnlineDeliveryPlanFromSheet = async (
     }
     throw err;
   }
+};
+
+/**
+ * Fetches delivery plan rows from BOTH `OnlineDeliveryPlan` and `SalesDeliveryPlan` in parallel
+ * so Driver POD, Driver Map, Driver Summary, and Driver Expense views seamlessly cover both plans.
+ */
+export const fetchAllDeliveryPlansFromSheet = async (
+  spreadsheetId: string
+): Promise<OnlineOrderRawRow[]> => {
+  const [onlineRows, salesRows] = await Promise.all([
+    fetchOnlineDeliveryPlanFromSheet(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME).catch(() => []),
+    fetchOnlineDeliveryPlanFromSheet(spreadsheetId, SALES_DELIVERY_PLAN_TAB_NAME).catch(() => []),
+  ]);
+  return [...onlineRows, ...salesRows];
 };
 
 const buildOnlineDeliveryPlanRowValues = (
@@ -3116,9 +3225,10 @@ const onlinePlanMutationQueues = new Map<string, Promise<any>>();
  */
 const enqueueOnlinePlanMutation = <T>(
   spreadsheetId: string,
-  task: () => Promise<T>
+  task: () => Promise<T>,
+  sheetTabName: string = ONLINE_DELIVERY_PLAN_TAB_NAME
 ): Promise<T> => {
-  const queueKey = extractSheetId(spreadsheetId) || String(spreadsheetId || 'default');
+  const queueKey = `${extractSheetId(spreadsheetId) || String(spreadsheetId || 'default')}::${sheetTabName}`;
   const prev = onlinePlanMutationQueues.get(queueKey) || Promise.resolve();
   const next = prev.catch(() => undefined).then(task);
   const tracked = next.finally(() => {
@@ -3150,14 +3260,16 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
     skipMasked?: boolean;
     skipNonWater?: boolean;
     strictSkipExistingOrderNumbers?: boolean;
+    sheetTabName?: string;
   } = {}
-): Promise<SaveOnlinePlanResult> =>
-  enqueueOnlinePlanMutation(spreadsheetId, async () => {
+): Promise<SaveOnlinePlanResult> => {
+  const targetSheetTab = options.sheetTabName || ONLINE_DELIVERY_PLAN_TAB_NAME;
+  return enqueueOnlinePlanMutation(spreadsheetId, async () => {
   // Read existing rows to:
   // 1) prevent duplicates on the same delivery date (or across ALL dates when strictSkipExistingOrderNumbers is enabled)
   // 2) auto-carryover prior-day unfinished rows in-place instead of creating cross-date duplicates (2A)
   // 3) skip orders already completed in Sheets so stale BigSeller exports never duplicate delivered jobs
-  const existingRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
+  const existingRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId, targetSheetTab);
   const existingKeySet = new Set<string>();
   const existingOrderGroupKeySet = new Set<string>();
   const existingMaskedByOrderSku = new Map<string, OnlineOrderRawRow>();
@@ -3463,13 +3575,14 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
   if (toUpdateByRowIndex.size > 0 || toDeleteIndices.length > 0) {
     await applyRowMutationsDescending(
       spreadsheetId,
-      ONLINE_DELIVERY_PLAN_TAB_NAME,
+      targetSheetTab,
       toUpdateByRowIndex,
       toDeleteIndices
     );
   }
   if (toAppend.length > 0) {
-    await appendRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, toAppend);
+    await ensureDeliveryPlanTabReady(spreadsheetId, targetSheetTab);
+    await appendRowsChunked(spreadsheetId, targetSheetTab, toAppend);
   }
 
   return {
@@ -3481,20 +3594,13 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
     skippedMaskedCount,
     skippedNonWaterCount,
   };
-  });
+  }, targetSheetTab);
+};
 
-/**
- * Safely updates rows in `OnlineDeliveryPlan` by ALWAYS re-resolving each row's LIVE `sheetsRowIndex`
- * against Google Sheets inside the per-spreadsheet serialized mutation queue.
- *
- * Why this is critical:
- * Apps Script's `updateRows` deletes `rowIndices` and appends at the bottom, which shifts all
- * subsequent row indices upward. Without live index verification, two rapid actions (e.g., assign ->
- * pull back, or a concurrent driver POD + dispatcher move) would delete an innocent neighbor order!
- */
-export const updateOnlinePlanRowsInSheet = async (
+const updateDeliveryPlanRowsInSingleTab = async (
   spreadsheetId: string,
-  updatedRows: OnlineOrderRawRow[]
+  updatedRows: OnlineOrderRawRow[],
+  targetSheetTab: string
 ): Promise<number> =>
   enqueueOnlinePlanMutation(spreadsheetId, async () => {
     const validInputRows = (updatedRows || []).filter(
@@ -3502,7 +3608,7 @@ export const updateOnlinePlanRowsInSheet = async (
     );
     if (validInputRows.length === 0) return 0;
 
-    const liveRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
+    const liveRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId, targetSheetTab);
     const liveByRowIndex = new Map<number, OnlineOrderRawRow>();
     const liveByCrossKey = new Map<string, OnlineOrderRawRow[]>();
     const liveByOrderGroupKey = new Map<string, OnlineOrderRawRow[]>();
@@ -3618,7 +3724,7 @@ export const updateOnlinePlanRowsInSheet = async (
 
       if (resolvedIdx === null) {
         console.warn(
-          `[OnlineDeliveryPlan] Skipped stale row update for ${row.orderNumber} (hinted row ${hintedIdx}) to prevent deleting an unrelated order.`
+          `[${targetSheetTab}] Skipped stale row update for ${row.orderNumber} (hinted row ${hintedIdx}) to prevent deleting an unrelated order.`
         );
         continue;
       }
@@ -3640,16 +3746,43 @@ export const updateOnlinePlanRowsInSheet = async (
 
     const { updatedCount } = await applyRowMutationsDescending(
       spreadsheetId,
-      ONLINE_DELIVERY_PLAN_TAB_NAME,
+      targetSheetTab,
       updatesByRowIndex,
       []
     );
     return updatedCount;
-  });
+  }, targetSheetTab);
 
 /**
- * Fetches Sales Motocycle orders directly from `Total_DB_Online -> OnlineDeliveryPlan`
- * and reconstructs them as full `Order` records (single source of truth, zero duplicates).
+ * Safely updates delivery plan rows in Google Sheets, automatically routing each row
+ * to its originating sheet tab (`OnlineDeliveryPlan` or `SalesDeliveryPlan`) when `sheetTabName` is omitted.
+ */
+export const updateOnlinePlanRowsInSheet = async (
+  spreadsheetId: string,
+  updatedRows: OnlineOrderRawRow[],
+  sheetTabName?: string
+): Promise<number> => {
+  if (!updatedRows || updatedRows.length === 0) return 0;
+  if (sheetTabName) {
+    return updateDeliveryPlanRowsInSingleTab(spreadsheetId, updatedRows, sheetTabName);
+  }
+  const byTab = new Map<string, OnlineOrderRawRow[]>();
+  for (const row of updatedRows) {
+    const tab = row.sourceSheetTab || ONLINE_DELIVERY_PLAN_TAB_NAME;
+    const list = byTab.get(tab) || [];
+    list.push(row);
+    byTab.set(tab, list);
+  }
+  let totalUpdated = 0;
+  for (const [tab, rowsForTab] of byTab.entries()) {
+    totalUpdated += await updateDeliveryPlanRowsInSingleTab(spreadsheetId, rowsForTab, tab);
+  }
+  return totalUpdated;
+};
+
+/**
+ * Fetches Sales Motocycle orders from BOTH `OnlineDeliveryPlan` and `SalesDeliveryPlan`
+ * and reconstructs them as full `Order` records so >= 400-pack Motocycle orders stay visible everywhere.
  */
 export const fetchSalesMotocycleOrdersFromOnlineSheet = async (
   onlineOpsSpreadsheetId: string,
@@ -3658,130 +3791,273 @@ export const fetchSalesMotocycleOrdersFromOnlineSheet = async (
 ): Promise<Order[]> => {
   const targetId = extractSheetId(onlineOpsSpreadsheetId);
   if (!targetId) return [];
-  const planRows = await fetchOnlineDeliveryPlanFromSheet(targetId);
+  const planRows = await fetchAllDeliveryPlansFromSheet(targetId);
   return buildSalesOrdersFromOnlineDeliveryPlanRows(planRows, products, staffList);
 };
 
 /**
- * Saves or updates a Sales Motocycle order (paid items + freebies) in Total_DB_Online -> OnlineDeliveryPlan.
- * - Creates rows if new (auto-applying postal route mapping if configured).
- * - Updates rows in-place (preserving existing route/driver/status) if edited.
- * - Also upserts customer GPS coordinates into OnlineAddressPins when available.
+ * Saves or updates a Sales order (Motocycle or Preorder, paid items + freebies) into the right delivery plan tab:
+ * - >= 400 paid main-product packs -> `SalesDeliveryPlan` directly in status `unassigned` ("รอจัดแผน")
+ * - < 400 paid main-product packs  -> `OnlineDeliveryPlan` in status `mc_inbox` ("งานพ่วง")
+ * Respects existing truck dispatch assignments and manual cross-tab transfers.
  */
 export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
   onlineOpsSpreadsheetId: string,
   order: Order,
   products: Product[] = [],
-  options?: { postalCodeOverride?: string; cityOverride?: string; platformOverride?: string }
-): Promise<{ syncedRows: number; planDate: string; pinSynced: boolean }> =>
-  enqueueOnlinePlanMutation(onlineOpsSpreadsheetId, async () => {
-    const targetId = extractSheetId(onlineOpsSpreadsheetId);
-    if (!targetId || !order?.orderNumber) {
-      return { syncedRows: 0, planDate: '', pinSynced: false };
-    }
-
-  const { planDate, rows, postalCode, city, addressQuery } =
-    buildOnlineDeliveryPlanRowsFromSalesOrder(order, products, options);
-  if (rows.length === 0) {
-    return { syncedRows: 0, planDate, pinSynced: false };
+  options?: {
+    postalCodeOverride?: string;
+    cityOverride?: string;
+    platformOverride?: string;
+    forceTargetSheetTab?: string;
+  }
+): Promise<{
+  syncedRows: number;
+  planDate: string;
+  pinSynced: boolean;
+  targetSheetTab: string;
+  paidMainPacks: number;
+}> => {
+  const targetId = extractSheetId(onlineOpsSpreadsheetId);
+  if (!targetId || !order?.orderNumber) {
+    return {
+      syncedRows: 0,
+      planDate: '',
+      pinSynced: false,
+      targetSheetTab: ONLINE_DELIVERY_PLAN_TAB_NAME,
+      paidMainPacks: 0,
+    };
   }
 
-  const [existingPlanRows, postalRoutes] = await Promise.all([
-    fetchOnlineDeliveryPlanFromSheet(targetId).catch(() => []),
+  const { planDate, rows, postalCode, addressQuery } =
+    buildOnlineDeliveryPlanRowsFromSalesOrder(order, products, options);
+  const paidMainPacks = calculateRowsPaidMainPacks(rows);
+  if (rows.length === 0) {
+    return {
+      syncedRows: 0,
+      planDate,
+      pinSynced: false,
+      targetSheetTab:
+        paidMainPacks >= SALES_DELIVERY_MIN_PAID_PACKS
+          ? SALES_DELIVERY_PLAN_TAB_NAME
+          : ONLINE_DELIVERY_PLAN_TAB_NAME,
+      paidMainPacks,
+    };
+  }
+
+  const [existingOnlineRows, existingSalesRows, postalRoutes] = await Promise.all([
+    fetchOnlineDeliveryPlanFromSheet(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME).catch(() => []),
+    fetchOnlineDeliveryPlanFromSheet(targetId, SALES_DELIVERY_PLAN_TAB_NAME).catch(() => []),
     fetchOnlinePostalRoutesFromSheet(targetId).catch(() => []),
   ]);
 
   const targetOrderKey = order.orderNumber.trim().toUpperCase();
-  const matchingExisting = existingPlanRows.filter(
+  const matchingOnline = existingOnlineRows.filter(
+    (r) =>
+      String(r.orderNumber || '').trim().toUpperCase() === targetOrderKey &&
+      typeof r.sheetsRowIndex === 'number' &&
+      r.sheetsRowIndex >= 2
+  );
+  const matchingSales = existingSalesRows.filter(
     (r) =>
       String(r.orderNumber || '').trim().toUpperCase() === targetOrderKey &&
       typeof r.sheetsRowIndex === 'number' &&
       r.sheetsRowIndex >= 2
   );
 
-  const isNewOrder = matchingExisting.length === 0;
-  const hasExplicitDispatchAssignment = Boolean(
-    String(order.deliveryVehicle || '').trim() || String(order.deliveryDriverName || '').trim()
-  );
-  const existingIsInMcInbox = matchingExisting.length > 0 && isPendingMcInboxRow(matchingExisting[0]);
-  const existingWasPulled = matchingExisting.some((r) => hasMcPulledTag(r.sellerNote));
-  const shouldHoldInMcInbox =
-    (isNewOrder &&
-      !hasExplicitDispatchAssignment &&
-      (order.status === 'pending' || order.status === 'confirmed' || !order.status)) ||
-    (!isNewOrder && existingIsInMcInbox);
+  const meetsSalesThreshold = paidMainPacks >= SALES_DELIVERY_MIN_PAID_PACKS;
+  const isLockedInOnline =
+    matchingOnline.length > 0 &&
+    (matchingOnline.some(
+      (r) =>
+        hasManualPiggybackTag(r.sellerNote) ||
+        Boolean(r.assignedDriver) ||
+        r.deliveryStatus === 'delivering' ||
+        r.deliveryStatus === 'completed' ||
+        r.deliveryStatus === 'cancelled' ||
+        r.deliveryStatus === 'unassigned'
+    ));
+  const isLockedInSales =
+    matchingSales.length > 0 &&
+    matchingSales.some(
+      (r) =>
+        Boolean(r.assignedDriver) ||
+        r.deliveryStatus === 'delivering' ||
+        r.deliveryStatus === 'completed' ||
+        r.deliveryStatus === 'cancelled'
+    );
 
-  // Auto-resolve route/driver from OnlinePostalRoutes only once order is in active plan (not while held in mc_inbox)
-  const matchedPostalRule =
-    !shouldHoldInMcInbox && postalCode && postalCode.length === 5
-      ? postalRoutes.find((m) => String(m.postalCode || '').trim() === postalCode)
-      : undefined;
+  let targetSheetTab: string;
+  if (options?.forceTargetSheetTab) {
+    targetSheetTab = options.forceTargetSheetTab;
+  } else if (isLockedInSales) {
+    targetSheetTab = SALES_DELIVERY_PLAN_TAB_NAME;
+  } else if (isLockedInOnline) {
+    targetSheetTab = ONLINE_DELIVERY_PLAN_TAB_NAME;
+  } else {
+    targetSheetTab = meetsSalesThreshold
+      ? SALES_DELIVERY_PLAN_TAB_NAME
+      : ONLINE_DELIVERY_PLAN_TAB_NAME;
+  }
 
-  const preservedRoute = shouldHoldInMcInbox
-    ? ''
-    : matchingExisting.find((r) => r.assignedRoute)?.assignedRoute ||
-      order.deliveryVehicle ||
-      matchedPostalRule?.routeName ||
-      '';
-  const preservedDriver = shouldHoldInMcInbox
-    ? ''
-    : matchingExisting.find((r) => r.assignedDriver)?.assignedDriver ||
-      order.deliveryDriverName ||
-      matchedPostalRule?.driverName ||
-      '';
-  const preservedStatus: OnlineDeliveryStatus = shouldHoldInMcInbox
-    ? 'mc_inbox'
-    : matchingExisting.length > 0
-      ? matchingExisting[0].deliveryStatus || mapSalesStatusToOnlineStatus(order.status)
-      : mapSalesStatusToOnlineStatus(order.status);
+  const writeResult = await enqueueOnlinePlanMutation(
+    targetId,
+    async () => {
+      const freshTargetRows = await fetchOnlineDeliveryPlanFromSheet(targetId, targetSheetTab).catch(
+        () => []
+      );
+      const matchingExisting = freshTargetRows.filter(
+        (r) =>
+          String(r.orderNumber || '').trim().toUpperCase() === targetOrderKey &&
+          typeof r.sheetsRowIndex === 'number' &&
+          r.sheetsRowIndex >= 2
+      );
 
-  const nowStr = new Date().toLocaleString('th-TH');
-  const nextRowValues = rows.map((row) =>
-    buildOnlineDeliveryPlanRowValues(
-      planDate,
-      {
-        ...row,
-        deliveryStatus: preservedStatus,
-        sellerNote:
-          !shouldHoldInMcInbox && existingWasPulled
-            ? stampMcPulledTag(row.sellerNote)
-            : row.sellerNote,
-      },
-      preservedRoute,
-      preservedDriver,
-      nowStr
-    )
-  );
+      const isNewInTarget = matchingExisting.length === 0;
+      const isSalesPlanTarget = targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME;
+      const hasExplicitDispatchAssignment = Boolean(
+        String(order.deliveryVehicle || '').trim() || String(order.deliveryDriverName || '').trim()
+      );
+      const existingIsInMcInbox =
+        !isSalesPlanTarget && matchingExisting.length > 0 && isPendingMcInboxRow(matchingExisting[0]);
+      const existingWasPulled = matchingExisting.some((r) => hasMcPulledTag(r.sellerNote));
+      const existingWasManualPiggyback = matchingExisting.some((r) =>
+        hasManualPiggybackTag(r.sellerNote)
+      );
 
-  if (matchingExisting.length > 0) {
-    const updatesByRowIndex = new Map<number, any[]>();
-    const appendData: any[][] = [];
-    const deleteIndices: number[] = [];
+      const shouldHoldInMcInbox =
+        !isSalesPlanTarget &&
+        ((isNewInTarget &&
+          !hasExplicitDispatchAssignment &&
+          (order.status === 'pending' || order.status === 'confirmed' || !order.status)) ||
+          (!isNewInTarget && existingIsInMcInbox));
 
-    const maxLen = Math.max(matchingExisting.length, nextRowValues.length);
-    for (let i = 0; i < maxLen; i++) {
-      if (i < matchingExisting.length && i < nextRowValues.length) {
-        updatesByRowIndex.set(matchingExisting[i].sheetsRowIndex as number, nextRowValues[i]);
-      } else if (i < nextRowValues.length) {
-        appendData.push(nextRowValues[i]);
-      } else if (i < matchingExisting.length) {
-        deleteIndices.push(matchingExisting[i].sheetsRowIndex as number);
+      const shouldStageUnassignedInSales =
+        isSalesPlanTarget &&
+        isNewInTarget &&
+        !hasExplicitDispatchAssignment &&
+        (order.status === 'pending' || order.status === 'confirmed' || !order.status);
+
+      const matchedPostalRule =
+        !shouldHoldInMcInbox &&
+        !shouldStageUnassignedInSales &&
+        postalCode &&
+        postalCode.length === 5
+          ? postalRoutes.find((m) => String(m.postalCode || '').trim() === postalCode)
+          : undefined;
+
+      const preservedRoute =
+        shouldHoldInMcInbox || shouldStageUnassignedInSales
+          ? ''
+          : matchingExisting.find((r) => r.assignedRoute)?.assignedRoute ||
+            order.deliveryVehicle ||
+            matchedPostalRule?.routeName ||
+            '';
+      const preservedDriver =
+        shouldHoldInMcInbox || shouldStageUnassignedInSales
+          ? ''
+          : matchingExisting.find((r) => r.assignedDriver)?.assignedDriver ||
+            order.deliveryDriverName ||
+            matchedPostalRule?.driverName ||
+            '';
+
+      const preservedStatus: OnlineDeliveryStatus = shouldHoldInMcInbox
+        ? 'mc_inbox'
+        : shouldStageUnassignedInSales
+          ? 'unassigned'
+          : matchingExisting.length > 0
+            ? matchingExisting[0].deliveryStatus || mapSalesStatusToOnlineStatus(order.status)
+            : mapSalesStatusToOnlineStatus(order.status);
+
+      const nowStr = new Date().toLocaleString('th-TH');
+      const nextRowValues = rows.map((row) => {
+        let nextSellerNote = row.sellerNote;
+        if (existingWasManualPiggyback && !isSalesPlanTarget) {
+          nextSellerNote = stampManualPiggybackTag(nextSellerNote);
+        } else if (!shouldHoldInMcInbox && (existingWasPulled || isSalesPlanTarget)) {
+          nextSellerNote = stampMcPulledTag(nextSellerNote);
+        }
+        return buildOnlineDeliveryPlanRowValues(
+          planDate,
+          {
+            ...row,
+            deliveryStatus: preservedStatus,
+            sellerNote: nextSellerNote,
+          },
+          preservedRoute,
+          preservedDriver,
+          nowStr
+        );
+      });
+
+      if (matchingExisting.length > 0) {
+        const updatesByRowIndex = new Map<number, any[]>();
+        const appendData: any[][] = [];
+        const deleteIndices: number[] = [];
+
+        const maxLen = Math.max(matchingExisting.length, nextRowValues.length);
+        for (let i = 0; i < maxLen; i++) {
+          if (i < matchingExisting.length && i < nextRowValues.length) {
+            updatesByRowIndex.set(matchingExisting[i].sheetsRowIndex as number, nextRowValues[i]);
+          } else if (i < nextRowValues.length) {
+            appendData.push(nextRowValues[i]);
+          } else if (i < matchingExisting.length) {
+            deleteIndices.push(matchingExisting[i].sheetsRowIndex as number);
+          }
+        }
+
+        if (updatesByRowIndex.size > 0 || deleteIndices.length > 0) {
+          await applyRowMutationsDescending(
+            targetId,
+            targetSheetTab,
+            updatesByRowIndex,
+            deleteIndices
+          );
+        }
+        if (appendData.length > 0) {
+          await ensureDeliveryPlanTabReady(targetId, targetSheetTab);
+          await appendRowsChunked(targetId, targetSheetTab, appendData);
+        }
+      } else {
+        await ensureDeliveryPlanTabReady(targetId, targetSheetTab);
+        await appendRowsChunked(targetId, targetSheetTab, nextRowValues);
       }
-    }
 
-    if (updatesByRowIndex.size > 0 || deleteIndices.length > 0) {
-      await applyRowMutationsDescending(
+      return true;
+    },
+    targetSheetTab
+  );
+
+  // If the order crossed the 400-pack threshold on edit and moved sheets, clean up stale rows in the opposite sheet
+  if (writeResult) {
+    const oppositeTab =
+      targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME
+        ? ONLINE_DELIVERY_PLAN_TAB_NAME
+        : SALES_DELIVERY_PLAN_TAB_NAME;
+    const staleInOpposite =
+      oppositeTab === ONLINE_DELIVERY_PLAN_TAB_NAME ? matchingOnline : matchingSales;
+    if (staleInOpposite.length > 0) {
+      await enqueueOnlinePlanMutation(
         targetId,
-        ONLINE_DELIVERY_PLAN_TAB_NAME,
-        updatesByRowIndex,
-        deleteIndices
+        async () => {
+          const liveOpp = await fetchOnlineDeliveryPlanFromSheet(targetId, oppositeTab).catch(
+            () => []
+          );
+          const delIdx = liveOpp
+            .filter(
+              (r) =>
+                String(r.orderNumber || '').trim().toUpperCase() === targetOrderKey &&
+                typeof r.sheetsRowIndex === 'number' &&
+                r.sheetsRowIndex >= 2
+            )
+            .map((r) => r.sheetsRowIndex as number);
+          if (delIdx.length > 0) {
+            await deleteRowsDescending(targetId, oppositeTab, delIdx);
+          }
+        },
+        oppositeTab
       );
     }
-    if (appendData.length > 0) {
-      await appendRowsChunked(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME, appendData);
-    }
-  } else {
-    await appendRowsChunked(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME, nextRowValues);
   }
 
   // Upsert GPS pin into OnlineAddressPins when customer/order already has valid coordinates
@@ -3810,17 +4086,139 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
       ]);
       pinSynced = true;
     } catch (pinErr) {
-      console.warn('Upsert Sales Motocycle GPS pin to OnlineAddressPins failed:', pinErr);
+      console.warn('Upsert Sales order GPS pin to OnlineAddressPins failed:', pinErr);
     }
   }
 
-  return { syncedRows: rows.length, planDate, pinSynced };
-  });
+  return { syncedRows: rows.length, planDate, pinSynced, targetSheetTab, paidMainPacks };
+};
 
 /**
- * Syncs a Sales Order status change (made from OrderList) into matching rows of OnlineDeliveryPlan.
- * If cancelled while already assigned to a route/driver, stamps Urgent Cancel metadata so the
- * driver receives the realtime cancellation alert banner automatically.
+ * Atomically transfers an order between `SalesDeliveryPlan` ("แผนจัดส่งงานเซลล์")
+ * and `OnlineDeliveryPlan` ("งานพ่วง"):
+ * 1) Writes/updates rows in the destination tab first (safe against network interruption).
+ * 2) Removes matching rows from the source tab after destination write succeeds.
+ */
+export const transferOrderBetweenDeliveryPlanSheets = async (
+  spreadsheetId: string,
+  orderNumber: string,
+  rowsToTransfer: OnlineOrderRawRow[],
+  direction: 'to_sales_plan' | 'to_online_piggyback',
+  options?: { targetPlanDate?: string }
+): Promise<{ transferredRows: number; deletedSourceRows: number; destinationTab: string }> => {
+  const targetId = extractSheetId(spreadsheetId);
+  const cleanOrderKey = String(orderNumber || '').trim().toUpperCase();
+  if (!targetId || !cleanOrderKey || !rowsToTransfer || rowsToTransfer.length === 0) {
+    return {
+      transferredRows: 0,
+      deletedSourceRows: 0,
+      destinationTab:
+        direction === 'to_sales_plan'
+          ? SALES_DELIVERY_PLAN_TAB_NAME
+          : ONLINE_DELIVERY_PLAN_TAB_NAME,
+    };
+  }
+
+  const destinationTab =
+    direction === 'to_sales_plan'
+      ? SALES_DELIVERY_PLAN_TAB_NAME
+      : ONLINE_DELIVERY_PLAN_TAB_NAME;
+  const sourceTab =
+    direction === 'to_sales_plan'
+      ? ONLINE_DELIVERY_PLAN_TAB_NAME
+      : SALES_DELIVERY_PLAN_TAB_NAME;
+
+  const nowStr = new Date().toLocaleString('th-TH');
+  const preparedRows: OnlineOrderRawRow[] = rowsToTransfer.map((r) => {
+    const planDate = options?.targetPlanDate || r.planDate || '';
+    const nextSellerNote =
+      direction === 'to_sales_plan'
+        ? stampMcPulledTag(stampManualSalesPlanTag(r.sellerNote))
+        : stampManualPiggybackTag(stripMcPulledTag(r.sellerNote));
+    return {
+      ...r,
+      planDate,
+      assignedRoute: '',
+      assignedDriver: '',
+      deliveryStatus: direction === 'to_sales_plan' ? 'unassigned' : 'mc_inbox',
+      sellerNote: nextSellerNote,
+      sourceSheetTab: destinationTab,
+    };
+  });
+
+  // Step 1: Write into destination tab (replace any stale rows for same orderNumber in destination)
+  const transferredRows = await enqueueOnlinePlanMutation(
+    targetId,
+    async () => {
+      await ensureDeliveryPlanTabReady(targetId, destinationTab);
+      const existingDest = await fetchOnlineDeliveryPlanFromSheet(targetId, destinationTab).catch(
+        () => []
+      );
+      const matchingDest = existingDest.filter(
+        (r) =>
+          String(r.orderNumber || '').trim().toUpperCase() === cleanOrderKey &&
+          typeof r.sheetsRowIndex === 'number' &&
+          r.sheetsRowIndex >= 2
+      );
+      const nextValues = preparedRows.map((row) =>
+        buildOnlineDeliveryPlanRowValues(row.planDate || '', row, '', '', nowStr)
+      );
+
+      if (matchingDest.length > 0) {
+        const updates = new Map<number, any[]>();
+        const toAppend: any[][] = [];
+        const toDelete: number[] = [];
+        const maxLen = Math.max(matchingDest.length, nextValues.length);
+        for (let i = 0; i < maxLen; i++) {
+          if (i < matchingDest.length && i < nextValues.length) {
+            updates.set(matchingDest[i].sheetsRowIndex as number, nextValues[i]);
+          } else if (i < nextValues.length) {
+            toAppend.push(nextValues[i]);
+          } else {
+            toDelete.push(matchingDest[i].sheetsRowIndex as number);
+          }
+        }
+        if (updates.size > 0 || toDelete.length > 0) {
+          await applyRowMutationsDescending(targetId, destinationTab, updates, toDelete);
+        }
+        if (toAppend.length > 0) {
+          await appendRowsChunked(targetId, destinationTab, toAppend);
+        }
+      } else {
+        await appendRowsChunked(targetId, destinationTab, nextValues);
+      }
+      return nextValues.length;
+    },
+    destinationTab
+  );
+
+  // Step 2: Remove from source tab after destination write is guaranteed complete
+  const deletedSourceRows = await enqueueOnlinePlanMutation(
+    targetId,
+    async () => {
+      const existingSrc = await fetchOnlineDeliveryPlanFromSheet(targetId, sourceTab).catch(
+        () => []
+      );
+      const deleteIndices = existingSrc
+        .filter(
+          (r) =>
+            String(r.orderNumber || '').trim().toUpperCase() === cleanOrderKey &&
+            typeof r.sheetsRowIndex === 'number' &&
+            r.sheetsRowIndex >= 2
+        )
+        .map((r) => r.sheetsRowIndex as number);
+      if (deleteIndices.length === 0) return 0;
+      return await deleteRowsDescending(targetId, sourceTab, deleteIndices);
+    },
+    sourceTab
+  );
+
+  return { transferredRows, deletedSourceRows, destinationTab };
+};
+
+/**
+ * Syncs a Sales Order status change (made from OrderList) into matching rows of BOTH
+ * `OnlineDeliveryPlan` and `SalesDeliveryPlan`.
  */
 export const syncOnlineDeliveryPlanStatusFromSalesOrder = async (
   onlineOpsSpreadsheetId: string,
@@ -3832,7 +4230,7 @@ export const syncOnlineDeliveryPlanStatusFromSalesOrder = async (
   const cleanOrderNo = String(order?.orderNumber || '').trim().toUpperCase();
   if (!targetId || !cleanOrderNo) return 0;
 
-  const existingPlanRows = await fetchOnlineDeliveryPlanFromSheet(targetId).catch(() => []);
+  const existingPlanRows = await fetchAllDeliveryPlansFromSheet(targetId).catch(() => []);
   const matching = existingPlanRows.filter(
     (r) =>
       String(r.orderNumber || '').trim().toUpperCase() === cleanOrderNo &&
@@ -3865,20 +4263,11 @@ export const syncOnlineDeliveryPlanStatusFromSalesOrder = async (
   return await updateOnlinePlanRowsInSheet(targetId, updatedRows);
 };
 
-/**
- * 1A Duplicate-Proof Rollover:
- * Rolls over deferred/unfinished rows to a target next working day (Mon-Sat):
- * - ALWAYS checks if `targetDate` already contains the same Order+SKU first!
- * - If `targetDate` ALREADY has that Order+SKU: merges the carryover badge/note into the target row
- *   in-place and deletes the stale source row from the old date (preventing 2x duplicate rows!).
- * - If the order is already `completed` or `cancelled` on `targetDate` or newer: deletes the stale
- *   source row without re-queuing it.
- * - Otherwise moves the existing row in-place to `targetDate` (or appends if unsaved preview).
- */
-export const rolloverOnlineOrdersToDateInSheet = async (
+const rolloverDeliveryPlanRowsInSingleTab = async (
   spreadsheetId: string,
   targetDate: string,
   rows: OnlineOrderRawRow[],
+  targetSheetTab: string,
   options?: { reason?: string }
 ): Promise<{
   movedExistingCount: number;
@@ -3898,7 +4287,7 @@ export const rolloverOnlineOrdersToDateInSheet = async (
       };
     }
 
-  const existingAll = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
+  const existingAll = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId, targetSheetTab);
   const existingByRowIndex = new Map<number, OnlineOrderRawRow>();
   const existingSourceQueueByDateKey = new Map<string, OnlineOrderRawRow[]>();
   const preExistingTargetQueueByKey = new Map<string, OnlineOrderRawRow[]>();
@@ -4135,13 +4524,14 @@ export const rolloverOnlineOrdersToDateInSheet = async (
   // then append any brand-new unsaved rows afterwards.
   const { deletedCount: deletedDuplicateCount } = await applyRowMutationsDescending(
     spreadsheetId,
-    ONLINE_DELIVERY_PLAN_TAB_NAME,
+    targetSheetTab,
     pendingUpdatesByRowIndex,
     deleteRowIndices
   );
 
   if (appendData.length > 0) {
-    await appendRowsChunked(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, appendData);
+    await ensureDeliveryPlanTabReady(spreadsheetId, targetSheetTab);
+    await appendRowsChunked(spreadsheetId, targetSheetTab, appendData);
   }
 
   return {
@@ -4151,7 +4541,72 @@ export const rolloverOnlineOrdersToDateInSheet = async (
     deletedDuplicateCount,
     skippedDuplicateCount,
   };
-  });
+  }, targetSheetTab);
+
+/**
+ * Rolls over deferred/unfinished rows to a target next working day (Mon-Sat),
+ * automatically routing each row to its originating tab (`OnlineDeliveryPlan` or `SalesDeliveryPlan`).
+ */
+export const rolloverOnlineOrdersToDateInSheet = async (
+  spreadsheetId: string,
+  targetDate: string,
+  rows: OnlineOrderRawRow[],
+  options?: { reason?: string; sheetTabName?: string }
+): Promise<{
+  movedExistingCount: number;
+  appendedNewCount: number;
+  mergedDuplicateCount: number;
+  deletedDuplicateCount: number;
+  skippedDuplicateCount: number;
+}> => {
+  if (!targetDate || !rows || rows.length === 0) {
+    return {
+      movedExistingCount: 0,
+      appendedNewCount: 0,
+      mergedDuplicateCount: 0,
+      deletedDuplicateCount: 0,
+      skippedDuplicateCount: 0,
+    };
+  }
+  if (options?.sheetTabName) {
+    return rolloverDeliveryPlanRowsInSingleTab(
+      spreadsheetId,
+      targetDate,
+      rows,
+      options.sheetTabName,
+      options
+    );
+  }
+  const byTab = new Map<string, OnlineOrderRawRow[]>();
+  for (const r of rows) {
+    const tab = r.sourceSheetTab || ONLINE_DELIVERY_PLAN_TAB_NAME;
+    const list = byTab.get(tab) || [];
+    list.push(r);
+    byTab.set(tab, list);
+  }
+  const total = {
+    movedExistingCount: 0,
+    appendedNewCount: 0,
+    mergedDuplicateCount: 0,
+    deletedDuplicateCount: 0,
+    skippedDuplicateCount: 0,
+  };
+  for (const [tab, tabRows] of byTab.entries()) {
+    const res = await rolloverDeliveryPlanRowsInSingleTab(
+      spreadsheetId,
+      targetDate,
+      tabRows,
+      tab,
+      options
+    );
+    total.movedExistingCount += res.movedExistingCount;
+    total.appendedNewCount += res.appendedNewCount;
+    total.mergedDuplicateCount += res.mergedDuplicateCount;
+    total.deletedDuplicateCount += res.deletedDuplicateCount;
+    total.skippedDuplicateCount += res.skippedDuplicateCount;
+  }
+  return total;
+};
 
 export interface CleanupDuplicateOnlinePlanResult {
   deletedCount: number;
@@ -4161,16 +4616,15 @@ export interface CleanupDuplicateOnlinePlanResult {
 }
 
 /**
- * 3B: Scans Google Sheets OnlineDeliveryPlan for duplicate rows on `targetPlanDate`
- * (same-date repeated Order+SKU rows AND stale unfinished rows on prior 7 days that already exist on `targetPlanDate`),
- * merges useful carryover/unmasked metadata into the keeper row, and safely deletes redundant rows descending.
+ * 3B: Scans Google Sheets delivery plan tab for duplicate rows on `targetPlanDate`
  */
 export const cleanupDuplicateOnlinePlanRowsInSheet = async (
   spreadsheetId: string,
-  targetPlanDate?: string
+  targetPlanDate?: string,
+  sheetTabName: string = ONLINE_DELIVERY_PLAN_TAB_NAME
 ): Promise<CleanupDuplicateOnlinePlanResult> =>
   enqueueOnlinePlanMutation(spreadsheetId, async () => {
-    const existingAll = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
+    const existingAll = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId, sheetTabName);
   const scopeRows = targetPlanDate
     ? existingAll.filter((r) => r.planDate === targetPlanDate)
     : existingAll;
@@ -4280,7 +4734,7 @@ export const cleanupDuplicateOnlinePlanRowsInSheet = async (
 
   const { updatedCount: updatedKeeperCount, deletedCount } = await applyRowMutationsDescending(
     spreadsheetId,
-    ONLINE_DELIVERY_PLAN_TAB_NAME,
+    sheetTabName,
     serializedUpdates,
     deleteIndices
   );
@@ -4291,7 +4745,7 @@ export const cleanupDuplicateOnlinePlanRowsInSheet = async (
     duplicateGroupCount: sameDateScan.duplicateGroupCount,
     crossDateCleanedCount,
   };
-  });
+  }, sheetTabName);
 
 export const fetchOnlinePostalRoutesFromSheet = async (
   spreadsheetId: string

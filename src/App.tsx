@@ -77,7 +77,8 @@ import {
   updateOrderInSheet,
   deleteOrderFromSheet,
   fetchOrdersFromSheet,
-  fetchOnlineDeliveryPlanFromSheet,
+  fetchAllDeliveryPlansFromSheet,
+  SALES_DELIVERY_PLAN_TAB_NAME,
   fetchRoutesFromSheet,
   saveRouteToSheet,
   deleteRouteFromSheet,
@@ -1826,7 +1827,7 @@ export default function App() {
       ] = await Promise.allSettled([
         needsOrders ? fetchOrdersFromSheet(sheetsConfig) : Promise.resolve(sheetOrders),
         needsOnlinePlanForSales
-          ? fetchOnlineDeliveryPlanFromSheet(onlineOpsId)
+          ? fetchAllDeliveryPlansFromSheet(onlineOpsId)
           : Promise.resolve(null),
         needsUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(sheetUsers),
         needsRoles ? fetchRolesFromSheets(coreId) : Promise.resolve(sheetRoles),
@@ -2511,19 +2512,22 @@ export default function App() {
                 setOrders((current) =>
                   current.map((o) => (o.id === newId ? { ...o, syncedToSheets: true } : o))
                 );
+                const routedToSalesPlan = res.targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME;
                 showToast(
                   'info',
-                  'ส่งเข้าแถบงานพ่วงแล้ว',
-                  `${orderNumber} รอดึงเข้าแผนจัดรถในเมนูแผนงานจัดส่ง (${res.syncedRows} รายการ · วันที่ขอส่ง ${res.planDate})`
+                  routedToSalesPlan ? 'ส่งเข้าแผนจัดส่งงานเซลล์แล้ว' : 'ส่งเข้าแถบงานพ่วงแล้ว',
+                  routedToSalesPlan
+                    ? `${orderNumber} (${res.paidMainPacks.toLocaleString()} แพคหลัก ≥ 400) เข้าคิวรอจัดแผนในแท็บ "แผนจัดส่งงานเซลล์" แล้ว (วันที่ขอส่ง ${res.planDate})`
+                    : `${orderNumber} รอดึงเข้าแผนจัดรถในแถบงานพ่วง (${res.syncedRows} รายการ · วันที่ขอส่ง ${res.planDate})`
                 );
               }
             })
             .catch((err) => {
-              console.warn('Sync Sales Motocycle order to OnlineDeliveryPlan failed:', err);
+              console.warn('Sync Sales Motocycle order to delivery plan failed:', err);
               showToast(
                 'error',
                 'บันทึกเข้า Total_DB_Online ไม่สำเร็จ',
-                `ไม่สามารถส่ง ${orderNumber} เข้าแท็บ OnlineDeliveryPlan ได้ กรุณาตรวจสอบการเชื่อมต่อ`
+                `ไม่สามารถส่ง ${orderNumber} เข้าแผนจัดส่งได้ กรุณาตรวจสอบการเชื่อมต่อ`
               );
             });
         } else {
@@ -2544,7 +2548,7 @@ export default function App() {
             console.warn('Sync to sheets failed:', err);
           });
 
-        // Also mirror Sales Preorder orders into Total_DB_Online -> OnlineDeliveryPlan ("งานพ่วง") for delivery planning
+        // Also mirror Sales Preorder orders into Total_DB_Online (SalesDeliveryPlan if >= 400 paid main packs, else OnlineDeliveryPlan "งานพ่วง")
         if (isSalesPreorderUser) {
           const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
           if (onlineOpsId) {
@@ -2553,15 +2557,18 @@ export default function App() {
             })
               .then((res) => {
                 if (res.syncedRows > 0) {
+                  const routedToSalesPlan = res.targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME;
                   showToast(
                     'info',
-                    'ส่งเข้าแถบงานพ่วงแล้ว',
-                    `${orderNumber} (เซลล์ Preorder) รอดึงเข้าแผนจัดรถในเมนูแผนงานจัดส่ง (${res.syncedRows} รายการ)`
+                    routedToSalesPlan ? 'ส่งเข้าแผนจัดส่งงานเซลล์แล้ว' : 'ส่งเข้าแถบงานพ่วงแล้ว',
+                    routedToSalesPlan
+                      ? `${orderNumber} (เซลล์ Preorder · ${res.paidMainPacks.toLocaleString()} แพคหลัก) เข้าคิวรอจัดแผนในแท็บ "แผนจัดส่งงานเซลล์" แล้ว`
+                      : `${orderNumber} (เซลล์ Preorder) รอดึงเข้าแผนจัดรถในแถบงานพ่วง (${res.syncedRows} รายการ)`
                   );
                 }
               })
               .catch((err) => {
-                console.warn('Sync Sales Preorder order to OnlineDeliveryPlan failed:', err);
+                console.warn('Sync Sales Preorder order to delivery plan failed:', err);
               });
           }
         }
@@ -2661,18 +2668,22 @@ export default function App() {
               products
             );
             if (res.syncedRows > 0) {
+              const targetLabel =
+                res.targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME
+                  ? 'แผนจัดส่งงานเซลล์ (SalesDeliveryPlan)'
+                  : 'แผนจัดส่งออนไลน์ (OnlineDeliveryPlan)';
               showToast(
                 'success',
                 'อัปเดตใน Total_DB_Online เรียบร้อย',
-                `อัปเดตแถวข้อมูลของ ${updatedOrder.orderNumber} ในแท็บ OnlineDeliveryPlan (${res.syncedRows} รายการ) แล้ว`
+                `อัปเดตแถวข้อมูลของ ${updatedOrder.orderNumber} ใน${targetLabel} (${res.syncedRows} รายการ) แล้ว`
               );
             }
           } catch (err) {
-            console.warn('Sync updated Sales Motocycle order to OnlineDeliveryPlan failed:', err);
+            console.warn('Sync updated Sales Motocycle order to delivery plan failed:', err);
             showToast(
               'error',
               'อัปเดตใน Total_DB_Online ไม่สำเร็จ',
-              'ข้อมูลในระบบถูกอัปเดตแล้ว แต่ไม่สามารถบันทึกกลับไปยังแท็บ OnlineDeliveryPlan ได้'
+              'ข้อมูลในระบบถูกอัปเดตแล้ว แต่ไม่สามารถบันทึกกลับไปยังแผนจัดส่งได้'
             );
           }
         }
@@ -3405,7 +3416,7 @@ export default function App() {
           ? fetchOrdersFromSheet(sheetsConfig)
           : Promise.resolve(fetchedOrders),
         canAccessSalesTables && onlineOpsId
-          ? fetchOnlineDeliveryPlanFromSheet(onlineOpsId)
+          ? fetchAllDeliveryPlansFromSheet(onlineOpsId)
           : Promise.resolve(null),
         !fetchedProducts ? fetchProductsFromSheet(coreId) : Promise.resolve(fetchedProducts),
         !fetchedUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(fetchedUsers),

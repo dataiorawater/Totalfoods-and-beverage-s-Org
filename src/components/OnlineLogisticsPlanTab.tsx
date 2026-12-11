@@ -50,6 +50,7 @@ import {
   Pencil,
   Bike,
   ArrowDownToLine,
+  ArrowLeftRight,
   Inbox,
   Link2,
 } from 'lucide-react';
@@ -86,6 +87,7 @@ import {
   PlannedTruckTrip,
   PostalCodeRouteGroup,
   SAMPLE_ONLINE_CSV_PATH,
+  SALES_DELIVERY_MIN_PAID_PACKS,
   SALES_MOTOCYCLE_PLATFORM,
   SALES_PREORDER_PLATFORM,
   SkuPackRule,
@@ -97,6 +99,7 @@ import {
   buildOnlineDeliveryPlanRowsFromSalesOrder,
   buildOnlineRowDedupKey,
   buildOrderGroupKey,
+  calculateRowsPaidMainPacks,
   compareRouteNameNatural,
   enrichOnlineOrderRow,
   evaluateOrderSla,
@@ -119,6 +122,8 @@ import {
   stripMcPulledTag,
 } from '../utils/onlineOrderCsv';
 import {
+  ONLINE_DELIVERY_PLAN_TAB_NAME,
+  SALES_DELIVERY_PLAN_TAB_NAME,
   cleanupDuplicateOnlinePlanRowsInSheet,
   fetchOnlineDeliveryPlanFromSheet,
   fetchOnlineDeliveryPodsFromSheet,
@@ -132,6 +137,7 @@ import {
   saveOnlinePostalRoutesBatchToSheet,
   saveOnlineTaxInvoicesBatchToSheet,
   saveSharedSystemConfig,
+  transferOrderBetweenDeliveryPlanSheets,
   updateOnlinePlanRowsInSheet,
 } from '../services/googleSheets';
 import {
@@ -171,15 +177,25 @@ interface OnlineLogisticsPlanTabProps {
   onSalesOrderStatusSynced?: (orderNumber: string, newStatus: import('../types').OrderStatus) => void;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
+  planMode?: 'online' | 'sales';
+  refreshSignal?: number;
+  onCrossTabTransferred?: () => void;
+  onSummaryCountsChange?: (counts: {
+    unassignedCount: number;
+    tripCount: number;
+    piggybackCount: number;
+  }) => void;
 }
 
 const DEFAULT_TRUCK_ROUTES = DEFAULT_ONLINE_TRUCK_ROUTES;
-const DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY = 'iora_online_unavailable_vehicles_v1';
-const LOCAL_CARRYOVER_STORAGE_KEY = 'iora_online_local_carryover_rows_v1';
+const DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY_ONLINE = 'iora_online_unavailable_vehicles_v1';
+const DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY_SALES = 'iora_sales_unavailable_vehicles_v1';
+const LOCAL_CARRYOVER_STORAGE_KEY_ONLINE = 'iora_online_local_carryover_rows_v1';
+const LOCAL_CARRYOVER_STORAGE_KEY_SALES = 'iora_sales_local_carryover_rows_v1';
 
-function loadLocalCarryoverRows(): OnlineOrderRawRow[] {
+function loadLocalCarryoverRows(storageKey: string): OnlineOrderRawRow[] {
   try {
-    const raw = localStorage.getItem(LOCAL_CARRYOVER_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -188,9 +204,9 @@ function loadLocalCarryoverRows(): OnlineOrderRawRow[] {
   }
 }
 
-function saveLocalCarryoverRows(rows: OnlineOrderRawRow[]): void {
+function saveLocalCarryoverRows(rows: OnlineOrderRawRow[], storageKey: string): void {
   try {
-    localStorage.setItem(LOCAL_CARRYOVER_STORAGE_KEY, JSON.stringify(rows));
+    localStorage.setItem(storageKey, JSON.stringify(rows));
   } catch {
     // ignore storage quota errors
   }
@@ -263,9 +279,9 @@ function resolveUnavailableVehiclesForDate(
   };
 }
 
-function loadUnavailableVehiclesByDate(): Record<string, string[]> {
+function loadUnavailableVehiclesByDate(storageKey: string): Record<string, string[]> {
   try {
-    const raw = localStorage.getItem(DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return {};
     return parseUnavailableVehiclesMap(JSON.parse(raw));
   } catch {
@@ -675,10 +691,30 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   onSalesOrderStatusSynced,
   sheetsConnected,
   onShowToast,
+  planMode = 'online',
+  refreshSignal = 0,
+  onCrossTabTransferred,
+  onSummaryCountsChange,
 }) => {
+  const isSalesPlanMode = planMode === 'sales';
+  const activeSheetTabName = isSalesPlanMode
+    ? SALES_DELIVERY_PLAN_TAB_NAME
+    : ONLINE_DELIVERY_PLAN_TAB_NAME;
+  const oppositeSheetTabName = isSalesPlanMode
+    ? ONLINE_DELIVERY_PLAN_TAB_NAME
+    : SALES_DELIVERY_PLAN_TAB_NAME;
+  const unavailableVehiclesStorageKey = isSalesPlanMode
+    ? DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY_SALES
+    : DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY_ONLINE;
+  const localCarryoverStorageKey = isSalesPlanMode
+    ? LOCAL_CARRYOVER_STORAGE_KEY_SALES
+    : LOCAL_CARRYOVER_STORAGE_KEY_ONLINE;
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const shopeeTaxFileInputRef = useRef<HTMLInputElement>(null);
   const [copiedTrackingOrderKey, setCopiedTrackingOrderKey] = useState<string | null>(null);
+  const [otherSheetOrderNumbers, setOtherSheetOrderNumbers] = useState<Set<string>>(() => new Set());
+  const [transferringOrderKey, setTransferringOrderKey] = useState<string | null>(null);
 
   const handleCopyOrderTrackingLink = useCallback(
     async (ord: OnlineGroupedOrder) => {
@@ -839,7 +875,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     | 'backlog'
     | 'held_excluded'
     | 'all_rows'
-  >('by_truck');
+  >(isSalesPlanMode ? 'unassigned' : 'by_truck');
   const [mcDateFilter, setMcDateFilter] = useState<'all' | 'selected_date'>('all');
   const [cancelledDateFilter, setCancelledDateFilter] = useState<'all' | 'selected_date'>('all');
   const [selectedMcOrderKeys, setSelectedMcOrderKeys] = useState<Set<string>>(() => new Set());
@@ -872,7 +908,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const [isRollingOver, setIsRollingOver] = useState<boolean>(false);
   const [isCleaningDuplicates, setIsCleaningDuplicates] = useState<boolean>(false);
   const [localCarryoverRows, setLocalCarryoverRows] = useState<OnlineOrderRawRow[]>(() =>
-    loadLocalCarryoverRows()
+    loadLocalCarryoverRows(localCarryoverStorageKey)
   );
 
   // Realtime Urgent Delivery Cancellation (Approach A: Google Sheets + Smart Auto-Sync)
@@ -934,7 +970,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   // Daily Fleet Availability selector (per selectedPlanDate, inherits latest prior day by default, persisted in localStorage + SystemConfig)
   const [unavailableByDate, setUnavailableByDate] = useState<Record<string, string[]>>(() =>
-    loadUnavailableVehiclesByDate()
+    loadUnavailableVehiclesByDate(unavailableVehiclesStorageKey)
   );
   const locallyEditedVehicleDatesRef = useRef<Set<string>>(new Set());
   const vehicleSyncTimerRef = useRef<number | null>(null);
@@ -1030,7 +1066,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
     setUnavailableByDate(pruned);
     try {
-      localStorage.setItem(DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY, JSON.stringify(pruned));
+      localStorage.setItem(unavailableVehiclesStorageKey, JSON.stringify(pruned));
     } catch {
       // ignore storage errors
     }
@@ -1040,9 +1076,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         window.clearTimeout(vehicleSyncTimerRef.current);
       }
       vehicleSyncTimerRef.current = window.setTimeout(() => {
-        saveSharedSystemConfig(configSheetId, {
-          onlineUnavailableVehiclesByDateJson: JSON.stringify(pruned),
-        }).catch(() => {
+        saveSharedSystemConfig(
+          configSheetId,
+          isSalesPlanMode
+            ? { salesUnavailableVehiclesByDateJson: JSON.stringify(pruned) }
+            : { onlineUnavailableVehiclesByDateJson: JSON.stringify(pruned) }
+        ).catch(() => {
           // keep localStorage copy silently if cloud sync fails
         });
       }, 600);
@@ -1112,10 +1151,115 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [staffList]
   );
 
+  // Virtual un-synced Sales Preorder rows from Total_DB_Sales (split cleanly by >= 400 paid main packs threshold)
+  const virtualSalesPreorderSplit = useMemo(() => {
+    const piggybackMap = new Map<string, OnlineOrderRawRow[]>();
+    const salesPlanMap = new Map<string, OnlineOrderRawRow[]>();
+    if (!Array.isArray(effectiveSalesOrders) || effectiveSalesOrders.length === 0) {
+      return { piggybackMap, salesPlanMap };
+    }
+
+    const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
+    const existingPlanOrderNums = new Set<string>(otherSheetOrderNumbers);
+    for (const r of sourceRows) {
+      const key = String(r.orderNumber || '').trim().toUpperCase();
+      if (key) existingPlanOrderNums.add(key);
+    }
+
+    const mcStaffIds = new Set<string>();
+    const mcStaffEmails = new Set<string>();
+    const mcStaffNames = new Set<string>();
+    for (const u of staffList || []) {
+      const role = String(u.role || '').trim().toLowerCase();
+      if (role === 'sales_motorcycle' || role === 'supervisor_motorcycle') {
+        if (u.id) mcStaffIds.add(String(u.id).trim().toLowerCase());
+        if (u.email) mcStaffEmails.add(String(u.email).trim().toLowerCase());
+        if (u.name) mcStaffNames.add(String(u.name).trim().toLowerCase());
+      }
+    }
+
+    for (const ord of effectiveSalesOrders) {
+      const orderNoKey = String(ord?.orderNumber || '').trim().toUpperCase();
+      if (!orderNoKey) continue;
+      if (isSalesMotocycleOrderNumber(orderNoKey) || String(ord.id || '').startsWith('online-')) {
+        continue;
+      }
+      if (existingPlanOrderNums.has(orderNoKey)) continue;
+      if (ord.status && ord.status !== 'pending' && ord.status !== 'confirmed') continue;
+
+      const spId = String(ord.salespersonId || '').trim().toLowerCase();
+      const spEmail = String(ord.salespersonEmail || '').trim().toLowerCase();
+      const spName = String(ord.salespersonName || '').trim().toLowerCase();
+      const isMotorcycleStaff =
+        (spId && mcStaffIds.has(spId)) ||
+        (spEmail && mcStaffEmails.has(spEmail)) ||
+        (spName && mcStaffNames.has(spName));
+
+      const built = buildOnlineDeliveryPlanRowsFromSalesOrder(ord, effectiveProducts, {
+        platformOverride: isMotorcycleStaff ? SALES_MOTOCYCLE_PLATFORM : SALES_PREORDER_PLATFORM,
+      });
+      if (built.rows.length === 0) continue;
+      const paidMainPacks = calculateRowsPaidMainPacks(built.rows, skuRules);
+      const goesToSalesPlan = paidMainPacks >= SALES_DELIVERY_MIN_PAID_PACKS;
+
+      if (goesToSalesPlan) {
+        const salesRows = built.rows.map((r) =>
+          enrichOnlineOrderRow(
+            {
+              ...r,
+              deliveryStatus: 'unassigned',
+              assignedRoute: '',
+              assignedDriver: '',
+              sourceSheetTab: SALES_DELIVERY_PLAN_TAB_NAME,
+            },
+            skuRules
+          )
+        );
+        salesPlanMap.set(orderNoKey, salesRows);
+      } else {
+        const inboxRows = built.rows.map((r) =>
+          enrichOnlineOrderRow(
+            {
+              ...r,
+              deliveryStatus: 'mc_inbox',
+              assignedRoute: '',
+              assignedDriver: '',
+              sourceSheetTab: ONLINE_DELIVERY_PLAN_TAB_NAME,
+            },
+            skuRules
+          )
+        );
+        piggybackMap.set(orderNoKey, inboxRows);
+      }
+    }
+
+    return { piggybackMap, salesPlanMap };
+  }, [
+    effectiveSalesOrders,
+    staffList,
+    sheetAllRows,
+    localCarryoverRows,
+    otherSheetOrderNumbers,
+    canUseSheets,
+    effectiveProducts,
+    skuRules,
+  ]);
+
+  const virtualPreorderInboxRowsByOrderNum = virtualSalesPreorderSplit.piggybackMap;
+  const virtualSalesPlanRowsByOrderNum = virtualSalesPreorderSplit.salesPlanMap;
+
+  const virtualSalesPlanRowsFlat = useMemo(
+    () => (isSalesPlanMode ? Array.from(virtualSalesPlanRowsByOrderNum.values()).flat() : []),
+    [isSalesPlanMode, virtualSalesPlanRowsByOrderNum]
+  );
+
   const savedDatesSummary = useMemo(() => {
     const map = new Map<string, { date: string; orderSet: Set<string>; rowCount: number }>();
     const combinedSaved = canUseSheets ? sheetAllRows : localCarryoverRows;
-    for (const r of combinedSaved) {
+    const allRowsForDates = isSalesPlanMode
+      ? [...combinedSaved, ...virtualSalesPlanRowsFlat]
+      : combinedSaved;
+    for (const r of allRowsForDates) {
       const d = r.planDate || 'ไม่ระบุวันที่';
       const entry = map.get(d) || { date: d, orderSet: new Set<string>(), rowCount: 0 };
       entry.orderSet.add(r.orderNumber);
@@ -1125,14 +1269,27 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return Array.from(map.values())
       .map((e) => ({ date: e.date, orderCount: e.orderSet.size, rowCount: e.rowCount }))
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [sheetAllRows, localCarryoverRows, canUseSheets]);
+  }, [sheetAllRows, localCarryoverRows, canUseSheets, isSalesPlanMode, virtualSalesPlanRowsFlat]);
 
   const savedRowsForSelectedDate = useMemo(() => {
     const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
-    return sourceRows
+    const baseSelected = sourceRows
       .filter((r) => r.planDate === selectedPlanDate)
       .map((r) => enrichOnlineOrderRow(r, skuRules));
-  }, [sheetAllRows, localCarryoverRows, canUseSheets, selectedPlanDate, skuRules]);
+    if (!isSalesPlanMode || virtualSalesPlanRowsFlat.length === 0) {
+      return baseSelected;
+    }
+    const virtualForDate = virtualSalesPlanRowsFlat.filter((r) => r.planDate === selectedPlanDate);
+    return virtualForDate.length > 0 ? [...baseSelected, ...virtualForDate] : baseSelected;
+  }, [
+    sheetAllRows,
+    localCarryoverRows,
+    canUseSheets,
+    selectedPlanDate,
+    skuRules,
+    isSalesPlanMode,
+    virtualSalesPlanRowsFlat,
+  ]);
 
   // 1A + 1B: Scan past 7 days before selectedPlanDate for unfinished / deferred water orders,
   // automatically excluding orders that ALREADY exist on selectedPlanDate (or newer),
@@ -1495,8 +1652,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         const shouldRefreshSalesOrders = Boolean(salesTargetId) && (mode === 'full' || !silent);
 
         if (mode === 'plan_only') {
-          const [planRows, fetchedSalesOrders] = await Promise.all([
-            fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
+          const [planRows, oppositePlanRows, fetchedSalesOrders] = await Promise.all([
+            fetchOnlineDeliveryPlanFromSheet(spreadsheetId, activeSheetTabName),
+            fetchOnlineDeliveryPlanFromSheet(spreadsheetId, oppositeSheetTabName).catch(() => []),
             shouldRefreshSalesOrders
               ? fetchOrdersFromSheet({ spreadsheetId: salesTargetId }).catch(() => null)
               : Promise.resolve<Order[] | null>(null),
@@ -1510,24 +1668,41 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             return;
           }
           setSheetAllRows(planRows);
+          setOtherSheetOrderNumbers(
+            new Set(
+              oppositePlanRows
+                .map((r) => String(r.orderNumber || '').trim().toUpperCase())
+                .filter(Boolean)
+            )
+          );
           if (Array.isArray(fetchedSalesOrders)) {
             setFreshSalesOrders(fetchedSalesOrders);
           }
         } else {
           const configSheetId = coreSpreadsheetId || spreadsheetId;
-          const [planRows, mappings, sheetTaxInvoices, fetchedProducts, sharedConfig, fetchedSalesOrders] =
-            await Promise.all([
-              fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
-              fetchOnlinePostalRoutesFromSheet(spreadsheetId),
-              fetchOnlineTaxInvoicesFromSheet(spreadsheetId).catch(() => []),
-              products.length === 0
-                ? fetchProductsFromSheet(configSheetId).catch(() => [])
-                : Promise.resolve<Product[]>([]),
-              fetchSharedSystemConfig(configSheetId).catch(() => null),
-              shouldRefreshSalesOrders
-                ? fetchOrdersFromSheet({ spreadsheetId: salesTargetId }).catch(() => null)
-                : Promise.resolve<Order[] | null>(null),
-            ]);
+          const [
+            planRows,
+            oppositePlanRows,
+            mappings,
+            sheetTaxInvoices,
+            fetchedProducts,
+            sharedConfig,
+            fetchedSalesOrders,
+          ] = await Promise.all([
+            fetchOnlineDeliveryPlanFromSheet(spreadsheetId, activeSheetTabName),
+            fetchOnlineDeliveryPlanFromSheet(spreadsheetId, oppositeSheetTabName).catch(() => []),
+            fetchOnlinePostalRoutesFromSheet(spreadsheetId),
+            isSalesPlanMode
+              ? Promise.resolve<ShopeeTaxInvoiceRecord[]>([])
+              : fetchOnlineTaxInvoicesFromSheet(spreadsheetId).catch(() => []),
+            products.length === 0
+              ? fetchProductsFromSheet(configSheetId).catch(() => [])
+              : Promise.resolve<Product[]>([]),
+            fetchSharedSystemConfig(configSheetId).catch(() => null),
+            shouldRefreshSalesOrders
+              ? fetchOrdersFromSheet({ spreadsheetId: salesTargetId }).catch(() => null)
+              : Promise.resolve<Order[] | null>(null),
+          ]);
           if (
             silent &&
             !options?.bypassMutationGuard &&
@@ -1536,6 +1711,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             return;
           }
           setSheetAllRows(planRows);
+          setOtherSheetOrderNumbers(
+            new Set(
+              oppositePlanRows
+                .map((r) => String(r.orderNumber || '').trim().toUpperCase())
+                .filter(Boolean)
+            )
+          );
           setPostalMappings(mappings);
           if (Array.isArray(fetchedSalesOrders)) {
             setFreshSalesOrders(fetchedSalesOrders);
@@ -1543,11 +1725,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           if (fetchedProducts.length > 0) {
             setSheetProducts(fetchedProducts);
           }
-          if (sharedConfig?.onlineUnavailableVehiclesByDateJson) {
+          const cloudUnavailableJson = isSalesPlanMode
+            ? sharedConfig?.salesUnavailableVehiclesByDateJson
+            : sharedConfig?.onlineUnavailableVehiclesByDateJson;
+          if (cloudUnavailableJson) {
             try {
-              const cloudMap = parseUnavailableVehiclesMap(
-                JSON.parse(sharedConfig.onlineUnavailableVehiclesByDateJson)
-              );
+              const cloudMap = parseUnavailableVehiclesMap(JSON.parse(cloudUnavailableJson));
               if (Object.keys(cloudMap).length > 0) {
                 setUnavailableByDate((prev) => {
                   const merged: Record<string, string[]> = { ...prev };
@@ -1558,10 +1741,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   }
                   const pruned = pruneUnavailableVehiclesMap(merged, 60);
                   try {
-                    localStorage.setItem(
-                      DAILY_UNAVAILABLE_VEHICLES_STORAGE_KEY,
-                      JSON.stringify(pruned)
-                    );
+                    localStorage.setItem(unavailableVehiclesStorageKey, JSON.stringify(pruned));
                   } catch {
                     // ignore storage errors
                   }
@@ -1572,7 +1752,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               // ignore malformed cloud JSON
             }
           }
-          if (sheetTaxInvoices.length > 0) {
+          if (!isSalesPlanMode && sheetTaxInvoices.length > 0) {
             setTaxInvoiceRecords((prev) => {
               const merged = mergeShopeeTaxInvoices(prev, sheetTaxInvoices);
               saveLocalShopeeTaxInvoices(merged);
@@ -1585,7 +1765,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         );
       } catch (err: any) {
         const msg =
-          err?.details || err?.message || 'ไม่สามารถดึงข้อมูลแผนจัดส่งออนไลน์จาก Google Sheets ได้';
+          err?.details ||
+          err?.message ||
+          (isSalesPlanMode
+            ? 'ไม่สามารถดึงข้อมูลแผนจัดส่งงานเซลล์จาก Google Sheets ได้'
+            : 'ไม่สามารถดึงข้อมูลแผนจัดส่งออนไลน์จาก Google Sheets ได้');
         if (!silent) {
           setUploadError(msg);
           onShowToast?.('error', 'ดึงข้อมูลไม่สำเร็จ', msg);
@@ -1597,7 +1781,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         }
       }
     },
-    [spreadsheetId, coreSpreadsheetId, salesSpreadsheetId, products.length, onShowToast]
+    [
+      spreadsheetId,
+      coreSpreadsheetId,
+      salesSpreadsheetId,
+      products.length,
+      onShowToast,
+      activeSheetTabName,
+      oppositeSheetTabName,
+      isSalesPlanMode,
+      unavailableVehiclesStorageKey,
+    ]
   );
 
   useEffect(() => {
@@ -1605,6 +1799,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       loadFromGoogleSheets(true, 'full');
     }
   }, [canUseSheets, loadFromGoogleSheets]);
+
+  useEffect(() => {
+    if (refreshSignal > 0 && canUseSheets) {
+      void loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+    }
+  }, [refreshSignal, canUseSheets, loadFromGoogleSheets]);
 
   // Sync base routeAssignments & driverAssignments whenever activeRows or postalMappings change
   // Shallow-equal check prevents cascading auto-planner re-runs on background polls when nothing changed
@@ -1820,7 +2020,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       setIsSavingToSheets(true);
       try {
         // Fetch latest rows from Google Sheets right before checking so duplicates across all dates & users are caught accurately
-        const latestDbRows = await fetchOnlineDeliveryPlanFromSheet(spreadsheetId);
+        const latestDbRows = await fetchOnlineDeliveryPlanFromSheet(
+          spreadsheetId,
+          activeSheetTabName
+        );
         const scan = partitionAgainstExistingDb(latestDbRows);
 
         let saveRes = {
@@ -1844,6 +2047,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               skipMasked: true,
               skipNonWater: true,
               strictSkipExistingOrderNumbers: true,
+              sheetTabName: activeSheetTabName,
             }
           );
           saveRes = {
@@ -1926,7 +2130,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (scanLocal.rowsToSave.length > 0) {
       const nextLocal = [...localCarryoverRows, ...scanLocal.rowsToSave];
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
     }
 
     setLastBigSellerUploadSummary({
@@ -2139,70 +2343,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     return map;
   }, [fullGroupedDataset.groupedOrders]);
 
-  // Virtual un-synced Sales Preorder rows from Total_DB_Sales (all pending/confirmed Direct/Preorder orders not yet in OnlineDeliveryPlan)
-  const virtualPreorderInboxRowsByOrderNum = useMemo(() => {
-    const map = new Map<string, OnlineOrderRawRow[]>();
-    if (!Array.isArray(effectiveSalesOrders) || effectiveSalesOrders.length === 0) return map;
-
-    const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
-    const existingOnlineOrderNums = new Set<string>();
-    for (const r of sourceRows) {
-      const key = String(r.orderNumber || '').trim().toUpperCase();
-      if (key) existingOnlineOrderNums.add(key);
-    }
-
-    const mcStaffIds = new Set<string>();
-    const mcStaffEmails = new Set<string>();
-    const mcStaffNames = new Set<string>();
-    for (const u of staffList || []) {
-      const role = String(u.role || '').trim().toLowerCase();
-      if (role === 'sales_motorcycle' || role === 'supervisor_motorcycle') {
-        if (u.id) mcStaffIds.add(String(u.id).trim().toLowerCase());
-        if (u.email) mcStaffEmails.add(String(u.email).trim().toLowerCase());
-        if (u.name) mcStaffNames.add(String(u.name).trim().toLowerCase());
-      }
-    }
-
-    for (const ord of effectiveSalesOrders) {
-      const orderNoKey = String(ord?.orderNumber || '').trim().toUpperCase();
-      if (!orderNoKey) continue;
-      if (isSalesMotocycleOrderNumber(orderNoKey) || String(ord.id || '').startsWith('online-')) {
-        continue;
-      }
-      if (existingOnlineOrderNums.has(orderNoKey)) continue;
-      if (ord.status && ord.status !== 'pending' && ord.status !== 'confirmed') continue;
-
-      const spId = String(ord.salespersonId || '').trim().toLowerCase();
-      const spEmail = String(ord.salespersonEmail || '').trim().toLowerCase();
-      const spName = String(ord.salespersonName || '').trim().toLowerCase();
-      const isMotorcycleStaff =
-        (spId && mcStaffIds.has(spId)) ||
-        (spEmail && mcStaffEmails.has(spEmail)) ||
-        (spName && mcStaffNames.has(spName));
-
-      const built = buildOnlineDeliveryPlanRowsFromSalesOrder(ord, effectiveProducts, {
-        platformOverride: isMotorcycleStaff ? SALES_MOTOCYCLE_PLATFORM : SALES_PREORDER_PLATFORM,
-      });
-      if (built.rows.length === 0) continue;
-      const inboxRows = built.rows.map((r) =>
-        enrichOnlineOrderRow(
-          {
-            ...r,
-            deliveryStatus: 'mc_inbox',
-            assignedRoute: '',
-            assignedDriver: '',
-          },
-          skuRules
-        )
-      );
-      map.set(orderNoKey, inboxRows);
-    }
-
-    return map;
-  }, [effectiveSalesOrders, staffList, sheetAllRows, localCarryoverRows, canUseSheets, effectiveProducts, skuRules]);
-
-  // Piggyback Sales Inbox Queue (งานพ่วง: Sales Motocycle + Sales Preorder) across ALL dates
+  // Piggyback Sales Inbox Queue (งานพ่วง: Sales Motocycle + Sales Preorder < 400 paid main packs) across ALL dates
   const mcInboxOrdersAllDates = useMemo(() => {
+    if (isSalesPlanMode) return [] as Array<{ order: OnlineGroupedOrder; planDate: string }>;
     const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
     const sheetInboxRows = sourceRows
       .filter((r) => isPendingMcInboxRow(r))
@@ -2238,7 +2381,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return b.order.orderNumber.localeCompare(a.order.orderNumber);
     });
     return entries;
-  }, [sheetAllRows, localCarryoverRows, canUseSheets, skuRules, selectedPlanDate, virtualPreorderInboxRowsByOrderNum]);
+  }, [isSalesPlanMode, sheetAllRows, localCarryoverRows, canUseSheets, skuRules, selectedPlanDate, virtualPreorderInboxRowsByOrderNum]);
 
   const visibleMcInboxEntries = useMemo(() => {
     const q = deferredSearchTerm.trim().toLowerCase();
@@ -2344,9 +2487,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [allCancelledOrdersArchive, selectedPlanDate]
   );
 
-  // Prior-day unassigned BigSeller staging orders (within past 7 days, not yet on selectedPlanDate)
+  // Prior-day unassigned staging orders (within past 14 days, not yet on selectedPlanDate)
   const priorDayUnassignedEntries = useMemo<PriorDayUnassignedEntry[]>(() => {
-    const sourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
+    const baseSourceRows = canUseSheets ? sheetAllRows : localCarryoverRows;
+    const sourceRows = isSalesPlanMode
+      ? [...baseSourceRows, ...virtualSalesPlanRowsFlat]
+      : baseSourceRows;
     const excludedCrossKeys = new Set<string>();
     for (const r of sourceRows) {
       const ck = buildCrossDateOrderSkuKey(
@@ -2401,7 +2547,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
     }
     return entries;
-  }, [sheetAllRows, localCarryoverRows, canUseSheets, selectedPlanDate, skuRules]);
+  }, [
+    sheetAllRows,
+    localCarryoverRows,
+    canUseSheets,
+    selectedPlanDate,
+    skuRules,
+    isSalesPlanMode,
+    virtualSalesPlanRowsFlat,
+  ]);
 
   // Filtered rows for interactive tables/views (short-circuits to activeRows reference when unfiltered)
   const baseFilteredRows = useMemo(() => {
@@ -2679,6 +2833,20 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     };
   }, [fullGroupedDataset, activeRows, plannedTrips, getOrderTaxStatus]);
 
+  useEffect(() => {
+    onSummaryCountsChange?.({
+      unassignedCount: datasetSummary.unassignedOrderCount + priorDayUnassignedEntries.length,
+      tripCount: datasetSummary.tripCount,
+      piggybackCount: mcInboxOrdersAllDates.length,
+    });
+  }, [
+    onSummaryCountsChange,
+    datasetSummary.unassignedOrderCount,
+    datasetSummary.tripCount,
+    priorDayUnassignedEntries.length,
+    mcInboxOrdersAllDates.length,
+  ]);
+
   // Realtime Urgent Cancellation summary & Driver Acknowledgement tracking for selectedPlanDate
   const urgentCancelledSummary = useMemo(() => {
     const orders = fullGroupedDataset.cancelledOrders;
@@ -2841,7 +3009,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (!canUseSheets || !spreadsheetId) {
         const nextLocal = localCarryoverRows.map(applyUpdate);
         setLocalCarryoverRows(nextLocal);
-        saveLocalCarryoverRows(nextLocal);
+        saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
         return;
       }
 
@@ -2856,7 +3024,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       activeMutationCountRef.current += 1;
       mutationEpochRef.current += 1;
       try {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       } catch (err: any) {
         if (!options?.silentError) {
@@ -3135,7 +3303,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           preparedPending,
           routeAssignments,
           driverAssignments,
-          { skipMasked: false, skipNonWater: true }
+          { skipMasked: false, skipNonWater: true, sheetTabName: activeSheetTabName }
         );
         savedNewRows =
           batchRes.addedCount + batchRes.updatedUnmaskedCount + batchRes.autoCarriedFromPriorCount;
@@ -3145,7 +3313,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
 
       if (tripSavedRowsToUpdate.length > 0) {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, tripSavedRowsToUpdate);
+        await updateOnlinePlanRowsInSheet(spreadsheetId, tripSavedRowsToUpdate, activeSheetTabName);
       }
 
       // Keep in-memory piggyback sales orders (Motocycle & Preorder) immediately synced when dispatched on a truck
@@ -3226,7 +3394,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         rowsPrepared,
         routeAssignments,
         driverAssignments,
-        { skipMasked: skipMaskedOnSave, skipNonWater: skipNonWaterOnSave }
+        {
+          skipMasked: skipMaskedOnSave,
+          skipNonWater: skipNonWaterOnSave,
+          sheetTabName: activeSheetTabName,
+        }
       );
 
       // Also persist newly auto-routed truck & driver assignments (and promote pending/carryover -> delivering) for existing saved rows on selectedPlanDate
@@ -3255,7 +3427,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         }
       }
       if (existingRowsToRouteUpdate.length > 0) {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, existingRowsToRouteUpdate);
+        await updateOnlinePlanRowsInSheet(
+          spreadsheetId,
+          existingRowsToRouteUpdate,
+          activeSheetTabName
+        );
       }
 
       // Keep in-memory piggyback sales orders (Motocycle & Preorder) immediately synced when assigned to a truck
@@ -3363,7 +3539,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     mutationEpochRef.current += 1;
     try {
       await Promise.all([
-        updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows),
+        updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName),
         postalCode !== 'MASKED'
           ? saveOnlinePostalRoutesBatchToSheet(spreadsheetId, [
               {
@@ -3423,7 +3599,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     mutationEpochRef.current += 1;
     try {
       await Promise.all([
-        updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows),
+        updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName),
         postalCode !== 'MASKED'
           ? saveOnlinePostalRoutesBatchToSheet(spreadsheetId, [
               {
@@ -3543,7 +3719,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         r.planDate === targetPlanDate && matchOrderRow(r) ? applyCustomNoteToRow(r) : r
       );
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       setNoteEditorModalState(null);
       onShowToast?.(
         'success',
@@ -3572,7 +3748,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       activeMutationCountRef.current += 1;
       mutationEpochRef.current += 1;
       try {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows, activeSheetTabName);
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       } catch (err: any) {
         onShowToast?.(
@@ -3644,7 +3820,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           : r
       );
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       onShowToast?.(
         'info',
         'ส่งเข้างานค้างเรียบร้อย',
@@ -3670,7 +3846,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       activeMutationCountRef.current += 1;
       mutationEpochRef.current += 1;
       try {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows, activeSheetTabName);
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       } catch (err: any) {
         onShowToast?.('error', 'อัปเดตงานค้างลง Sheets ไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
@@ -3716,7 +3892,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           : r
       );
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       onShowToast?.(
         'info',
         'ดึงกลับเข้าแผนวันนี้แล้ว',
@@ -3741,7 +3917,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       activeMutationCountRef.current += 1;
       mutationEpochRef.current += 1;
       try {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows);
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedSavedRows, activeSheetTabName);
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       } catch (err: any) {
         onShowToast?.('error', 'ดึงกลับไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
@@ -3818,7 +3994,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (!canUseSheets) {
       const nextLocal = [...localCarryoverRows.map(applyRowPull), ...newVirtualRowsToInsert];
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       setSelectedMcOrderKeys((prev) => {
         const next = new Set(prev);
         pulledKeys.forEach((k) => next.delete(k));
@@ -3850,7 +4026,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     try {
       if (spreadsheetId) {
         if (affectedRows.length > 0) {
-          await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+          await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
         }
         if (newVirtualRowsToInsert.length > 0) {
           await saveOnlineDeliveryPlanBatchToSheet(
@@ -3859,7 +4035,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             newVirtualRowsToInsert,
             {},
             {},
-            { skipMasked: false, skipNonWater: false }
+            { skipMasked: false, skipNonWater: false, sheetTabName: activeSheetTabName }
           );
         }
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
@@ -3928,7 +4104,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map(applyReturn);
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
       onShowToast?.(
         'info',
@@ -3950,7 +4126,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     mutationEpochRef.current += 1;
     try {
       if (spreadsheetId) {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       }
       onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
@@ -4152,10 +4328,36 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       return next;
     });
 
+    // Virtual Sales Preorder rows (>= 400 paid main packs) not yet persisted to SalesDeliveryPlan
+    const newVirtualMatchedRows: OnlineOrderRawRow[] = [];
+    if (isSalesPlanMode) {
+      for (const ord of orders) {
+        const normNo = String(ord.orderNumber || '').trim().toUpperCase();
+        const vRows = normNo ? virtualSalesPlanRowsByOrderNum.get(normNo) : undefined;
+        if (!vRows || vRows.length === 0) continue;
+        const gk =
+          ord.orderGroupKey || buildOrderGroupKey(ord.orderNumber, ord.recipientName, ord.postalCode);
+        const assign = gk ? assignByGroupKey.get(gk) : undefined;
+        if (!assign) continue;
+        for (const vr of vRows) {
+          newVirtualMatchedRows.push({
+            ...vr,
+            planDate: selectedPlanDate,
+            deliveryStatus: assign.nextStatus,
+            assignedRoute: assign.route,
+            assignedDriver: assign.driver,
+            sellerNote: isPiggybackSalesRow(vr) ? stampMcPulledTag(vr.sellerNote) : vr.sellerNote,
+            sourceSheetTab: activeSheetTabName,
+            updatedAt: nowStr,
+          });
+        }
+      }
+    }
+
     if (!canUseSheets) {
-      const nextLocal = localCarryoverRows.map(applyMatchToRow);
+      const nextLocal = [...localCarryoverRows.map(applyMatchToRow), ...newVirtualMatchedRows];
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       if (remainingAfter === 0) setViewMode('by_truck');
       onShowToast?.(
         'success',
@@ -4173,15 +4375,27 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       })
       .map(applyMatchToRow);
 
-    if (affectedRows.length === 0) return;
+    if (affectedRows.length === 0 && newVirtualMatchedRows.length === 0) return;
 
-    setSheetAllRows((prev) => prev.map(applyMatchToRow));
+    setSheetAllRows((prev) => [...prev.map(applyMatchToRow), ...newVirtualMatchedRows]);
     setIsMatchingUnassigned(true);
     activeMutationCountRef.current += 1;
     mutationEpochRef.current += 1;
     try {
       if (spreadsheetId) {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        if (affectedRows.length > 0) {
+          await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
+        }
+        if (newVirtualMatchedRows.length > 0) {
+          await saveOnlineDeliveryPlanBatchToSheet(
+            spreadsheetId,
+            selectedPlanDate,
+            newVirtualMatchedRows,
+            {},
+            {},
+            { skipMasked: false, skipNonWater: false, sheetTabName: activeSheetTabName }
+          );
+        }
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       }
       if (remainingAfter === 0) {
@@ -4202,6 +4416,162 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     } finally {
       activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
       setIsMatchingUnassigned(false);
+    }
+  };
+
+  // Bidirectional manual transfer: Online Piggyback ("งานพ่วง") -> Sales Delivery Plan ("แผนจัดส่งงานเซลล์")
+  const handleTransferOrderToSalesPlan = async (
+    order: OnlineGroupedOrder,
+    sourcePlanDate?: string
+  ) => {
+    if (!order?.orderNumber || transferringOrderKey) return;
+    const normNo = String(order.orderNumber || '').trim().toUpperCase();
+    const targetPlanDate = sourcePlanDate || selectedPlanDate;
+
+    const existingRows = (canUseSheets ? sheetAllRows : localCarryoverRows).filter(
+      (r) => String(r.orderNumber || '').trim().toUpperCase() === normNo
+    );
+    const virtualRows = virtualPreorderInboxRowsByOrderNum.get(normNo) || [];
+    const rowsToTransfer = existingRows.length > 0 ? existingRows : virtualRows;
+    if (rowsToTransfer.length === 0) return;
+
+    setTransferringOrderKey(order.orderGroupKey);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
+    try {
+      if (canUseSheets && spreadsheetId) {
+        await transferOrderBetweenDeliveryPlanSheets(
+          spreadsheetId,
+          order.orderNumber,
+          rowsToTransfer,
+          'to_sales_plan',
+          { targetPlanDate }
+        );
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+      } else {
+        const nextLocalOnline = localCarryoverRows.filter(
+          (r) => String(r.orderNumber || '').trim().toUpperCase() !== normNo
+        );
+        setLocalCarryoverRows(nextLocalOnline);
+        saveLocalCarryoverRows(nextLocalOnline, localCarryoverStorageKey);
+        const existingLocalSales = loadLocalCarryoverRows(LOCAL_CARRYOVER_STORAGE_KEY_SALES);
+        const movedSales = rowsToTransfer.map((r) => ({
+          ...r,
+          planDate: targetPlanDate,
+          deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
+          assignedRoute: '',
+          assignedDriver: '',
+          sourceSheetTab: SALES_DELIVERY_PLAN_TAB_NAME,
+          updatedAt: new Date().toLocaleString('th-TH'),
+        }));
+        saveLocalCarryoverRows(
+          [
+            ...existingLocalSales.filter(
+              (r) => String(r.orderNumber || '').trim().toUpperCase() !== normNo
+            ),
+            ...movedSales,
+          ],
+          LOCAL_CARRYOVER_STORAGE_KEY_SALES
+        );
+      }
+
+      setSelectedMcOrderKeys((prev) => {
+        if (!prev.has(order.orderGroupKey)) return prev;
+        const next = new Set(prev);
+        next.delete(order.orderGroupKey);
+        return next;
+      });
+      onCrossTabTransferred?.();
+      onShowToast?.(
+        'success',
+        'ย้ายเข้าแผนจัดส่งงานเซลล์แล้ว',
+        `ออเดอร์ ${order.orderNumber} (${order.totalPacks.toLocaleString()} แพค) ถูกส่งไปรอจัดแผนในแท็บ "แผนจัดส่งงานเซลล์" แล้ว`
+      );
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'ย้ายไปแผนจัดส่งงานเซลล์ไม่สำเร็จ',
+        err?.message || 'กรุณาลองใหม่อีกครั้ง'
+      );
+    } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
+      setTransferringOrderKey(null);
+    }
+  };
+
+  // Bidirectional manual transfer: Sales Delivery Plan ("แผนจัดส่งงานเซลล์") -> Online Piggyback ("งานพ่วง")
+  const handleTransferOrderToPiggyback = async (order: OnlineGroupedOrder) => {
+    if (!order?.orderNumber || transferringOrderKey) return;
+    if (order.deliveryStatus === 'completed' || order.deliveryStatus === 'cancelled') return;
+    const normNo = String(order.orderNumber || '').trim().toUpperCase();
+
+    const existingRows = (canUseSheets ? sheetAllRows : localCarryoverRows).filter(
+      (r) => String(r.orderNumber || '').trim().toUpperCase() === normNo
+    );
+    const virtualRows = virtualSalesPlanRowsByOrderNum.get(normNo) || [];
+    const rowsToTransfer = existingRows.length > 0 ? existingRows : virtualRows;
+    if (rowsToTransfer.length === 0) return;
+
+    setTransferringOrderKey(order.orderGroupKey);
+    activeMutationCountRef.current += 1;
+    mutationEpochRef.current += 1;
+    try {
+      if (canUseSheets && spreadsheetId) {
+        await transferOrderBetweenDeliveryPlanSheets(
+          spreadsheetId,
+          order.orderNumber,
+          rowsToTransfer,
+          'to_online_piggyback'
+        );
+        await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+      } else {
+        const nextLocalSales = localCarryoverRows.filter(
+          (r) => String(r.orderNumber || '').trim().toUpperCase() !== normNo
+        );
+        setLocalCarryoverRows(nextLocalSales);
+        saveLocalCarryoverRows(nextLocalSales, localCarryoverStorageKey);
+        const existingLocalOnline = loadLocalCarryoverRows(LOCAL_CARRYOVER_STORAGE_KEY_ONLINE);
+        const movedOnline = rowsToTransfer.map((r) => ({
+          ...r,
+          deliveryStatus: 'mc_inbox' as OnlineDeliveryStatus,
+          assignedRoute: '',
+          assignedDriver: '',
+          sourceSheetTab: ONLINE_DELIVERY_PLAN_TAB_NAME,
+          updatedAt: new Date().toLocaleString('th-TH'),
+        }));
+        saveLocalCarryoverRows(
+          [
+            ...existingLocalOnline.filter(
+              (r) => String(r.orderNumber || '').trim().toUpperCase() !== normNo
+            ),
+            ...movedOnline,
+          ],
+          LOCAL_CARRYOVER_STORAGE_KEY_ONLINE
+        );
+      }
+
+      setOrderTripOverrides((prev) => {
+        if (!prev[order.orderGroupKey]) return prev;
+        const next = { ...prev };
+        delete next[order.orderGroupKey];
+        return next;
+      });
+      onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
+      onCrossTabTransferred?.();
+      onShowToast?.(
+        'info',
+        'ย้ายไปแถบงานพ่วงแล้ว',
+        `ออเดอร์ ${order.orderNumber} (${order.totalPacks.toLocaleString()} แพค) ถูกส่งไปพักในแถบ "งานพ่วง" ของแผนจัดส่งออนไลน์เรียบร้อย`
+      );
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'ย้ายไปงานพ่วงไม่สำเร็จ',
+        err?.message || 'กรุณาลองใหม่อีกครั้ง'
+      );
+    } finally {
+      activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
+      setTransferringOrderKey(null);
     }
   };
 
@@ -4279,10 +4649,25 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
     const totalPacks = entries.reduce((s, e) => s + e.order.totalPacks, 0);
 
+    const newVirtualPulledRows: OnlineOrderRawRow[] = [];
+    if (isSalesPlanMode) {
+      for (const e of entries) {
+        const normNo = String(e.order.orderNumber || '').trim().toUpperCase();
+        const vRows = normNo ? virtualSalesPlanRowsByOrderNum.get(normNo) : undefined;
+        if (!vRows || vRows.length === 0) continue;
+        for (const vr of vRows) {
+          newVirtualPulledRows.push({
+            ...applyPull(vr),
+            sourceSheetTab: activeSheetTabName,
+          });
+        }
+      }
+    }
+
     if (!canUseSheets) {
-      const nextLocal = localCarryoverRows.map(applyPull);
+      const nextLocal = [...localCarryoverRows.map(applyPull), ...newVirtualPulledRows];
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       if (mode === 'match_trucks') setViewMode('by_truck');
       onShowToast?.(
         'success',
@@ -4304,15 +4689,27 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       })
       .map(applyPull);
 
-    if (affectedRows.length === 0) return;
+    if (affectedRows.length === 0 && newVirtualPulledRows.length === 0) return;
 
-    setSheetAllRows((prev) => prev.map(applyPull));
+    setSheetAllRows((prev) => [...prev.map(applyPull), ...newVirtualPulledRows]);
     setIsMatchingUnassigned(true);
     activeMutationCountRef.current += 1;
     mutationEpochRef.current += 1;
     try {
       if (spreadsheetId) {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        if (affectedRows.length > 0) {
+          await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
+        }
+        if (newVirtualPulledRows.length > 0) {
+          await saveOnlineDeliveryPlanBatchToSheet(
+            spreadsheetId,
+            selectedPlanDate,
+            newVirtualPulledRows,
+            {},
+            {},
+            { skipMasked: false, skipNonWater: false, sheetTabName: activeSheetTabName }
+          );
+        }
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       }
       if (mode === 'match_trucks') setViewMode('by_truck');
@@ -4414,7 +4811,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (!canUseSheets) {
       const nextLocal = localCarryoverRows.map(applyReturn);
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       syncReturnedMcOrders();
       onShowToast?.(
         'info',
@@ -4437,7 +4834,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     mutationEpochRef.current += 1;
     try {
       if (spreadsheetId) {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       }
       onShowToast?.(
@@ -4485,6 +4882,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (canUseSheets && spreadsheetId) {
         const res = await rolloverOnlineOrdersToDateInSheet(spreadsheetId, targetDate, matchingRows, {
           reason,
+          sheetTabName: activeSheetTabName,
         });
         // Remove any staged pending rows that just got rolled over to targetDate
         if (pendingRows.length > 0) {
@@ -4556,7 +4954,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         }
         const nextLocal = [...retainedLocal, ...movedLocal];
         setLocalCarryoverRows(nextLocal);
-        saveLocalCarryoverRows(nextLocal);
+        saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
         if (pendingRows.length > 0) {
           setPendingRows((prev) => prev.filter((r) => !matchOrderRow(r)));
         }
@@ -4615,6 +5013,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (canUseSheets && spreadsheetId) {
         await rolloverOnlineOrdersToDateInSheet(spreadsheetId, selectedPlanDate, matchingRows, {
           reason,
+          sheetTabName: activeSheetTabName,
         });
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       } else {
@@ -4664,7 +5063,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         }
         const nextLocal = [...retained, ...moved];
         setLocalCarryoverRows(nextLocal);
-        saveLocalCarryoverRows(nextLocal);
+        saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       }
 
       setViewMode('unassigned');
@@ -4695,7 +5094,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     mutationEpochRef.current += 1;
     try {
       if (canUseSheets && spreadsheetId) {
-        const res = await cleanupDuplicateOnlinePlanRowsInSheet(spreadsheetId, selectedPlanDate);
+        const res = await cleanupDuplicateOnlinePlanRowsInSheet(
+          spreadsheetId,
+          selectedPlanDate,
+          activeSheetTabName
+        );
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
         if (res.deletedCount === 0) {
           onShowToast?.(
@@ -4734,7 +5137,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           cleanedLocal.push(r);
         }
         setLocalCarryoverRows(cleanedLocal);
-        saveLocalCarryoverRows(cleanedLocal);
+        saveLocalCarryoverRows(cleanedLocal, localCarryoverStorageKey);
         onShowToast?.(
           removedCount > 0 ? 'success' : 'info',
           removedCount > 0 ? `ล้างออเดอร์ซ้ำออก ${removedCount} แถวแล้ว` : 'ไม่พบออเดอร์ซ้ำ',
@@ -4794,7 +5197,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         r.planDate === selectedPlanDate && matchRow(r) ? { ...r, deliveryStatus: newStatus } : r
       );
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       return;
     }
 
@@ -4816,7 +5219,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     activeMutationCountRef.current += 1;
     mutationEpochRef.current += 1;
     try {
-      await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+      await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
       if (isPiggybackSalesRow(order)) {
         const mappedSalesStatus =
           newStatus === 'completed'
@@ -4865,7 +5268,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       // 1. Race-condition guard: verify latest Google Sheets Plan + POD before cancelling
       if (canUseSheets && spreadsheetId) {
         const [latestPlanRows, latestPods] = await Promise.all([
-          fetchOnlineDeliveryPlanFromSheet(spreadsheetId),
+          fetchOnlineDeliveryPlanFromSheet(spreadsheetId, activeSheetTabName),
           fetchOnlineDeliveryPodsFromSheet(spreadsheetId).catch(() => []),
         ]);
 
@@ -4912,7 +5315,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           });
 
         if (latestMatchingSavedRows.length > 0) {
-          await updateOnlinePlanRowsInSheet(spreadsheetId, latestMatchingSavedRows);
+          await updateOnlinePlanRowsInSheet(
+            spreadsheetId,
+            latestMatchingSavedRows,
+            activeSheetTabName
+          );
           await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
         }
       } else {
@@ -4935,7 +5342,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           };
         });
         setLocalCarryoverRows(nextLocal);
-        saveLocalCarryoverRows(nextLocal);
+        saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       }
 
       if (pendingRows.length > 0) {
@@ -5032,7 +5439,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           : r
       );
       setLocalCarryoverRows(nextLocal);
-      saveLocalCarryoverRows(nextLocal);
+      saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
       if (isPiggybackSalesRow(order)) {
         onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
       }
@@ -5067,7 +5474,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     activeMutationCountRef.current += 1;
     mutationEpochRef.current += 1;
     try {
-      await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows);
+      await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
       if (isPiggybackSalesRow(order)) {
         onSalesOrderStatusSynced?.(order.orderNumber, 'pending');
       }
@@ -5436,15 +5843,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         {/* Compact Single-Row Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
+            <div
+              className={`w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0 ${
+                isSalesPlanMode ? 'bg-[#0F766E]' : 'bg-[#1D4ED8]'
+              }`}
+            >
               <Truck className="w-3.5 h-3.5" />
             </div>
             <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
               <h2 className="text-sm font-bold text-slate-900 tracking-tight whitespace-nowrap">
-                แผนจัดส่งออนไลน์
+                {isSalesPlanMode ? 'แผนจัดส่งงานเซลล์ (≥ 400 แพค)' : 'แผนจัดส่งออนไลน์'}
               </h2>
               <span className="text-[11px] text-slate-400 whitespace-nowrap hidden sm:inline">
-                {canUseSheets ? '· Sheets' : '· ออฟไลน์'}
+                {canUseSheets ? `· ${activeSheetTabName}` : '· ออฟไลน์'}
                 {lastSyncedAt ? ` ${lastSyncedAt}` : ''}
               </span>
               {isSyncingInline && (
@@ -5459,7 +5870,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           <div className="flex items-center gap-1.5 flex-wrap">
             {/* Delivery Plan Date Picker + Inline Saved-Date Switcher */}
             <div className="inline-flex items-center gap-1 px-2 h-8 rounded-lg bg-slate-50 border border-slate-200">
-              <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <Calendar
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isSalesPlanMode ? 'text-[#0F766E]' : 'text-blue-600'
+                }`}
+              />
               <input
                 type="date"
                 aria-label="รอบวันส่ง"
@@ -5504,38 +5919,42 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isLoadingFile || isSavingToSheets}
-              className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-              title="อัปโหลดไฟล์คำสั่งซื้อจาก BigSeller (.xlsx / .csv)"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>BigSeller</span>
-            </button>
+            {!isSalesPlanMode && (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isLoadingFile || isSavingToSheets}
+                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                title="อัปโหลดไฟล์คำสั่งซื้อจาก BigSeller (.xlsx / .csv)"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>BigSeller</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => shopeeTaxFileInputRef.current?.click()}
-              disabled={isLoadingShopeeTaxFile}
-              className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
-              title="อัปโหลดไฟล์คำสั่งซื้อจาก Shopee (.csv / .xlsx) เพื่อจับคู่ข้อมูลขอใบกำกับภาษี"
-            >
-              {isLoadingShopeeTaxFile ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-600" />
-              ) : (
-                <Receipt className="w-3.5 h-3.5 text-orange-600" />
-              )}
-              <span>
-                ใบกำกับภาษี
-                {datasetSummary.totalPlanTaxMatched > 0
-                  ? ` (${datasetSummary.totalPlanTaxMatched})`
-                  : taxInvoiceRecords.length > 0
-                  ? ` (${taxInvoiceRecords.length})`
-                  : ''}
-              </span>
-            </button>
+            {!isSalesPlanMode && (
+              <button
+                type="button"
+                onClick={() => shopeeTaxFileInputRef.current?.click()}
+                disabled={isLoadingShopeeTaxFile}
+                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
+                title="อัปโหลดไฟล์คำสั่งซื้อจาก Shopee (.csv / .xlsx) เพื่อจับคู่ข้อมูลขอใบกำกับภาษี"
+              >
+                {isLoadingShopeeTaxFile ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-orange-600" />
+                ) : (
+                  <Receipt className="w-3.5 h-3.5 text-orange-600" />
+                )}
+                <span>
+                  ใบกำกับภาษี
+                  {datasetSummary.totalPlanTaxMatched > 0
+                    ? ` (${datasetSummary.totalPlanTaxMatched})`
+                    : taxInvoiceRecords.length > 0
+                    ? ` (${taxInvoiceRecords.length})`
+                    : ''}
+                </span>
+              </button>
+            )}
 
             {datasetSummary.totalWaterStops > 0 && (
               <button
@@ -5555,16 +5974,27 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 onClick={() => setIsFleetAvailabilityOpen((prev) => !prev)}
                 className={`h-8 inline-flex items-center gap-1 px-2 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                   isFleetAvailabilityOpen
-                    ? 'bg-blue-50 text-[#1D4ED8] border-blue-300'
+                    ? isSalesPlanMode
+                      ? 'bg-teal-50 text-[#0F766E] border-teal-300'
+                      : 'bg-blue-50 text-[#1D4ED8] border-blue-300'
                     : availableTodayCount < readyStatusFleetVehicles.length
                     ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100/70'
                     : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
                 }`}
-                title="ติ๊กเลือกรถที่พร้อมออกวิ่งในรอบวันที่เลือก"
+                title={
+                  isSalesPlanMode
+                    ? 'ติ๊กเลือกรถที่พร้อมออกวิ่งสำหรับแผนจัดส่งงานเซลล์ (แยกตั้งค่าจากรถออนไลน์)'
+                    : 'ติ๊กเลือกรถที่พร้อมออกวิ่งสำหรับแผนจัดส่งออนไลน์ (แยกตั้งค่าจากรถงานเซลล์)'
+                }
               >
-                <Truck className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                <Truck
+                  className={`w-3.5 h-3.5 ${
+                    isSalesPlanMode ? 'text-[#0F766E]' : 'text-[#1D4ED8]'
+                  }`}
+                />
                 <span>
-                  รถ ({availableTodayCount}/{readyStatusFleetVehicles.length})
+                  {isSalesPlanMode ? 'รถงานเซลล์' : 'รถออนไลน์'} ({availableTodayCount}/
+                  {readyStatusFleetVehicles.length})
                 </span>
               </button>
             )}
@@ -5707,8 +6137,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               <div>
                 <div className="text-xs font-bold text-slate-900 flex items-center flex-wrap gap-x-2 gap-y-0.5">
                   <span>
-                    เลือกรถที่ออกวิ่งรอบวันที่ {formatThaiShortDate(selectedPlanDate)} · พร้อมวิ่ง{' '}
-                    <span className="font-mono text-[#1D4ED8] tabular-nums">
+                    เลือกรถที่ออกวิ่งรอบวันที่ {formatThaiShortDate(selectedPlanDate)} (
+                    {isSalesPlanMode ? 'แผนงานเซลล์' : 'แผนออนไลน์'}) · พร้อมวิ่ง{' '}
+                    <span
+                      className={`font-mono tabular-nums ${
+                        isSalesPlanMode ? 'text-[#0F766E]' : 'text-[#1D4ED8]'
+                      }`}
+                    >
                       {availableTodayCount}/{readyStatusFleetVehicles.length}
                     </span>{' '}
                     คัน
@@ -5720,7 +6155,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   )}
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  เอาเครื่องหมายถูกออกหากคนขับลาหยุดหรือรถติดงานอื่น — ระบบจะยกบันทึกของวันก่อนมาเป็นค่าเริ่มต้นให้อัตโนมัติ และสลับไปใช้รถเสริมหรือรถประจำสายถัดไปให้
+                  การตั้งค่ารถชุดนี้แยกอิสระระหว่าง &ldquo;รถออนไลน์&rdquo; และ &ldquo;รถงานเซลล์&rdquo; —
+                  เอาเครื่องหมายถูกออกหากคนขับลาหยุดหรือรถติดงานอื่น ระบบจะยกบันทึกวันก่อนมาเป็นค่าเริ่มต้นให้อัตโนมัติ
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -5839,7 +6275,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         )}
 
         {/* Shopee Tax Invoice Upload & Match Summary Banner */}
-        {shopeeTaxUploadSummary && (
+        {!isSalesPlanMode && shopeeTaxUploadSummary && (
           <div className="rounded-xl border border-orange-200 bg-orange-50/70 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center shrink-0 mt-0.5">
@@ -6113,42 +6549,64 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       priorDayUnassignedEntries.length === 0 &&
       allCancelledOrdersArchive.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-12 text-center space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
-            <Upload className="w-6 h-6" />
+          <div
+            className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto ${
+              isSalesPlanMode ? 'bg-teal-50 text-[#0F766E]' : 'bg-slate-100 text-slate-500'
+            }`}
+          >
+            {isSalesPlanMode ? <Truck className="w-6 h-6" /> : <Upload className="w-6 h-6" />}
           </div>
           <div className="max-w-lg mx-auto space-y-1.5">
             <h3 className="text-base font-bold text-slate-900">
-              ยังไม่มีข้อมูลแผนจัดส่งออนไลน์สำหรับวันที่ {formatThaiShortDate(selectedPlanDate)}
+              {isSalesPlanMode
+                ? `ยังไม่มีออเดอร์งานเซลล์ (≥ 400 แพค) สำหรับวันที่ ${formatThaiShortDate(selectedPlanDate)}`
+                : `ยังไม่มีข้อมูลแผนจัดส่งออนไลน์สำหรับวันที่ ${formatThaiShortDate(selectedPlanDate)}`}
             </h3>
             <p className="text-xs text-slate-500 leading-relaxed">
-              อัปโหลดไฟล์ที่ Export จาก BigSeller (.xlsx หรือ .csv) ระบบจะแปลงหน่วยแพคจริงจาก SKU,
-              แยกสินค้าไม่ใช่น้ำดื่มและออเดอร์ปิดบังที่อยู่ (****), คำนวณลำดับความด่วน SLA 3–7 วันทำการ (จ.–ส.),
-              และจัดสายรถตามลิมิต 45 จุด / 450 แพคให้อัตโนมัติ
+              {isSalesPlanMode
+                ? 'ออเดอร์ที่พนักงานขายทีม Preorder และ Motocycle คีย์เข้ามา (สถานะรอดำเนินการ / ยืนยันแล้ว) ที่มีจำนวนสินค้าหลักตั้งแต่ 400 แพคขึ้นไป จะวิ่งเข้าคิวรอจัดแผนโดยอัตโนมัติ (ออเดอร์ที่น้อยกว่า 400 แพคจะไปอยู่ที่แถบงานพ่วงของแผนออนไลน์)'
+                : 'อัปโหลดไฟล์ที่ Export จาก BigSeller (.xlsx หรือ .csv) ระบบจะแปลงหน่วยแพคจริงจาก SKU, แยกสินค้าไม่ใช่น้ำดื่มและออเดอร์ปิดบังที่อยู่ (****), คำนวณลำดับความด่วน SLA 3–7 วันทำการ (จ.–ส.), และจัดสายรถตามลิมิต 45 จุด / 450 แพคให้อัตโนมัติ'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isLoadingFile}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-            >
-              <Upload className="w-4 h-4" />
-              <span>เลือกไฟล์ BigSeller (.xlsx / .csv)</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleLoadSampleCsv}
-              disabled={isLoadingFile}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
-            >
-              {isLoadingFile ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <BrandLogo brand="google-sheets" className="w-4 h-4" />
-              )}
-              <span>ทดลองโหลดไฟล์ BigSeller ตัวอย่าง</span>
-            </button>
+            {isSalesPlanMode ? (
+              canUseSheets && (
+                <button
+                  type="button"
+                  onClick={() => void loadFromGoogleSheets(false)}
+                  disabled={isLoadingSheets}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F766E] hover:bg-teal-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isLoadingSheets ? 'animate-spin' : ''}`} />
+                  <span>ดึงออเดอร์งานเซลล์ล่าสุด</span>
+                </button>
+              )
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isLoadingFile}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>เลือกไฟล์ BigSeller (.xlsx / .csv)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLoadSampleCsv}
+                  disabled={isLoadingFile}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {isLoadingFile ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <BrandLogo brand="google-sheets" className="w-4 h-4" />
+                  )}
+                  <span>ทดลองโหลดไฟล์ BigSeller ตัวอย่าง</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       ) : (
@@ -6259,7 +6717,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 </button>
               )}
 
-              {mcInboxOrdersAllDates.length > 0 && (
+              {!isSalesPlanMode && mcInboxOrdersAllDates.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setViewMode('mc_inbox')}
@@ -6591,26 +7049,28 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   <Layers className="w-3.5 h-3.5" />
                   <span>จัดลงรถแล้ว ({plannedTrips.length} คัน)</span>
                 </button>
-                <button
-                  id="tab-logistics-mc-inbox"
-                  type="button"
-                  onClick={() => {
-                    setViewMode('mc_inbox');
-                    if (canUseSheets && !isPullingMcOrders) {
-                      void loadFromGoogleSheets(true, 'plan_only');
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
-                    viewMode === 'mc_inbox'
-                      ? 'bg-white text-cyan-700 shadow-2xs'
-                      : mcInboxOrdersAllDates.length > 0
-                      ? 'text-cyan-800 hover:text-cyan-950'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Bike className="w-3.5 h-3.5" />
-                  <span>งานพ่วง ({mcInboxOrdersAllDates.length})</span>
-                </button>
+                {!isSalesPlanMode && (
+                  <button
+                    id="tab-logistics-mc-inbox"
+                    type="button"
+                    onClick={() => {
+                      setViewMode('mc_inbox');
+                      if (canUseSheets && !isPullingMcOrders) {
+                        void loadFromGoogleSheets(true, 'plan_only');
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                      viewMode === 'mc_inbox'
+                        ? 'bg-white text-cyan-700 shadow-2xs'
+                        : mcInboxOrdersAllDates.length > 0
+                        ? 'text-cyan-800 hover:text-cyan-950'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Bike className="w-3.5 h-3.5" />
+                    <span>งานพ่วง ({mcInboxOrdersAllDates.length})</span>
+                  </button>
+                )}
                 <button
                   id="tab-logistics-cancelled-archive"
                   type="button"
@@ -6675,7 +7135,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           </div>
 
           {/* ========================================================================
-              4A-0. VIEW MODE: UNASSIGNED BIGSELLER STAGING QUEUE (รอจัดแผน)
+              4A-0. VIEW MODE: UNASSIGNED STAGING QUEUE (รอจัดแผน)
              ======================================================================== */}
           {viewMode === 'unassigned' && (
             <UnassignedStagingQueueView
@@ -6691,13 +7151,16 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               getZoneForPostal={getZoneForPostal}
               isMatching={isMatchingUnassigned || isSavingToSheets}
               canUseSheets={canUseSheets}
-              lastUploadSummary={lastBigSellerUploadSummary}
+              lastUploadSummary={isSalesPlanMode ? null : lastBigSellerUploadSummary}
               onDismissUploadSummary={() => setLastBigSellerUploadSummary(null)}
               onTriggerBigSellerUpload={() => fileInputRef.current?.click()}
               onSwitchToTruckTab={() => setViewMode('by_truck')}
               onSwitchToHeldExcludedTab={() => setViewMode('held_excluded')}
               onMatchOrdersToTrucks={handleMatchUnassignedOrdersToTrucks}
               onPullPriorDayUnassigned={handlePullPriorDayUnassigned}
+              planMode={planMode}
+              onTransferOrderToPiggyback={isSalesPlanMode ? handleTransferOrderToPiggyback : undefined}
+              isTransferringOrderKey={transferringOrderKey}
               resolveProductDisplay={(ord) => {
                 const consolidatedProducts = aggregateOrderItemsByProductName(ord);
                 const hasMultiple = consolidatedProducts.length > 1;
@@ -6726,13 +7189,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
              ======================================================================== */}
           {viewMode === 'by_truck' && (
             <div className="space-y-4">
-              {/* Compact reminder bar when there are still BigSeller orders waiting in "รอจัดแผน" */}
+              {/* Compact reminder bar when there are still orders waiting in "รอจัดแผน" */}
               {datasetSummary.unassignedOrderCount > 0 && (
                 <div className="bg-amber-50/70 rounded-2xl border border-amber-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
                   <div className="flex items-center gap-2 text-amber-950">
                     <Inbox className="w-4 h-4 text-amber-700 shrink-0" />
                     <span>
-                      ยังมีออเดอร์ BigSeller พักอยู่ในคิวรอจัดแผน{' '}
+                      {isSalesPlanMode
+                        ? 'ยังมีออเดอร์งานเซลล์พักอยู่ในคิวรอจัดแผน '
+                        : 'ยังมีออเดอร์ BigSeller พักอยู่ในคิวรอจัดแผน '}
                       <strong className="font-mono font-bold">
                         {datasetSummary.unassignedOrderCount}
                       </strong>{' '}
@@ -6799,7 +7264,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                     ยังไม่มีออเดอร์ที่จัดลงรถแล้วตามเงื่อนไขที่กรอง
                   </div>
                   <p className="text-xs text-slate-500">
-                    อัปโหลดไฟล์ BigSeller แล้วกดจับคู่ลงรถจากแถบ &ldquo;รอจัดแผน&rdquo; หรือดึงออเดอร์จากแถบงานพ่วง
+                    {isSalesPlanMode
+                      ? 'กดจับคู่ลงรถจากแถบ "รอจัดแผน" เพื่อจัดรถสำหรับออเดอร์งานเซลล์'
+                      : 'อัปโหลดไฟล์ BigSeller แล้วกดจับคู่ลงรถจากแถบ "รอจัดแผน" หรือดึงออเดอร์จากแถบงานพ่วง'}
                   </p>
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                     {datasetSummary.unassignedOrderCount > 0 && (
@@ -6814,7 +7281,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         </span>
                       </button>
                     )}
-                    {mcInboxOrdersAllDates.length > 0 && (
+                    {!isSalesPlanMode && mcInboxOrdersAllDates.length > 0 && (
                       <button
                         type="button"
                         onClick={() => setViewMode('mc_inbox')}
@@ -7675,6 +8142,29 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                             <CornerUpLeft className="w-3 h-3" />
                                           </button>
                                         )}
+                                        {isSalesPlanMode &&
+                                          (ord.deliveryStatus === 'pending' ||
+                                            ord.deliveryStatus === 'carryover' ||
+                                            ord.deliveryStatus === 'delivering') && (
+                                            <button
+                                              type="button"
+                                              disabled={
+                                                isSyncingInline ||
+                                                isMatchingUnassigned ||
+                                                transferringOrderKey !== null
+                                              }
+                                              onClick={() => void handleTransferOrderToPiggyback(ord)}
+                                              title="ย้ายไปแถบงานพ่วง (แผนจัดส่งออนไลน์)"
+                                              aria-label={`ย้ายออเดอร์ ${ord.orderNumber} ไปงานพ่วง`}
+                                              className="w-5 h-6 rounded border border-slate-200 bg-white hover:bg-cyan-50 hover:border-cyan-300 text-slate-500 hover:text-cyan-700 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                                            >
+                                              {transferringOrderKey === ord.orderGroupKey ? (
+                                                <Loader2 className="w-3 h-3 animate-spin" />
+                                              ) : (
+                                                <ArrowLeftRight className="w-3 h-3" />
+                                              )}
+                                            </button>
+                                          )}
                                         <button
                                           type="button"
                                           onClick={() => void handleCopyOrderTrackingLink(ord)}
@@ -8667,15 +9157,31 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                 </div>
                               </td>
                               <td className="py-2.5 pl-2 pr-3.5 text-right whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  disabled={isPullingMcOrders}
-                                  onClick={() => void handlePullMcOrdersToPlan([ord])}
-                                  className="h-7 px-2.5 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
-                                >
-                                  <ArrowDownToLine className="w-3 h-3" />
-                                  <span>ดึงเข้า &ldquo;รอจัดแผน&rdquo;</span>
-                                </button>
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isPullingMcOrders || transferringOrderKey !== null}
+                                    onClick={() => void handleTransferOrderToSalesPlan(ord, planDate)}
+                                    title="ย้ายออเดอร์นี้ไปเข้าคิวรอจัดแผนในแท็บ แผนจัดส่งงานเซลล์"
+                                    className="h-7 px-2 rounded-lg bg-white hover:bg-teal-50 text-[#0F766E] border border-slate-200 hover:border-teal-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50 transition-colors"
+                                  >
+                                    {transferringOrderKey === ord.orderGroupKey ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <ArrowLeftRight className="w-3 h-3" />
+                                    )}
+                                    <span>ส่งไปแผนงานเซลล์</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isPullingMcOrders || transferringOrderKey !== null}
+                                    onClick={() => void handlePullMcOrdersToPlan([ord])}
+                                    className="h-7 px-2.5 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                  >
+                                    <ArrowDownToLine className="w-3 h-3" />
+                                    <span>ดึงเข้า &ldquo;รอจัดแผน&rdquo;</span>
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );

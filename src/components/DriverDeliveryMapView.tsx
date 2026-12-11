@@ -40,7 +40,7 @@ import {
 } from '../types';
 import {
   fetchOnlineAddressPinsFromSheet,
-  fetchOnlineDeliveryPlanFromSheet,
+  fetchAllDeliveryPlansFromSheet,
   fetchOnlineDeliveryPodsFromSheet,
   fetchOnlineTaxInvoicesFromSheet,
   loadLocalOnlineDeliveryPods,
@@ -515,7 +515,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       setLoadError(null);
       try {
         const [planRows, remotePods, remoteTax, sheetPins] = await Promise.all([
-          fetchOnlineDeliveryPlanFromSheet(onlineOpsSpreadsheetId),
+          fetchAllDeliveryPlansFromSheet(onlineOpsSpreadsheetId),
           fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
           fetchOnlineTaxInvoicesFromSheet(onlineOpsSpreadsheetId).catch(() => []),
           fetchOnlineAddressPinsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
