@@ -1,0 +1,532 @@
+import { RoleColorTone } from '../types';
+import { CHAT_LOUNGE_ROOM_ID, getSupabaseClient } from './supabaseClient';
+
+export interface ChatLoungeMessage {
+  id: string;
+  room_id: string;
+  sender_id: string;
+  sender_name: string;
+  sender_role_id: string;
+  sender_role_name: string;
+  sender_role_color: RoleColorTone | string;
+  sender_avatar?: string | null;
+  content: string;
+  image_url?: string | null;
+  reply_to_id?: string | null;
+  reply_preview?: string | null;
+  is_pinned: boolean;
+  is_deleted: boolean;
+  created_at: string;
+}
+
+export interface ChatMusicQueueItem {
+  id: string;
+  room_id: string;
+  video_id: string;
+  title: string;
+  author_name?: string | null;
+  thumbnail_url?: string | null;
+  requested_by_id: string;
+  requested_by_name: string;
+  status: 'queued' | 'playing' | 'played' | 'skipped';
+  created_at: string;
+}
+
+export interface ChatRoomPlayerState {
+  room_id: string;
+  current_queue_id?: string | null;
+  current_video_id?: string | null;
+  current_title?: string | null;
+  current_author?: string | null;
+  current_thumbnail?: string | null;
+  requested_by_name?: string | null;
+  is_playing: boolean;
+  started_at?: string | null;
+  paused_at_seconds: number;
+  updated_by?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ChatPresenceMember {
+  userId: string;
+  name: string;
+  roleId: string;
+  roleName: string;
+  roleColor: RoleColorTone | string;
+  position?: string;
+  avatar?: string;
+  joinedAt: string;
+}
+
+export interface YouTubeTrackMeta {
+  videoId: string;
+  title: string;
+  authorName: string;
+  thumbnailUrl: string;
+}
+
+const YOUTUBE_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
+
+export function sanitizeSafeHttpsUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function extractYouTubeVideoId(input: string): string | null {
+  const raw = String(input || '').trim();
+  if (!raw) return null;
+
+  if (YOUTUBE_ID_REGEX.test(raw)) {
+    return raw;
+  }
+
+  let candidateUrl = raw;
+  if (!/^https?:\/\//i.test(candidateUrl) && /(?:youtube\.com|youtu\.be)/i.test(candidateUrl)) {
+    candidateUrl = `https://${candidateUrl}`;
+  }
+
+  try {
+    const parsed = new URL(candidateUrl);
+    const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+
+    if (host === 'youtu.be') {
+      const seg = parsed.pathname.split('/').filter(Boolean)[0] || '';
+      return YOUTUBE_ID_REGEX.test(seg) ? seg : null;
+    }
+
+    if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com') {
+      const vParam = parsed.searchParams.get('v') || '';
+      if (YOUTUBE_ID_REGEX.test(vParam)) return vParam;
+
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      if (
+        segments.length >= 2 &&
+        (segments[0] === 'shorts' || segments[0] === 'embed' || segments[0] === 'live')
+      ) {
+        return YOUTUBE_ID_REGEX.test(segments[1]) ? segments[1] : null;
+      }
+    }
+  } catch {
+    // Fall through to null
+  }
+
+  return null;
+}
+
+export async function fetchYouTubeTrackMetadata(videoId: string): Promise<YouTubeTrackMeta> {
+  const fallback: YouTubeTrackMeta = {
+    videoId,
+    title: `YouTube (${videoId})`,
+    authorName: '',
+    thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+  };
+
+  if (!YOUTUBE_ID_REGEX.test(videoId)) {
+    throw new Error('ลิงก์หรือรหัสวิดีโอ YouTube ไม่ถูกต้อง');
+  }
+
+  try {
+    const res = await fetch(`/api/chat/youtube-meta?videoId=${encodeURIComponent(videoId)}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return fallback;
+    const json = await res.json();
+    if (!json?.success) return fallback;
+    return {
+      videoId,
+      title: String(json.title || fallback.title).trim().slice(0, 220),
+      authorName: String(json.authorName || '').trim().slice(0, 120),
+      thumbnailUrl: sanitizeSafeHttpsUrl(json.thumbnailUrl) || fallback.thumbnailUrl,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function isSupabaseMissingTableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code || '');
+  const message = String((err as { message?: unknown }).message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    message.includes('does not exist') ||
+    message.includes('could not find the table')
+  );
+}
+
+export async function fetchInitialChatMessages(limit = 50): Promise<ChatLoungeMessage[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from('chat_messages')
+    .select('*')
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error) throw error;
+  return ((data || []) as ChatLoungeMessage[]).reverse();
+}
+
+export async function fetchOlderChatMessages(
+  beforeCreatedAt: string,
+  limit = 50
+): Promise<ChatLoungeMessage[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from('chat_messages')
+    .select('*')
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .lt('created_at', beforeCreatedAt)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error) throw error;
+  return ((data || []) as ChatLoungeMessage[]).reverse();
+}
+
+export async function fetchPinnedChatMessages(): Promise<ChatLoungeMessage[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from('chat_messages')
+    .select('*')
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .eq('is_pinned', true)
+    .eq('is_deleted', false)
+    .order('created_at', { ascending: false })
+    .limit(5);
+
+  if (error) throw error;
+  return (data || []) as ChatLoungeMessage[];
+}
+
+export async function insertChatMessage(payload: {
+  sender_id: string;
+  sender_name: string;
+  sender_role_id: string;
+  sender_role_name: string;
+  sender_role_color: string;
+  sender_avatar?: string | null;
+  content: string;
+  image_url?: string | null;
+  reply_to_id?: string | null;
+  reply_preview?: string | null;
+}): Promise<ChatLoungeMessage> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+
+  const safeImageUrl = sanitizeSafeHttpsUrl(payload.image_url);
+  const safeAvatar = sanitizeSafeHttpsUrl(payload.sender_avatar);
+
+  const { data, error } = await supabase
+    .from('chat_messages')
+    .insert({
+      room_id: CHAT_LOUNGE_ROOM_ID,
+      sender_id: payload.sender_id,
+      sender_name: payload.sender_name,
+      sender_role_id: payload.sender_role_id,
+      sender_role_name: payload.sender_role_name,
+      sender_role_color: payload.sender_role_color,
+      sender_avatar: safeAvatar,
+      content: payload.content.trim().slice(0, 2000),
+      image_url: safeImageUrl,
+      reply_to_id: payload.reply_to_id || null,
+      reply_preview: payload.reply_preview ? payload.reply_preview.slice(0, 140) : null,
+    })
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return data as ChatLoungeMessage;
+}
+
+export async function updateMessagePinState(
+  messageId: string,
+  isPinned: boolean
+): Promise<ChatLoungeMessage> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+
+  const { data, error } = await supabase
+    .from('chat_messages')
+    .update({ is_pinned: isPinned })
+    .eq('id', messageId)
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return data as ChatLoungeMessage;
+}
+
+export async function softDeleteChatMessage(messageId: string): Promise<ChatLoungeMessage> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+
+  const { data, error } = await supabase
+    .from('chat_messages')
+    .update({
+      is_deleted: true,
+      is_pinned: false,
+      content: '',
+      image_url: null,
+    })
+    .eq('id', messageId)
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return data as ChatLoungeMessage;
+}
+
+export async function fetchRoomPlayerState(): Promise<ChatRoomPlayerState | null> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+
+  const { data, error } = await supabase
+    .from('chat_room_state')
+    .select('*')
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .maybeSingle();
+
+  if (error) throw error;
+  return (data as ChatRoomPlayerState | null) || null;
+}
+
+export async function fetchActiveMusicQueue(): Promise<ChatMusicQueueItem[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from('chat_music_queue')
+    .select('*')
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .in('status', ['playing', 'queued'])
+    .order('created_at', { ascending: true })
+    .limit(50);
+
+  if (error) throw error;
+  return (data || []) as ChatMusicQueueItem[];
+}
+
+export async function upsertRoomPlayerState(
+  patch: Partial<ChatRoomPlayerState>
+): Promise<ChatRoomPlayerState> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+
+  const { data, error } = await supabase
+    .from('chat_room_state')
+    .upsert(
+      {
+        room_id: CHAT_LOUNGE_ROOM_ID,
+        ...patch,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'room_id' }
+    )
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return data as ChatRoomPlayerState;
+}
+
+export async function enqueueYouTubeTrack(params: {
+  meta: YouTubeTrackMeta;
+  requestedById: string;
+  requestedByName: string;
+  startImmediately: boolean;
+  serverNowIso: string;
+}): Promise<{ item: ChatMusicQueueItem; nextRoomState?: ChatRoomPlayerState }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+
+  const status: ChatMusicQueueItem['status'] = params.startImmediately ? 'playing' : 'queued';
+
+  const { data, error } = await supabase
+    .from('chat_music_queue')
+    .insert({
+      room_id: CHAT_LOUNGE_ROOM_ID,
+      video_id: params.meta.videoId,
+      title: params.meta.title.slice(0, 250),
+      author_name: params.meta.authorName || null,
+      thumbnail_url: sanitizeSafeHttpsUrl(params.meta.thumbnailUrl),
+      requested_by_id: params.requestedById,
+      requested_by_name: params.requestedByName,
+      status,
+    })
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  const item = data as ChatMusicQueueItem;
+
+  if (params.startImmediately) {
+    const nextRoomState = await upsertRoomPlayerState({
+      current_queue_id: item.id,
+      current_video_id: item.video_id,
+      current_title: item.title,
+      current_author: item.author_name || null,
+      current_thumbnail: item.thumbnail_url || null,
+      requested_by_name: item.requested_by_name,
+      is_playing: true,
+      started_at: params.serverNowIso,
+      paused_at_seconds: 0,
+      updated_by: params.requestedByName,
+    });
+    return { item, nextRoomState };
+  }
+
+  return { item };
+}
+
+export async function removeQueueTrack(queueId: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+
+  const { error } = await supabase
+    .from('chat_music_queue')
+    .delete()
+    .eq('id', queueId)
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID);
+
+  if (error) throw error;
+}
+
+export async function clearWaitingMusicQueue(): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+
+  const { error } = await supabase
+    .from('chat_music_queue')
+    .delete()
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .eq('status', 'queued');
+
+  if (error) throw error;
+}
+
+export async function advanceToNextQueuedTrack(params: {
+  previousQueueId?: string | null;
+  markPreviousAs: 'played' | 'skipped';
+  updatedBy: string;
+  serverNowIso: string;
+  onlyIfCurrentMatches?: boolean;
+}): Promise<ChatRoomPlayerState | null> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+
+  if (params.onlyIfCurrentMatches && params.previousQueueId) {
+    const current = await fetchRoomPlayerState();
+    if (!current || current.current_queue_id !== params.previousQueueId) {
+      return current;
+    }
+  }
+
+  if (params.previousQueueId) {
+    await supabase
+      .from('chat_music_queue')
+      .update({ status: params.markPreviousAs })
+      .eq('id', params.previousQueueId)
+      .eq('room_id', CHAT_LOUNGE_ROOM_ID);
+  }
+
+  const { data: nextRows, error: nextErr } = await supabase
+    .from('chat_music_queue')
+    .select('*')
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .eq('status', 'queued')
+    .order('created_at', { ascending: true })
+    .limit(1);
+
+  if (nextErr) throw nextErr;
+  const nextTrack = (nextRows?.[0] as ChatMusicQueueItem | undefined) || undefined;
+
+  if (nextTrack) {
+    await supabase
+      .from('chat_music_queue')
+      .update({ status: 'playing' })
+      .eq('id', nextTrack.id)
+      .eq('room_id', CHAT_LOUNGE_ROOM_ID);
+
+    return upsertRoomPlayerState({
+      current_queue_id: nextTrack.id,
+      current_video_id: nextTrack.video_id,
+      current_title: nextTrack.title,
+      current_author: nextTrack.author_name || null,
+      current_thumbnail: nextTrack.thumbnail_url || null,
+      requested_by_name: nextTrack.requested_by_name,
+      is_playing: true,
+      started_at: params.serverNowIso,
+      paused_at_seconds: 0,
+      updated_by: params.updatedBy,
+    });
+  }
+
+  return upsertRoomPlayerState({
+    current_queue_id: null,
+    current_video_id: null,
+    current_title: null,
+    current_author: null,
+    current_thumbnail: null,
+    requested_by_name: null,
+    is_playing: false,
+    started_at: null,
+    paused_at_seconds: 0,
+    updated_by: params.updatedBy,
+  });
+}
+
+export async function jumpToQueuedTrack(params: {
+  targetTrack: ChatMusicQueueItem;
+  previousQueueId?: string | null;
+  updatedBy: string;
+  serverNowIso: string;
+}): Promise<ChatRoomPlayerState> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+
+  if (params.previousQueueId && params.previousQueueId !== params.targetTrack.id) {
+    await supabase
+      .from('chat_music_queue')
+      .update({ status: 'skipped' })
+      .eq('id', params.previousQueueId)
+      .eq('room_id', CHAT_LOUNGE_ROOM_ID);
+  }
+
+  await supabase
+    .from('chat_music_queue')
+    .update({ status: 'playing' })
+    .eq('id', params.targetTrack.id)
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID);
+
+  return upsertRoomPlayerState({
+    current_queue_id: params.targetTrack.id,
+    current_video_id: params.targetTrack.video_id,
+    current_title: params.targetTrack.title,
+    current_author: params.targetTrack.author_name || null,
+    current_thumbnail: params.targetTrack.thumbnail_url || null,
+    requested_by_name: params.targetTrack.requested_by_name,
+    is_playing: true,
+    started_at: params.serverNowIso,
+    paused_at_seconds: 0,
+    updated_by: params.updatedBy,
+  });
+}

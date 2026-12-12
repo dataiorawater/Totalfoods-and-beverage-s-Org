@@ -264,7 +264,12 @@ export type PermissionKey =
   | 'routes:manage'
   | 'export:run'
   | 'audit_log:view'
-  | 'settings:manage';
+  | 'settings:manage'
+  // 7. ห้องแชทและเพลง (Team Lounge)
+  | 'chat_lounge:view'
+  | 'chat_lounge:request_music'
+  | 'chat_lounge:control_music'
+  | 'chat_lounge:moderate';
 
 export interface UserPermissionOverrides {
   grant?: PermissionKey[];

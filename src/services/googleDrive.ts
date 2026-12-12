@@ -1136,4 +1136,77 @@ export async function resolveOnlineDeliveryPhotoUrl(
   return uploaded.webViewLink || uploaded.thumbnailUrl;
 }
 
+export async function uploadChatImageToDrive(
+  file: File,
+  senderName: string
+): Promise<DriveUploadResult> {
+  const compressedDataUrl = await compressImageFile(file, 1400, 0.82);
+  const { gasUrl, spreadsheetId, checkInPhotoFolderId } = getConfiguredSheetsSettings();
+  const targetFolderId = checkInPhotoFolderId || DEFAULT_CHECKIN_PHOTO_FOLDER_ID;
+
+  const { year, month, day, hour, minute } = getBangkokDateParts(new Date());
+  const safeSender = sanitizeFilenamePart(senderName, 'staff');
+  const randomSuffix = Math.random().toString(36).slice(2, 6);
+  const customFileName = `chat_${year}${month}${day}_${hour}${minute}_${safeSender}_${randomSuffix}.jpg`;
+
+  const mimeMatch = compressedDataUrl.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const base64Data = compressedDataUrl.replace(/^data:[a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+;base64,/, '');
+
+  const performUpload = (cfg: { gasUrl?: string; spreadsheetId: string }) =>
+    callDriveApiWithFallback(
+      '/api/drive/upload-store-photo',
+      {
+        category: 'checkin',
+        parentFolderId: targetFolderId,
+        useCheckInRootSubfolder: false,
+        subFolderName: 'ห้องแชททีม',
+        customFileName,
+        storeName: safeSender,
+        imageDataUrl: compressedDataUrl,
+        gasUrl: cfg.gasUrl,
+        spreadsheetId: cfg.spreadsheetId,
+      },
+      {
+        action: 'uploadDrivePhoto',
+        spreadsheetId: cfg.spreadsheetId,
+        parentFolderId: targetFolderId,
+        category: 'checkin',
+        useCheckInRootSubfolder: false,
+        subFolderName: 'ห้องแชททีม',
+        customFileName,
+        storeName: safeSender,
+        base64Data,
+        mimeType,
+      },
+      cfg.gasUrl
+    );
+
+  let data = await performUpload({ gasUrl, spreadsheetId });
+  if (!data?.success && isStaleGasActionError(data?.error)) {
+    const healed = await trySelfHealDriveSettingsFromCloud(spreadsheetId, gasUrl);
+    if (healed) {
+      data = await performUpload(healed);
+    }
+  }
+
+  if (!data?.success) {
+    throw new Error(data?.error || 'อัปโหลดรูปภาพในห้องแชทขึ้น Google Drive ไม่สำเร็จ');
+  }
+
+  const fileId = String(data.fileId || '');
+  const webViewLink =
+    data.webViewLink || (fileId ? `https://drive.google.com/file/d/${fileId}/view` : '');
+
+  return {
+    fileId,
+    fileName: String(data.fileName || customFileName),
+    folderId: data.folderId ? String(data.folderId) : targetFolderId,
+    folderName: data.folderName ? String(data.folderName) : 'ห้องแชททีม',
+    webViewLink,
+    thumbnailUrl: getDriveImageDisplayUrl(fileId || webViewLink, 1200),
+  };
+}
+
+
 

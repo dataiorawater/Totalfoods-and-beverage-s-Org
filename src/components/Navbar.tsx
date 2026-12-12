@@ -28,6 +28,7 @@ import {
   Store,
   Layers,
   History,
+  MessageSquare,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
 import {
@@ -66,6 +67,7 @@ export type NavTabId =
   | 'maintenance'
   | 'online_delivery'
   | 'online_customer_cases'
+  | 'chat_lounge'
   | 'audit_log'
   | 'settings';
 
@@ -508,6 +510,17 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       },
     ];
 
+    const allLoungeItems: NavItemConfig[] = [
+      {
+        key: 'chat_lounge',
+        sidebarId: 'sidebar-tab-chat-lounge',
+        tab: 'chat_lounge',
+        icon: MessageSquare,
+        title: 'ห้องแชทกลางและเปิดเพลงพร้อมกัน',
+        label: 'ห้องแชทและเพลง',
+      },
+    ];
+
     const isItemPermitted = (item: NavItemConfig): boolean => {
       if (item.tab) return canAccessTab(currentUser, item.tab, effectiveRoles);
       if (item.key === 'settings') return canManageSettings;
@@ -520,6 +533,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     const onlineItems = allOnlineItems.filter(isItemPermitted);
     const driverItems = allDriverItems.filter(isItemPermitted);
     const storeItems = allStoreItems.filter(isItemPermitted);
+    const loungeItems = allLoungeItems.filter(isItemPermitted);
     const toolItems = allToolItems.filter(isItemPermitted);
 
     const groups: NavGroupConfig[] = [];
@@ -539,6 +553,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     pushGroup('store', 'เมนูสโตร์', storeItems);
     pushGroup('online', 'เมนูแอดมินออนไลน์', onlineItems);
     pushGroup('driver', 'เมนูพนักงานขับรถ', driverItems);
+    pushGroup('lounge', 'เมนูสื่อสารทีม', loungeItems);
     pushGroup('tools', 'เมนูการจัดการ', toolItems);
 
     return groups;
@@ -621,6 +636,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     maintenance: 'ซ่อมบำรุง',
     online_delivery: 'จัดส่งออนไลน์',
     online_customer_cases: 'เคสลูกค้า',
+    chat_lounge: 'ห้องแชท',
     export: 'ส่งออก',
     routes: 'สายเยี่ยม',
     users: 'ผู้ใช้งาน',

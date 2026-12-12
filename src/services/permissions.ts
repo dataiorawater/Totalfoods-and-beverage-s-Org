@@ -27,7 +27,7 @@ export interface PermissionRowDef {
 }
 
 export interface PermissionModuleDef {
-  id: 'sales' | 'logistics' | 'online' | 'driver' | 'store' | 'system';
+  id: 'sales' | 'logistics' | 'online' | 'driver' | 'store' | 'lounge' | 'system';
   title: string;
   description: string;
   rows: PermissionRowDef[];
@@ -367,6 +367,40 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
       },
     ],
   },
+  {
+    id: 'lounge',
+    title: '7. ห้องแชทและเพลง (Team Lounge)',
+    description: 'ห้องแชทกลางเรียลไทม์ ส่งรูปภาพ และเปิดเพลง YouTube พร้อมกันทั้งองค์กร',
+    rows: [
+      {
+        id: 'chat_lounge',
+        label: 'ห้องแชทและฟังเพลง',
+        description: 'เข้าห้องแชท ส่งข้อความ/รูปภาพ ขอเพลง YouTube ควบคุมคิวเพลง และดูแลข้อความ',
+        viewKey: 'chat_lounge:view',
+        actions: [
+          { key: 'chat_lounge:view', label: 'เข้าห้องแชทและส่งข้อความ', shortLabel: 'แชท/ฟังเพลง' },
+          {
+            key: 'chat_lounge:request_music',
+            label: 'ขอเพลง YouTube เข้าคิว',
+            shortLabel: 'ขอเพลง',
+            tone: 'accent',
+          },
+          {
+            key: 'chat_lounge:control_music',
+            label: 'ควบคุมเพลง (เล่น/พัก/ข้าม/ลบคิว)',
+            shortLabel: 'คุมเพลง',
+            tone: 'accent',
+          },
+          {
+            key: 'chat_lounge:moderate',
+            label: 'ปักหมุดและลบข้อความทุกคน',
+            shortLabel: 'ดูแลแชท',
+            tone: 'danger',
+          },
+        ],
+      },
+    ],
+  },
 ];
 
 export const ALL_PERMISSION_KEYS: PermissionKey[] = PERMISSION_MODULES.flatMap((m) =>
@@ -461,6 +495,8 @@ const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
   'expenses:edit',
   'online_delivery:view',
   'online_customer_cases:view',
+  'chat_lounge:view',
+  'chat_lounge:request_music',
 ];
 
 const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
@@ -505,6 +541,10 @@ const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
   'routes:manage',
   'export:run',
   'audit_log:view',
+  'chat_lounge:view',
+  'chat_lounge:request_music',
+  'chat_lounge:control_music',
+  'chat_lounge:moderate',
 ].filter((p): p is PermissionKey => VALID_PERMISSION_SET.has(p)) as PermissionKey[];
 
 export const DEFAULT_ROLES: RoleDefinition[] = [
@@ -608,6 +648,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_map:view',
       'driver_summary:view',
       'driver_expenses:view',
+      'chat_lounge:view',
+      'chat_lounge:request_music',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
@@ -624,6 +666,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_map:view',
       'driver_summary:view',
       'driver_expenses:view',
+      'chat_lounge:view',
+      'chat_lounge:request_music',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
@@ -648,6 +692,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_summary:view',
       'driver_expenses:view',
       'export:run',
+      'chat_lounge:view',
+      'chat_lounge:request_music',
     ],
     scopes: { sales: 'all', expenses: 'own' },
   },
@@ -665,6 +711,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_warehouse_sales:edit',
       'store_paper_purchase:view',
       'store_paper_purchase:edit',
+      'chat_lounge:view',
+      'chat_lounge:request_music',
     ],
     scopes: { sales: 'own', expenses: 'own' },
   },
@@ -696,6 +744,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_paper_purchase:view',
       'export:run',
       'audit_log:view',
+      'chat_lounge:view',
+      'chat_lounge:request_music',
     ],
     scopes: { sales: 'all', expenses: 'all' },
   },
@@ -728,6 +778,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_warehouse_sales:view',
       'store_paper_purchase:view',
       'export:run',
+      'chat_lounge:view',
     ],
     scopes: { sales: 'all', expenses: 'all' },
   },
@@ -916,6 +967,7 @@ const DRIVER_EXPENSES_MIGRATION_CUTOFF = '2026-12-09T00:00:00.000Z';
 const STORE_WAREHOUSE_SALES_MIGRATION_CUTOFF = '2026-12-10T00:00:00.000Z';
 const STORE_PAPER_PURCHASE_MIGRATION_CUTOFF = '2026-12-11T00:00:00.000Z';
 const AUDIT_LOG_MIGRATION_CUTOFF = '2026-12-12T00:00:00.000Z';
+const CHAT_LOUNGE_MIGRATION_CUTOFF = '2026-12-13T00:00:00.000Z';
 
 export function getDefaultRoleTemplate(roleId: string): RoleDefinition | undefined {
   const cleanId = String(roleId || '').trim().toLowerCase();
@@ -1056,6 +1108,26 @@ function migrateLegacyRolePermissions(
       next.has('users:manage')
     ) {
       next.add('audit_log:view');
+    }
+  }
+
+  // Roles saved before Team Chat Lounge was introduced inherit agreed defaults
+  const hasExplicitChatLounge = permissions.some((p) => p.startsWith('chat_lounge:'));
+  if (!hasExplicitChatLounge && (!updatedAt || updatedAt < CHAT_LOUNGE_MIGRATION_CUTOFF)) {
+    next.add('chat_lounge:view');
+    if (
+      cleanRoleId === 'admin' ||
+      cleanRoleId === 'manager' ||
+      cleanRoleId === 'supervisor' ||
+      cleanRoleId === 'supervisor_preorder' ||
+      cleanRoleId === 'supervisor_motorcycle' ||
+      next.has('users:manage')
+    ) {
+      next.add('chat_lounge:request_music');
+      next.add('chat_lounge:control_music');
+      next.add('chat_lounge:moderate');
+    } else if (cleanRoleId !== 'viewer') {
+      next.add('chat_lounge:request_music');
     }
   }
 
@@ -1711,6 +1783,7 @@ export type AppNavTabId =
   | 'maintenance'
   | 'online_delivery'
   | 'online_customer_cases'
+  | 'chat_lounge'
   | 'audit_log'
   | 'settings';
 
@@ -1740,6 +1813,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   company_trip_fees: 'hired_vehicles:view',
   hired_transfer_slips: 'hired_transfer_slips:view',
   maintenance: 'maintenance:view',
+  chat_lounge: 'chat_lounge:view',
   export: 'export:run',
   routes: 'routes:manage',
   users: 'users:manage',
@@ -1772,6 +1846,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'hired_transfer_slips',
   'fleet_vehicles',
   'maintenance',
+  'chat_lounge',
   'export',
   'routes',
   'users',

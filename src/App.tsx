@@ -167,6 +167,8 @@ import { UserAvatar } from './components/UserAvatar';
 import { NotificationBellPanel } from './components/NotificationBellPanel';
 import { useRealtimeNotifications } from './hooks/useRealtimeNotifications';
 import { AppNotificationItem } from './utils/realtimeNotifications';
+import { ChatLoungeProvider } from './contexts/ChatLoungeContext';
+import { ChatMiniPlayerBar } from './components/ChatMiniPlayerBar';
 
 // Resilient lazy loader: retries once on transient network/Vite dep re-opt error,
 // and reloads the page once (guarded by sessionStorage) if a stale chunk hash fails to load.
@@ -237,6 +239,7 @@ const DailyStockCountView = lazyWithRetry(() => import('./components/DailyStockC
 const WarehouseCounterSalesView = lazyWithRetry(() => import('./components/WarehouseCounterSalesView').then((m) => ({ default: m.WarehouseCounterSalesView })), 'WarehouseCounterSalesView');
 const WaterPaperPurchaseView = lazyWithRetry(() => import('./components/WaterPaperPurchaseView').then((m) => ({ default: m.WaterPaperPurchaseView })), 'WaterPaperPurchaseView');
 const AuditLogView = lazyWithRetry(() => import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView })), 'AuditLogView');
+const ChatLoungeView = lazyWithRetry(() => import('./components/ChatLoungeView').then((m) => ({ default: m.ChatLoungeView })), 'ChatLoungeView');
 import { PublicTrackingView } from './components/PublicTrackingView';
 
 import {
@@ -308,6 +311,7 @@ type AppTab =
   | 'maintenance'
   | 'online_delivery'
   | 'online_customer_cases'
+  | 'chat_lounge'
   | 'audit_log'
   | 'settings';
 
@@ -342,6 +346,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'maintenance',
   'online_delivery',
   'online_customer_cases',
+  'chat_lounge',
   'audit_log',
   'settings',
 ];
@@ -4977,6 +4982,12 @@ export default function App() {
   const showMobileBottomNav = shouldShowMobileBottomNav(currentUser);
 
   return (
+    <ChatLoungeProvider
+      currentUser={currentUser}
+      roleList={roleList}
+      isViewingChatTab={activeTab === 'chat_lounge'}
+      onShowToast={showToast}
+    >
     <div
       className={`${
         isFullViewportMapTab
@@ -5514,6 +5525,11 @@ export default function App() {
                   : undefined
               }
             />
+          ) : activeTab === 'chat_lounge' ? (
+            <ChatLoungeView
+              currentUser={currentUser}
+              onShowToast={showToast}
+            />
           ) : activeTab === 'settings' ? (
             <SettingsModal
               isOpen={true}
@@ -5592,6 +5608,10 @@ export default function App() {
           )}
           </Suspense>
         </main>
+        <ChatMiniPlayerBar
+          onOpenChatLounge={() => handleSelectTab('chat_lounge')}
+          hasMobileBottomNav={showMobileBottomNav}
+        />
       </div>
 
       {/* Modals */}
@@ -5873,5 +5893,6 @@ export default function App() {
         );
       })()}
     </div>
+    </ChatLoungeProvider>
   );
 }
