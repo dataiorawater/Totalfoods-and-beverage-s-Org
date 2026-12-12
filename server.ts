@@ -15,6 +15,7 @@ import {
   lookupPublicTrackingPhotos,
   mintPublicTrackingToken,
 } from './src/utils/publicTrackingCore.ts';
+import { searchYouTubeVideosDirect } from './src/utils/youtubeSearchCore.ts';
 
 const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
 const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
@@ -2442,6 +2443,22 @@ async function startServer() {
         thumbnailUrl: fallbackThumb,
       });
     }
+  });
+
+  // Safe YouTube search endpoint by song title or artist name
+  app.get('/api/chat/youtube-search', async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 8;
+    if (!q) {
+      return res.status(400).json({
+        success: false,
+        items: [],
+        error: 'กรุณาพิมพ์ชื่อเพลงหรือศิลปินที่ต้องการค้นหา',
+      });
+    }
+
+    const result = await searchYouTubeVideosDirect(q, Number.isFinite(limit) ? limit : 8);
+    return res.status(result.success ? 200 : 502).json(result);
   });
 
   // Ensure unmatched /api/* endpoints always return JSON instead of HTML

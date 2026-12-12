@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   Reply,
+  Search,
   Send,
   SkipForward,
   Trash2,
@@ -29,7 +30,14 @@ import {
 import { StaffUser } from '../types';
 import { useChatLounge } from '../contexts/ChatLoungeContext';
 import { CHAT_LOUNGE_SCHEMA_SQL } from '../services/supabaseClient';
-import { ChatLoungeMessage, ChatPresenceMember, sanitizeSafeHttpsUrl } from '../services/chatLoungeService';
+import {
+  ChatLoungeMessage,
+  ChatPresenceMember,
+  YouTubeSearchResultItem,
+  extractYouTubeVideoId,
+  sanitizeSafeHttpsUrl,
+  searchYouTubeTracks,
+} from '../services/chatLoungeService';
 import { getRoleColorStyle } from '../services/permissions';
 import { UserAvatar } from './UserAvatar';
 
@@ -129,6 +137,11 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
 
   const [youtubeInput, setYoutubeInput] = useState('');
   const [isRequestingTrack, setIsRequestingTrack] = useState(false);
+  const [isSearchingTracks, setIsSearchingTracks] = useState(false);
+  const [searchResults, setSearchResults] = useState<YouTubeSearchResultItem[]>([]);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [isSearchDropdownOpen, setIsSearchDropdownOpen] = useState(false);
+  const [addingVideoId, setAddingVideoId] = useState<string | null>(null);
   const [isControllingTrack, setIsControllingTrack] = useState(false);
 
   const [rightPanelTab, setRightPanelTab] = useState<'members' | 'queue'>('queue');
@@ -140,6 +153,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
 
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const lastMessageIdRef = useRef<string | null>(null);
 
   // Clean up object URL for attached image preview
@@ -251,17 +265,87 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     }
   };
 
+  // Close YouTube search results dropdown on outside click or Escape key
+  useEffect(() => {
+    if (!isSearchDropdownOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setIsSearchDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsSearchDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isSearchDropdownOpen]);
+
+  const isDirectYouTubeInput = useMemo(
+    () => Boolean(extractYouTubeVideoId(youtubeInput)),
+    [youtubeInput]
+  );
+
   const handleRequestTrack = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!youtubeInput.trim() || isRequestingTrack) return;
-    setIsRequestingTrack(true);
+    const trimmed = youtubeInput.trim();
+    if (!trimmed || isRequestingTrack || isSearchingTracks) return;
+
+    // 1. Direct YouTube URL / 11-char video ID -> enqueue immediately
+    if (extractYouTubeVideoId(trimmed)) {
+      setIsRequestingTrack(true);
+      setIsSearchDropdownOpen(false);
+      try {
+        await requestYouTubeTrack(trimmed);
+        setYoutubeInput('');
+        setSearchResults([]);
+      } catch (err: any) {
+        onShowToast?.('error', 'เพิ่มเพลงไม่สำเร็จ', err?.message || 'กรุณาตรวจสอบลิงก์ YouTube อีกครั้ง');
+      } finally {
+        setIsRequestingTrack(false);
+      }
+      return;
+    }
+
+    // 2. Song title / artist name -> search YouTube and show selectable list
+    setIsSearchingTracks(true);
+    setSearchError(null);
+    setIsSearchDropdownOpen(true);
     try {
-      await requestYouTubeTrack(youtubeInput.trim());
+      const items = await searchYouTubeTracks(trimmed, 8);
+      setSearchResults(items);
+      if (items.length === 0) {
+        setSearchError('ไม่พบเพลงที่ตรงกับคำค้นหานี้ ลองเปลี่ยนคำค้นหาใหม่ครับ');
+      }
+    } catch (err: any) {
+      setSearchResults([]);
+      setSearchError(err?.message || 'ไม่สามารถค้นหาเพลงได้ในขณะนี้');
+    } finally {
+      setIsSearchingTracks(false);
+    }
+  };
+
+  const handlePickSearchResult = async (item: YouTubeSearchResultItem) => {
+    if (addingVideoId) return;
+    setAddingVideoId(item.videoId);
+    try {
+      await requestYouTubeTrack({
+        videoId: item.videoId,
+        title: item.title,
+        authorName: item.channelName,
+        thumbnailUrl: item.thumbnailUrl,
+      });
+      setIsSearchDropdownOpen(false);
       setYoutubeInput('');
     } catch (err: any) {
-      onShowToast?.('error', 'เพิ่มเพลงไม่สำเร็จ', err?.message || 'กรุณาตรวจสอบลิงก์ YouTube อีกครั้ง');
+      onShowToast?.('error', 'เพิ่มเพลงไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
     } finally {
-      setIsRequestingTrack(false);
+      setAddingVideoId(null);
     }
   };
 
@@ -706,31 +790,158 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
             </span>
           </div>
 
-          {/* YouTube Request Input */}
+          {/* YouTube Search & URL Request Bar */}
           {(canRequestMusic || canControlMusic) && (
-            <form onSubmit={handleRequestTrack} className="flex items-center gap-2 md:w-[360px] shrink-0">
-              <input
-                id="input-lounge-youtube-url"
-                type="text"
-                value={youtubeInput}
-                onChange={(e) => setYoutubeInput(e.target.value)}
-                placeholder="วางลิงก์ YouTube เพื่อขอเพลง..."
-                className="flex-1 min-w-0 bg-slate-800/90 border border-slate-700 focus:border-[#3B82F6] focus:outline-none rounded-lg px-3 py-1.5 text-xs text-white placeholder:text-slate-400"
-              />
-              <button
-                id="btn-lounge-add-track"
-                type="submit"
-                disabled={isRequestingTrack || !youtubeInput.trim()}
-                className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-              >
-                {isRequestingTrack ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Plus className="w-3.5 h-3.5" />
-                )}
-                <span>เพิ่มเพลง</span>
-              </button>
-            </form>
+            <div ref={searchBoxRef} className="relative md:w-[400px] shrink-0">
+              <form onSubmit={handleRequestTrack} className="flex items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    id="input-lounge-youtube-url"
+                    type="text"
+                    value={youtubeInput}
+                    onFocus={() => {
+                      if (searchResults.length > 0 && !isDirectYouTubeInput) {
+                        setIsSearchDropdownOpen(true);
+                      }
+                    }}
+                    onChange={(e) => {
+                      setYoutubeInput(e.target.value);
+                      if (!e.target.value.trim()) {
+                        setIsSearchDropdownOpen(false);
+                        setSearchError(null);
+                      }
+                    }}
+                    placeholder="พิมพ์ชื่อเพลง ศิลปิน หรือวางลิงก์ YouTube..."
+                    className="w-full bg-slate-800/90 border border-slate-700 focus:border-[#3B82F6] focus:outline-none rounded-lg pl-3 pr-7 py-1.5 text-xs text-white placeholder:text-slate-400"
+                  />
+                  {youtubeInput && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setYoutubeInput('');
+                        setSearchResults([]);
+                        setSearchError(null);
+                        setIsSearchDropdownOpen(false);
+                      }}
+                      aria-label="ล้างคำค้นหา"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  id="btn-lounge-add-track"
+                  type="submit"
+                  disabled={isRequestingTrack || isSearchingTracks || !youtubeInput.trim()}
+                  className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  {isRequestingTrack || isSearchingTracks ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : isDirectYouTubeInput ? (
+                    <Plus className="w-3.5 h-3.5" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isDirectYouTubeInput ? 'เพิ่มเพลง' : 'ค้นหาเพลง'}</span>
+                </button>
+              </form>
+
+              {/* Floating YouTube Search Results Picker */}
+              {isSearchDropdownOpen && (
+                <div
+                  role="listbox"
+                  aria-label="ผลการค้นหาเพลง YouTube"
+                  className="absolute left-0 right-0 top-full mt-2 z-50 bg-white text-[#0F172A] rounded-xl border border-slate-200 shadow-2xl overflow-hidden"
+                >
+                  <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-600 truncate">
+                      {isSearchingTracks
+                        ? `กำลังค้นหา "${youtubeInput.trim()}"...`
+                        : `ผลการค้นหาเพลง (${searchResults.length} รายการ)`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsSearchDropdownOpen(false)}
+                      className="text-slate-400 hover:text-slate-700 p-0.5 rounded cursor-pointer"
+                      aria-label="ปิดผลการค้นหา"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="max-h-[320px] overflow-y-auto divide-y divide-slate-100 touch-scroll">
+                    {isSearchingTracks ? (
+                      <div className="p-4 space-y-3">
+                        {[1, 2, 3].map((n) => (
+                          <div key={n} className="flex items-center gap-3 animate-pulse">
+                            <div className="w-16 h-10 rounded-lg bg-slate-200 shrink-0" />
+                            <div className="flex-1 space-y-1.5">
+                              <div className="h-3.5 bg-slate-200 rounded w-5/6" />
+                              <div className="h-3 bg-slate-100 rounded w-1/2" />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : searchError ? (
+                      <div className="p-5 text-center space-y-2">
+                        <p className="text-xs text-slate-600">{searchError}</p>
+                        <button
+                          type="button"
+                          onClick={(e) => void handleRequestTrack(e as unknown as React.FormEvent)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-700 cursor-pointer"
+                        >
+                          ค้นหาอีกครั้ง
+                        </button>
+                      </div>
+                    ) : (
+                      searchResults.map((item) => {
+                        const isAddingThis = addingVideoId === item.videoId;
+                        return (
+                          <div
+                            key={item.videoId}
+                            className="flex items-center gap-3 p-2.5 hover:bg-slate-50 transition-colors"
+                          >
+                            <div className="w-16 h-10 rounded-lg overflow-hidden bg-slate-900 shrink-0 flex items-center justify-center">
+                              <img
+                                src={item.thumbnailUrl}
+                                alt={item.title}
+                                referrerPolicy="no-referrer"
+                                loading="lazy"
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-semibold text-[#0F172A] line-clamp-2 leading-snug">
+                                {item.title}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate mt-0.5 tabular-nums">
+                                {item.channelName || 'YouTube'}
+                                {item.durationText ? ` · ${item.durationText}` : ''}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={Boolean(addingVideoId)}
+                              onClick={() => void handlePickSearchResult(item)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                            >
+                              {isAddingThis ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Plus className="w-3.5 h-3.5" />
+                              )}
+                              <span>เพิ่ม</span>
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>

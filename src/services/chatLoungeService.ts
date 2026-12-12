@@ -152,6 +152,37 @@ export async function fetchYouTubeTrackMetadata(videoId: string): Promise<YouTub
   }
 }
 
+export interface YouTubeSearchResultItem {
+  videoId: string;
+  title: string;
+  channelName: string;
+  durationText: string;
+  thumbnailUrl: string;
+}
+
+export async function searchYouTubeTracks(
+  query: string,
+  limit = 8
+): Promise<YouTubeSearchResultItem[]> {
+  const clean = String(query || '').trim();
+  if (!clean) return [];
+
+  const res = await fetch(
+    `/api/chat/youtube-search?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`,
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    }
+  );
+
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.success) {
+    throw new Error(json?.error || 'ไม่สามารถค้นหาเพลงจาก YouTube ได้ กรุณาลองใหม่อีกครั้ง');
+  }
+
+  return Array.isArray(json.items) ? (json.items as YouTubeSearchResultItem[]) : [];
+}
+
 export function isSupabaseMissingTableError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = String((err as { code?: unknown }).code || '');

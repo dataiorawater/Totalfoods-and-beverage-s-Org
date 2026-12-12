@@ -24,6 +24,7 @@ import {
   ChatMusicQueueItem,
   ChatPresenceMember,
   ChatRoomPlayerState,
+  YouTubeTrackMeta,
   advanceToNextQueuedTrack,
   clearWaitingMusicQueue,
   enqueueYouTubeTrack,
@@ -112,7 +113,7 @@ interface ChatLoungeContextValue {
   togglePinMessage: (message: ChatLoungeMessage) => Promise<void>;
   deleteMessage: (message: ChatLoungeMessage) => Promise<void>;
   notifyTyping: () => void;
-  requestYouTubeTrack: (urlOrId: string) => Promise<void>;
+  requestYouTubeTrack: (urlOrIdOrMeta: string | YouTubeTrackMeta) => Promise<void>;
   togglePlayPause: () => Promise<void>;
   skipTrack: () => Promise<void>;
   playQueueItemNow: (item: ChatMusicQueueItem) => Promise<void>;
@@ -953,18 +954,33 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   }, [currentUser]);
 
   const requestYouTubeTrack = useCallback(
-    async (urlOrId: string) => {
+    async (urlOrIdOrMeta: string | YouTubeTrackMeta) => {
       if (!currentUser) return;
       if (!canRequestMusic && !canControlMusic) {
         throw new Error('ตำแหน่งของคุณยังไม่มีสิทธิ์ขอเพลงเข้าคิว');
       }
 
-      const videoId = extractYouTubeVideoId(urlOrId);
-      if (!videoId) {
-        throw new Error('กรุณาวางลิงก์ YouTube ที่ถูกต้อง เช่น https://www.youtube.com/watch?v=... หรือ youtu.be/...');
+      let meta: YouTubeTrackMeta;
+      if (typeof urlOrIdOrMeta === 'string') {
+        const videoId = extractYouTubeVideoId(urlOrIdOrMeta);
+        if (!videoId) {
+          throw new Error('กรุณาวางลิงก์ YouTube ที่ถูกต้อง เช่น https://www.youtube.com/watch?v=... หรือพิมพ์ชื่อเพลงเพื่อค้นหา');
+        }
+        meta = await fetchYouTubeTrackMetadata(videoId);
+      } else {
+        const validId = extractYouTubeVideoId(urlOrIdOrMeta.videoId);
+        if (!validId) {
+          throw new Error('รหัสวิดีโอ YouTube ไม่ถูกต้อง');
+        }
+        meta = {
+          videoId: validId,
+          title: String(urlOrIdOrMeta.title || `YouTube (${validId})`).trim().slice(0, 220),
+          authorName: String(urlOrIdOrMeta.authorName || '').trim().slice(0, 120),
+          thumbnailUrl:
+            urlOrIdOrMeta.thumbnailUrl || `https://i.ytimg.com/vi/${validId}/hqdefault.jpg`,
+        };
       }
 
-      const meta = await fetchYouTubeTrackMetadata(videoId);
       const hasCurrentTrack = Boolean(roomStateRef.current?.current_video_id);
       const serverNowIso = new Date(getServerNowMs()).toISOString();
 
