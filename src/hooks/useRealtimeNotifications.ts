@@ -3,6 +3,7 @@ import { RealtimeChannel } from '@supabase/supabase-js';
 import { OrderStatus, RoleDefinition, StaffUser } from '../types';
 import { mapOnlineStatusToSalesStatus } from '../utils/onlineOrderCsv';
 import { playNotificationChime } from '../utils/audio';
+import { computeEffectiveAccess } from '../services/permissions';
 import { getSupabaseClient, isSupabaseConfigured } from '../services/supabaseClient';
 import {
   SupabaseNotificationRow,
@@ -12,6 +13,16 @@ import {
   isSupabaseMissingTableError,
   upsertNotificationUserState,
 } from '../services/notificationService';
+import {
+  fetchWebPushServerConfig,
+  getActivePushSubscription,
+  isIOSDevice,
+  isStandalonePWA,
+  isWebPushSupported,
+  subscribeCurrentDeviceToWebPush,
+  syncExistingPushSubscriptionMetadata,
+  unsubscribeCurrentDeviceFromWebPush,
+} from '../services/webPushService';
 import {
   AppNotificationItem,
   NotificationPreferences,
@@ -49,6 +60,11 @@ export interface UseRealtimeNotificationsResult {
   lastCheckedAt: number | null;
   schemaMissing: boolean;
   isSupabaseConfigured: boolean;
+  webPushSupported: boolean;
+  webPushConfigured: boolean;
+  webPushSubscribed: boolean;
+  webPushBusy: boolean;
+  webPushNeedsIOSHomeScreen: boolean;
   checkNow: () => Promise<void>;
   markAsRead: (id: string) => void;
   markAllAsRead: () => void;
@@ -56,6 +72,7 @@ export interface UseRealtimeNotificationsResult {
   toggleSound: () => void;
   toggleAutoSync: () => void;
   toggleBrowserNotif: () => Promise<void>;
+  toggleWebPush: () => Promise<void>;
 }
 
 export function useRealtimeNotifications({
@@ -83,6 +100,16 @@ export function useRealtimeNotifications({
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [schemaMissing, setSchemaMissing] = useState(false);
 
+  // Web Push (background / lock-screen) state
+  const webPushSupported = useMemo(() => isWebPushSupported(), []);
+  const webPushNeedsIOSHomeScreen = useMemo(
+    () => isIOSDevice() && !isStandalonePWA(),
+    []
+  );
+  const [webPushConfigured, setWebPushConfigured] = useState(false);
+  const [webPushSubscribed, setWebPushSubscribed] = useState(false);
+  const [webPushBusy, setWebPushBusy] = useState(false);
+
   const channelRef = useRef<RealtimeChannel | null>(null);
   const inFlightRef = useRef(false);
   const activeUserKeyRef = useRef(userKey);
@@ -98,6 +125,8 @@ export function useRealtimeNotifications({
   activeTabRef.current = activeTab;
   const userStateRef = useRef(userState);
   userStateRef.current = userState;
+  const webPushSubscribedRef = useRef(webPushSubscribed);
+  webPushSubscribedRef.current = webPushSubscribed;
   const onOnlineOrderStatusSyncedRef = useRef(onOnlineOrderStatusSynced);
   onOnlineOrderStatusSyncedRef.current = onOnlineOrderStatusSynced;
   const onShowToastRef = useRef(onShowToast);
@@ -115,6 +144,37 @@ export function useRealtimeNotifications({
     }
     setBrowserPermission(getBrowserNotificationPermission());
   }, [userKey]);
+
+  // Check Web Push server readiness & sync existing device subscription metadata on login
+  useEffect(() => {
+    if (!isLoggedIn || !currentUser || !subscriptions.hasAny) return;
+    let active = true;
+
+    void fetchWebPushServerConfig().then((cfg) => {
+      if (active) setWebPushConfigured(cfg.configured);
+    });
+
+    if (webPushSupported) {
+      void getActivePushSubscription().then((sub) => {
+        if (!active) return;
+        const hasSub = Boolean(sub);
+        setWebPushSubscribed(hasSub);
+        if (hasSub) {
+          const roleId = computeEffectiveAccess(currentUser, roleList).roleDef.id;
+          void syncExistingPushSubscriptionMetadata({
+            userId: currentUser.id,
+            userName: currentUser.name,
+            roleId,
+            subscriptions,
+          });
+        }
+      });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [isLoggedIn, currentUser, roleList, subscriptions, webPushSupported]);
 
   const loadFromSupabase = useCallback(async () => {
     const currentKey = activeUserKeyRef.current;
@@ -252,7 +312,9 @@ export function useRealtimeNotifications({
             onShowToastRef.current(toastType, row.title, row.subtitle);
           }
 
+          // Avoid duplicate OS notification if background Web Push is already subscribed on this device
           if (
+            !webPushSubscribedRef.current &&
             activePrefs.browserNotifEnabled &&
             getBrowserNotificationPermission() === 'granted'
           ) {
@@ -287,7 +349,6 @@ export function useRealtimeNotifications({
       )
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
-          // Reconcile state cleanly after reconnect
           void loadFromSupabase();
         }
       });
@@ -462,6 +523,58 @@ export function useRealtimeNotifications({
     );
   }, []);
 
+  const toggleWebPush = useCallback(async () => {
+    const user = currentUserRef.current;
+    if (!user || webPushBusy) return;
+
+    setWebPushBusy(true);
+    try {
+      if (webPushSubscribedRef.current) {
+        await unsubscribeCurrentDeviceFromWebPush();
+        setWebPushSubscribed(false);
+        onShowToastRef.current?.(
+          'info',
+          'ปิด Web Push บนเครื่องนี้แล้ว',
+          'เครื่องนี้จะไม่รับแจ้งเตือนตอนปิดหน้าเว็บ (แต่ยังรับในแอปตามปกติ)'
+        );
+        return;
+      }
+
+      const roleId = computeEffectiveAccess(user, roleListRef.current).roleDef.id;
+      const result = await subscribeCurrentDeviceToWebPush({
+        userId: user.id,
+        userName: user.name,
+        roleId,
+        subscriptions: subscriptionsRef.current,
+      });
+
+      setBrowserPermission(getBrowserNotificationPermission());
+
+      if (result.ok) {
+        setWebPushConfigured(true);
+        setWebPushSubscribed(true);
+        onShowToastRef.current?.(
+          'success',
+          'เปิด Web Push สำเร็จแล้ว',
+          'เครื่องนี้จะได้รับแจ้งเตือนงานสำคัญและ @แท็กแชท แม้ปิดหน้าเว็บหรือล็อกจอมือถือ'
+        );
+      } else {
+        if (result.schemaMissing) {
+          setSchemaMissing(true);
+        }
+        onShowToastRef.current?.(
+          'info',
+          result.needsIOSHomeScreen
+            ? 'ต้องเพิ่มแอปลงหน้าจอโฮม iPhone ก่อน'
+            : 'ยังไม่สามารถเปิด Web Push ได้',
+          result.error || 'กรุณาลองใหม่อีกครั้ง'
+        );
+      }
+    } finally {
+      setWebPushBusy(false);
+    }
+  }, [webPushBusy]);
+
   const unreadCount = useMemo(
     () => items.reduce((sum, item) => sum + (item.read ? 0 : 1), 0),
     [items]
@@ -477,6 +590,11 @@ export function useRealtimeNotifications({
     lastCheckedAt,
     schemaMissing,
     isSupabaseConfigured,
+    webPushSupported,
+    webPushConfigured,
+    webPushSubscribed,
+    webPushBusy,
+    webPushNeedsIOSHomeScreen,
     checkNow,
     markAsRead,
     markAllAsRead,
@@ -484,5 +602,6 @@ export function useRealtimeNotifications({
     toggleSound,
     toggleAutoSync,
     toggleBrowserNotif,
+    toggleWebPush,
   };
 }

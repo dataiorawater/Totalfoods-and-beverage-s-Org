@@ -1,5 +1,6 @@
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { isSupabaseMissingTableError } from './chatLoungeService';
+import { triggerWebPushDelivery } from './webPushService';
 import {
   RealtimeNotificationEventType,
   RealtimeNotificationTargetTab,
@@ -56,6 +57,7 @@ export { isSupabaseMissingTableError };
 /**
  * Publish a single notification event into Supabase `app_notifications`.
  * Idempotent on `event_key` (duplicate publishes are silently ignored).
+ * Also fires background Web Push for qualifying events (non-blocking).
  * Never throws so callers' main business flow (order/POD/check-in/chat) is never disrupted.
  */
 export async function publishNotificationToSupabase(
@@ -101,6 +103,9 @@ export async function publishNotificationToSupabase(
       }
       return false;
     }
+
+    // Fire-and-forget background Web Push delivery (skips regular non-mention chat messages)
+    void triggerWebPushDelivery(input);
     return true;
   } catch (err) {
     console.warn('[Notifications] unexpected publish error:', err);

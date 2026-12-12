@@ -12,6 +12,7 @@ import {
   Copy,
   Database,
   FileText,
+  Loader2,
   MapPin,
   MessageSquare,
   Pin,
@@ -19,6 +20,7 @@ import {
   Receipt,
   RefreshCw,
   ShoppingBag,
+  Smartphone,
   Trash2,
   Volume2,
   VolumeX,
@@ -31,8 +33,9 @@ import {
   NotificationSubscriptions,
   getNotificationCategoryForType,
 } from '../utils/realtimeNotifications';
+import { PWAInstallButton } from './PWAInstallButton';
 
-const NOTIFICATIONS_SCHEMA_SQL = `-- TOTAL Solution — Realtime Notification Center (Supabase Schema)
+const NOTIFICATIONS_SCHEMA_SQL = `-- TOTAL Solution — Realtime Notification Center & Web Push (Supabase Schema)
 create extension if not exists pgcrypto;
 
 create table if not exists public.app_notifications (
@@ -73,8 +76,31 @@ create table if not exists public.app_notification_user_state (
   updated_at timestamptz not null default now()
 );
 
+create table if not exists public.app_push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  endpoint text not null unique check (endpoint ~ '^https://'),
+  p256dh text not null check (char_length(trim(p256dh)) > 0),
+  auth text not null check (char_length(trim(auth)) > 0),
+  user_id text not null check (char_length(trim(user_id)) > 0),
+  user_name text not null default '',
+  role_id text not null default 'staff',
+  watch_orders boolean not null default false,
+  watch_deliveries boolean not null default false,
+  watch_checkins boolean not null default false,
+  watch_tax_invoices boolean not null default false,
+  watch_transfer_slips boolean not null default false,
+  watch_chat boolean not null default true,
+  user_agent text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_app_push_subscriptions_user_id
+  on public.app_push_subscriptions (user_id);
+
 alter table public.app_notifications enable row level security;
 alter table public.app_notification_user_state enable row level security;
+alter table public.app_push_subscriptions enable row level security;
 
 drop policy if exists "app_notifications_select_all" on public.app_notifications;
 create policy "app_notifications_select_all" on public.app_notifications for select using (true);
@@ -93,6 +119,21 @@ create policy "app_notif_user_state_insert_valid" on public.app_notification_use
 drop policy if exists "app_notif_user_state_update_valid" on public.app_notification_user_state;
 create policy "app_notif_user_state_update_valid" on public.app_notification_user_state for update
   using (char_length(trim(user_id)) > 0) with check (char_length(trim(user_id)) > 0);
+
+drop policy if exists "app_push_subs_select_all" on public.app_push_subscriptions;
+create policy "app_push_subs_select_all" on public.app_push_subscriptions for select using (true);
+
+drop policy if exists "app_push_subs_insert_valid" on public.app_push_subscriptions;
+create policy "app_push_subs_insert_valid" on public.app_push_subscriptions for insert
+  with check (endpoint ~ '^https://' and char_length(trim(user_id)) > 0);
+
+drop policy if exists "app_push_subs_update_valid" on public.app_push_subscriptions;
+create policy "app_push_subs_update_valid" on public.app_push_subscriptions for update
+  using (endpoint ~ '^https://') with check (endpoint ~ '^https://' and char_length(trim(user_id)) > 0);
+
+drop policy if exists "app_push_subs_delete_valid" on public.app_push_subscriptions;
+create policy "app_push_subs_delete_valid" on public.app_push_subscriptions for delete
+  using (endpoint ~ '^https://');
 
 alter table public.app_notifications replica identity full;
 alter table public.app_notification_user_state replica identity full;
@@ -124,6 +165,11 @@ interface NotificationBellPanelProps {
   lastCheckedAt: number | null;
   schemaMissing?: boolean;
   isSupabaseConfigured?: boolean;
+  webPushSupported?: boolean;
+  webPushConfigured?: boolean;
+  webPushSubscribed?: boolean;
+  webPushBusy?: boolean;
+  webPushNeedsIOSHomeScreen?: boolean;
   onCheckNow: () => void;
   onSelectNotification: (item: AppNotificationItem) => void;
   onMarkAllAsRead: () => void;
@@ -131,6 +177,7 @@ interface NotificationBellPanelProps {
   onToggleSound: () => void;
   onToggleAutoSync: () => void;
   onToggleBrowserNotif: () => void;
+  onToggleWebPush?: () => void;
 }
 
 function formatClockThai(epochMs: number | null): string {
@@ -152,6 +199,11 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
   lastCheckedAt,
   schemaMissing = false,
   isSupabaseConfigured = true,
+  webPushSupported = false,
+  webPushConfigured = false,
+  webPushSubscribed = false,
+  webPushBusy = false,
+  webPushNeedsIOSHomeScreen = false,
   onCheckNow,
   onSelectNotification,
   onMarkAllAsRead,
@@ -159,6 +211,7 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
   onToggleSound,
   onToggleAutoSync,
   onToggleBrowserNotif,
+  onToggleWebPush,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [filter, setFilter] = useState<NotificationFilterCategory>('all');
@@ -429,33 +482,64 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
                 <span>เสียง</span>
               </button>
 
-              <button
-                type="button"
-                onClick={onToggleBrowserNotif}
-                className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  prefs.browserNotifEnabled && browserPermission === 'granted'
-                    ? 'bg-indigo-600 text-white shadow-2xs'
-                    : browserPermission === 'denied' || browserPermission === 'unsupported'
-                    ? 'text-slate-400 hover:text-slate-600 hover:bg-slate-200/50'
-                    : 'bg-white text-slate-700 border border-slate-200 hover:border-indigo-300'
-                }`}
-                title={
-                  browserPermission === 'denied'
-                    ? 'เบราว์เซอร์บล็อกการแจ้งเตือนไว้'
-                    : browserPermission === 'unsupported'
-                    ? 'เบราว์เซอร์ไม่รองรับแจ้งเตือนมุมจอ'
-                    : prefs.browserNotifEnabled
-                    ? 'ปิดแจ้งเตือนมุมจอเบราว์เซอร์'
-                    : 'เปิดแจ้งเตือนมุมจอแม้สลับแท็บ'
-                }
-              >
-                {prefs.browserNotifEnabled && browserPermission === 'granted' ? (
-                  <BellRing className="w-3.5 h-3.5" />
-                ) : (
-                  <BellOff className="w-3.5 h-3.5" />
-                )}
-                <span>มุมจอ</span>
-              </button>
+              {onToggleWebPush && (webPushSupported || webPushNeedsIOSHomeScreen) ? (
+                <button
+                  type="button"
+                  onClick={onToggleWebPush}
+                  disabled={webPushBusy}
+                  className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                    webPushSubscribed
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : webPushNeedsIOSHomeScreen || !webPushConfigured
+                      ? 'bg-white text-slate-600 border border-slate-200 hover:border-indigo-300'
+                      : 'bg-white text-slate-800 border border-slate-200 hover:border-indigo-400'
+                  }`}
+                  title={
+                    webPushSubscribed
+                      ? 'ปิดแจ้งเตือน Web Push ตอนปิดหน้าเว็บ/ล็อกจอ'
+                      : webPushNeedsIOSHomeScreen
+                      ? 'เพิ่มแอปลงหน้าจอโฮม iPhone ก่อนเพื่อรับแจ้งเตือนตอนล็อกจอ'
+                      : 'เปิดรับแจ้งเตือน Web Push แม้ปิดหน้าเว็บหรือล็อกจอมือถือ'
+                  }
+                >
+                  {webPushBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : webPushSubscribed ? (
+                    <BellRing className="w-3.5 h-3.5" />
+                  ) : (
+                    <Smartphone className="w-3.5 h-3.5 text-indigo-600" />
+                  )}
+                  <span>{webPushSubscribed ? 'Push เปิดอยู่' : 'Push ล็อกจอ'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onToggleBrowserNotif}
+                  className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    prefs.browserNotifEnabled && browserPermission === 'granted'
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : browserPermission === 'denied' || browserPermission === 'unsupported'
+                      ? 'text-slate-400 hover:text-slate-600 hover:bg-slate-200/50'
+                      : 'bg-white text-slate-700 border border-slate-200 hover:border-indigo-300'
+                  }`}
+                  title={
+                    browserPermission === 'denied'
+                      ? 'เบราว์เซอร์บล็อกการแจ้งเตือนไว้'
+                      : browserPermission === 'unsupported'
+                      ? 'เบราว์เซอร์ไม่รองรับแจ้งเตือนมุมจอ'
+                      : prefs.browserNotifEnabled
+                      ? 'ปิดแจ้งเตือนมุมจอเบราว์เซอร์'
+                      : 'เปิดแจ้งเตือนมุมจอแม้สลับแท็บ'
+                  }
+                >
+                  {prefs.browserNotifEnabled && browserPermission === 'granted' ? (
+                    <BellRing className="w-3.5 h-3.5" />
+                  ) : (
+                    <BellOff className="w-3.5 h-3.5" />
+                  )}
+                  <span>มุมจอ</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -480,6 +564,16 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
               {isChecking ? 'กำลังโหลด...' : formatClockThai(lastCheckedAt)}
             </span>
           </div>
+
+          {/* iPhone Add-to-Home-Screen prompt strip when browsing on iOS Safari */}
+          {webPushNeedsIOSHomeScreen && !schemaMissing && (
+            <div className="px-3.5 py-2 bg-blue-50/80 border-b border-blue-100 flex items-center justify-between gap-2">
+              <p className="text-[11px] text-blue-900 leading-snug">
+                iPhone ต้องติดตั้งลงหน้าจอโฮมก่อน เพื่อรับแจ้งเตือนตอนล็อกจอ
+              </p>
+              <PWAInstallButton variant="inline" />
+            </div>
+          )}
 
           {/* Category Filter Tabs */}
           {availableTabs.length > 2 && !schemaMissing && isSupabaseConfigured && (
@@ -525,10 +619,10 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
                   <Database className="w-5 h-5" />
                 </div>
                 <p className="text-[13px] font-bold text-slate-800">
-                  พร้อมใช้งานแล้ว — เหลือรัน SQL สร้างตารางแจ้งเตือน
+                  พร้อมใช้งานแล้ว — เหลือรัน SQL สร้างตารางแจ้งเตือน & Web Push
                 </p>
                 <p className="text-[12px] text-slate-500 mt-1 leading-relaxed">
-                  คัดลอกสคริปต์ด้านล่างไปวางใน Supabase SQL Editor (โปรเจกต์เดียวกับห้องแชท) แล้วกด Run จากนั้นกดรีเฟรช
+                  คัดลอกสคริปต์ด้านล่างไปวางใน Supabase SQL Editor (โปรเจกต์เดียวกับห้องแชท) แล้วกด Run จากนั้นกดลองใหม่
                 </p>
                 <div className="mt-4 flex items-center justify-center gap-2">
                   <button
@@ -544,7 +638,7 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
                     ) : (
                       <>
                         <Copy className="w-3.5 h-3.5" />
-                        <span>คัดลอก SQL สร้างตารางแจ้งเตือน</span>
+                        <span>คัดลอก SQL สร้างตาราง</span>
                       </>
                     )}
                   </button>

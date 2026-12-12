@@ -16,6 +16,8 @@ import {
   mintPublicTrackingToken,
 } from './src/utils/publicTrackingCore.ts';
 import { searchYouTubeVideosDirect } from './src/utils/youtubeSearchCore.ts';
+import pushConfigHandler from './api/push/config.ts';
+import pushSendHandler from './api/push/send.ts';
 
 const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
 const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
@@ -2459,6 +2461,15 @@ async function startServer() {
 
     const result = await searchYouTubeVideosDirect(q, Number.isFinite(limit) ? limit : 8);
     return res.status(result.success ? 200 : 502).json(result);
+  });
+
+  // Web Push (VAPID) public config & background delivery endpoints
+  app.get('/api/push/config', async (req, res) => {
+    await pushConfigHandler(req, res);
+  });
+
+  app.post('/api/push/send', async (req, res) => {
+    await pushSendHandler(req, res);
   });
 
   // Ensure unmatched /api/* endpoints always return JSON instead of HTML

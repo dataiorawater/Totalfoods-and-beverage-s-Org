@@ -176,6 +176,7 @@ import {
 import { publishNotificationToSupabase } from './services/notificationService';
 import { ChatLoungeProvider } from './contexts/ChatLoungeContext';
 import { ChatMiniPlayerBar } from './components/ChatMiniPlayerBar';
+import { PWAInstallButton } from './components/PWAInstallButton';
 
 // Resilient lazy loader: retries once on transient network/Vite dep re-opt error,
 // and reloads the page once (guarded by sessionStorage) if a stale chunk hash fails to load.
@@ -1248,6 +1249,76 @@ export default function App() {
     },
     [realtimeNotifications, handleSelectTab, orders, currentUser, roleList]
   );
+
+  // Navigate to target tab when user clicks a background/lock-screen Web Push notification
+  useEffect(() => {
+    if (!isLoggedIn || !currentUser) return;
+
+    const navigateToPushTarget = (targetTab?: string, referenceId?: string) => {
+      if (!targetTab) return;
+      if (targetTab === 'orders') {
+        handleSelectTab('orders');
+        if (referenceId) {
+          const refKey = referenceId.trim().toUpperCase();
+          const matched = orders.find(
+            (o) =>
+              o.id === referenceId ||
+              String(o.orderNumber || '').trim().toUpperCase() === refKey
+          );
+          if (matched) setSelectedOrderForDetail(matched);
+        }
+        return;
+      }
+      if (targetTab === 'online_delivery') {
+        if (canAccessTab(currentUser, 'online_delivery', roleList)) {
+          handleSelectTab('online_delivery');
+        } else if (canAccessTab(currentUser, 'driver_jobs', roleList)) {
+          handleSelectTab('driver_jobs');
+        }
+        return;
+      }
+      if (
+        (targetTab === 'checkin' ||
+          targetTab === 'sales_billing' ||
+          targetTab === 'hired_transfer_slips' ||
+          targetTab === 'chat_lounge') &&
+        canAccessTab(currentUser, targetTab, roleList)
+      ) {
+        handleSelectTab(targetTab);
+      }
+    };
+
+    // Check URL params if app was cold-launched from a Web Push notification click
+    try {
+      const url = new URL(window.location.href);
+      const notifTab = url.searchParams.get('notifTab') || '';
+      const notifRef = url.searchParams.get('notifRef') || '';
+      if (notifTab) {
+        navigateToPushTarget(notifTab, notifRef);
+        url.searchParams.delete('notifTab');
+        url.searchParams.delete('notifRef');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
+
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'IORA_PUSH_NAVIGATE') {
+        navigateToPushTarget(
+          typeof event.data.targetTab === 'string' ? event.data.targetTab : '',
+          typeof event.data.referenceId === 'string' ? event.data.referenceId : ''
+        );
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+      return () => {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      };
+    }
+  }, [isLoggedIn, currentUser, roleList, orders, handleSelectTab]);
 
   // Skip initial mount re-serialization; flush pending debounced writes before page unload
   const hasMountedRef = useRef(false);
@@ -5116,6 +5187,8 @@ export default function App() {
               </div>
 
               <div className="flex items-center justify-end gap-1 sm:gap-2 shrink-0 min-w-0">
+                <PWAInstallButton variant="header" />
+
                 <NotificationBellPanel
                   subscriptions={realtimeNotifications.subscriptions}
                   items={realtimeNotifications.items}
@@ -5126,6 +5199,11 @@ export default function App() {
                   lastCheckedAt={realtimeNotifications.lastCheckedAt}
                   schemaMissing={realtimeNotifications.schemaMissing}
                   isSupabaseConfigured={realtimeNotifications.isSupabaseConfigured}
+                  webPushSupported={realtimeNotifications.webPushSupported}
+                  webPushConfigured={realtimeNotifications.webPushConfigured}
+                  webPushSubscribed={realtimeNotifications.webPushSubscribed}
+                  webPushBusy={realtimeNotifications.webPushBusy}
+                  webPushNeedsIOSHomeScreen={realtimeNotifications.webPushNeedsIOSHomeScreen}
                   onCheckNow={() => {
                     void realtimeNotifications.checkNow();
                   }}
@@ -5136,6 +5214,9 @@ export default function App() {
                   onToggleAutoSync={realtimeNotifications.toggleAutoSync}
                   onToggleBrowserNotif={() => {
                     void realtimeNotifications.toggleBrowserNotif();
+                  }}
+                  onToggleWebPush={() => {
+                    void realtimeNotifications.toggleWebPush();
                   }}
                 />
 
