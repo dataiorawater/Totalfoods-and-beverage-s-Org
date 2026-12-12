@@ -51,6 +51,7 @@ import {
   Bike,
   ArrowDownToLine,
   ArrowLeftRight,
+  GitBranch,
   Inbox,
   Link2,
 } from 'lucide-react';
@@ -59,6 +60,8 @@ import {
   DeliveryPlanOrderDetailModal,
   OnlineOrderEditPayload,
 } from './DeliveryPlanOrderDetailModal';
+import { SalesSplitOrderModal } from './SalesSplitOrderModal';
+import { SalesPickListPrintModal } from './SalesPickListPrintModal';
 import { ShopeeTaxInvoiceModal } from './ShopeeTaxInvoiceModal';
 import { hasAnyPermission } from '../services/permissions';
 import {
@@ -95,6 +98,7 @@ import {
   SALES_DELIVERY_MIN_PAID_PACKS,
   SALES_DELIVERY_ROUNDS,
   SALES_NORMAL_ROUND_BUCKET,
+  SALES_TRUCK_SPLIT_THRESHOLD_PACKS,
   SALES_MOTOCYCLE_PLATFORM,
   SALES_PREORDER_PLATFORM,
   SalesDeliveryRoundName,
@@ -154,6 +158,7 @@ import {
   saveOnlinePostalRoutesBatchToSheet,
   saveOnlineTaxInvoicesBatchToSheet,
   saveSharedSystemConfig,
+  splitSalesOrderInDeliveryPlanSheet,
   transferOrderBetweenDeliveryPlanSheets,
   updateOnlinePlanRowsInSheet,
 } from '../services/googleSheets';
@@ -192,6 +197,7 @@ interface OnlineLogisticsPlanTabProps {
   salesSpreadsheetId?: string;
   publicTrackingBaseUrl?: string;
   onSalesOrderStatusSynced?: (orderNumber: string, newStatus: import('../types').OrderStatus) => void;
+  onSalesOrderBillNumberSynced?: (orderNumber: string, billNumber: string) => void;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
   planMode?: 'online' | 'sales';
@@ -203,6 +209,8 @@ interface OnlineLogisticsPlanTabProps {
     piggybackCount: number;
   }) => void;
   onEditSalesOrder?: (order: Order) => void;
+  onPlanDateChange?: (dateIso: string) => void;
+  onSalesOrdersMutated?: () => void;
 }
 
 const DEFAULT_TRUCK_ROUTES = DEFAULT_ONLINE_TRUCK_ROUTES;
@@ -707,6 +715,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   salesSpreadsheetId,
   publicTrackingBaseUrl,
   onSalesOrderStatusSynced,
+  onSalesOrderBillNumberSynced,
   sheetsConnected,
   onShowToast,
   planMode = 'online',
@@ -714,6 +723,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   onCrossTabTransferred,
   onSummaryCountsChange,
   onEditSalesOrder,
+  onPlanDateChange,
+  onSalesOrdersMutated,
 }) => {
   const canEditDeliveryOrders = currentUser
     ? hasAnyPermission(currentUser, ['logistics:edit', 'orders:edit'])
@@ -831,6 +842,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
 
   // Delivery plan date (YYYY-MM-DD) — drives Mon-Sat SLA calculation
   const [selectedPlanDate, setSelectedPlanDate] = useState<string>(getTodayIsoLocal);
+  useEffect(() => {
+    onPlanDateChange?.(selectedPlanDate);
+  }, [selectedPlanDate, onPlanDateChange]);
+
+  // Split-order modal state (for Sales orders exceeding 550 packs)
+  const [splitTargetOrder, setSplitTargetOrder] = useState<OnlineGroupedOrder | null>(null);
+  const [isSplittingOrder, setIsSplittingOrder] = useState<boolean>(false);
+  const [isSalesPickListModalOpen, setIsSalesPickListModalOpen] = useState<boolean>(false);
 
   // Shopee Tax Invoice records (matched by orderNumber, persisted in OnlineTaxInvoices tab + localStorage)
   const [taxInvoiceRecords, setTaxInvoiceRecords] = useState<ShopeeTaxInvoiceRecord[]>(() =>
@@ -2517,6 +2536,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           row.productName.toLowerCase().includes(q) ||
           row.buyerNote.toLowerCase().includes(q) ||
           row.sellerNote.toLowerCase().includes(q) ||
+          Boolean(row.billNumber?.toLowerCase().includes(q)) ||
           Boolean(matchedTax?.invoiceName.toLowerCase().includes(q)) ||
           Boolean(matchedTax?.taxId.toLowerCase().includes(q)) ||
           Boolean(matchedTax?.sellerNote.toLowerCase().includes(q));
@@ -3185,7 +3205,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     if (isSalesPlanMode) {
       onShowToast?.(
         'success',
-        'จัดเที่ยวงานเซลล์ 3 รอบเรียบร้อย',
+        'จัดเที่ยวงานเซลล์ 4 รอบเรียบร้อย',
         `จัด ${datasetSummary.totalWaterStops} จุด (${datasetSummary.totalWaterPacks.toLocaleString()} แพค) ลง ${freshTrips.length} เที่ยวเรียบร้อยแล้ว`
       );
       return;
@@ -3224,7 +3244,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         onShowToast?.(
           'info',
           'อยู่ที่รอบสุดท้ายแล้ว',
-          'งานรอบที่ 3 (รอบเสริม) เป็นเที่ยวสุดท้ายของแผนจัดส่งงานเซลล์ กรุณาย้ายออเดอร์สลับไปรอบอื่นหรือเพิ่มรถที่วิ่งวันนี้'
+          'งานรอบที่ 4 (รอบเสริม) เป็นเที่ยวสุดท้ายของแผนจัดส่งงานเซลล์ กรุณาย้ายออเดอร์สลับไปรอบอื่นหรือเพิ่มรถที่วิ่งวันนี้'
         );
         return;
       }
@@ -4064,6 +4084,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             isMasked: !hasValidPostal,
             buyerNote: cleanBuyerNote,
             sellerNote: replaceManualSellerNote(r.sellerNote, cleanCustomNote),
+            ...(payload.billNumber !== undefined
+              ? { billNumber: payload.billNumber.trim() }
+              : {}),
             quantity: nextQty,
             packsPerUnit: nextPacksPerUnit,
             totalPacks: nextTotalPacks,
@@ -4137,6 +4160,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             }
           : null
       );
+      if (payload.billNumber !== undefined) {
+        onSalesOrderBillNumberSynced?.(order.orderNumber, payload.billNumber.trim());
+      }
       onShowToast?.(
         'success',
         'บันทึกการแก้ไขออเดอร์สำเร็จ',
@@ -4156,6 +4182,209 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       spreadsheetId,
       activeSheetTabName,
       loadFromGoogleSheets,
+      onSalesOrderBillNumberSynced,
+      onShowToast,
+    ]
+  );
+
+  // Quick-save bill number (หมายเลขบิล) from DeliveryPlanOrderDetailModal for Sales / Piggyback orders
+  const handleSaveDeliveryOrderBillNumber = useCallback(
+    async (order: OnlineGroupedOrder, rawBillNumber: string): Promise<boolean> => {
+      const cleanBill = String(rawBillNumber || '').trim();
+      const targetOrderNorm = String(order.orderNumber || '').trim().toUpperCase();
+      if (!targetOrderNorm) return false;
+      const nowStr = new Date().toLocaleString('th-TH');
+
+      const applyBillUpdate = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
+        if (String(row.orderNumber || '').trim().toUpperCase() !== targetOrderNorm) return row;
+        if (String(row.billNumber || '').trim() === cleanBill) return row;
+        return {
+          ...row,
+          billNumber: cleanBill,
+          updatedAt: nowStr,
+        };
+      };
+
+      setPendingRows((prev) => prev.map(applyBillUpdate));
+
+      if (!canUseSheets || !spreadsheetId) {
+        const nextLocal = localCarryoverRows.map(applyBillUpdate);
+        setLocalCarryoverRows(nextLocal);
+        saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
+        onSalesOrderBillNumberSynced?.(order.orderNumber, cleanBill);
+        onShowToast?.(
+          'success',
+          'บันทึกหมายเลขบิลเรียบร้อย',
+          cleanBill
+            ? `ออเดอร์ #${order.orderNumber} → บิล ${cleanBill}`
+            : `ล้างหมายเลขบิลของออเดอร์ #${order.orderNumber} แล้ว`
+        );
+        return true;
+      }
+
+      const mutatedRows: OnlineOrderRawRow[] = [];
+      const nextSheetRows = sheetAllRows.map((r) => {
+        const updated = applyBillUpdate(r);
+        if (updated !== r) mutatedRows.push(updated);
+        return updated;
+      });
+
+      if (mutatedRows.length > 0) {
+        setSheetAllRows(nextSheetRows);
+        setIsSyncingInline(true);
+        activeMutationCountRef.current += 1;
+        mutationEpochRef.current += 1;
+        try {
+          await updateOnlinePlanRowsInSheet(spreadsheetId, mutatedRows, activeSheetTabName);
+          await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+        } catch (err: any) {
+          onShowToast?.(
+            'error',
+            'บันทึกหมายเลขบิลลง Sheets ไม่สำเร็จ',
+            err?.message || 'กรุณาลองใหม่อีกครั้ง'
+          );
+          await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+          return false;
+        } finally {
+          activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
+          setIsSyncingInline(false);
+        }
+      }
+
+      onSalesOrderBillNumberSynced?.(order.orderNumber, cleanBill);
+      onShowToast?.(
+        'success',
+        'บันทึกหมายเลขบิลเรียบร้อย',
+        cleanBill
+          ? `บันทึกบิล ${cleanBill} สำหรับออเดอร์ #${order.orderNumber} ลงฐานข้อมูลแล้ว`
+          : `ล้างหมายเลขบิลของออเดอร์ #${order.orderNumber} แล้ว`
+      );
+      return true;
+    },
+    [
+      canUseSheets,
+      spreadsheetId,
+      localCarryoverRows,
+      localCarryoverStorageKey,
+      sheetAllRows,
+      activeSheetTabName,
+      loadFromGoogleSheets,
+      onSalesOrderBillNumberSynced,
+      onShowToast,
+    ]
+  );
+
+  // Split a large Sales Delivery Plan order (> 550 packs) into 2, 3, or N separate truck orders
+  const handleConfirmSplitSalesOrder = useCallback(
+    async (
+      splitRows: OnlineOrderRawRow[],
+      summary: {
+        originalOrderNumber: string;
+        truckCount: number;
+        partOrderNumbers: string[];
+        totalPacks: number;
+      }
+    ) => {
+      if (!splitRows.length) return;
+      const origNorm = String(summary.originalOrderNumber || '').trim().toUpperCase();
+      const nowStr = new Date().toLocaleString('th-TH');
+      const stampedRows = splitRows.map((r) => ({
+        ...r,
+        planDate: r.planDate || selectedPlanDate,
+        updatedAt: nowStr,
+      }));
+
+      setIsSplittingOrder(true);
+      try {
+        setOrderTripOverrides((prev) => {
+          const next = { ...prev };
+          for (const k of Object.keys(next)) {
+            if (k.toUpperCase() === origNorm || k.toUpperCase().startsWith(`${origNorm}::`)) {
+              delete next[k];
+            }
+          }
+          return next;
+        });
+
+        setPendingRows((prev) =>
+          prev.filter((r) => String(r.orderNumber || '').trim().toUpperCase() !== origNorm)
+        );
+
+        if (!canUseSheets || !spreadsheetId) {
+          const nextLocal = [
+            ...localCarryoverRows.filter(
+              (r) => String(r.orderNumber || '').trim().toUpperCase() !== origNorm
+            ),
+            ...stampedRows,
+          ];
+          setLocalCarryoverRows(nextLocal);
+          saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
+          setSplitTargetOrder(null);
+          setViewMode('unassigned');
+          onSalesOrdersMutated?.();
+          onShowToast?.(
+            'success',
+            `แตกออเดอร์ #${summary.originalOrderNumber} เป็น ${summary.truckCount} คันแล้ว`,
+            `สร้างออเดอร์ย่อย ${summary.partOrderNumbers.join(', ')} (${summary.totalPacks.toLocaleString()} แพค) เรียบร้อยแล้ว`
+          );
+          return;
+        }
+
+        setSheetAllRows((prev) => [
+          ...prev.filter(
+            (r) =>
+              !(
+                String(r.orderNumber || '').trim().toUpperCase() === origNorm &&
+                (!r.planDate || r.planDate === selectedPlanDate)
+              )
+          ),
+          ...stampedRows,
+        ]);
+
+        activeMutationCountRef.current += 1;
+        mutationEpochRef.current += 1;
+        try {
+          await splitSalesOrderInDeliveryPlanSheet(
+            spreadsheetId,
+            summary.originalOrderNumber,
+            stampedRows,
+            {
+              planDate: selectedPlanDate,
+              tabName: activeSheetTabName,
+            }
+          );
+          await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+          setSplitTargetOrder(null);
+          setViewMode('unassigned');
+          onSalesOrdersMutated?.();
+          onShowToast?.(
+            'success',
+            `แตกออเดอร์ #${summary.originalOrderNumber} เป็น ${summary.truckCount} คันเรียบร้อย`,
+            `บันทึกออเดอร์ย่อย ${summary.partOrderNumbers.join(', ')} ลงแผนจัดส่งงานเซลล์แล้ว สามารถจัดลงรถแต่ละคันหรือคนละรอบได้ทันที`
+          );
+        } catch (err: any) {
+          onShowToast?.(
+            'error',
+            'แตกออเดอร์ไม่สำเร็จ',
+            err?.message || 'ไม่สามารถบันทึกข้อมูลลง Google Sheets ได้ กรุณาลองใหม่อีกครั้ง'
+          );
+          await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+        } finally {
+          activeMutationCountRef.current = Math.max(0, activeMutationCountRef.current - 1);
+        }
+      } finally {
+        setIsSplittingOrder(false);
+      }
+    },
+    [
+      selectedPlanDate,
+      canUseSheets,
+      spreadsheetId,
+      activeSheetTabName,
+      localCarryoverRows,
+      localCarryoverStorageKey,
+      loadFromGoogleSheets,
+      onSalesOrdersMutated,
       onShowToast,
     ]
   );
@@ -4651,6 +4880,31 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   ) => {
     if (orders.length === 0) return;
 
+    // Mandatory guard: in Sales Delivery Plan, any order exceeding 550 packs MUST be split into multiple trucks first
+    if (isSalesPlanMode) {
+      const over550Orders = orders.filter(
+        (ord) => ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS
+      );
+      if (over550Orders.length > 0) {
+        const firstOver = over550Orders[0];
+        const recommendedTrucks = Math.ceil(
+          firstOver.totalPacks / SALES_TRUCK_SPLIT_THRESHOLD_PACKS
+        );
+        onShowToast?.(
+          'error',
+          `ต้องแตกรถก่อนจัดลงรถ (เกิน ${SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค)`,
+          over550Orders.length === 1
+            ? `ออเดอร์ #${firstOver.orderNumber} มียอด ${firstOver.totalPacks.toLocaleString()} แพค (เกิน ${SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค) กรุณาแตกรถก่อนทุกครั้ง (แนะนำ ${recommendedTrucks} คัน)`
+            : `พบออเดอร์เกิน ${SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค จำนวน ${over550Orders.length} รายการ (${over550Orders
+                .slice(0, 3)
+                .map((o) => `#${o.orderNumber}`)
+                .join(', ')}${over550Orders.length > 3 ? '...' : ''}) กรุณาแตกรถก่อนจัดลงรถทุกครั้ง`
+        );
+        setSplitTargetOrder(firstOver);
+        return;
+      }
+    }
+
     const overrideTarget = (options?.overrideTargetRoute || '').trim();
     const overrideVehicleId = (options?.overrideVehicleId || '').trim();
     const selectedVehicle = overrideVehicleId
@@ -4989,6 +5243,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           );
         }
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
+        onSalesOrdersMutated?.();
       }
       if (remainingAfter === 0) {
         setViewMode('by_truck');
@@ -6584,12 +6839,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 title={
                   isSalesPlanMode
-                    ? 'จัดเรียงออเดอร์งานเซลล์ลงเที่ยวรถ 3 รอบหลักอัตโนมัติ'
+                    ? 'จัดเรียงออเดอร์งานเซลล์ลงเที่ยวรถ 4 รอบอัตโนมัติ'
                     : 'จัดเรียงงานยกยอดและ SLA จับคู่รถประจำสาย และแตกคันอัตโนมัติ'
                 }
               >
                 <Wand2 className="w-3.5 h-3.5" />
-                <span>{isSalesPlanMode ? 'จัดเที่ยว 3 รอบ' : 'จัดรถอัตโนมัติ'}</span>
+                <span>{isSalesPlanMode ? 'จัดเที่ยว 4 รอบ' : 'จัดรถอัตโนมัติ'}</span>
               </button>
             )}
 
@@ -6621,6 +6876,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                   {isSalesPlanMode ? 'รถงานเซลล์' : 'รถออนไลน์'} ({availableTodayCount}/
                   {readyStatusFleetVehicles.length})
                 </span>
+              </button>
+            )}
+
+            {isSalesPlanMode && (
+              <button
+                id="btn-sales-print-picklist"
+                type="button"
+                onClick={() => setIsSalesPickListModalOpen(true)}
+                title="รวมออเดอร์เป็นใบ Pick List เลือกพิมพ์ได้ครั้งละมากกว่า 1 รอบ (รอบ 1–4) พร้อมไฮไลท์น้ำฮาวาย"
+                className="h-8 inline-flex items-center gap-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+              >
+                <Printer className="w-3.5 h-3.5 shrink-0" />
+                <span>พิมพ์แผนจัดส่ง</span>
               </button>
             )}
 
@@ -7797,6 +8065,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               planMode={planMode}
               onTransferOrderToPiggyback={isSalesPlanMode ? handleTransferOrderToPiggyback : undefined}
               onSwitchSalesOrderRound={isSalesPlanMode ? handleSwitchUnassignedSalesOrderRound : undefined}
+              onSplitSalesOrder={isSalesPlanMode ? (ord) => setSplitTargetOrder(ord) : undefined}
               isTransferringOrderKey={transferringOrderKey}
               onOpenOrderDetail={(ord) => openOrderDetailModal(ord, selectedPlanDate)}
               resolveProductDisplay={(ord) => {
@@ -7924,6 +8193,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                         </button>
                       );
                     })}
+                {isSalesPlanMode && (
+                  <button
+                    type="button"
+                    onClick={() => setIsSalesPickListModalOpen(true)}
+                    title="เลือกหลายรอบจัดส่งเพื่อพิมพ์ใบ Pick List รวมในชุดเดียว"
+                    className="ml-auto h-8 px-2.5 rounded-lg text-xs font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-slate-700" />
+                    <span>พิมพ์ใบ Pick List (เลือกรอบ)</span>
+                  </button>
+                )}
               </div>
 
               {(() => {
@@ -8947,7 +9227,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                           ยังไม่ได้เลือกรถที่เข้าวิ่งงานเซลล์ในวันที่ {formatThaiShortDate(selectedPlanDate)}
                         </div>
                         <p className="text-xs text-slate-500 max-w-md mx-auto">
-                          จำนวนช่องตารางในแต่ละรอบ (รอบ 1–3) จะแสดงตามจำนวนรถที่เข้าวิ่งงานในวันนี้ โดยจำกัด 1 ออเดอร์ต่อ 1 ช่อง และรถ 1 คันสามารถวิ่งซ้ำข้ามรอบได้ไม่จำกัด
+                          จำนวนช่องตารางในแต่ละรอบ (รอบ 1–4) จะแสดงตามจำนวนรถที่เข้าวิ่งงานในวันนี้ โดยจำกัด 1 ออเดอร์ต่อ 1 ช่อง และรถ 1 คันสามารถวิ่งซ้ำข้ามรอบได้ไม่จำกัด
                         </p>
                         <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                           <button
@@ -9048,7 +9328,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
                                 <span className="text-[11px] text-slate-500 hidden sm:inline">
-                                  กดปุ่ม รอบ 1 / 2 / 3 บนการ์ดเพื่อสลับรอบทันที
+                                  กดปุ่ม รอบ 1 / 2 / 3 / 4 บนการ์ดเพื่อสลับรอบทันที
                                 </span>
                                 {group.dailyVehicleQuota === 0 && (
                                   <button
@@ -9207,6 +9487,20 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                               </span>
                                               {renderOrderTaxInvoiceBadge(ord)}
                                             </div>
+                                            <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                                              {ord.billNumber ? (
+                                                <span
+                                                  title={`หมายเลขบิล: ${ord.billNumber}`}
+                                                  className="inline-flex items-center px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 font-mono text-[10px] font-bold text-teal-800 truncate max-w-full"
+                                                >
+                                                  บิล: {ord.billNumber}
+                                                </span>
+                                              ) : (
+                                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800">
+                                                  รอเปิดบิล
+                                                </span>
+                                              )}
+                                            </div>
                                           </div>
 
                                           {/* Middle: Truck Selector + Real-time 1-Click Round Switcher */}
@@ -9253,7 +9547,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                               </select>
                                             </div>
 
-                                            {/* Real-Time 1-Click Round Switcher (รอบ 1 | รอบ 2 | รอบ 3) */}
+                                            {/* Real-Time 1-Click Round Switcher (รอบ 1 | รอบ 2 | รอบ 3 | รอบ 4) */}
                                             <div>
                                               <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 mb-1">
                                                 <span className="inline-flex items-center gap-1">
@@ -9264,7 +9558,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                                   {trip.vehiclePlate || 'รอรถ'}
                                                 </span>
                                               </div>
-                                              <div className="grid grid-cols-3 gap-1">
+                                              <div className="grid grid-cols-4 gap-1">
                                                 {SALES_DELIVERY_ROUNDS.map((rName, rIdx) => {
                                                   const isCurrentRound =
                                                     rName === group.roundName;
@@ -9315,18 +9609,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                               <div className="flex items-center gap-1">
                                                 <button
                                                   type="button"
-                                                  onClick={() => {
-                                                    setFocusedMapTripId(trip.tripId);
-                                                    setViewMode('route_map');
-                                                  }}
-                                                  title="ดูหมุดแผนที่"
-                                                  className="h-6 px-1.5 rounded-md bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-slate-200 text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer"
-                                                >
-                                                  <MapPin className="w-3 h-3" />
-                                                  <span>แผนที่</span>
-                                                </button>
-                                                <button
-                                                  type="button"
                                                   onClick={() => openPrintForTrip(trip)}
                                                   title="พิมพ์ใบเบิก/ใบจัดส่ง"
                                                   className="h-6 px-1.5 rounded-md bg-slate-50 hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-slate-200 text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer"
@@ -9336,6 +9618,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                                 </button>
                                               </div>
                                               <div className="flex items-center gap-1">
+                                                {!isCompleted &&
+                                                  ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS && (
+                                                    <button
+                                                      type="button"
+                                                      disabled={isSyncingInline || isSavingToSheets}
+                                                      onClick={() => setSplitTargetOrder(ord)}
+                                                      title={`แตกออเดอร์ #${ord.orderNumber} (${ord.totalPacks.toLocaleString()} แพค) เป็นหลายคัน`}
+                                                      className="h-6 px-1.5 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                                                    >
+                                                      <GitBranch className="w-3 h-3" />
+                                                      <span>แตกรถ</span>
+                                                    </button>
+                                                  )}
                                                 {tripReturnableOrders.length > 0 && (
                                                   <button
                                                     type="button"
@@ -9505,10 +9800,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                       {sortedWaitingForRound.map((ord) => {
                                         const pref = extractSalesPreferredTimeSlot(ord);
                                         const isExactRoundMatch = pref.bucket === group.roundName;
+                                        const requiresSplitFirst =
+                                          ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS;
+                                        const recommendedTrucks = Math.ceil(
+                                          ord.totalPacks / SALES_TRUCK_SPLIT_THRESHOLD_PACKS
+                                        );
                                         return (
                                           <div
                                             key={ord.orderGroupKey}
-                                            className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-teal-50/40 text-xs tabular-nums"
+                                            className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums ${
+                                              requiresSplitFirst
+                                                ? 'bg-rose-50/40 hover:bg-rose-50/70'
+                                                : 'hover:bg-teal-50/40'
+                                            }`}
                                           >
                                             <div className="min-w-0 flex-1 space-y-0.5">
                                               <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap">
@@ -9525,9 +9829,20 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                                 <span className="font-semibold text-slate-800 truncate max-w-[200px]">
                                                   {ord.recipientName || '-'}
                                                 </span>
-                                                <span className="font-mono font-bold text-[#1D4ED8]">
+                                                <span
+                                                  className={`font-mono font-bold ${
+                                                    requiresSplitFirst
+                                                      ? 'text-rose-700'
+                                                      : 'text-[#1D4ED8]'
+                                                  }`}
+                                                >
                                                   {ord.totalPacks.toLocaleString()} แพค
                                                 </span>
+                                                {requiresSplitFirst && (
+                                                  <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-extrabold">
+                                                    เกิน {SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค · ต้องแตกรถก่อน
+                                                  </span>
+                                                )}
                                                 <span
                                                   className={`text-[11px] font-semibold ${
                                                     isExactRoundMatch
@@ -9546,21 +9861,36 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                                 </div>
                                               )}
                                             </div>
-                                            <button
-                                              type="button"
-                                              disabled={isMatchingUnassigned || isSavingToSheets}
-                                              onClick={() => {
-                                                setActiveQuickAssignSlotKey(null);
-                                                void handleMatchUnassignedOrdersToTrucks([ord], {
-                                                  overrideTargetRoute: group.roundName,
-                                                  overrideVehicleId: activeVacantSlot.vehicle!.id,
-                                                  label: `ออเดอร์ ${ord.orderNumber}`,
-                                                });
-                                              }}
-                                              className="min-h-[32px] px-3 rounded-lg bg-[#0F766E] hover:bg-teal-800 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
-                                            >
-                                              เลือกใส่ช่องนี้
-                                            </button>
+                                            {requiresSplitFirst ? (
+                                              <button
+                                                type="button"
+                                                disabled={isMatchingUnassigned || isSavingToSheets}
+                                                onClick={() => {
+                                                  setActiveQuickAssignSlotKey(null);
+                                                  setSplitTargetOrder(ord);
+                                                }}
+                                                className="min-h-[32px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                                              >
+                                                <GitBranch className="w-3.5 h-3.5" />
+                                                <span>แตกรถก่อน ({recommendedTrucks} คัน)</span>
+                                              </button>
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                disabled={isMatchingUnassigned || isSavingToSheets}
+                                                onClick={() => {
+                                                  setActiveQuickAssignSlotKey(null);
+                                                  void handleMatchUnassignedOrdersToTrucks([ord], {
+                                                    overrideTargetRoute: group.roundName,
+                                                    overrideVehicleId: activeVacantSlot.vehicle!.id,
+                                                    label: `ออเดอร์ ${ord.orderNumber}`,
+                                                  });
+                                                }}
+                                                className="min-h-[32px] px-3 rounded-lg bg-[#0F766E] hover:bg-teal-800 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                                              >
+                                                เลือกใส่ช่องนี้
+                                              </button>
+                                            )}
                                           </div>
                                         );
                                       })}
@@ -12898,6 +13228,69 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           canEditOrder={canEditDeliveryOrders}
           onEditSalesOrder={onEditSalesOrder}
           onSaveOnlineOrderEdit={handleSaveEditedOnlineOrder}
+          onSaveBillNumber={canEditDeliveryOrders ? handleSaveDeliveryOrderBillNumber : undefined}
+          onSplitSalesOrder={isSalesPlanMode ? (ord) => setSplitTargetOrder(ord) : undefined}
+        />
+      )}
+
+      {/* ========================================================================
+          MODAL 10: SPLIT SALES ORDER (> 550 PACKS -> 2 / 3 / N TRUCKS)
+         ======================================================================== */}
+      {isSalesPlanMode && splitTargetOrder && (
+        <SalesSplitOrderModal
+          isOpen={Boolean(splitTargetOrder)}
+          order={splitTargetOrder}
+          originalRows={(() => {
+            const normNo = String(splitTargetOrder.orderNumber || '').trim().toUpperCase();
+            const fromSheet = sheetAllRows.filter(
+              (r) =>
+                String(r.orderNumber || '').trim().toUpperCase() === normNo &&
+                (!r.planDate || r.planDate === selectedPlanDate)
+            );
+            if (fromSheet.length > 0) return fromSheet;
+            const fromPending = pendingRows.filter(
+              (r) => String(r.orderNumber || '').trim().toUpperCase() === normNo
+            );
+            if (fromPending.length > 0) return fromPending;
+            const fromLocal = localCarryoverRows.filter(
+              (r) => String(r.orderNumber || '').trim().toUpperCase() === normNo
+            );
+            if (fromLocal.length > 0) return fromLocal;
+            const fromVirtual = virtualSalesPlanRowsByOrderNum.get(normNo);
+            if (fromVirtual && fromVirtual.length > 0) return fromVirtual;
+            return sheetAllRows.filter(
+              (r) => String(r.orderNumber || '').trim().toUpperCase() === normNo
+            );
+          })()}
+          existingOrderNumbers={
+            new Set([
+              ...sheetAllRows.map((r) => String(r.orderNumber || '').trim().toUpperCase()),
+              ...pendingRows.map((r) => String(r.orderNumber || '').trim().toUpperCase()),
+              ...localCarryoverRows.map((r) => String(r.orderNumber || '').trim().toUpperCase()),
+            ])
+          }
+          planDate={selectedPlanDate}
+          isSaving={isSplittingOrder}
+          onClose={() => {
+            if (!isSplittingOrder) setSplitTargetOrder(null);
+          }}
+          onConfirmSplit={handleConfirmSplitSalesOrder}
+        />
+      )}
+
+      {/* ========================================================================
+          MODAL 11: PRINT SALES DELIVERY PLAN PICK LIST (MULTI-ROUND 1-4 + HAWAII HIGHLIGHT)
+         ======================================================================== */}
+      {isSalesPlanMode && isSalesPickListModalOpen && (
+        <SalesPickListPrintModal
+          isOpen={isSalesPickListModalOpen}
+          planDateLabel={formatThaiShortDate(selectedPlanDate)}
+          roundSlotGroups={salesRoundSlotGroups}
+          fleetVehicles={fleetVehicles}
+          products={products}
+          preparerName={currentUser?.name}
+          onClose={() => setIsSalesPickListModalOpen(false)}
+          onShowToast={onShowToast}
         />
       )}
     </div>

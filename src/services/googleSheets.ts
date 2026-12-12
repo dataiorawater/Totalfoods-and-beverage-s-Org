@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem, DriverDailyDeliveryRow, DriverDailyExpenseLogRecord, WaterPaperPurchaseRecord, AuditLogEntry, AuditLogModule, AuditLogAction } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, HiredTransferSlipCategory, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem, DriverDailyDeliveryRow, DriverDailyExpenseLogRecord, WaterPaperPurchaseRecord, AuditLogEntry, AuditLogModule, AuditLogAction } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import { getThailandDateIso, getTodayThailandDateIso, parseDateRobust } from '../utils/dateUtils';
 import {
@@ -1475,6 +1475,7 @@ export const parseOrdersFromValues = (values: any[]): Order[] => {
   const colMaps = findCol(['พิกัดแผนที่', 'mapsurl', 'maps_url', 'แผนที่', 'พิกัด', 'โลเคชั่น'], 15);
   const colStatus = findCol(['สถานะ', 'status'], 16);
   const colUpdated = findCol(['อัปเดตล่าสุด', 'updatedat', 'updated_at', 'อัปเดต'], 17);
+  const colBillNumber = findCol(['หมายเลขบิล', 'เลขที่บิล', 'เลขบิล', 'billnumber', 'bill_number', 'billno'], 18);
 
   // Group rows by orderNumber
   const ordersMap = new Map<string, { order: Order; sheetRows: number[] }>();
@@ -1637,6 +1638,7 @@ export const parseOrdersFromValues = (values: any[]): Order[] => {
           location: locationObj,
           status: st as any,
           updatedAt: String(row[colUpdated] || ''),
+          billNumber: String(row[colBillNumber] ?? '').replace(/^'+/, '').trim() || undefined,
           syncedToSheets: true,
         },
       });
@@ -1655,6 +1657,10 @@ export const parseOrdersFromValues = (values: any[]): Order[] => {
       }
       if (!existing.order.totalAmount && rowTotal) {
         existing.order.totalAmount = rowTotal;
+      }
+      if (!existing.order.billNumber && row[colBillNumber]) {
+        const bn = String(row[colBillNumber] ?? '').replace(/^'+/, '').trim();
+        if (bn) existing.order.billNumber = bn;
       }
 
       parsedEntries.forEach((entry) => {
@@ -1762,6 +1768,7 @@ const buildOrderRowsData = (o: Order) => {
       o.location?.mapsUrl || '', // 15: พิกัดแผนที่
       st, // 16: สถานะ
       o.updatedAt || new Date().toISOString(), // 17: อัปเดตล่าสุด
+      formatSheetsTextCell(o.billNumber || ''), // 18: หมายเลขบิล
     ]);
   }
   return rows;
@@ -2983,6 +2990,7 @@ const DELIVERY_PLAN_SHEET_HEADERS = [
   'พนักงานขับรถ',
   'สถานะจัดส่ง',
   'อัปเดตล่าสุด',
+  'หมายเลขบิล',
 ];
 
 const ensuredDeliveryPlanTabs = new Set<string>();
@@ -2997,6 +3005,18 @@ const ensureDeliveryPlanTabReady = async (
     const res = await gasRequest(spreadsheetId, 'getData', sheetTabName);
     const values: any[][] = Array.isArray(res?.values) ? res.values : [];
     if (values.length > 0) {
+      const headerRow = Array.isArray(values[0]) ? values[0] : [];
+      if (headerRow.length < DELIVERY_PLAN_SHEET_HEADERS.length) {
+        const nextHeader = [...headerRow];
+        while (nextHeader.length < DELIVERY_PLAN_SHEET_HEADERS.length) {
+          nextHeader.push(DELIVERY_PLAN_SHEET_HEADERS[nextHeader.length]);
+        }
+        try {
+          await gasRequest(spreadsheetId, 'updateRow', sheetTabName, 1, nextHeader);
+        } catch {
+          // Non-fatal: row writes still populate column S cleanly
+        }
+      }
       ensuredDeliveryPlanTabs.add(cacheKey);
       return;
     }
@@ -3058,6 +3078,7 @@ export const fetchOnlineDeliveryPlanFromSheet = async (
         assignedDriver: String(r[15] ?? '').trim(),
         deliveryStatus: parseOnlineStatusFromThai(String(r[16] ?? '')),
         updatedAt: String(r[17] ?? '').trim(),
+        billNumber: String(r[18] ?? '').replace(/^'+/, '').trim(),
         source: 'sheets',
         sourceSheetTab: sheetTabName,
       });
@@ -3118,6 +3139,7 @@ const buildOnlineDeliveryPlanRowValues = (
     assignedDriver || '',
     getOnlineStatusLabelThai(row.deliveryStatus || 'pending'),
     updatedAt,
+    formatSheetsTextCell(row.billNumber || ''),
   ];
 };
 
@@ -3574,6 +3596,7 @@ export const saveOnlineDeliveryPlanBatchToSheet = async (
           buyerNote: row.buyerNote || primaryPrior.buyerNote,
           phone: row.phone && !/^\*+$/.test(row.phone) ? row.phone : primaryPrior.phone,
           address: row.address && !/^\*+$/.test(row.address) ? row.address : primaryPrior.address,
+          billNumber: row.billNumber || primaryPrior.billNumber || '',
         };
         toUpdateByRowIndex.set(
           primaryPrior.sheetsRowIndex,
@@ -3759,11 +3782,16 @@ const updateDeliveryPlanRowsInSingleTab = async (
       }
 
       claimedLiveIndices.add(resolvedIdx);
+      const liveAtResolved = liveByRowIndex.get(resolvedIdx);
+      const rowWithPreservedBill: OnlineOrderRawRow =
+        row.billNumber === undefined && liveAtResolved?.billNumber
+          ? { ...row, billNumber: liveAtResolved.billNumber }
+          : row;
       updatesByRowIndex.set(
         resolvedIdx,
         buildOnlineDeliveryPlanRowValues(
           row.planDate || '',
-          row,
+          rowWithPreservedBill,
           row.assignedRoute || '',
           row.assignedDriver || '',
           nowStr
@@ -3999,6 +4027,10 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
             : mapSalesStatusToOnlineStatus(order.status);
 
       const nowStr = new Date().toLocaleString('th-TH');
+      const existingBillNumber =
+        matchingExisting.find((r) => String(r.billNumber || '').trim())?.billNumber?.trim() || '';
+      const resolvedBillNumber =
+        order.billNumber !== undefined ? String(order.billNumber).trim() : existingBillNumber;
       const nextRowValues = rows.map((row) => {
         let nextSellerNote = row.sellerNote;
         if (existingWasManualPiggyback && !isSalesPlanTarget) {
@@ -4012,6 +4044,7 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
             ...row,
             deliveryStatus: preservedStatus,
             sellerNote: nextSellerNote,
+            billNumber: resolvedBillNumber,
           },
           preservedRoute,
           preservedDriver,
@@ -4246,6 +4279,94 @@ export const transferOrderBetweenDeliveryPlanSheets = async (
 };
 
 /**
+ * Atomically splits a large Sales Delivery Plan order (e.g., > 550 packs) into multiple
+ * truck-sized orders (`ORD-XXXX-1`, `ORD-XXXX-2`, ...) inside `SalesDeliveryPlan`.
+ */
+export const splitSalesOrderInDeliveryPlanSheet = async (
+  spreadsheetId: string,
+  originalOrderNumber: string,
+  splitRows: OnlineOrderRawRow[],
+  options?: { planDate?: string; tabName?: string }
+): Promise<{ replacedRows: number; writtenRows: number }> => {
+  const targetId = extractSheetId(spreadsheetId);
+  const cleanOrderKey = String(originalOrderNumber || '').trim().toUpperCase();
+  const targetTab = options?.tabName || SALES_DELIVERY_PLAN_TAB_NAME;
+  if (!targetId || !cleanOrderKey || !splitRows || splitRows.length === 0) {
+    return { replacedRows: 0, writtenRows: 0 };
+  }
+
+  const nowStr = new Date().toLocaleString('th-TH');
+  const planDateFilter = String(options?.planDate || '').trim();
+
+  return await enqueueOnlinePlanMutation(
+    targetId,
+    async () => {
+      await ensureDeliveryPlanTabReady(targetId, targetTab);
+      const existing = await fetchOnlineDeliveryPlanFromSheet(targetId, targetTab).catch(() => []);
+      let matching = existing.filter(
+        (r) =>
+          String(r.orderNumber || '').trim().toUpperCase() === cleanOrderKey &&
+          typeof r.sheetsRowIndex === 'number' &&
+          r.sheetsRowIndex >= 2 &&
+          (!planDateFilter || String(r.planDate || '').trim() === planDateFilter)
+      );
+      if (matching.length === 0) {
+        matching = existing.filter(
+          (r) =>
+            String(r.orderNumber || '').trim().toUpperCase() === cleanOrderKey &&
+            typeof r.sheetsRowIndex === 'number' &&
+            r.sheetsRowIndex >= 2
+        );
+      }
+
+      const existingBillNumber =
+        matching.find((r) => String(r.billNumber || '').trim())?.billNumber?.trim() || '';
+
+      const nextValues = splitRows.map((row) => {
+        const mergedRow: OnlineOrderRawRow =
+          !row.billNumber && existingBillNumber
+            ? { ...row, billNumber: existingBillNumber }
+            : row;
+        return buildOnlineDeliveryPlanRowValues(
+          mergedRow.planDate || planDateFilter || '',
+          mergedRow,
+          mergedRow.assignedRoute || '',
+          mergedRow.assignedDriver || '',
+          nowStr
+        );
+      });
+
+      if (matching.length > 0) {
+        const updates = new Map<number, any[]>();
+        const toAppend: any[][] = [];
+        const toDelete: number[] = [];
+        const maxLen = Math.max(matching.length, nextValues.length);
+        for (let i = 0; i < maxLen; i++) {
+          if (i < matching.length && i < nextValues.length) {
+            updates.set(matching[i].sheetsRowIndex as number, nextValues[i]);
+          } else if (i < nextValues.length) {
+            toAppend.push(nextValues[i]);
+          } else {
+            toDelete.push(matching[i].sheetsRowIndex as number);
+          }
+        }
+        if (updates.size > 0 || toDelete.length > 0) {
+          await applyRowMutationsDescending(targetId, targetTab, updates, toDelete);
+        }
+        if (toAppend.length > 0) {
+          await appendRowsChunked(targetId, targetTab, toAppend);
+        }
+      } else {
+        await appendRowsChunked(targetId, targetTab, nextValues);
+      }
+
+      return { replacedRows: matching.length, writtenRows: nextValues.length };
+    },
+    targetTab
+  );
+};
+
+/**
  * Syncs a Sales Order status change (made from OrderList) into matching rows of BOTH
  * `OnlineDeliveryPlan` and `SalesDeliveryPlan`.
  */
@@ -4290,6 +4411,70 @@ export const syncOnlineDeliveryPlanStatusFromSalesOrder = async (
   });
 
   return await updateOnlinePlanRowsInSheet(targetId, updatedRows);
+};
+
+/**
+ * Batch-updates `หมายเลขบิล` (Column S / index 18) for one or more Sales / Piggyback orders
+ * across BOTH `SalesDeliveryPlan` and `OnlineDeliveryPlan` in `Total_DB_Online`.
+ */
+export const batchUpdateSalesOrderBillNumbersInSheet = async (
+  onlineOpsSpreadsheetId: string,
+  entries: Array<{ orderNumber: string; billNumber: string }>
+): Promise<{ updatedOrders: number; updatedRows: number }> => {
+  const targetId = extractSheetId(onlineOpsSpreadsheetId);
+  if (!targetId || !entries || entries.length === 0) {
+    return { updatedOrders: 0, updatedRows: 0 };
+  }
+
+  const billByOrderKey = new Map<string, string>();
+  for (const entry of entries) {
+    const key = String(entry.orderNumber || '').trim().toUpperCase();
+    if (!key) continue;
+    billByOrderKey.set(key, String(entry.billNumber ?? '').trim());
+  }
+  if (billByOrderKey.size === 0) {
+    return { updatedOrders: 0, updatedRows: 0 };
+  }
+
+  // Ensure header column S ('หมายเลขบิล') is initialized on both tabs
+  await Promise.all([
+    ensureDeliveryPlanTabReady(targetId, SALES_DELIVERY_PLAN_TAB_NAME).catch(() => {}),
+    ensureDeliveryPlanTabReady(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME).catch(() => {}),
+  ]);
+
+  const allRows = await fetchAllDeliveryPlansFromSheet(targetId);
+  const nowStr = new Date().toLocaleString('th-TH');
+  const rowsToUpdate: OnlineOrderRawRow[] = [];
+  const matchedOrderKeys = new Set<string>();
+
+  for (const r of allRows) {
+    const key = String(r.orderNumber || '').trim().toUpperCase();
+    if (!key || !billByOrderKey.has(key)) continue;
+    if (typeof r.sheetsRowIndex !== 'number' || r.sheetsRowIndex < 2) continue;
+    matchedOrderKeys.add(key);
+    rowsToUpdate.push({
+      ...r,
+      billNumber: billByOrderKey.get(key) ?? '',
+      updatedAt: nowStr,
+    });
+  }
+
+  if (rowsToUpdate.length === 0) {
+    return { updatedOrders: 0, updatedRows: 0 };
+  }
+
+  const updatedRows = await updateOnlinePlanRowsInSheet(targetId, rowsToUpdate);
+  return { updatedOrders: matchedOrderKeys.size, updatedRows };
+};
+
+export const updateSalesOrderBillNumberInSheet = async (
+  onlineOpsSpreadsheetId: string,
+  orderNumber: string,
+  billNumber: string
+): Promise<{ updatedOrders: number; updatedRows: number }> => {
+  return batchUpdateSalesOrderBillNumbersInSheet(onlineOpsSpreadsheetId, [
+    { orderNumber, billNumber },
+  ]);
 };
 
 const rolloverDeliveryPlanRowsInSingleTab = async (
@@ -5764,7 +5949,22 @@ export const HIRED_TRANSFER_SLIPS_HEADERS = [
   'webViewLink',
   'uploadedAt',
   'uploadedBy',
+  'category',
 ];
+
+export function normalizeHiredTransferSlipCategory(raw: unknown): HiredTransferSlipCategory {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'cash_sales' || s.includes('เซลล์') || s.includes('sales')) {
+    return 'cash_sales';
+  }
+  if (s === 'paper_fee' || s.includes('กระดาษ') || s.includes('paper')) {
+    return 'paper_fee';
+  }
+  if (s === 'other' || s.includes('อื่นๆ') || s.includes('อื่น')) {
+    return 'other';
+  }
+  return 'cash_online';
+}
 
 function serializeHiredTransferSlipRow(slip: HiredTransferSlip): any[] {
   const cleanWorkDate = normalizeSheetsPlanDate(slip.workDate);
@@ -5778,6 +5978,7 @@ function serializeHiredTransferSlipRow(slip: HiredTransferSlip): any[] {
     slip.webViewLink || '',
     slip.uploadedAt || new Date().toISOString(),
     slip.uploadedBy || '',
+    normalizeHiredTransferSlipCategory(slip.category),
   ];
 }
 
@@ -5796,6 +5997,7 @@ export const parseHiredTransferSlips = (values: any[]): HiredTransferSlip[] => {
     result.push({
       id: id || `slip_row_${i + 1}`,
       workDate: workDate || '',
+      category: normalizeHiredTransferSlipCategory(row[9]),
       driverName: String(row[2] ?? '').trim(),
       note: String(row[3] ?? '').trim(),
       fileId,
@@ -5862,6 +6064,23 @@ async function ensureHiredTransferSlipsTabReady(spreadsheetId: string): Promise<
       );
     }
     return [HIRED_TRANSFER_SLIPS_HEADERS];
+  }
+
+  // Upgrade legacy 9-column header row to include column J ('category')
+  const headerRow = Array.isArray(existingRows[0]) ? existingRows[0] : [];
+  if (headerRow.length < HIRED_TRANSFER_SLIPS_HEADERS.length) {
+    try {
+      await gasRequest(
+        spreadsheetId,
+        'updateRow',
+        HIRED_TRANSFER_SLIPS_TAB_NAME,
+        1,
+        HIRED_TRANSFER_SLIPS_HEADERS
+      );
+      existingRows[0] = HIRED_TRANSFER_SLIPS_HEADERS;
+    } catch {
+      // Non-fatal: row serialization still writes column J cleanly
+    }
   }
   return existingRows;
 }

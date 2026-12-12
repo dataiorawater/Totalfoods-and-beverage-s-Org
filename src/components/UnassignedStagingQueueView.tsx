@@ -10,6 +10,7 @@ import {
   Clock,
   Cloud,
   ExternalLink,
+  GitBranch,
   Inbox,
   Layers,
   List,
@@ -30,6 +31,7 @@ import {
   SALES_DELIVERY_ROUNDS,
   SALES_NORMAL_ROUND_BUCKET,
   SALES_STAGING_ROUND_BUCKETS,
+  SALES_TRUCK_SPLIT_THRESHOLD_PACKS,
   SalesDeliveryRoundName,
   SalesStagingRoundBucket,
   SlaPriorityLevel,
@@ -95,6 +97,7 @@ interface UnassignedStagingQueueViewProps {
     order: OnlineGroupedOrder,
     targetRound: SalesDeliveryRoundName
   ) => Promise<void> | void;
+  onSplitSalesOrder?: (order: OnlineGroupedOrder) => void;
 }
 
 interface StagingZoneGroup {
@@ -170,6 +173,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
   isTransferringOrderKey = null,
   onOpenOrderDetail,
   onSwitchSalesOrderRound,
+  onSplitSalesOrder,
 }) => {
   const isSalesPlanMode = planMode === 'sales';
   const [displayLayout, setDisplayLayout] = useState<'zone' | 'flat'>(() =>
@@ -751,6 +755,18 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
 
   const handleConfirmBulkMatch = async () => {
     if (selectedOrders.length === 0) return;
+    if (isSalesPlanMode) {
+      const over550 = selectedOrders.filter(
+        (ord) => ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS
+      );
+      if (over550.length > 0) {
+        await onMatchOrdersToTrucks(over550, {
+          overrideTargetRoute: salesBulkRound,
+          label: `${salesBulkRound} (${over550.length} ออเดอร์)`,
+        });
+        return;
+      }
+    }
     const chosenVehicleId =
       effectiveBulkVehicleValue === '__AUTO__' ||
       (isSalesPlanMode && selectedOrders.length > 1)
@@ -1962,10 +1978,60 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
           })}
         </div>
       ) : isSalesPlanMode ? (
-        /* 6B-SALES. 3-ROUND × N-SLOT BOOKING GRID (N = daily active vehicles, with 1-click real-time round switch) */
+        /* 6B-SALES. 4-ROUND × N-SLOT BOOKING GRID (N = daily active vehicles, with mandatory >550 pack split guard) */
         <div className="space-y-4">
+          {(() => {
+            const over550StagingOrders = unassignedOrders.filter(
+              (o) => o.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS
+            );
+            if (over550StagingOrders.length === 0) return null;
+            return (
+              <div className="rounded-2xl border border-rose-300 bg-rose-50/80 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                    <AlertTriangle className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="text-xs sm:text-sm font-extrabold text-rose-900">
+                      พบออเดอร์เกิน {SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค จำนวน{' '}
+                      {over550StagingOrders.length} รายการ — ต้องบังคับแตกรถก่อนจัดลงรถทุกครั้ง
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {over550StagingOrders.map((overOrd) => {
+                        const recTrucks = Math.ceil(
+                          overOrd.totalPacks / SALES_TRUCK_SPLIT_THRESHOLD_PACKS
+                        );
+                        return (
+                          <button
+                            key={overOrd.orderGroupKey}
+                            type="button"
+                            disabled={isMatching}
+                            onClick={() => onSplitSalesOrder?.(overOrd)}
+                            className="h-7 px-2.5 rounded-lg bg-white hover:bg-rose-600 text-rose-800 hover:text-white border border-rose-300 text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer tabular-nums"
+                          >
+                            <GitBranch className="w-3 h-3 shrink-0" />
+                            <span className="font-mono">#{overOrd.orderNumber}</span>
+                            <span>
+                              ({overOrd.totalPacks.toLocaleString()} แพค → แตกรถ {recTrucks} คัน)
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {visibleSalesWaitingRoundGroups.map((group) => {
             const groupOrders = group.entries.map((e) => e.ord);
+            const eligibleGroupOrders = groupOrders.filter(
+              (o) => o.totalPacks <= SALES_TRUCK_SPLIT_THRESHOLD_PACKS
+            );
+            const over550GroupOrders = groupOrders.filter(
+              (o) => o.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS
+            );
             const targetRoundForBatch = !group.isNormalBucket
               ? (group.bucket as SalesDeliveryRoundName)
               : null;
@@ -1981,7 +2047,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
             const vacantInGroupRound = targetRoundForBatch
               ? getVacantVehiclesForRound(targetRoundForBatch)
               : [];
-            const batchMatchCount = Math.min(groupOrders.length, vacantInGroupRound.length);
+            const batchMatchCount = Math.min(eligibleGroupOrders.length, vacantInGroupRound.length);
             const totalBookedOrAssigned = group.entries.length + assignedSlotsInRound.length;
             const emptySlotCount = !group.isNormalBucket
               ? Math.max(0, group.dailyVehicleQuota - totalBookedOrAssigned)
@@ -2036,7 +2102,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                     <div className="text-[11px] text-slate-500 flex items-center flex-wrap gap-x-2 gap-y-0.5 tabular-nums">
                       {group.isNormalBucket ? (
                         <span className="text-amber-800 font-medium">
-                          เซลล์ระบุ &ldquo;ตามรอบปกติ&rdquo; — กดปุ่มเลือกรอบ (รอบ 1–3) บนการ์ดเพื่อสลับเข้าตารางรอบจัดส่งได้ทันที
+                          เซลล์ระบุ &ldquo;ตามรอบปกติ&rdquo; — กดปุ่มเลือกรอบ (รอบ 1–4) บนการ์ดเพื่อสลับเข้าตารางรอบจัดส่งได้ทันที
                         </span>
                       ) : (
                         <span>
@@ -2044,45 +2110,61 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                           <strong className="font-mono text-slate-700">
                             {group.dailyVehicleQuota} ช่อง
                           </strong>{' '}
-                          ตามรถเข้าวิ่งงานวันนี้ · กดปุ่ม รอบ 1 / รอบ 2 / รอบ 3 บนการ์ดเพื่อสลับรอบแบบเรียลไทม์
+                          ตามรถเข้าวิ่งงานวันนี้ · กดปุ่ม รอบ 1 / รอบ 2 / รอบ 3 / รอบ 4 บนการ์ดเพื่อสลับรอบแบบเรียลไทม์
                         </span>
                       )}
                     </div>
                   </div>
 
                   {!group.isNormalBucket && targetRoundForBatch && groupOrders.length > 0 && (
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={
-                          isMatching ||
-                          isTransferringOrderKey !== null ||
-                          batchMatchCount === 0
-                        }
-                        onClick={() =>
-                          void onMatchOrdersToTrucks(groupOrders.slice(0, batchMatchCount), {
-                            overrideTargetRoute: targetRoundForBatch,
-                            label: `${targetRoundForBatch} (${batchMatchCount} ออเดอร์)`,
-                          })
-                        }
-                        title={
-                          batchMatchCount === 0
-                            ? 'ไม่มีรถว่างเหลือในรอบนี้แล้ว กรุณาสลับออเดอร์ไปรอบอื่นหรือเพิ่มรถวิ่งงาน'
-                            : `จับคู่ ${batchMatchCount} ออเดอร์ลงรถว่างใน ${targetRoundForBatch} (1 ออเดอร์ต่อ 1 คัน)`
-                        }
-                        className="h-8 px-3 rounded-xl bg-[#0F766E] hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap tabular-nums"
-                      >
-                        {isMatching ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Wand2 className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {batchMatchCount > 0
-                            ? `จัดลงรถว่างอัตโนมัติ (${batchMatchCount}/${groupOrders.length})`
-                            : 'รถรอบนี้เต็มแล้ว'}
-                        </span>
-                      </button>
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                      {over550GroupOrders.length > 0 && onSplitSalesOrder && (
+                        <button
+                          type="button"
+                          disabled={isMatching}
+                          onClick={() => onSplitSalesOrder(over550GroupOrders[0])}
+                          className="h-8 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
+                        >
+                          <GitBranch className="w-3.5 h-3.5" />
+                          <span>ต้องแตกรถก่อน ({over550GroupOrders.length})</span>
+                        </button>
+                      )}
+                      {eligibleGroupOrders.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={
+                            isMatching ||
+                            isTransferringOrderKey !== null ||
+                            batchMatchCount === 0
+                          }
+                          onClick={() =>
+                            void onMatchOrdersToTrucks(
+                              eligibleGroupOrders.slice(0, batchMatchCount),
+                              {
+                                overrideTargetRoute: targetRoundForBatch,
+                                label: `${targetRoundForBatch} (${batchMatchCount} ออเดอร์)`,
+                              }
+                            )
+                          }
+                          title={
+                            batchMatchCount === 0
+                              ? 'ไม่มีรถว่างเหลือในรอบนี้แล้ว กรุณาสลับออเดอร์ไปรอบอื่นหรือเพิ่มรถวิ่งงาน'
+                              : `จับคู่ ${batchMatchCount} ออเดอร์ (≤ 550 แพค) ลงรถว่างใน ${targetRoundForBatch}`
+                          }
+                          className="h-8 px-3 rounded-xl bg-[#0F766E] hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap tabular-nums"
+                        >
+                          {isMatching ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Wand2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {batchMatchCount > 0
+                              ? `จัดลงรถว่างอัตโนมัติ (${batchMatchCount}/${eligibleGroupOrders.length})`
+                              : 'รถรอบนี้เต็มแล้ว'}
+                          </span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2215,6 +2297,20 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                                   </div>
                                   {renderOrderTaxBadge(ord)}
                                 </div>
+                                <div className="flex items-center gap-1 flex-wrap">
+                                  {ord.billNumber ? (
+                                    <span
+                                      title={`หมายเลขบิล: ${ord.billNumber}`}
+                                      className="inline-flex items-center px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 font-mono text-[10px] font-bold text-teal-800 truncate max-w-full"
+                                    >
+                                      บิล: {ord.billNumber}
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-semibold text-amber-800">
+                                      รอเปิดบิล
+                                    </span>
+                                  )}
+                                </div>
                                 <div
                                   className="text-[11px] text-slate-500 truncate"
                                   title={ord.address || '-'}
@@ -2235,22 +2331,39 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                               </div>
                             </div>
 
-                            {/* Real-Time 1-Click Round Switcher (รอบ 1 / รอบ 2 / รอบ 3) */}
+                            {/* Mandatory Split Banner for Orders > 550 Packs */}
+                            {ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS && (
+                              <div className="rounded-lg bg-rose-50 border border-rose-300 px-2 py-1.5 flex items-center justify-between gap-1.5">
+                                <span className="text-[10px] font-extrabold text-rose-800 leading-tight">
+                                  เกิน {SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค · บังคับแตกรถ{' '}
+                                  {Math.ceil(ord.totalPacks / SALES_TRUCK_SPLIT_THRESHOLD_PACKS)} คัน
+                                </span>
+                                {onSplitSalesOrder && (
+                                  <button
+                                    type="button"
+                                    disabled={isMatching}
+                                    onClick={() => onSplitSalesOrder(ord)}
+                                    title={`แตกออเดอร์ #${ord.orderNumber} (${ord.totalPacks.toLocaleString()} แพค) ก่อนจัดลงรถ`}
+                                    className="h-6 px-2 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                                  >
+                                    <GitBranch className="w-3 h-3" />
+                                    <span>แตกรถ</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Real-Time 1-Click Round Switcher (รอบ 1 / รอบ 2 / รอบ 3 / รอบ 4) */}
                             <div className="space-y-2 pt-1.5 border-t border-slate-100">
                               <div className="space-y-1">
                                 <div className="text-[10px] font-semibold text-slate-500">
                                   สลับรอบส่งทันที:
                                 </div>
-                                <div className="grid grid-cols-3 gap-1">
+                                <div className="grid grid-cols-4 gap-1">
                                   {SALES_DELIVERY_ROUNDS.map((rName, rIdx) => {
                                     const isActiveRound =
                                       !group.isNormalBucket && group.bucket === rName;
-                                    const shortRoundTitle =
-                                      rIdx === 0
-                                        ? 'รอบ 1'
-                                        : rIdx === 1
-                                        ? 'รอบ 2'
-                                        : 'รอบ 3';
+                                    const shortRoundTitle = `รอบ ${rIdx + 1}`;
                                     return (
                                       <button
                                         key={rName}
@@ -2277,7 +2390,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                                           }
                                         }}
                                         title={`ย้ายออเดอร์ ${ord.orderNumber} ไป ${rName}`}
-                                        className={`h-6 rounded-lg text-[10.5px] font-bold transition-colors cursor-pointer disabled:cursor-default tabular-nums ${
+                                        className={`h-6 rounded-lg text-[10px] font-bold transition-colors cursor-pointer disabled:cursor-default tabular-nums ${
                                           isActiveRound
                                             ? 'bg-[#0F766E] text-white shadow-2xs'
                                             : 'bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-[#0F766E] border border-slate-200 hover:border-teal-300'
@@ -2290,57 +2403,78 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                                 </div>
                               </div>
 
-                              {/* Assign Truck Selector + Action Buttons */}
+                              {/* Assign Truck Selector + Action Buttons (Blocked if > 550 packs until split) */}
                               <div className="flex items-center gap-1">
-                                <select
-                                  value={selectedVehValue}
-                                  onChange={(e) =>
-                                    setSalesOrderVehicleOverrides((prev) => ({
-                                      ...prev,
-                                      [ord.orderGroupKey]: e.target.value,
-                                    }))
-                                  }
-                                  aria-label={`เลือกรถสำหรับ ${ord.orderNumber}`}
-                                  className="h-7 flex-1 min-w-0 px-1.5 text-[10.5px] font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-[#0F766E] cursor-pointer"
-                                >
-                                  <option value="__AUTO__">
-                                    {vacantInChosenRound.length > 0
-                                      ? `รถว่าง (${vacantInChosenRound.length})`
-                                      : 'รถเต็ม (0)'}
-                                  </option>
-                                  {vacantInChosenRound.map((v) => (
-                                    <option key={v.id} value={v.id}>
-                                      {v.plateNumber}
-                                      {v.driverName ? ` · ${v.driverName}` : ''}
-                                    </option>
-                                  ))}
-                                </select>
-                                <button
-                                  type="button"
-                                  disabled={
-                                    isMatching ||
-                                    isTransferringOrderKey !== null ||
-                                    vacantInChosenRound.length === 0
-                                  }
-                                  onClick={() =>
-                                    void onMatchOrdersToTrucks([ord], {
-                                      overrideTargetRoute: chosenSalesRound,
-                                      overrideVehicleId:
-                                        selectedVehValue === '__AUTO__'
-                                          ? undefined
-                                          : selectedVehValue,
-                                      label: `${chosenSalesRound} · ${ord.orderNumber}`,
-                                    })
-                                  }
-                                  title={
-                                    vacantInChosenRound.length === 0
-                                      ? 'รถในรอบนี้เต็มแล้วทุกคัน'
-                                      : `จัด ${ord.orderNumber} ลง ${chosenSalesRound}`
-                                  }
-                                  className="h-7 px-2 rounded-lg bg-[#0F766E] hover:bg-teal-700 text-white text-[10.5px] font-bold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
-                                >
-                                  จัดรถ
-                                </button>
+                                {ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS ? (
+                                  <button
+                                    type="button"
+                                    disabled={isMatching}
+                                    onClick={() => onSplitSalesOrder?.(ord)}
+                                    title={`ออเดอร์เกิน ${SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค ต้องแตกรถก่อนจัดลงรถทุกครั้ง`}
+                                    className="h-7 flex-1 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                                  >
+                                    <GitBranch className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      ต้องแตกรถก่อน (
+                                      {Math.ceil(
+                                        ord.totalPacks / SALES_TRUCK_SPLIT_THRESHOLD_PACKS
+                                      )}{' '}
+                                      คัน)
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <>
+                                    <select
+                                      value={selectedVehValue}
+                                      onChange={(e) =>
+                                        setSalesOrderVehicleOverrides((prev) => ({
+                                          ...prev,
+                                          [ord.orderGroupKey]: e.target.value,
+                                        }))
+                                      }
+                                      aria-label={`เลือกรถสำหรับ ${ord.orderNumber}`}
+                                      className="h-7 flex-1 min-w-0 px-1.5 text-[10.5px] font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:border-[#0F766E] cursor-pointer"
+                                    >
+                                      <option value="__AUTO__">
+                                        {vacantInChosenRound.length > 0
+                                          ? `รถว่าง (${vacantInChosenRound.length})`
+                                          : 'รถเต็ม (0)'}
+                                      </option>
+                                      {vacantInChosenRound.map((v) => (
+                                        <option key={v.id} value={v.id}>
+                                          {v.plateNumber}
+                                          {v.driverName ? ` · ${v.driverName}` : ''}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        isMatching ||
+                                        isTransferringOrderKey !== null ||
+                                        vacantInChosenRound.length === 0
+                                      }
+                                      onClick={() =>
+                                        void onMatchOrdersToTrucks([ord], {
+                                          overrideTargetRoute: chosenSalesRound,
+                                          overrideVehicleId:
+                                            selectedVehValue === '__AUTO__'
+                                              ? undefined
+                                              : selectedVehValue,
+                                          label: `${chosenSalesRound} · ${ord.orderNumber}`,
+                                        })
+                                      }
+                                      title={
+                                        vacantInChosenRound.length === 0
+                                          ? 'รถในรอบนี้เต็มแล้วทุกคัน'
+                                          : `จัด ${ord.orderNumber} ลง ${chosenSalesRound}`
+                                      }
+                                      className="h-7 px-2 rounded-lg bg-[#0F766E] hover:bg-teal-700 text-white text-[10.5px] font-bold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                                    >
+                                      จัดรถ
+                                    </button>
+                                  </>
+                                )}
                                 {onTransferOrderToPiggyback && (
                                   <button
                                     type="button"
@@ -2599,11 +2733,22 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                           {inlineLabel}
                         </div>
                       </td>
-                      <td className="py-2 px-2 text-right font-mono font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                      <td
+                        className={`py-2 px-2 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
+                          isSalesPlanMode && ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS
+                            ? 'text-rose-700'
+                            : 'text-[#1D4ED8]'
+                        }`}
+                      >
                         <span className="inline-flex items-center gap-1">
                           <Package className="w-3 h-3 text-slate-400" />
                           {ord.totalPacks}
                         </span>
+                        {isSalesPlanMode && ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS && (
+                          <div className="text-[10px] font-sans font-bold text-rose-600">
+                            เกิน {SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค
+                          </div>
+                        )}
                       </td>
                       {!isSalesPlanMode && (
                         <td className="py-2 px-2 whitespace-nowrap tabular-nums">
@@ -2630,25 +2775,41 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                               <span>ส่งไปงานพ่วง</span>
                             </button>
                           )}
-                          <button
-                            type="button"
-                            disabled={isMatching || isTransferringOrderKey !== null}
-                            onClick={() =>
-                              void onMatchOrdersToTrucks([ord], {
-                                overrideTargetRoute: isSalesPlanMode ? chosenSalesRound : undefined,
-                                label: isSalesPlanMode
-                                  ? `${chosenSalesRound} · ${ord.orderNumber}`
-                                  : `ออเดอร์ ${ord.orderNumber}`,
-                              })
-                            }
-                            className={`h-7 px-2.5 rounded-lg bg-white border text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
-                              isSalesPlanMode
-                                ? 'hover:bg-teal-50 text-[#0F766E] border-teal-200 hover:border-teal-400'
-                                : 'hover:bg-blue-50 text-[#1D4ED8] border-slate-200 hover:border-blue-300'
-                            }`}
-                          >
-                            {isSalesPlanMode ? 'จัดลงรอบ' : 'จับคู่ลงรถ'}
-                          </button>
+                          {isSalesPlanMode && ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS ? (
+                            <button
+                              type="button"
+                              disabled={isMatching}
+                              onClick={() => onSplitSalesOrder?.(ord)}
+                              title={`ออเดอร์เกิน ${SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค ต้องแตกรถก่อนจัดลงรถทุกครั้ง`}
+                              className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <GitBranch className="w-3 h-3" />
+                              <span>
+                                แตกรถก่อน (
+                                {Math.ceil(ord.totalPacks / SALES_TRUCK_SPLIT_THRESHOLD_PACKS)} คัน)
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isMatching || isTransferringOrderKey !== null}
+                              onClick={() =>
+                                void onMatchOrdersToTrucks([ord], {
+                                  overrideTargetRoute: isSalesPlanMode ? chosenSalesRound : undefined,
+                                  label: isSalesPlanMode
+                                    ? `${chosenSalesRound} · ${ord.orderNumber}`
+                                    : `ออเดอร์ ${ord.orderNumber}`,
+                                })
+                              }
+                              className={`h-7 px-2.5 rounded-lg bg-white border text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                                isSalesPlanMode
+                                  ? 'hover:bg-teal-50 text-[#0F766E] border-teal-200 hover:border-teal-400'
+                                  : 'hover:bg-blue-50 text-[#1D4ED8] border-slate-200 hover:border-blue-300'
+                              }`}
+                            >
+                              {isSalesPlanMode ? 'จัดลงรอบ' : 'จับคู่ลงรถ'}
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

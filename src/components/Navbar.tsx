@@ -39,6 +39,7 @@ import {
 
 export type NavTabId =
   | 'orders'
+  | 'sales_billing'
   | 'dashboard'
   | 'customers'
   | 'checkin'
@@ -58,6 +59,8 @@ export type NavTabId =
   | 'store_paper_purchase'
   | 'deposits'
   | 'hired_vehicles'
+  | 'partner_trip_fees'
+  | 'company_trip_fees'
   | 'hired_transfer_slips'
   | 'fleet_vehicles'
   | 'maintenance'
@@ -80,6 +83,7 @@ interface NavbarProps {
   sheetsConfig?: SheetsConfig;
   lineSettings?: LineSettings;
   orderCount?: number;
+  pendingBillingCount?: number;
   customerCount?: number;
   todaySalesAmount?: number;
   deliveryCount?: number;
@@ -130,6 +134,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     autoSync: true,
   },
   orderCount = 0,
+  pendingBillingCount = 0,
   customerCount = 0,
   todaySalesAmount = 0,
   deliveryCount = 0,
@@ -314,6 +319,23 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         badgeCount: maintenanceCount,
         alertTone: 'neutral',
       },
+    ];
+
+    const allFinanceItems: NavItemConfig[] = [
+      {
+        key: 'sales_billing',
+        sidebarId: 'sidebar-tab-sales-billing',
+        tab: 'sales_billing',
+        icon: Receipt,
+        title:
+          pendingBillingCount > 0
+            ? `ออเดอร์ที่ต้องเปิดบิล (รอเปิดบิลวันนี้ ${pendingBillingCount} รายการ)`
+            : 'ออเดอร์ที่ต้องเปิดบิล',
+        label: 'ออเดอร์ที่ต้องเปิดบิล',
+        countText: pendingBillingCount > 0 ? pendingBillingCount.toLocaleString() : undefined,
+        badgeCount: pendingBillingCount > 0 ? pendingBillingCount : undefined,
+        alertTone: pendingBillingCount > 0 ? 'amber' : 'neutral',
+      },
       {
         key: 'hired_vehicles',
         sidebarId: 'sidebar-tab-hired-vehicles',
@@ -324,6 +346,22 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         countText: hiredVehicleCount > 0 ? hiredVehicleCount.toLocaleString() : undefined,
         badgeCount: hiredVehicleCount,
         alertTone: hiredVehicleCount > 0 ? 'amber' : 'neutral',
+      },
+      {
+        key: 'partner_trip_fees',
+        sidebarId: 'sidebar-tab-partner-trip-fees',
+        tab: 'partner_trip_fees',
+        icon: Truck,
+        title: 'ค่าเที่ยวรถร่วม',
+        label: 'ค่าเที่ยวรถร่วม',
+      },
+      {
+        key: 'company_trip_fees',
+        sidebarId: 'sidebar-tab-company-trip-fees',
+        tab: 'company_trip_fees',
+        icon: Car,
+        title: 'ค่าเที่ยวรถบริษัท',
+        label: 'ค่าเที่ยวรถบริษัท',
       },
       {
         key: 'hired_transfer_slips',
@@ -478,6 +516,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
     const salesItems = allSalesItems.filter(isItemPermitted);
     const logisticsItems = allLogisticsItems.filter(isItemPermitted);
+    const financeItems = allFinanceItems.filter(isItemPermitted);
     const onlineItems = allOnlineItems.filter(isItemPermitted);
     const driverItems = allDriverItems.filter(isItemPermitted);
     const storeItems = allStoreItems.filter(isItemPermitted);
@@ -496,6 +535,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
     pushGroup('sales', 'เมนูงานขาย', salesItems);
     pushGroup('logistics', 'เมนูโลจิสติกส์', logisticsItems);
+    pushGroup('finance', 'เมนูการเงิน-ค่าใช้จ่าย', financeItems);
     pushGroup('store', 'เมนูสโตร์', storeItems);
     pushGroup('online', 'เมนูแอดมินออนไลน์', onlineItems);
     pushGroup('driver', 'เมนูพนักงานขับรถ', driverItems);
@@ -508,6 +548,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     canManageSettings,
     customerCount,
     orderCount,
+    pendingBillingCount,
     todaySalesAmount,
     deliveryCount,
     depositCount,
@@ -558,6 +599,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
   const mobileShortLabelMap: Record<string, string> = {
     dashboard: 'ยอดขาย',
     orders: 'ออเดอร์',
+    sales_billing: 'เปิดบิล',
     customers: 'ลูกค้า',
     checkin: 'เช็คอิน',
     expenses: 'ค่าใช้จ่าย',
@@ -573,6 +615,8 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     fleet_vehicles: 'จัดการรถ',
     deposits: 'เงินประกัน',
     hired_vehicles: 'รถจ้าง',
+    partner_trip_fees: 'เที่ยวรถร่วม',
+    company_trip_fees: 'เที่ยวรถบริษัท',
     hired_transfer_slips: 'สลิปโอนรถเงินสด',
     maintenance: 'ซ่อมบำรุง',
     online_delivery: 'จัดส่งออนไลน์',

@@ -55,7 +55,7 @@ import {
 import { formatNowUtcPlus7Iso } from './utils/callPlanUtils';
 import { normalizeThaiPhone } from './utils/phoneUtils';
 import { findCustomerDuplicates } from './utils/customerDuplicateUtils';
-import { parseDateRobust, formatThaiDateTime } from './utils/dateUtils';
+import { parseDateRobust, formatThaiDateTime, getTodayThailandDateIso } from './utils/dateUtils';
 import { getRoleShortLabel } from './utils/roleUtils';
 import { getVehicleComplianceAlerts, EXPIRY_WARNING_DAYS } from './utils/fleetUtils';
 import {
@@ -63,6 +63,8 @@ import {
   SALES_PREORDER_ONLINE_ID_PREFIX,
   SALES_PREORDER_PLATFORM,
   buildSalesOrdersFromOnlineDeliveryPlanRows,
+  getOrderDeliveryDateIso,
+  isOrderAssignedToTruck,
   isSalesMotocycleOrderNumber,
   isStoredInOnlinePlanOrder,
 } from './utils/onlineOrderCsv';
@@ -91,6 +93,8 @@ import {
   getStatusLabelThai,
   upsertSalesMotocycleOrderToOnlinePlanSheet,
   syncOnlineDeliveryPlanStatusFromSalesOrder,
+  updateSalesOrderBillNumberInSheet,
+  batchUpdateSalesOrderBillNumbersInSheet,
   fetchAllDataBulk,
   fetchUsersFromSheets,
   fetchRolesFromSheets,
@@ -211,6 +215,7 @@ const NewCustomerModal = lazyWithRetry(() => import('./components/NewCustomerMod
 const RouteManagementView = lazyWithRetry(() => import('./components/RouteManagementView').then((m) => ({ default: m.RouteManagementView })), 'RouteManagementView');
 const OrderFormModal = lazyWithRetry(() => import('./components/OrderFormModal').then((m) => ({ default: m.OrderFormModal })), 'OrderFormModal');
 const OrderDetailModal = lazyWithRetry(() => import('./components/OrderDetailModal').then((m) => ({ default: m.OrderDetailModal })), 'OrderDetailModal');
+const SalesBillingQueueView = lazyWithRetry(() => import('./components/SalesBillingQueueView').then((m) => ({ default: m.SalesBillingQueueView })), 'SalesBillingQueueView');
 const ExportReportView = lazyWithRetry(() => import('./components/ExportReportView').then((m) => ({ default: m.ExportReportView })), 'ExportReportView');
 const SettingsModal = lazyWithRetry(() => import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })), 'SettingsModal');
 const RoleSwitcherModal = lazyWithRetry(() => import('./components/RoleSwitcherModal').then((m) => ({ default: m.RoleSwitcherModal })), 'RoleSwitcherModal');
@@ -276,6 +281,7 @@ const PENDING_SYNC_QUEUE_KEY = 'iora_pending_sync_queue';
 
 type AppTab =
   | 'orders'
+  | 'sales_billing'
   | 'dashboard'
   | 'customers'
   | 'checkin'
@@ -295,6 +301,8 @@ type AppTab =
   | 'store_paper_purchase'
   | 'deposits'
   | 'hired_vehicles'
+  | 'partner_trip_fees'
+  | 'company_trip_fees'
   | 'hired_transfer_slips'
   | 'fleet_vehicles'
   | 'maintenance'
@@ -307,6 +315,7 @@ const ACTIVE_TAB_STORAGE_KEY = 'iora_active_tab';
 
 const VALID_APP_TABS: readonly AppTab[] = [
   'orders',
+  'sales_billing',
   'dashboard',
   'customers',
   'checkin',
@@ -326,6 +335,8 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'store_paper_purchase',
   'deposits',
   'hired_vehicles',
+  'partner_trip_fees',
+  'company_trip_fees',
   'hired_transfer_slips',
   'fleet_vehicles',
   'maintenance',
@@ -1040,6 +1051,10 @@ export default function App() {
   const [isRoleSwitcherOpen, setIsRoleSwitcherOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [selectedOrderForDetail, setSelectedOrderForDetail] = useState<Order | null>(null);
+  const [billingQueueInitialDate, setBillingQueueInitialDate] = useState<string>(() =>
+    getTodayThailandDateIso()
+  );
+  const [isRefreshingBillingOrders, setIsRefreshingBillingOrders] = useState(false);
   const [savedCustomerSuccessPopup, setSavedCustomerSuccessPopup] = useState<{
     customer: Customer;
     isEdit: boolean;
@@ -2681,6 +2696,220 @@ export default function App() {
     }
   };
 
+  // Sync local orders state when bill number is edited directly inside DeliveryPlanOrderDetailModal
+  const handleSalesOrderBillNumberSyncedFromPlan = useCallback(
+    (orderNumber: string, billNumber: string) => {
+      const targetNorm = String(orderNumber || '').trim().toUpperCase();
+      if (!targetNorm) return;
+      const cleanBill = String(billNumber || '').trim() || undefined;
+      setOrders((prev) =>
+        prev.map((o) =>
+          String(o.orderNumber || '').trim().toUpperCase() === targetNorm
+            ? { ...o, billNumber: cleanBill, updatedAt: new Date().toISOString() }
+            : o
+        )
+      );
+      setSelectedOrderForDetail((prev) =>
+        prev && String(prev.orderNumber || '').trim().toUpperCase() === targetNorm
+          ? { ...prev, billNumber: cleanBill, updatedAt: new Date().toISOString() }
+          : prev
+      );
+    },
+    []
+  );
+
+  // Silent lightweight refresh of Sales & Piggyback orders from Total_DB_Online so daily billing queue & split orders stay 100% live
+  const refreshSalesOrdersFromOnlineOps = useCallback(async () => {
+    const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+    if (!onlineOpsId) return;
+    setIsRefreshingBillingOrders(true);
+    try {
+      const planRows = await fetchAllDeliveryPlansFromSheet(onlineOpsId);
+      if (!Array.isArray(planRows)) return;
+      const reconstructed = buildSalesOrdersFromOnlineDeliveryPlanRows(
+        planRows,
+        products,
+        staffList
+      );
+      setOrders((prev) => {
+        const legacyOnly = prev.filter((o) => !isStoredInOnlinePlanOrder(o));
+        return mergeOrdersWithOnlineMotocycle(legacyOnly, reconstructed, currentUser?.role) || prev;
+      });
+    } catch (err) {
+      console.warn('Silent refresh of sales orders from Total_DB_Online failed:', err);
+    } finally {
+      setIsRefreshingBillingOrders(false);
+    }
+  }, [sheetsConfig, products, staffList, currentUser?.role]);
+
+  useEffect(() => {
+    if (activeTab === 'sales_billing') {
+      void refreshSalesOrdersFromOnlineOps();
+    }
+  }, [activeTab, refreshSalesOrdersFromOnlineOps]);
+
+  const handleOpenSalesBillingQueue = useCallback(
+    (initialDate?: string) => {
+      const targetDate =
+        initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)
+          ? initialDate
+          : getTodayThailandDateIso();
+      setBillingQueueInitialDate(targetDate);
+      handleSelectTab('sales_billing');
+      if (activeTab === 'sales_billing') {
+        void refreshSalesOrdersFromOnlineOps();
+      }
+    },
+    [activeTab, handleSelectTab, refreshSalesOrdersFromOnlineOps]
+  );
+
+  // Save bill number (หมายเลขบิล) for a single Sales or Piggyback order
+  const handleSaveOrderBillNumber = async (
+    targetOrder: Order,
+    rawBillNumber: string
+  ): Promise<boolean> => {
+    const cleanBill = String(rawBillNumber || '').trim();
+    const nowIso = new Date().toISOString();
+    const updatedOrder: Order = {
+      ...targetOrder,
+      billNumber: cleanBill || undefined,
+      updatedAt: nowIso,
+    };
+
+    setOrders((prev) => prev.map((o) => (o.id === targetOrder.id ? updatedOrder : o)));
+    setSelectedOrderForDetail((prev) =>
+      prev && prev.id === targetOrder.id ? updatedOrder : prev
+    );
+
+    if (sheetsConfig?.spreadsheetId) {
+      const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+      try {
+        let updatedInOnline = 0;
+        if (onlineOpsId) {
+          const res = await updateSalesOrderBillNumberInSheet(
+            onlineOpsId,
+            targetOrder.orderNumber,
+            cleanBill
+          );
+          updatedInOnline = res.updatedRows;
+        }
+        if (updatedInOnline === 0 && targetOrder.sheetsRowIndex) {
+          await updateOrderInSheet(sheetsConfig, updatedOrder);
+        }
+        setLogisticsRefreshSignal((prev) => prev + 1);
+      } catch (err: any) {
+        console.warn('Save bill number to Sheets failed:', err);
+        showToast(
+          'error',
+          'บันทึกหมายเลขบิลไม่สำเร็จ',
+          err?.message || 'ไม่สามารถบันทึกลง Google Sheets ได้ กรุณาลองใหม่อีกครั้ง'
+        );
+        return false;
+      }
+    }
+
+    logAuditEvent({
+      module: 'sales',
+      action: 'UPDATE',
+      entityType: 'order',
+      entityId: targetOrder.orderNumber || targetOrder.id,
+      entityLabel: `${targetOrder.orderNumber} · ${targetOrder.customerName || '-'}`,
+      summary: cleanBill
+        ? `บันทึกหมายเลขบิล ${cleanBill} สำหรับออเดอร์ ${targetOrder.orderNumber}`
+        : `ล้างหมายเลขบิลของออเดอร์ ${targetOrder.orderNumber}`,
+      source: 'SalesBillingQueueModal',
+    });
+
+    showToast(
+      'success',
+      'บันทึกหมายเลขบิลเรียบร้อย',
+      cleanBill
+        ? `บันทึกหมายเลขบิล ${cleanBill} สำหรับออเดอร์ ${targetOrder.orderNumber} ลงฐานข้อมูลแล้ว`
+        : `ล้างหมายเลขบิลของออเดอร์ ${targetOrder.orderNumber} แล้ว`
+    );
+    return true;
+  };
+
+  // Batch-save multiple bill numbers from SalesBillingQueueModal
+  const handleBatchSaveOrderBillNumbers = async (
+    entries: Array<{ order: Order; billNumber: string }>
+  ): Promise<boolean> => {
+    if (!entries || entries.length === 0) return false;
+    const nowIso = new Date().toISOString();
+    const byOrderId = new Map<string, string>();
+    for (const e of entries) {
+      byOrderId.set(e.order.id, String(e.billNumber || '').trim());
+    }
+
+    setOrders((prev) =>
+      prev.map((o) =>
+        byOrderId.has(o.id)
+          ? { ...o, billNumber: byOrderId.get(o.id) || undefined, updatedAt: nowIso }
+          : o
+      )
+    );
+    setSelectedOrderForDetail((prev) =>
+      prev && byOrderId.has(prev.id)
+        ? { ...prev, billNumber: byOrderId.get(prev.id) || undefined, updatedAt: nowIso }
+        : prev
+    );
+
+    if (sheetsConfig?.spreadsheetId) {
+      const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+      try {
+        let updatedOrdersOnline = 0;
+        if (onlineOpsId) {
+          const res = await batchUpdateSalesOrderBillNumbersInSheet(
+            onlineOpsId,
+            entries.map((e) => ({
+              orderNumber: e.order.orderNumber,
+              billNumber: String(e.billNumber || '').trim(),
+            }))
+          );
+          updatedOrdersOnline = res.updatedOrders;
+        }
+        // Fallback for any legacy orders stored only in Orders tab
+        if (updatedOrdersOnline < entries.length) {
+          for (const e of entries) {
+            if (e.order.sheetsRowIndex && !isStoredInOnlinePlanOrder(e.order)) {
+              await updateOrderInSheet(sheetsConfig, {
+                ...e.order,
+                billNumber: String(e.billNumber || '').trim() || undefined,
+                updatedAt: nowIso,
+              });
+            }
+          }
+        }
+        setLogisticsRefreshSignal((prev) => prev + 1);
+      } catch (err: any) {
+        console.warn('Batch save bill numbers to Sheets failed:', err);
+        showToast(
+          'error',
+          'บันทึกหมายเลขบิลไม่สำเร็จ',
+          err?.message || 'เกิดข้อผิดพลาดขณะบันทึกลง Google Sheets กรุณาลองใหม่อีกครั้ง'
+        );
+        return false;
+      }
+    }
+
+    logAuditEvent({
+      module: 'sales',
+      action: 'UPDATE',
+      entityType: 'order',
+      entityId: `batch-bill-${entries.length}`,
+      entityLabel: `บันทึกหมายเลขบิล ${entries.length} รายการ`,
+      summary: `อัปเดตหมายเลขบิลจำนวน ${entries.length} ออเดอร์ลงฐานข้อมูล`,
+      source: 'SalesBillingQueueModal',
+    });
+
+    showToast(
+      'success',
+      'บันทึกหมายเลขบิลทั้งหมดเรียบร้อย',
+      `อัปเดตหมายเลขบิลจำนวน ${entries.length} ออเดอร์ลงฐานข้อมูลแล้ว`
+    );
+    return true;
+  };
+
   // Delete Order Handler (with ConfirmModal and Google Sheets sync)
   const handleDeleteOrder = (order: Order) => {
     if (!hasPermission(currentUser, 'orders:delete', roleList)) {
@@ -4029,6 +4258,25 @@ export default function App() {
       .reduce((sum, o) => sum + (o.netAmount || 0), 0);
   }, [ordersScopedForNavbar]);
 
+  // Orders visible on the full-page Daily Billing Queue (logistics/admin see all assigned trucks; sales see their scope)
+  const billingQueueOrders = useMemo(() => {
+    return hasPermission(currentUser, 'logistics:view', roleList)
+      ? orders
+      : ordersForCurrentView;
+  }, [currentUser, roleList, orders, ordersForCurrentView]);
+
+  // Daily pending billing badge count for left sidebar & OrderList (strictly today + already assigned to truck)
+  const todayPendingBillingCount = useMemo(() => {
+    const todayIso = getTodayThailandDateIso();
+    return billingQueueOrders.filter(
+      (o) =>
+        isOrderAssignedToTruck(o) &&
+        getOrderDeliveryDateIso(o) === todayIso &&
+        o.status !== 'cancelled' &&
+        !String(o.billNumber || '').trim()
+    ).length;
+  }, [billingQueueOrders]);
+
   // Derive Partner Deposit Vehicles directly from FleetVehicles (Single Source of Truth)
   const partnerDepositVehicles = useMemo<PartnerDepositVehicle[]>(() => {
     return fleetVehicles
@@ -4790,6 +5038,7 @@ export default function App() {
         sheetsConfig={sheetsConfig}
         lineSettings={lineSettings}
         orderCount={ordersScopedForNavbar.length}
+        pendingBillingCount={todayPendingBillingCount}
         customerCount={customers.length}
         todaySalesAmount={todaySalesAmount}
         depositCount={activeDepositsCount}
@@ -4909,6 +5158,24 @@ export default function App() {
               onSelectOrder={(ord) => setSelectedOrderForDetail(ord)}
               onUpdateStatus={handleUpdateStatus}
               onOpenNewOrder={() => { setEditingOrder(null); setPreselectedCustomerForOrder(null); handleSelectTab('new_order'); }}
+              onOpenBillingQueue={() => handleOpenSalesBillingQueue(getTodayThailandDateIso())}
+              pendingBillCount={todayPendingBillingCount}
+            />
+          ) : activeTab === 'sales_billing' ? (
+            <SalesBillingQueueView
+              orders={billingQueueOrders}
+              products={products}
+              initialDate={billingQueueInitialDate}
+              isRefreshing={isRefreshingBillingOrders}
+              onRefresh={() => void refreshSalesOrdersFromOnlineOps()}
+              onSelectOrder={(ord) => setSelectedOrderForDetail(ord)}
+              onNavigateToLogistics={
+                canAccessTab(currentUser, 'logistics', roleList)
+                  ? () => handleSelectTab('logistics')
+                  : undefined
+              }
+              onSaveBillNumber={handleSaveOrderBillNumber}
+              onBatchSaveBillNumbers={handleBatchSaveOrderBillNumbers}
             />
           ) : activeTab === 'customers' ? (
             <CustomerManagementView
@@ -5030,9 +5297,12 @@ export default function App() {
               salesSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'sales')}
               publicTrackingBaseUrl={sheetsConfig.publicTrackingBaseUrl}
               onSalesOrderStatusSynced={handleSalesOrderStatusSyncedFromOnline}
+              onSalesOrderBillNumberSynced={handleSalesOrderBillNumberSyncedFromPlan}
+              onSalesOrdersMutated={() => void refreshSalesOrdersFromOnlineOps()}
               onShowToast={showToast}
               externalRefreshSignal={logisticsRefreshSignal}
               onEditSalesOrder={handleEditOrderFromLogistics}
+              onOpenBillingQueue={handleOpenSalesBillingQueue}
             />
           ) : activeTab === 'deposits' ? (
             <DepositManagementView
@@ -5053,6 +5323,36 @@ export default function App() {
               onDeleteWithdrawal={handleDeletePartnerDepositWithdrawal}
               onShowToast={showToast}
             />
+          ) : activeTab === 'partner_trip_fees' ? (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                  ค่าเที่ยวรถร่วม
+                </h2>
+                <p className="text-xs sm:text-[13px] text-slate-500 mt-0.5">
+                  เมนูการเงิน-ค่าใช้จ่าย
+                </p>
+              </div>
+              <div className="bg-white rounded-2xl border border-slate-200 min-h-[320px] flex flex-col items-center justify-center px-6 py-16 text-center">
+                <p className="text-sm font-semibold text-slate-700">ค่าเที่ยวรถร่วม</p>
+                <p className="text-xs text-slate-400 mt-1">พื้นที่ว่างรอพัฒนาฟังก์ชันเพิ่มเติม</p>
+              </div>
+            </div>
+          ) : activeTab === 'company_trip_fees' ? (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                  ค่าเที่ยวรถบริษัท
+                </h2>
+                <p className="text-xs sm:text-[13px] text-slate-500 mt-0.5">
+                  เมนูการเงิน-ค่าใช้จ่าย
+                </p>
+              </div>
+              <div className="bg-white rounded-2xl border border-slate-200 min-h-[320px] flex flex-col items-center justify-center px-6 py-16 text-center">
+                <p className="text-sm font-semibold text-slate-700">ค่าเที่ยวรถบริษัท</p>
+                <p className="text-xs text-slate-400 mt-1">พื้นที่ว่างรอพัฒนาฟังก์ชันเพิ่มเติม</p>
+              </div>
+            </div>
           ) : activeTab === 'hired_vehicles' ? (
             <HiredVehicleExpensesView
               trips={hiredVehicles}
@@ -5379,11 +5679,14 @@ export default function App() {
           onUpdateStatus={handleUpdateStatus}
           onEditOrder={handleStartEditOrder}
           onDeleteOrder={handleDeleteOrder}
+          onQuickSaveBillNumber={
+            hasAnyPermission(currentUser, ['orders:edit', 'logistics:edit'], roleList)
+              ? handleSaveOrderBillNumber
+              : undefined
+          }
           publicTrackingBaseUrl={sheetsConfig.publicTrackingBaseUrl}
         />
       )}
-
-
 
       {isRoleSwitcherOpen && (
         <RoleSwitcherModal

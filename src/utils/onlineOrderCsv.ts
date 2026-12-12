@@ -13,10 +13,12 @@ export const SALES_MOTOCYCLE_PLATFORM = 'Sales Motocycle';
 export const SALES_PREORDER_PLATFORM = 'Sales Preorder';
 export const SALES_MOTOCYCLE_ORDER_PREFIX = 'MC-';
 export const SALES_DELIVERY_MIN_PAID_PACKS = 400;
+export const SALES_TRUCK_SPLIT_THRESHOLD_PACKS = 550;
 export const SALES_DELIVERY_ROUNDS = [
   'งานรอบที่ 1 (งานเช้า)',
   'งานรอบที่ 2 (งานบ่าย)',
   'งานรอบที่ 3 (รอบเสริม)',
+  'งานรอบที่ 4 (รอบเสริม)',
 ] as const;
 export type SalesDeliveryRoundName = (typeof SALES_DELIVERY_ROUNDS)[number];
 export const SALES_NORMAL_ROUND_BUCKET = 'ตามรอบปกติ (รอระบุรอบ)' as const;
@@ -90,7 +92,10 @@ export function resolveSalesDeliveryRound(raw?: string): SalesDeliveryRoundName 
   if (lower.includes('รอบที่ 2') || lower.includes('รอบ 2') || lower.includes('งานบ่าย') || lower.includes('ช่วงบ่าย')) {
     return SALES_DELIVERY_ROUNDS[1];
   }
-  if (lower.includes('รอบที่ 3') || lower.includes('รอบ 3') || lower.includes('รอบที่ 4') || lower.includes('รอบ 4')) {
+  if (lower.includes('รอบที่ 4') || lower.includes('รอบ 4')) {
+    return SALES_DELIVERY_ROUNDS[3];
+  }
+  if (lower.includes('รอบที่ 3') || lower.includes('รอบ 3')) {
     return SALES_DELIVERY_ROUNDS[2];
   }
   return null;
@@ -136,8 +141,16 @@ export function extractSalesPreferredTimeSlot(
     };
   }
 
-  // 2. Explicit extra round (Round 3 / legacy Round 4) in notes
-  if (/รอบที่\s*[34]|รอบ\s*[34]/.test(combinedNotes)) {
+  // 2. Explicit extra rounds (Round 4 / Round 3) in notes
+  if (/รอบที่\s*4|รอบ\s*4/.test(combinedNotes)) {
+    return {
+      bucket: SALES_DELIVERY_ROUNDS[3],
+      suggestedRound: SALES_DELIVERY_ROUNDS[3],
+      timeSlotLabel: detectedTimeLabel || 'รอบที่ 4 (รอบเสริม)',
+      kind: 'explicit_round',
+    };
+  }
+  if (/รอบที่\s*3|รอบ\s*3/.test(combinedNotes)) {
     return {
       bucket: SALES_DELIVERY_ROUNDS[2],
       suggestedRound: SALES_DELIVERY_ROUNDS[2],
@@ -671,6 +684,8 @@ export interface OnlineOrderRawRow {
   source?: 'sheets' | 'upload' | 'sample' | 'local_carryover';
   /** Originating Google Sheets tab name (e.g. 'OnlineDeliveryPlan' or 'SalesDeliveryPlan') */
   sourceSheetTab?: string;
+  /** Bill / Invoice number for Sales & Piggyback orders (หมายเลขบิล) */
+  billNumber?: string;
 }
 
 export interface OnlineOrderItem {
@@ -713,6 +728,8 @@ export interface OnlineGroupedOrder {
   isSavedToSheets: boolean;
   /** Originating Google Sheets tab name (e.g. 'OnlineDeliveryPlan' or 'SalesDeliveryPlan') */
   sourceSheetTab?: string;
+  /** Bill / Invoice number for Sales & Piggyback orders (หมายเลขบิล) */
+  billNumber?: string;
 }
 
 export function isScientificNotationOrderId(orderNumber: string): boolean {
@@ -2527,6 +2544,7 @@ export function groupOnlineOrdersByPostalCode(
         sheetsRowIndices: row.sheetsRowIndex ? [row.sheetsRowIndex] : [],
         isSavedToSheets: Boolean(row.sheetsRowIndex),
         sourceSheetTab: row.sourceSheetTab,
+        billNumber: String(row.billNumber || '').trim() || undefined,
       });
     } else {
       const seenItems = seenItemKeysByGroup.get(groupKey) || new Set<string>();
@@ -2549,6 +2567,9 @@ export function groupOnlineOrdersByPostalCode(
       }
       if (!existing.sourceSheetTab && row.sourceSheetTab) {
         existing.sourceSheetTab = row.sourceSheetTab;
+      }
+      if (!existing.billNumber && String(row.billNumber || '').trim()) {
+        existing.billNumber = String(row.billNumber || '').trim();
       }
       if (row.missingFromLatestUpload && !isDuplicateLine) {
         existing.missingFromLatestUpload = true;
@@ -3762,6 +3783,7 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
         deliveryStatus,
         updatedAt: order.updatedAt || new Date().toISOString(),
         source: 'sheets',
+        billNumber: String(order.billNumber || '').trim(),
       })
     );
   });
@@ -3798,6 +3820,7 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
         deliveryStatus,
         updatedAt: order.updatedAt || new Date().toISOString(),
         source: 'sheets',
+        billNumber: String(order.billNumber || '').trim(),
       })
     );
   });
@@ -3830,6 +3853,7 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
         deliveryStatus,
         updatedAt: order.updatedAt || new Date().toISOString(),
         source: 'sheets',
+        billNumber: String(order.billNumber || '').trim(),
       })
     );
   }
@@ -4281,6 +4305,21 @@ export function buildSalesOrdersFromOnlineDeliveryPlanRows(
       orderRows.find((r) => String(r.assignedRoute || '').trim())?.assignedRoute || '';
     const assignedDriver =
       orderRows.find((r) => String(r.assignedDriver || '').trim())?.assignedDriver || '';
+    const billNumber =
+      orderRows.find((r) => String(r.billNumber || '').trim())?.billNumber?.trim() ||
+      allRowsForOrder.find((r) => String(r.billNumber || '').trim())?.billNumber?.trim() ||
+      undefined;
+
+    const allRowsUnassigned = orderRows.every((r) => isUnassignedStagingRow(r));
+    const allRowsMcInbox = orderRows.every((r) => isPendingMcInboxRow(r));
+    const isAssignedToTruck =
+      !allRowsUnassigned &&
+      !allRowsMcInbox &&
+      resolvedOnlineStatus !== 'cancelled' &&
+      (Boolean(assignedDriver.trim()) ||
+        Boolean(assignedRoute.trim()) ||
+        resolvedOnlineStatus === 'delivering' ||
+        resolvedOnlineStatus === 'completed');
 
     reconstructed.push({
       id: isMcOrder
@@ -4316,6 +4355,10 @@ export function buildSalesOrdersFromOnlineDeliveryPlanRows(
       status,
       deliveryVehicle: assignedRoute || undefined,
       deliveryDriverName: assignedDriver || undefined,
+      billNumber,
+      deliveryPlanDate: latestPlanDate || undefined,
+      isAssignedToTruck,
+      salesChannel: isMcOrder ? 'motorcycle' : 'preorder',
       location: {
         address: primary.address || '',
       },
@@ -4375,6 +4418,199 @@ export function qualifiesForSalesDeliveryPlan(
 ): boolean {
   return calculateSalesOrderPaidMainPacks(order, products, skuRules) >= SALES_DELIVERY_MIN_PAID_PACKS;
 }
+
+/**
+ * Returns true if an Order has already been assigned to a delivery truck ("จัดลงรถแล้ว")
+ * rather than sitting in unassigned staging or pending piggyback inbox.
+ */
+export function isOrderAssignedToTruck(order: Order): boolean {
+  if (!order || order.status === 'cancelled') return false;
+  if (typeof order.isAssignedToTruck === 'boolean') {
+    return order.isAssignedToTruck;
+  }
+  return (
+    order.status === 'delivering' ||
+    order.status === 'completed' ||
+    Boolean(String(order.deliveryDriverName || '').trim()) ||
+    Boolean(String(order.deliveryVehicle || '').trim())
+  );
+}
+
+/**
+ * Resolves the YYYY-MM-DD delivery plan date for an Order (preferring deliveryPlanDate,
+ * then requestedDeliveryDate ISO prefix, then Thailand createdAt date).
+ */
+export function getOrderDeliveryDateIso(order: Order): string {
+  const explicit = String(order.deliveryPlanDate || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(explicit)) return explicit;
+  const req = String(order.requestedDeliveryDate || '').trim();
+  const isoMatch = req.match(/(\d{4}-\d{2}-\d{2})/);
+  if (isoMatch?.[1]) return isoMatch[1];
+  return getThailandDateIso(order.createdAt) || getTodayThailandDateIso();
+}
+
+export interface SalesSplitPartItemAllocation {
+  /** Index into the original order's OnlineOrderRawRow[] */
+  sourceRowIdx: number;
+  /** Quantity allocated to this truck part (must be >= 0) */
+  quantity: number;
+}
+
+export interface SalesSplitPartPlan {
+  /** Split suffix / order number (e.g. ORD-20261212-001-1) */
+  orderNumber: string;
+  /** Optional preferred delivery round for this split part */
+  targetRound?: SalesDeliveryRoundName | '';
+  /** Item quantity allocations referencing originalRows indices */
+  allocations: SalesSplitPartItemAllocation[];
+}
+
+/**
+ * Generates collision-free split order numbers (e.g. ORD-001-1, ORD-001-2, ORD-001-3)
+ */
+export function generateSplitOrderNumbers(
+  baseOrderNumber: string,
+  truckCount: number,
+  existingOrderNumbers: Set<string>
+): string[] {
+  const cleanBase = String(baseOrderNumber || '').trim();
+  const result: string[] = [];
+  const taken = new Set<string>();
+  existingOrderNumbers.forEach((n) => taken.add(String(n || '').trim().toUpperCase()));
+  // Allow reusing suffixes relative to baseOrderNumber, while avoiding existing siblings
+  taken.delete(cleanBase.toUpperCase());
+
+  let seq = 1;
+  while (result.length < truckCount) {
+    const candidate = `${cleanBase}-${seq}`;
+    const norm = candidate.toUpperCase();
+    if (!taken.has(norm)) {
+      result.push(candidate);
+      taken.add(norm);
+    }
+    seq++;
+  }
+  return result;
+}
+
+/**
+ * Builds replacement `OnlineOrderRawRow[]` for splitting a single Sales Delivery Plan order
+ * (typically > 550 packs) into N separate truck orders in `SalesDeliveryPlan`.
+ * - Preserves per-row `[ราคา@X]` unit prices, tax invoice details, customer/sales metadata, and billNumber.
+ * - Proportionally splits order-level `[ส่วนลด@D]` and updates payment tag `ยอด ฿...` accurately.
+ * - Stamps `[ย้ายเข้าแผนเซลล์]` so split parts under 400 packs remain in `SalesDeliveryPlan`.
+ */
+export function buildSplitSalesOrderRawRows(params: {
+  originalOrderNumber: string;
+  originalRows: OnlineOrderRawRow[];
+  parts: SalesSplitPartPlan[];
+  planDate: string;
+}): OnlineOrderRawRow[] {
+  const { originalOrderNumber, originalRows, parts, planDate } = params;
+  if (!originalRows.length || parts.length < 2) return [];
+
+  // Parse original order-level discount & per-row unit prices
+  const combinedSellerNote = originalRows.map((r) => String(r.sellerNote || '')).join(' ');
+  const discMatch = combinedSellerNote.match(/\[ส่วนลด@([\d.,]+)\]/);
+  const originalDiscount = discMatch?.[1]
+    ? Math.max(0, Number(discMatch[1].replace(/,/g, '')) || 0)
+    : 0;
+
+  const rowUnitPrices = originalRows.map((row) => {
+    if (isFreebieOnlineOrderRow(row)) return 0;
+    const m = String(row.sellerNote || '').match(/\[ราคา@([\d.,]+)\]/);
+    return m?.[1] ? Math.max(0, Number(m[1].replace(/,/g, '')) || 0) : 0;
+  });
+
+  // Compute each part's gross subtotal for proportional discount split
+  const partGrossTotals = parts.map((part) => {
+    let total = 0;
+    for (const alloc of part.allocations) {
+      if (alloc.quantity <= 0) continue;
+      const unitPrice = rowUnitPrices[alloc.sourceRowIdx] || 0;
+      total += alloc.quantity * unitPrice;
+    }
+    return Math.round(total * 100) / 100;
+  });
+
+  const grandGrossTotal = partGrossTotals.reduce((s, v) => s + v, 0);
+  const partDiscounts: number[] = parts.map((_, idx) => {
+    if (originalDiscount <= 0 || grandGrossTotal <= 0) return 0;
+    if (idx === parts.length - 1) return 0; // remainder calculated below
+    return Math.round(((originalDiscount * partGrossTotals[idx]) / grandGrossTotal) * 100) / 100;
+  });
+  if (originalDiscount > 0 && parts.length > 0) {
+    const usedSoFar = partDiscounts.slice(0, -1).reduce((s, v) => s + v, 0);
+    partDiscounts[parts.length - 1] = Math.max(
+      0,
+      Math.round((originalDiscount - usedSoFar) * 100) / 100
+    );
+  }
+
+  const totalParts = parts.length;
+  const outputRows: OnlineOrderRawRow[] = [];
+  let syntheticIdx = 1;
+
+  parts.forEach((part, partIdx) => {
+    const partNumber = partIdx + 1;
+    const partGross = partGrossTotals[partIdx];
+    const partDiscount = partDiscounts[partIdx];
+    const partNet = Math.max(0, Math.round((partGross - partDiscount) * 100) / 100);
+    const splitTag = `[แตกจาก #${originalOrderNumber} (คันที่ ${partNumber}/${totalParts})]`;
+
+    part.allocations.forEach((alloc) => {
+      const qty = Math.floor(Number(alloc.quantity) || 0);
+      if (qty <= 0) return;
+      const src = originalRows[alloc.sourceRowIdx];
+      if (!src) return;
+
+      // Update buyerNote amount tag (`ยอด ฿...`) if present and gross/net was calculable
+      let nextBuyerNote = String(src.buyerNote || '');
+      if (partGross > 0 && /ยอด\s*฿?[\d,.]+/.test(nextBuyerNote)) {
+        nextBuyerNote = nextBuyerNote.replace(
+          /ยอด\s*฿?[\d,.]+/,
+          `ยอด ฿${partNet.toLocaleString()}`
+        );
+      }
+
+      // Clean old discount & split tags, then re-stamp accurate part discount + manual sales tag + split tag
+      let nextSellerNote = String(src.sellerNote || '')
+        .replace(/\[ส่วนลด@[\d.,]+\]/g, '')
+        .replace(/\[แตกจาก\s*#[^\]]+\]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (partDiscount > 0) {
+        nextSellerNote = `${nextSellerNote} [ส่วนลด@${partDiscount}]`.trim();
+      }
+      nextSellerNote = stampManualSalesPlanTag(`${nextSellerNote} ${splitTag}`.trim());
+
+      const packsPerUnit = Math.max(1, Number(src.packsPerUnit) || 1);
+      const nextTotalPacks = src.isNonWater ? 0 : qty * packsPerUnit;
+
+      outputRows.push({
+        ...src,
+        rowIndex: syntheticIdx++,
+        planDate: planDate || src.planDate || '',
+        orderNumber: part.orderNumber,
+        orderGroupKey: buildOrderGroupKey(part.orderNumber, src.recipientName, src.postalCode),
+        quantity: qty,
+        packsPerUnit,
+        totalPacks: nextTotalPacks,
+        buyerNote: nextBuyerNote,
+        sellerNote: nextSellerNote,
+        assignedRoute: part.targetRound || '',
+        assignedDriver: '',
+        deliveryStatus: 'unassigned',
+        sheetsRowIndex: undefined,
+        sourceSheetTab: 'SalesDeliveryPlan',
+      });
+    });
+  });
+
+  return outputRows;
+}
+
 
 
 

@@ -49,6 +49,8 @@ interface OrderListProps {
   onSelectOrder: (order: Order) => void;
   onUpdateStatus: (orderId: string, newStatus: OrderStatus) => void;
   onOpenNewOrder: () => void;
+  onOpenBillingQueue?: () => void;
+  pendingBillCount?: number;
 }
 
 
@@ -57,6 +59,8 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   currentUser,
   onSelectOrder,
   onOpenNewOrder,
+  onOpenBillingQueue,
+  pendingBillCount,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -145,15 +149,16 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
         }
       }
 
-      // Search query (order number, customer name, phone, items)
+      // Search query (order number, bill number, customer name, phone, items)
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase().trim();
         const matchNumber = String(ord.orderNumber || '').toLowerCase().includes(q);
+        const matchBill = String(ord.billNumber || '').toLowerCase().includes(q);
         const matchCust = String(ord.customerName || '').toLowerCase().includes(q);
         const matchPhone = String(ord.customerPhone || '').includes(q);
         const matchSales = String(ord.salespersonName || '').toLowerCase().includes(q);
         const matchItem = (ord.items || []).some((it) => String(it.name || '').toLowerCase().includes(q));
-        if (!matchNumber && !matchCust && !matchPhone && !matchSales && !matchItem) return false;
+        if (!matchNumber && !matchBill && !matchCust && !matchPhone && !matchSales && !matchItem) return false;
       }
 
       return true;
@@ -248,17 +253,36 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
           </div>
         </div>
 
-        {canCreateOrder && (
-          <button
-            id="btn-orders-top-new-order"
-            type="button"
-            onClick={onOpenNewOrder}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>ลงออเดอร์ใหม่</span>
-          </button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          {onOpenBillingQueue && (
+            <button
+              id="btn-orders-pending-bills"
+              type="button"
+              onClick={onOpenBillingQueue}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white hover:bg-teal-50 text-[#0F766E] border border-teal-300 text-xs sm:text-sm font-bold rounded-xl transition-all cursor-pointer shrink-0 tabular-nums"
+            >
+              <Receipt className="w-4 h-4 shrink-0" />
+              <span>ออเดอร์ที่ต้องเปิดบิล</span>
+              {typeof pendingBillCount === 'number' && pendingBillCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-extrabold leading-none">
+                  {pendingBillCount.toLocaleString()}
+                </span>
+              )}
+            </button>
+          )}
+
+          {canCreateOrder && (
+            <button
+              id="btn-orders-top-new-order"
+              type="button"
+              onClick={onOpenNewOrder}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>ลงออเดอร์ใหม่</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Top Filter & Search Controls */}
@@ -334,7 +358,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
             <input
               id="search-orders-input"
               type="text"
-              placeholder="ค้นหาชื่อลูกค้า, เบอร์โทร, เลขออเดอร์..."
+              placeholder="ค้นหาชื่อลูกค้า, เบอร์โทร, เลขออเดอร์, หมายเลขบิล..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-8 sm:pl-9 pr-8 py-1.5 sm:py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors shadow-2xs placeholder:text-slate-400"
@@ -577,6 +601,21 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
                           <Receipt className="w-3 h-3 mr-0.5 text-indigo-600" /> ใบกำกับภาษี
                         </span>
                       )}
+                      {order.billNumber ? (
+                        <span
+                          title={`หมายเลขบิล: ${order.billNumber}`}
+                          className="inline-flex items-center font-mono text-[10px] font-bold text-teal-800 bg-teal-50 px-1.5 py-0.5 rounded border border-teal-200 shrink-0"
+                        >
+                          บิล: {order.billNumber}
+                        </span>
+                      ) : order.status !== 'cancelled' ? (
+                        <span
+                          title="ยังไม่ได้ระบุหมายเลขบิล"
+                          className="inline-flex items-center text-[10px] font-semibold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 shrink-0"
+                        >
+                          รอเปิดบิล
+                        </span>
+                      ) : null}
                     </div>
 
                     <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5 flex-wrap">

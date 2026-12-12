@@ -320,8 +320,9 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
     return `${requestedDeliveryDate}${slotText}`;
   };
 
-  // 6. Notes & Payment
+  // 6. Notes, Bill Number & Payment
   const [note, setNote] = useState('');
+  const [billNumber, setBillNumber] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'transfer' | 'cash'>('transfer');
 
   // Discount
@@ -420,6 +421,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       }
 
       setNote(stripPaymentNotePrefix(editingOrder.note || ''));
+      setBillNumber(editingOrder.billNumber || '');
       setPaymentMethod(editingOrder.paymentMethod === 'cash' ? 'cash' : 'transfer');
       setDiscount(editingOrder.discount || 0);
       const editAddr = editingOrder.location?.address || '';
@@ -456,6 +458,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       setCustomFreebieRowIds([]);
       setPriceDrafts({});
       setNote('');
+      setBillNumber('');
       setDiscount(0);
       setPaymentMethod('transfer');
       setOrderDateTime(getNowFormatted());
@@ -939,6 +942,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
           discount: Number(discount) || 0,
           netAmount: finalNetAmount,
           note: cleanNote,
+          billNumber: billNumber.trim(),
           paymentMethod,
           requireTaxInvoice,
           taxInvoiceDetails: taxInvoiceDetailsObj,
@@ -974,6 +978,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
         discount: Number(discount) || 0,
         netAmount: finalNetAmount,
         note: cleanNote,
+        billNumber: billNumber.trim() || undefined,
         paymentMethod,
         requireTaxInvoice,
         taxInvoiceDetails: taxInvoiceDetailsObj,
@@ -2016,19 +2021,50 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
             </div>
           </div>
 
-          {/* Additional Notes */}
-          <div className="pt-3.5 border-t border-slate-100">
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              หมายเหตุ / เงื่อนไขจัดส่ง / รายละเอียดพิเศษ
-            </label>
-            <textarea
-              id="order-note-input"
-              rows={2}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="เช่น ส่งก่อนเที่ยง, วางสินค้าที่ป้อมรปภ., ขอใบกำกับภาษีเต็มรูป..."
-              className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] text-[#0F172A] transition-colors"
-            />
+          {/* Bill Number (หมายเลขบิลสำหรับงานเซลล์และงานพ่วง) & Additional Notes */}
+          <div className="pt-3.5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label
+                htmlFor="order-bill-number-input"
+                className="block text-xs font-semibold text-slate-700 mb-1.5 flex items-center justify-between gap-2"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Receipt className="w-3.5 h-3.5 text-teal-600" />
+                  <span>หมายเลขบิล (ถ้าออกบิลแล้ว)</span>
+                </span>
+                <span className="text-[11px] font-normal text-slate-400">
+                  เว้นว่างเพื่อลงภายหลังได้
+                </span>
+              </label>
+              <input
+                id="order-bill-number-input"
+                type="text"
+                value={billNumber}
+                onChange={(e) => setBillNumber(e.target.value)}
+                placeholder="เช่น IV-6912001, INV-0045"
+                className="w-full px-3.5 py-2.5 text-sm font-mono font-semibold border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-600 text-[#0F172A] transition-colors placeholder:font-sans placeholder:font-normal placeholder:text-slate-400"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                หากยังไม่เปิดบิล สามารถมาเพิ่มหมายเลขบิลภายหลังได้ที่ปุ่ม &ldquo;ออเดอร์ที่ต้องเปิดบิล&rdquo;
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="order-note-input"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                หมายเหตุ / เงื่อนไขจัดส่ง / รายละเอียดพิเศษ
+              </label>
+              <textarea
+                id="order-note-input"
+                rows={2}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="เช่น ส่งก่อนเที่ยง, วางสินค้าที่ป้อมรปภ., ขอใบกำกับภาษีเต็มรูป..."
+                className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] text-[#0F172A] transition-colors"
+              />
+            </div>
           </div>
         </section>
 
@@ -2377,6 +2413,21 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
                     {buildNoteWithPaymentLabel(note, paymentMethod)}
                   </p>
                 </div>
+              </div>
+
+              {/* Bill Number Info in Confirmation */}
+              <div className="p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 bg-slate-50 border-slate-200">
+                <span className="font-semibold text-slate-600 flex items-center gap-1.5">
+                  <Receipt className="w-4 h-4 text-teal-600" />
+                  <span>หมายเลขบิล:</span>
+                </span>
+                {billNumber.trim() ? (
+                  <span className="font-mono font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-md">
+                    {billNumber.trim()}
+                  </span>
+                ) : (
+                  <span className="text-amber-700 font-medium">รอเปิดบิล (เพิ่มภายหลังได้)</span>
+                )}
               </div>
 
               {/* Tax Invoice Info in Confirmation */}

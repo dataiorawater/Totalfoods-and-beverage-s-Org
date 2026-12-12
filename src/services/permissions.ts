@@ -1684,6 +1684,7 @@ export function getRoleShortDisplayName(
 // Map every App navigation tab to its required permission key
 export type AppNavTabId =
   | 'orders'
+  | 'sales_billing'
   | 'dashboard'
   | 'customers'
   | 'checkin'
@@ -1703,6 +1704,8 @@ export type AppNavTabId =
   | 'store_paper_purchase'
   | 'deposits'
   | 'hired_vehicles'
+  | 'partner_trip_fees'
+  | 'company_trip_fees'
   | 'hired_transfer_slips'
   | 'fleet_vehicles'
   | 'maintenance'
@@ -1714,6 +1717,7 @@ export type AppNavTabId =
 export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   dashboard: 'dashboard:view',
   orders: 'orders:view',
+  sales_billing: 'orders:view',
   new_order: 'orders:create',
   customers: 'customers:view',
   checkin: 'checkin:view',
@@ -1732,6 +1736,8 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
+  partner_trip_fees: 'hired_vehicles:view',
+  company_trip_fees: 'hired_vehicles:view',
   hired_transfer_slips: 'hired_transfer_slips:view',
   maintenance: 'maintenance:view',
   export: 'export:run',
@@ -1754,12 +1760,15 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'store_warehouse_sales',
   'store_paper_purchase',
   'orders',
+  'sales_billing',
   'logistics',
   'customers',
   'checkin',
   'expenses',
   'deposits',
   'hired_vehicles',
+  'partner_trip_fees',
+  'company_trip_fees',
   'hired_transfer_slips',
   'fleet_vehicles',
   'maintenance',
@@ -1775,6 +1784,12 @@ export function canAccessTab(
   tab: AppNavTabId,
   roles?: RoleDefinition[]
 ): boolean {
+  if (tab === 'sales_billing') {
+    return (
+      hasPermission(user, 'orders:view', roles) ||
+      hasPermission(user, 'logistics:view', roles)
+    );
+  }
   const required = TAB_REQUIRED_PERMISSION[tab];
   if (!required) return false;
   return hasPermission(user, required, roles);

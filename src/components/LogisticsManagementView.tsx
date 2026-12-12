@@ -1,6 +1,8 @@
-import React, { useCallback, useState } from 'react';
-import { Briefcase, Truck } from 'lucide-react';
+import React, { useCallback, useMemo, useState } from 'react';
+import { AlertTriangle, Briefcase, Receipt, Truck } from 'lucide-react';
 import { FleetVehicle, Order, Product, Route, StaffUser } from '../types';
+import { getTodayThailandDateIso } from '../utils/dateUtils';
+import { getOrderDeliveryDateIso, isOrderAssignedToTruck } from '../utils/onlineOrderCsv';
 import { OnlineLogisticsPlanTab } from './OnlineLogisticsPlanTab';
 
 interface LogisticsManagementViewProps {
@@ -15,10 +17,13 @@ interface LogisticsManagementViewProps {
   salesSpreadsheetId?: string;
   publicTrackingBaseUrl?: string;
   onSalesOrderStatusSynced?: (orderNumber: string, newStatus: import('../types').OrderStatus) => void;
+  onSalesOrderBillNumberSynced?: (orderNumber: string, billNumber: string) => void;
+  onSalesOrdersMutated?: () => void;
   sheetsConnected?: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
   externalRefreshSignal?: number;
   onEditSalesOrder?: (order: Order) => void;
+  onOpenBillingQueue?: (initialDate?: string) => void;
 }
 
 interface PlanTabSummaryCounts {
@@ -39,12 +44,16 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
   salesSpreadsheetId,
   publicTrackingBaseUrl,
   onSalesOrderStatusSynced,
+  onSalesOrderBillNumberSynced,
+  onSalesOrdersMutated,
   sheetsConnected = false,
   onShowToast,
   externalRefreshSignal = 0,
   onEditSalesOrder,
+  onOpenBillingQueue,
 }) => {
   const [activePlanTab, setActivePlanTab] = useState<'online' | 'sales'>('online');
+  const [activePlanDate, setActivePlanDate] = useState<string>(getTodayThailandDateIso);
   const [refreshSignal, setRefreshSignal] = useState<number>(0);
   const [tabCounts, setTabCounts] = useState<Record<'online' | 'sales', PlanTabSummaryCounts | null>>({
     online: null,
@@ -53,7 +62,8 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
 
   const handleCrossTabTransferred = useCallback(() => {
     setRefreshSignal((prev) => prev + 1);
-  }, []);
+    onSalesOrdersMutated?.();
+  }, [onSalesOrdersMutated]);
 
   const handleSummaryCountsChange = useCallback(
     (counts: PlanTabSummaryCounts) => {
@@ -75,6 +85,19 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
     },
     [activePlanTab]
   );
+
+  // Count ONLY assigned-to-truck orders for the currently viewed plan date
+  const dailyBillingStats = useMemo(() => {
+    let pendingBillCount = 0;
+    let taxInvoiceCount = 0;
+    for (const o of salesOrders || []) {
+      if (!isOrderAssignedToTruck(o)) continue;
+      if (getOrderDeliveryDateIso(o) !== activePlanDate) continue;
+      if (!String(o.billNumber || '').trim()) pendingBillCount++;
+      if (o.requireTaxInvoice) taxInvoiceCount++;
+    }
+    return { pendingBillCount, taxInvoiceCount };
+  }, [salesOrders, activePlanDate]);
 
   const onlineCounts = tabCounts.online;
   const salesCounts = tabCounts.sales;
@@ -133,17 +156,46 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
           </button>
         </div>
 
-        <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap tabular-nums">
-          <span>
-            เกณฑ์อัตโนมัติ: สินค้าหลัก{' '}
-            <strong className="font-mono font-bold text-[#0F766E]">≥ 400 แพค</strong> →
-            แผนจัดส่งงานเซลล์
-          </span>
-          <span className="text-slate-300 hidden md:inline">|</span>
-          <span className="hidden md:inline">
-            <strong className="font-mono font-semibold text-slate-700">&lt; 400 แพค</strong> →
-            งานพ่วง (แผนออนไลน์)
-          </span>
+        <div className="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap tabular-nums">
+          <div className="text-[11px] text-slate-500 hidden xl:flex items-center gap-2">
+            <span>
+              เกณฑ์อัตโนมัติ: สินค้าหลัก{' '}
+              <strong className="font-mono font-bold text-[#0F766E]">≥ 400 แพค</strong> →
+              แผนจัดส่งงานเซลล์
+            </span>
+            <span className="text-slate-300">|</span>
+            <span>
+              <strong className="font-mono font-semibold text-slate-700">&lt; 400 แพค</strong> →
+              งานพ่วง (แผนออนไลน์)
+            </span>
+          </div>
+
+          {onOpenBillingQueue && (
+            <button
+              id="btn-logistics-pending-bills"
+              type="button"
+              onClick={() => onOpenBillingQueue(activePlanDate)}
+              title="ดูเฉพาะออเดอร์ที่จัดลงรถแล้วของวันที่เลือก พร้อมแจ้งเตือนใบกำกับภาษี"
+              className="h-8 px-3 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#0F766E] border border-teal-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+            >
+              <Receipt className="w-3.5 h-3.5 shrink-0" />
+              <span>ออเดอร์ที่ต้องเปิดบิล</span>
+              {dailyBillingStats.pendingBillCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-extrabold leading-none">
+                  {dailyBillingStats.pendingBillCount.toLocaleString()}
+                </span>
+              )}
+              {dailyBillingStats.taxInvoiceCount > 0 && (
+                <span
+                  title={`มีออเดอร์ขอใบกำกับภาษี ${dailyBillingStats.taxInvoiceCount} รายการในวันนี้`}
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-extrabold leading-none"
+                >
+                  <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                  <span>ภาษี {dailyBillingStats.taxInvoiceCount}</span>
+                </span>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
@@ -153,7 +205,10 @@ export const LogisticsManagementView: React.FC<LogisticsManagementViewProps> = (
         refreshSignal={refreshSignal + externalRefreshSignal}
         onCrossTabTransferred={handleCrossTabTransferred}
         onSummaryCountsChange={handleSummaryCountsChange}
+        onPlanDateChange={setActivePlanDate}
         onEditSalesOrder={onEditSalesOrder}
+        onSalesOrderBillNumberSynced={onSalesOrderBillNumberSynced}
+        onSalesOrdersMutated={onSalesOrdersMutated}
         routes={routes}
         staffList={staffList}
         fleetVehicles={fleetVehicles}

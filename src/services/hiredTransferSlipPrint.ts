@@ -4,6 +4,7 @@ import { getDriveImageDisplayUrl } from './googleDrive';
 export interface PrintTransferSlipsParams {
   slips: HiredTransferSlip[];
   workDateLabel: string; // e.g. "02/12/2569" or "ทุกวันที่"
+  categoryLabel?: string; // e.g. "รถเงินสดออนไลน์" | "รถเงินสดงานเซลล์" | "ค่ากระดาษ" | "อื่นๆ"
   preparedBy?: string;
 }
 
@@ -88,7 +89,10 @@ function chunkIntoPages<T>(items: T[], perPage = 4): T[][] {
 }
 
 function buildSlips4UpHtml(params: PrintTransferSlipsParams): string {
-  const { slips, workDateLabel, preparedBy } = params;
+  const { slips, workDateLabel, categoryLabel, preparedBy } = params;
+  const docTitleText = categoryLabel
+    ? `หลักฐานการโอนเงิน — ${categoryLabel}`
+    : 'หลักฐานการโอนเงินค่ารถจ้าง';
   const pages = chunkIntoPages(slips, 4);
   const totalPages = Math.max(1, pages.length);
   const printedAt = new Date().toLocaleDateString('th-TH', {
@@ -140,7 +144,7 @@ function buildSlips4UpHtml(params: PrintTransferSlipsParams): string {
         <section class="a4-page${pageIdx === totalPages - 1 ? ' last-page' : ''}">
           <header class="page-header">
             <div>
-              <div class="doc-title">หลักฐานการโอนเงินค่ารถจ้าง</div>
+              <div class="doc-title">${escapeHtml(docTitleText)}</div>
               <div class="doc-sub">
                 บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · วันที่วิ่งงาน: <strong>${escapeHtml(
                   workDateLabel
@@ -165,7 +169,7 @@ function buildSlips4UpHtml(params: PrintTransferSlipsParams): string {
 <html lang="th">
 <head>
   <meta charset="utf-8" />
-  <title>หลักฐานการโอนเงินค่ารถจ้าง (${escapeHtml(workDateLabel)})</title>
+  <title>${escapeHtml(docTitleText)} (${escapeHtml(workDateLabel)})</title>
   ${FONT_LINK_TAG}
   <style>
     @page {

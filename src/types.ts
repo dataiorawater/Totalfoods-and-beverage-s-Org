@@ -120,6 +120,9 @@ export interface Order {
   deliveryProofNote?: string;
   deliveredAt?: string;
   salesChannel?: SalesDivision; // ช่องทางงานขาย ('preorder' | 'motorcycle') สำหรับพนักงานที่ถือ 2 บทบาท
+  billNumber?: string; // หมายเลขบิลสำหรับงานเซลล์และงานพ่วง
+  deliveryPlanDate?: string; // วันที่ในแผนจัดส่ง (YYYY-MM-DD) จาก Total_DB_Online
+  isAssignedToTruck?: boolean; // true เมื่อจัดลงรถในแผนจัดส่งแล้ว (ไม่ใช่ รอจัดแผน / งานพ่วงรอรับ)
 }
 
 export interface TaxInvoiceDetails {
@@ -721,9 +724,16 @@ export interface ResolvedOnlineDeliveryPhotos {
   resolvedAt: string;
 }
 
+export type HiredTransferSlipCategory =
+  | 'cash_online'
+  | 'cash_sales'
+  | 'paper_fee'
+  | 'other';
+
 export interface HiredTransferSlip {
   id: string;
   workDate: string; // YYYY-MM-DD (วันที่วิ่งงาน)
+  category?: HiredTransferSlipCategory; // หมวดหมู่แยกแทปจัดเก็บ (รถเงินสดออนไลน์ / รถเงินสดงานเซลล์ / ค่ากระดาษ / อื่นๆ)
   driverName: string; // ชื่อผู้รับงาน (optional, may be empty)
   note: string; // หมายเหตุเพิ่มเติม (optional, may be empty)
   fileId: string; // Google Drive fileId

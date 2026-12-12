@@ -1,5 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FleetVehicle, HiredTransferSlip, RoleDefinition, SheetsConfig, StaffUser } from '../types';
+import {
+  FleetVehicle,
+  HiredTransferSlip,
+  HiredTransferSlipCategory,
+  RoleDefinition,
+  SheetsConfig,
+  StaffUser,
+} from '../types';
 import {
   deleteStorePhotoFromDrive,
   uploadHiredTransferSlipToDrive,
@@ -8,6 +15,7 @@ import {
   appendHiredTransferSlipsToSheet,
   deleteHiredTransferSlipFromSheet,
   fetchHiredTransferSlipsFromSheet,
+  normalizeHiredTransferSlipCategory,
   resolveDomainSpreadsheetId,
   updateHiredTransferSlipInSheet,
 } from '../services/googleSheets';
@@ -51,12 +59,31 @@ interface FailedUploadItem {
   file: File;
   fileName: string;
   workDate: string;
+  category: HiredTransferSlipCategory;
   driverName: string;
   note: string;
   error: string;
 }
 
 const LOCAL_SLIPS_CACHE_KEY = 'iora_hired_transfer_slips_cache_v1';
+
+const TRANSFER_SLIP_CATEGORIES: ReadonlyArray<{
+  id: HiredTransferSlipCategory;
+  label: string;
+}> = [
+  { id: 'cash_online', label: 'รถเงินสดออนไลน์' },
+  { id: 'cash_sales', label: 'รถเงินสดงานเซลล์' },
+  { id: 'paper_fee', label: 'ค่ากระดาษ' },
+  { id: 'other', label: 'อื่นๆ' },
+];
+
+function getTransferSlipCategoryLabel(category?: HiredTransferSlipCategory): string {
+  const normalized = normalizeHiredTransferSlipCategory(category);
+  return (
+    TRANSFER_SLIP_CATEGORIES.find((c) => c.id === normalized)?.label ||
+    'รถเงินสดออนไลน์'
+  );
+}
 
 function getTodayBangkokIso(): string {
   try {
@@ -88,6 +115,7 @@ function loadCachedSlips(): HiredTransferSlip[] {
       .map((s: any) => ({
         ...s,
         workDate: normalizeWorkDateIso(s.workDate),
+        category: normalizeHiredTransferSlipCategory(s.category),
       }));
   } catch {
     return [];
@@ -131,6 +159,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
   const [brokenImgIds, setBrokenImgIds] = useState<Record<string, boolean>>({});
 
   // Upload form state
+  const [uploadCategory, setUploadCategory] = useState<HiredTransferSlipCategory>('cash_online');
   const [uploadWorkDate, setUploadWorkDate] = useState<string>(() => getTodayBangkokIso());
   const [uploadDriverName, setUploadDriverName] = useState<string>('');
   const [uploadNote, setUploadNote] = useState<string>('');
@@ -144,7 +173,9 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
   const [failedUploads, setFailedUploads] = useState<FailedUploadItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Filter state
+  // Filter & separated storage tab state
+  const [activeCategoryTab, setActiveCategoryTab] =
+    useState<HiredTransferSlipCategory>('cash_online');
   const [filterWorkDate, setFilterWorkDate] = useState<string>(() => getTodayBangkokIso());
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedSlipIds, setSelectedSlipIds] = useState<Set<string>>(new Set());
@@ -154,6 +185,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
   const [isPrinting, setIsPrinting] = useState<boolean>(false);
   const [lightboxSlipId, setLightboxSlipId] = useState<string | null>(null);
   const [editingSlip, setEditingSlip] = useState<HiredTransferSlip | null>(null);
+  const [editCategory, setEditCategory] = useState<HiredTransferSlipCategory>('cash_online');
   const [editWorkDate, setEditWorkDate] = useState<string>('');
   const [editDriverName, setEditDriverName] = useState<string>('');
   const [editNote, setEditNote] = useState<string>('');
@@ -232,30 +264,64 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
     void loadSlips(false);
   }, [loadSlips]);
 
-  // Available dates with slip counts (sorted newest first)
+  // Category tab totals (all dates + currently filtered work date)
+  const categoryStats = useMemo(() => {
+    const totalByCat: Record<HiredTransferSlipCategory, number> = {
+      cash_online: 0,
+      cash_sales: 0,
+      paper_fee: 0,
+      other: 0,
+    };
+    const dateByCat: Record<HiredTransferSlipCategory, number> = {
+      cash_online: 0,
+      cash_sales: 0,
+      paper_fee: 0,
+      other: 0,
+    };
+    for (const s of slips) {
+      const cat = normalizeHiredTransferSlipCategory(s.category);
+      totalByCat[cat] += 1;
+      if (!filterWorkDate || s.workDate === filterWorkDate) {
+        dateByCat[cat] += 1;
+      }
+    }
+    return { totalByCat, dateByCat };
+  }, [slips, filterWorkDate]);
+
+  // Slips strictly inside the active storage tab
+  const slipsInActiveTab = useMemo(() => {
+    return slips.filter(
+      (s) => normalizeHiredTransferSlipCategory(s.category) === activeCategoryTab
+    );
+  }, [slips, activeCategoryTab]);
+
+  // Available dates with slip counts within the active storage tab (sorted newest first)
   const dateSummaries = useMemo(() => {
     const map = new Map<string, number>();
-    for (const s of slips) {
+    for (const s of slipsInActiveTab) {
       if (!s.workDate) continue;
       map.set(s.workDate, (map.get(s.workDate) || 0) + 1);
     }
     return Array.from(map.entries())
       .map(([date, count]) => ({ date, count }))
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [slips]);
+  }, [slipsInActiveTab]);
 
-  // Filtered slips according to selected work date and search query
+  // Filtered slips according to active storage tab, selected work date, and search query
   const filteredSlips = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return slips.filter((s) => {
+    return slipsInActiveTab.filter((s) => {
       if (filterWorkDate && s.workDate !== filterWorkDate) return false;
       if (q) {
-        const hay = `${s.driverName} ${s.note} ${s.workDate} ${formatThaiWorkDate(s.workDate)} ${s.uploadedBy}`.toLowerCase();
+        const catLabel = getTransferSlipCategoryLabel(s.category);
+        const hay = `${catLabel} ${s.driverName} ${s.note} ${s.workDate} ${formatThaiWorkDate(s.workDate)} ${s.uploadedBy}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [slips, filterWorkDate, searchQuery]);
+  }, [slipsInActiveTab, filterWorkDate, searchQuery]);
+
+  const activeCategoryLabel = getTransferSlipCategoryLabel(activeCategoryTab);
 
   // Keep selectedSlipIds pruned to currently filtered slips
   useEffect(() => {
@@ -292,7 +358,12 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
   const processFilesUpload = useCallback(
     async (
       files: File[],
-      meta: { workDate: string; driverName: string; note: string }
+      meta: {
+        workDate: string;
+        category: HiredTransferSlipCategory;
+        driverName: string;
+        note: string;
+      }
     ) => {
       if (!canEdit) return;
       const imageFiles = files.filter(
@@ -306,6 +377,9 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
         onShowToast?.('กรุณาเลือกวันที่วิ่งงานก่อนอัพโหลดรูปสลิป', 'error');
         return;
       }
+
+      const targetCategory = normalizeHiredTransferSlipCategory(meta.category);
+      const targetCategoryLabel = getTransferSlipCategoryLabel(targetCategory);
 
       setUploadProgress({
         active: true,
@@ -333,12 +407,13 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
           try {
             const driveRes = await uploadHiredTransferSlipToDrive(file, {
               workDate: meta.workDate,
-              driverName: meta.driverName.trim(),
+              driverName: meta.driverName.trim() || targetCategoryLabel,
               sequenceNumber: idx + 1,
             });
             uploadedSlips.push({
               id: createSlipId(),
               workDate: meta.workDate,
+              category: targetCategory,
               driverName: meta.driverName.trim(),
               note: meta.note.trim(),
               fileId: driveRes.fileId,
@@ -354,6 +429,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
               file,
               fileName: file.name,
               workDate: meta.workDate,
+              category: targetCategory,
               driverName: meta.driverName.trim(),
               note: meta.note.trim(),
               error: err?.message || 'อัพโหลดไม่สำเร็จ',
@@ -396,7 +472,8 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
           return next;
         });
 
-        // Switch filter to the uploaded work date so user sees new slips immediately
+        // Switch storage tab & filter date to match the newly uploaded slips immediately
+        setActiveCategoryTab(targetCategory);
         setFilterWorkDate(meta.workDate);
         setSelectedSlipIds(new Set());
       }
@@ -409,7 +486,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
 
       if (uploadedSlips.length > 0 && newlyFailed.length === 0) {
         onShowToast?.(
-          `อัพโหลดสลิปโอนรถเงินสดสำเร็จ ${uploadedSlips.length.toLocaleString()} รูป (วันที่วิ่งงาน ${formatThaiWorkDate(
+          `อัพโหลดเข้าแทป "${targetCategoryLabel}" สำเร็จ ${uploadedSlips.length.toLocaleString()} รูป (${formatThaiWorkDate(
             meta.workDate
           )})`,
           'success'
@@ -450,6 +527,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
         e.preventDefault();
         void processFilesUpload(files, {
           workDate: uploadWorkDate,
+          category: uploadCategory,
           driverName: uploadDriverName,
           note: uploadNote,
         });
@@ -465,6 +543,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
     lightboxSlipId,
     uploadProgress?.active,
     uploadWorkDate,
+    uploadCategory,
     uploadDriverName,
     uploadNote,
     processFilesUpload,
@@ -476,6 +555,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
     if (fileList.length > 0) {
       void processFilesUpload(fileList, {
         workDate: uploadWorkDate,
+        category: uploadCategory,
         driverName: uploadDriverName,
         note: uploadNote,
       });
@@ -490,6 +570,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
     if (dropped.length > 0) {
       void processFilesUpload(dropped, {
         workDate: uploadWorkDate,
+        category: uploadCategory,
         driverName: uploadDriverName,
         note: uploadNote,
       });
@@ -500,6 +581,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
     setFailedUploads((prev) => prev.filter((f) => f.id !== item.id));
     await processFilesUpload([item.file], {
       workDate: item.workDate,
+      category: item.category,
       driverName: item.driverName,
       note: item.note,
     });
@@ -516,6 +598,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
 
   const handleStartEdit = (slip: HiredTransferSlip) => {
     setEditingSlip(slip);
+    setEditCategory(normalizeHiredTransferSlipCategory(slip.category));
     setEditWorkDate(normalizeWorkDateIso(slip.workDate));
     setEditDriverName(slip.driverName);
     setEditNote(slip.note);
@@ -526,6 +609,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
     setIsSavingEdit(true);
     const updated: HiredTransferSlip = {
       ...editingSlip,
+      category: editCategory,
       workDate: normalizeWorkDateIso(editWorkDate),
       driverName: editDriverName.trim(),
       note: editNote.trim(),
@@ -594,6 +678,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
       await printHiredTransferSlips4Up({
         slips: slipsToPrint,
         workDateLabel: activeWorkDateLabel,
+        categoryLabel: activeCategoryLabel,
         preparedBy: currentUser.name || 'เจ้าหน้าที่',
       });
     } catch (err: any) {
@@ -652,13 +737,36 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
         </div>
       </div>
 
-      {/* 2. Upload Card (Multi-file Batch Upload + Optional Metadata) */}
+      {/* 2. Upload Card (Category Dropdown + Multi-file Batch Upload + Optional Metadata) */}
       {canEdit && (
         <div className="bg-white rounded-2xl border border-slate-200 p-4 lg:p-5 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label
+                htmlFor="select-upload-slip-category"
+                className="block text-[11px] font-semibold text-slate-600 mb-1"
+              >
+                แทปจัดเก็บ / หมวดหมู่ <span className="text-rose-600">*</span>
+              </label>
+              <select
+                id="select-upload-slip-category"
+                value={uploadCategory}
+                onChange={(e) =>
+                  setUploadCategory(e.target.value as HiredTransferSlipCategory)
+                }
+                className="w-full h-9 px-3 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+              >
+                {TRANSFER_SLIP_CATEGORIES.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                วันที่วิ่งงาน <span className="text-rose-600">*</span>
+                วันที่วิ่งงาน / วันที่โอน <span className="text-rose-600">*</span>
               </label>
               <input
                 type="date"
@@ -670,7 +778,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
 
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                ชื่อผู้รับงาน (ไม่บังคับ)
+                ชื่อผู้รับงาน / ผู้รับเงิน (ไม่บังคับ)
               </label>
               <input
                 type="text"
@@ -770,7 +878,13 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
                     คลิกเลือกรูปสลิป หรือลากไฟล์มาวางที่นี่ (เลือกได้ทีละหลายรูปไม่จำกัด · วางด้วย Ctrl+V ได้)
                   </p>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    บันทึกเข้าวันที่วิ่งงาน <strong className="text-slate-700">{formatThaiWorkDate(uploadWorkDate)}</strong> · จัดเก็บอัตโนมัติบน Google Drive และ Google Sheets
+                    บันทึกเข้าแทป{' '}
+                    <strong className="text-slate-800">
+                      {getTransferSlipCategoryLabel(uploadCategory)}
+                    </strong>{' '}
+                    · วันที่{' '}
+                    <strong className="text-slate-700">{formatThaiWorkDate(uploadWorkDate)}</strong>{' '}
+                    · จัดเก็บอัตโนมัติบน Google Drive และ Google Sheets
                   </p>
                 </div>
               </div>
@@ -837,8 +951,50 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
         </div>
       )}
 
-      {/* 4. Filter by Work Date + Search + Print Selection Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+      {/* 4. Separated Storage Category Tabs + Work Date Filter + Search */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3.5">
+        {/* 4 Separated Storage Tabs */}
+        <div
+          role="tablist"
+          aria-label="แทปแยกจัดเก็บสลิปโอนเงิน"
+          className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-slate-100 rounded-xl tabular-nums"
+        >
+          {TRANSFER_SLIP_CATEGORIES.map((cat) => {
+            const isActive = activeCategoryTab === cat.id;
+            const dateCount = categoryStats.dateByCat[cat.id] || 0;
+            const totalCount = categoryStats.totalByCat[cat.id] || 0;
+            return (
+              <button
+                key={cat.id}
+                id={`tab-transfer-slip-${cat.id}`}
+                role="tab"
+                aria-selected={isActive}
+                type="button"
+                onClick={() => {
+                  setActiveCategoryTab(cat.id);
+                  setUploadCategory(cat.id);
+                  setSelectedSlipIds(new Set());
+                }}
+                title={`${cat.label} · วันที่เลือก ${dateCount} รูป · ทั้งหมด ${totalCount} รูป`}
+                className={`h-9 px-3 rounded-lg text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                  isActive
+                    ? 'bg-slate-900 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                }`}
+              >
+                <span className="truncate">{cat.label}</span>
+                <span
+                  className={`font-mono text-[11px] shrink-0 ${
+                    isActive ? 'text-slate-200' : 'text-slate-500'
+                  }`}
+                >
+                  {filterWorkDate ? `${dateCount}/${totalCount}` : totalCount}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
           {/* Work Date Picker */}
           <div className="md:col-span-5">
@@ -943,7 +1099,8 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
         {/* Quiet Metadata Summary & Selection Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs text-slate-600">
           <div className="tabular-nums">
-            วันที่วิ่งงาน: <strong className="text-slate-900">{activeWorkDateLabel}</strong> · แสดง{' '}
+            แทป: <strong className="text-slate-900">{activeCategoryLabel}</strong> · วันที่:{' '}
+            <strong className="text-slate-900">{activeWorkDateLabel}</strong> · แสดง{' '}
             <strong className="text-slate-900">{filteredSlips.length.toLocaleString('th-TH')}</strong> สลิป · จัดพิมพ์ได้{' '}
             <strong className="text-slate-900">{Math.ceil(filteredSlips.length / 4)}</strong> หน้า A4 (4 รูป/หน้า)
           </div>
@@ -997,34 +1154,35 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
         <div className="bg-white rounded-2xl border border-slate-200 py-14 px-6 text-center">
           <ImageIcon className="w-9 h-9 text-slate-300 mx-auto mb-3" />
           <p className="text-sm font-bold text-slate-700">
-            ยังไม่มีรูปสลิปโอนเงินรถจ้างในวันที่ {activeWorkDateLabel}
+            ยังไม่มีรูปสลิปในแทป &ldquo;{activeCategoryLabel}&rdquo; ({activeWorkDateLabel})
           </p>
           <p className="text-xs text-slate-500 mt-1">
             {canEdit
-              ? 'เลือกรูปสลิปในช่องอัพโหลดด้านบน หรือเปลี่ยนวันที่วิ่งงานเพื่อดูสลิปวันอื่น'
-              : 'ลองเปลี่ยนวันที่วิ่งงานหรือคำค้นหาเพื่อดูรายการสลิป'}
+              ? 'เลือกรูปสลิปในช่องอัพโหลดด้านบน หรือเปลี่ยนวันที่เพื่อดูสลิปวันอื่นในแทปนี้'
+              : 'ลองเปลี่ยนวันที่หรือแทปจัดเก็บเพื่อดูรายการสลิป'}
           </p>
           <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
             {canEdit && (
               <button
                 type="button"
                 onClick={() => {
+                  setUploadCategory(activeCategoryTab);
                   if (filterWorkDate) setUploadWorkDate(filterWorkDate);
                   fileInputRef.current?.click();
                 }}
                 className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>เลือกรูปสลิปเพื่ออัพโหลด</span>
+                <span>อัพโหลดเข้าแทป {activeCategoryLabel}</span>
               </button>
             )}
-            {filterWorkDate && slips.length > 0 && (
+            {filterWorkDate && slipsInActiveTab.length > 0 && (
               <button
                 type="button"
                 onClick={() => setFilterWorkDate('')}
                 className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
               >
-                ดูสลิปทุกวันที่ ({slips.length})
+                ดูสลิปทุกวันที่ในแทปนี้ ({slipsInActiveTab.length})
               </button>
             )}
           </div>
@@ -1177,10 +1335,10 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="text-sm font-bold text-slate-900 truncate">
-                  ตัวอย่างก่อนพิมพ์สลิปโอนเงินรถจ้าง (4 รูป / หน้า A4 แนวตั้ง)
+                  ตัวอย่างก่อนพิมพ์สลิป — {activeCategoryLabel} (4 รูป / หน้า A4 แนวตั้ง)
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                  วันที่วิ่งงาน: {activeWorkDateLabel} · ทั้งหมด {slipsToPrint.length} รูป · แบ่งเป็น{' '}
+                  แทป: {activeCategoryLabel} · วันที่: {activeWorkDateLabel} · ทั้งหมด {slipsToPrint.length} รูป · แบ่งเป็น{' '}
                   {printPages.length} หน้า A4
                 </p>
               </div>
@@ -1231,7 +1389,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
                     <div className="flex items-end justify-between border-b-2 border-slate-900 pb-2 mb-3 shrink-0">
                       <div>
                         <div className="text-sm font-bold text-slate-900">
-                          หลักฐานการโอนเงินค่ารถจ้าง
+                          หลักฐานการโอนเงิน — {activeCategoryLabel}
                         </div>
                         <div className="text-[11px] text-slate-600">
                           บริษัท โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ จำกัด · วันที่วิ่งงาน:{' '}
@@ -1315,7 +1473,8 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
                   #{lightboxIndex + 1} · {lightboxSlip.driverName || 'ไม่ระบุผู้รับงาน'}
                 </p>
                 <p className="text-xs text-slate-500 truncate">
-                  วันที่วิ่งงาน {formatThaiWorkDate(lightboxSlip.workDate)}
+                  {getTransferSlipCategoryLabel(lightboxSlip.category)} · วันที่{' '}
+                  {formatThaiWorkDate(lightboxSlip.workDate)}
                   {lightboxSlip.note ? ` · ${lightboxSlip.note}` : ''}
                 </p>
               </div>
@@ -1392,8 +1551,31 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
 
             <div className="p-5 space-y-3.5">
               <div>
+                <label
+                  htmlFor="select-edit-slip-category"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  แทปจัดเก็บ / หมวดหมู่ <span className="text-rose-600">*</span>
+                </label>
+                <select
+                  id="select-edit-slip-category"
+                  value={editCategory}
+                  onChange={(e) =>
+                    setEditCategory(e.target.value as HiredTransferSlipCategory)
+                  }
+                  className="w-full h-9 px-3 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer"
+                >
+                  {TRANSFER_SLIP_CATEGORIES.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  วันที่วิ่งงาน <span className="text-rose-600">*</span>
+                  วันที่วิ่งงาน / วันที่โอน <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="date"
