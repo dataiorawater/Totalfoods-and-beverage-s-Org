@@ -26,6 +26,8 @@ import {
   resolveSlipImageSrc,
 } from '../services/hiredTransferSlipPrint';
 import { hasPermission } from '../services/permissions';
+import { publishNotificationToSupabase } from '../services/notificationService';
+import { buildTransferSlipNotificationPayload } from '../utils/realtimeNotifications';
 import {
   AlertCircle,
   Calendar,
@@ -476,6 +478,16 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
         setActiveCategoryTab(targetCategory);
         setFilterWorkDate(meta.workDate);
         setSelectedSlipIds(new Set());
+
+        void publishNotificationToSupabase(
+          buildTransferSlipNotificationPayload({
+            count: uploadedSlips.length,
+            categoryLabel: targetCategoryLabel,
+            workDate: formatThaiWorkDate(meta.workDate),
+            driverName: meta.driverName.trim() || undefined,
+            actor: currentUser,
+          })
+        );
       }
 
       if (newlyFailed.length > 0) {

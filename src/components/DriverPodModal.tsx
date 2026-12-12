@@ -33,6 +33,8 @@ import {
   getDriveImageDisplayUrl,
   resolveOnlineDeliveryPhotoUrl,
 } from '../services/googleDrive';
+import { publishNotificationToSupabase } from '../services/notificationService';
+import { buildOnlinePodNotificationPayload } from '../utils/realtimeNotifications';
 import {
   OnlineDeliveryStatus,
   OnlineGroupedOrder,
@@ -627,6 +629,10 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
           'บันทึกหลักฐานและหมายเหตุลงระบบเพื่อให้แอดมินติดตามต่อแล้ว'
         );
       }
+
+      void publishNotificationToSupabase(
+        buildOnlinePodNotificationPayload(newPod, currentUser)
+      );
 
       onSubmitted(newPod, podStatus);
     } catch (err: any) {

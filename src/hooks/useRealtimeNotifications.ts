@@ -1,60 +1,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Order,
-  OrderStatus,
-  RoleDefinition,
-  SheetsConfig,
-  StaffUser,
-  StoreCheckIn,
-} from '../types';
-import {
-  fetchCheckInsFromSheet,
-  fetchOnlineDeliveryPodsFromSheet,
-  fetchOrdersFromSheet,
-  resolveDomainSpreadsheetId,
-} from '../services/googleSheets';
-import {
-  isSalesMotocycleOrderNumber,
-  mapOnlineStatusToSalesStatus,
-} from '../utils/onlineOrderCsv';
+import { RealtimeChannel } from '@supabase/supabase-js';
+import { OrderStatus, RoleDefinition, StaffUser } from '../types';
+import { mapOnlineStatusToSalesStatus } from '../utils/onlineOrderCsv';
 import { playNotificationChime } from '../utils/audio';
-import { isOwnerInUserScope } from '../services/permissions';
+import { getSupabaseClient, isSupabaseConfigured } from '../services/supabaseClient';
+import {
+  SupabaseNotificationRow,
+  SupabaseNotificationUserState,
+  fetchNotificationUserState,
+  fetchRecentNotifications,
+  isSupabaseMissingTableError,
+  upsertNotificationUserState,
+} from '../services/notificationService';
 import {
   AppNotificationItem,
   NotificationPreferences,
   NotificationSubscriptions,
-  buildCheckInEventKey,
-  buildOnlinePodEventKey,
-  buildSalesOrderCompletedKey,
-  createCheckInNotification,
-  createOnlinePodNotification,
-  createSalesOrderCompletedNotification,
+  canUserReceiveSupabaseNotification,
   fireBrowserDesktopNotification,
   getBrowserNotificationPermission,
   getNotificationSubscriptions,
   isBrowserNotificationSupported,
+  isRowClearedByUser,
   loadNotificationPrefs,
-  loadSeenNotificationKeys,
-  loadStoredNotificationFeed,
+  mapSupabaseRowToNotificationItem,
   saveNotificationPrefs,
-  saveSeenNotificationKeys,
-  saveStoredNotificationFeed,
 } from '../utils/realtimeNotifications';
 
-const POLL_INTERVAL_MS = 25_000;
-const VISIBILITY_RESUME_MIN_GAP_MS = 15_000;
 const MAX_FEED_ITEMS = 60;
+const FETCH_LIMIT = 100;
 
 export interface UseRealtimeNotificationsParams {
   isLoggedIn: boolean;
   currentUser: StaffUser | null;
   roleList: RoleDefinition[];
-  sheetsConfig: SheetsConfig;
-  orders: Order[];
-  checkIns: StoreCheckIn[];
-  onFreshOrders?: (freshOrders: Order[]) => void;
+  activeTab?: string;
   onOnlineOrderStatusSynced?: (orderNumber: string, newStatus: OrderStatus) => void;
-  onFreshCheckIns?: (freshCheckIns: StoreCheckIn[]) => void;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
@@ -66,6 +47,8 @@ export interface UseRealtimeNotificationsResult {
   browserPermission: NotificationPermission | 'unsupported';
   isChecking: boolean;
   lastCheckedAt: number | null;
+  schemaMissing: boolean;
+  isSupabaseConfigured: boolean;
   checkNow: () => Promise<void>;
   markAsRead: (id: string) => void;
   markAllAsRead: () => void;
@@ -73,20 +56,14 @@ export interface UseRealtimeNotificationsResult {
   toggleSound: () => void;
   toggleAutoSync: () => void;
   toggleBrowserNotif: () => Promise<void>;
-  markOrderSeenLocally: (order: Order) => void;
-  markCheckInSeenLocally: (ci: StoreCheckIn) => void;
 }
 
 export function useRealtimeNotifications({
   isLoggedIn,
   currentUser,
   roleList,
-  sheetsConfig,
-  orders,
-  checkIns,
-  onFreshOrders,
+  activeTab,
   onOnlineOrderStatusSynced,
-  onFreshCheckIns,
   onShowToast,
 }: UseRealtimeNotificationsParams): UseRealtimeNotificationsResult {
   const userKey = currentUser?.id || currentUser?.email || '';
@@ -97,414 +74,312 @@ export function useRealtimeNotifications({
   );
 
   const [prefs, setPrefs] = useState<NotificationPreferences>(() => loadNotificationPrefs());
-  const [items, setItems] = useState<AppNotificationItem[]>(() =>
-    userKey ? loadStoredNotificationFeed(userKey) : []
-  );
+  const [rawRows, setRawRows] = useState<SupabaseNotificationRow[]>([]);
+  const [userState, setUserState] = useState<SupabaseNotificationUserState | null>(null);
   const [browserPermission, setBrowserPermission] = useState<
     NotificationPermission | 'unsupported'
   >(() => getBrowserNotificationPermission());
   const [isChecking, setIsChecking] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
+  const [schemaMissing, setSchemaMissing] = useState(false);
 
-  const seenKeysRef = useRef<Set<string>>(
-    userKey ? loadSeenNotificationKeys(userKey) : new Set()
-  );
-  const seededRef = useRef<{ orders: boolean; pods: boolean; checkins: boolean }>({
-    orders: false,
-    pods: false,
-    checkins: false,
-  });
+  const channelRef = useRef<RealtimeChannel | null>(null);
   const inFlightRef = useRef(false);
-  const lastPollStartedRef = useRef(0);
   const activeUserKeyRef = useRef(userKey);
-
-  // Latest callbacks in refs to keep polling closure clean & stable
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const roleListRef = useRef(roleList);
+  roleListRef.current = roleList;
+  const subscriptionsRef = useRef(subscriptions);
+  subscriptionsRef.current = subscriptions;
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
-  const sheetsConfigRef = useRef(sheetsConfig);
-  sheetsConfigRef.current = sheetsConfig;
-  const onFreshOrdersRef = useRef(onFreshOrders);
-  onFreshOrdersRef.current = onFreshOrders;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const userStateRef = useRef(userState);
+  userStateRef.current = userState;
   const onOnlineOrderStatusSyncedRef = useRef(onOnlineOrderStatusSynced);
   onOnlineOrderStatusSyncedRef.current = onOnlineOrderStatusSynced;
-  const currentUserRoleRef = useRef(currentUser?.role);
-  currentUserRoleRef.current = currentUser?.role;
-  const onFreshCheckInsRef = useRef(onFreshCheckIns);
-  onFreshCheckInsRef.current = onFreshCheckIns;
   const onShowToastRef = useRef(onShowToast);
   onShowToastRef.current = onShowToast;
 
-  // Reset per-user state when active user changes
+  // Reset state when user changes or logs out
   useEffect(() => {
     activeUserKeyRef.current = userKey;
     if (!userKey) {
-      setItems([]);
-      seenKeysRef.current = new Set();
-      seededRef.current = { orders: false, pods: false, checkins: false };
+      setRawRows([]);
+      setUserState(null);
       setLastCheckedAt(null);
+      setSchemaMissing(false);
       return;
     }
-
-    setItems(loadStoredNotificationFeed(userKey));
-    seenKeysRef.current = loadSeenNotificationKeys(userKey);
-    seededRef.current = { orders: false, pods: false, checkins: false };
     setBrowserPermission(getBrowserNotificationPermission());
   }, [userKey]);
 
-  // Silently pre-seed keys from already-loaded local orders/check-ins so initial hydration never floods
+  const loadFromSupabase = useCallback(async () => {
+    const currentKey = activeUserKeyRef.current;
+    if (!isLoggedIn || !currentKey || !subscriptionsRef.current.hasAny) return;
+    if (!isSupabaseConfigured) return;
+    if (inFlightRef.current) return;
+
+    inFlightRef.current = true;
+    setIsChecking(true);
+    try {
+      const [rows, state] = await Promise.all([
+        fetchRecentNotifications(FETCH_LIMIT),
+        fetchNotificationUserState(currentKey),
+      ]);
+
+      if (activeUserKeyRef.current !== currentKey) return;
+
+      setSchemaMissing(false);
+      setUserState(state);
+      userStateRef.current = state;
+      setRawRows(rows);
+      setLastCheckedAt(Date.now());
+    } catch (err) {
+      if (isSupabaseMissingTableError(err)) {
+        setSchemaMissing(true);
+      } else {
+        console.warn('[Notifications] fetch failed:', err);
+      }
+    } finally {
+      inFlightRef.current = false;
+      setIsChecking(false);
+    }
+  }, [isLoggedIn]);
+
+  // Initial load on login / user change
   useEffect(() => {
-    if (!userKey || !subscriptions.hasAny) return;
-    let mutated = false;
-    if (subscriptions.watchDeliveries && orders.length > 0 && !seededRef.current.orders) {
-      for (const ord of orders) {
-        if (ord.status === 'completed') {
-          const key = buildSalesOrderCompletedKey(ord);
-          if (!seenKeysRef.current.has(key)) {
-            seenKeysRef.current.add(key);
-            mutated = true;
-          }
-        }
+    if (!isLoggedIn || !userKey || !subscriptions.hasAny || !isSupabaseConfigured) return;
+    void loadFromSupabase();
+  }, [isLoggedIn, userKey, subscriptions.hasAny, loadFromSupabase]);
+
+  // Supabase Realtime subscription for instant push + cross-device read-state sync
+  useEffect(() => {
+    if (
+      !isLoggedIn ||
+      !userKey ||
+      !subscriptions.hasAny ||
+      !isSupabaseConfigured ||
+      !prefs.autoSyncEnabled
+    ) {
+      if (channelRef.current) {
+        const sb = getSupabaseClient();
+        if (sb) void sb.removeChannel(channelRef.current);
+        channelRef.current = null;
       }
+      return;
     }
-    if (subscriptions.watchCheckIns && checkIns.length > 0 && !seededRef.current.checkins) {
-      for (const ci of checkIns) {
-        const key = buildCheckInEventKey(ci);
-        if (!seenKeysRef.current.has(key)) {
-          seenKeysRef.current.add(key);
-          mutated = true;
-        }
-      }
-    }
-    if (mutated) {
-      saveSeenNotificationKeys(userKey, seenKeysRef.current);
-    }
-  }, [userKey, subscriptions.hasAny, subscriptions.watchDeliveries, subscriptions.watchCheckIns, orders, checkIns]);
 
-  const markOrderSeenLocally = useCallback(
-    (order: Order) => {
-      if (!activeUserKeyRef.current) return;
-      const key = buildSalesOrderCompletedKey(order);
-      if (!seenKeysRef.current.has(key)) {
-        seenKeysRef.current.add(key);
-        saveSeenNotificationKeys(activeUserKeyRef.current, seenKeysRef.current);
-      }
-    },
-    []
-  );
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
 
-  const markCheckInSeenLocally = useCallback(
-    (ci: StoreCheckIn) => {
-      if (!activeUserKeyRef.current) return;
-      const key = buildCheckInEventKey(ci);
-      if (!seenKeysRef.current.has(key)) {
-        seenKeysRef.current.add(key);
-        saveSeenNotificationKeys(activeUserKeyRef.current, seenKeysRef.current);
-      }
-    },
-    []
-  );
+    const channel = supabase.channel(`app_notifications_user:${userKey}`);
 
-  const runPoll = useCallback(
-    async (options?: { manual?: boolean }) => {
-      const cfg = sheetsConfigRef.current;
-      const currentKey = activeUserKeyRef.current;
-      if (!isLoggedIn || !currentKey || !cfg?.spreadsheetId || !subscriptions.hasAny) {
-        return;
-      }
-      if (inFlightRef.current) return;
-      if (!options?.manual && typeof document !== 'undefined' && document.hidden) {
-        return;
-      }
+    channel
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'app_notifications',
+        },
+        (payload) => {
+          const row = payload.new as SupabaseNotificationRow;
+          if (!row?.id) return;
 
-      inFlightRef.current = true;
-      lastPollStartedRef.current = Date.now();
-      setIsChecking(true);
+          const user = currentUserRef.current;
+          if (
+            !canUserReceiveSupabaseNotification(
+              row,
+              user,
+              roleListRef.current,
+              subscriptionsRef.current
+            )
+          ) {
+            return;
+          }
 
-      try {
-        const tasks: {
-          orders?: Promise<Order[] | null>;
-          pods?: Promise<import('../types').OnlineDeliveryPodRecord[] | null>;
-          checkins?: Promise<StoreCheckIn[] | null>;
-        } = {};
+          if (isRowClearedByUser(row, userStateRef.current)) {
+            return;
+          }
 
-        const salesSpreadsheetId = resolveDomainSpreadsheetId(cfg, 'sales');
-        const onlineOpsSpreadsheetId = resolveDomainSpreadsheetId(cfg, 'onlineOps');
-
-        if (subscriptions.watchDeliveries) {
-          // Sales Motocycle reads exclusively from Total_DB_Online (never Total_DB_Sales)
-          tasks.orders =
-            currentUserRoleRef.current === 'sales_motorcycle'
-              ? Promise.resolve(null)
-              : fetchOrdersFromSheet(cfg).catch(() => null);
-          tasks.pods = onlineOpsSpreadsheetId
-            ? fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => null)
-            : Promise.resolve(null);
-        }
-        if (subscriptions.watchCheckIns) {
-          tasks.checkins = salesSpreadsheetId
-            ? fetchCheckInsFromSheet(salesSpreadsheetId).catch(() => null)
-            : Promise.resolve(null);
-        }
-
-        const [fetchedOrders, fetchedPods, fetchedCheckIns] = await Promise.all([
-          tasks.orders ?? Promise.resolve(null),
-          tasks.pods ?? Promise.resolve(null),
-          tasks.checkins ?? Promise.resolve(null),
-        ]);
-
-        // Abort if user switched/logged out mid-request
-        if (activeUserKeyRef.current !== currentKey) {
-          return;
-        }
-
-        const newlyDetected: AppNotificationItem[] = [];
-        let seenMutated = false;
-        let hasNewCompletedOrder = false;
-        let hasNewCheckIn = false;
-
-        // 1) Sales orders completed
-        if (Array.isArray(fetchedOrders)) {
-          const isBaseline = !seededRef.current.orders;
-          for (const ord of fetchedOrders) {
-            if (ord.status !== 'completed') continue;
-            const key = buildSalesOrderCompletedKey(ord);
-            if (!seenKeysRef.current.has(key)) {
-              seenKeysRef.current.add(key);
-              seenMutated = true;
-              if (!isBaseline) {
-                newlyDetected.push(createSalesOrderCompletedNotification(ord));
-                hasNewCompletedOrder = true;
-              }
+          let isNewEntry = false;
+          setRawRows((prev) => {
+            if (prev.some((r) => r.id === row.id || r.event_key === row.event_key)) {
+              return prev;
             }
-          }
-          seededRef.current.orders = true;
-          if (hasNewCompletedOrder && onFreshOrdersRef.current) {
-            onFreshOrdersRef.current(fetchedOrders);
-          }
-        }
-
-        // 2) Online Delivery PODs (3B completed + 3C deferred/cancelled)
-        if (Array.isArray(fetchedPods)) {
-          const isBaseline = !seededRef.current.pods;
-          for (const pod of fetchedPods) {
-            if (
-              pod.status !== 'completed' &&
-              pod.status !== 'deferred' &&
-              pod.status !== 'cancelled'
-            ) {
-              continue;
-            }
-            const key = buildOnlinePodEventKey(pod);
-            if (!seenKeysRef.current.has(key)) {
-              seenKeysRef.current.add(key);
-              seenMutated = true;
-              if (!isBaseline) {
-                newlyDetected.push(createOnlinePodNotification(pod));
-                if (pod.orderNumber && onOnlineOrderStatusSyncedRef.current) {
-                  onOnlineOrderStatusSyncedRef.current(
-                    pod.orderNumber,
-                    mapOnlineStatusToSalesStatus(pod.status)
-                  );
-                }
-              }
-            }
-          }
-          seededRef.current.pods = true;
-        }
-
-        // 3) Store Check-ins
-        if (Array.isArray(fetchedCheckIns)) {
-          const isBaseline = !seededRef.current.checkins;
-          for (const ci of fetchedCheckIns) {
-            const key = buildCheckInEventKey(ci);
-            if (!seenKeysRef.current.has(key)) {
-              seenKeysRef.current.add(key);
-              seenMutated = true;
-              if (
-                !isBaseline &&
-                isOwnerInUserScope(
-                  currentUser,
-                  'sales',
-                  { id: ci.salespersonId, name: ci.salespersonName },
-                  undefined,
-                  roleList
-                )
-              ) {
-                newlyDetected.push(createCheckInNotification(ci));
-                hasNewCheckIn = true;
-              }
-            }
-          }
-          seededRef.current.checkins = true;
-          if (hasNewCheckIn && onFreshCheckInsRef.current) {
-            onFreshCheckInsRef.current(fetchedCheckIns);
-          }
-        }
-
-        if (seenMutated) {
-          saveSeenNotificationKeys(currentKey, seenKeysRef.current);
-        }
-
-        if (newlyDetected.length > 0) {
-          // Sort newest first
-          newlyDetected.sort((a, b) => {
-            const ta = Date.parse(a.timestamp) || 0;
-            const tb = Date.parse(b.timestamp) || 0;
-            return tb - ta;
+            isNewEntry = true;
+            return [row, ...prev].slice(0, FETCH_LIMIT);
           });
 
-          setItems((prev) => {
-            const existingIds = new Set(prev.map((item) => item.id));
-            const uniqueNew = newlyDetected.filter((item) => !existingIds.has(item.id));
-            if (uniqueNew.length === 0) return prev;
-            const merged = [...uniqueNew, ...prev].slice(0, MAX_FEED_ITEMS);
-            saveStoredNotificationFeed(currentKey, merged);
-            return merged;
-          });
+          setLastCheckedAt(Date.now());
+
+          // Sync live online delivery status back to open sales orders state if applicable
+          if (
+            (row.event_type === 'online_pod_completed' || row.event_type === 'online_pod_issue') &&
+            row.metadata &&
+            typeof row.metadata.orderNumber === 'string' &&
+            typeof row.metadata.onlineStatus === 'string' &&
+            onOnlineOrderStatusSyncedRef.current
+          ) {
+            onOnlineOrderStatusSyncedRef.current(
+              row.metadata.orderNumber,
+              mapOnlineStatusToSalesStatus(row.metadata.onlineStatus as any)
+            );
+          }
+
+          // Skip alert sound/toast if already deduplicated or if chatting right inside chat_lounge
+          if (!isNewEntry) return;
+          if (row.event_type === 'chat_message' && activeTabRef.current === 'chat_lounge') {
+            return;
+          }
 
           const activePrefs = prefsRef.current;
 
-          // Sound chime
           if (activePrefs.soundEnabled) {
-            const hasWarning = newlyDetected.some((n) => n.severity === 'warning');
-            playNotificationChime(hasWarning ? 'alert' : 'success');
+            playNotificationChime(row.severity === 'warning' ? 'alert' : 'success');
           }
 
-          // In-app toast (summarized if >= 2 to avoid spam)
           if (onShowToastRef.current) {
-            if (newlyDetected.length === 1) {
-              const only = newlyDetected[0];
-              const toastType =
-                only.type === 'online_pod_issue'
-                  ? 'error'
-                  : only.severity === 'success'
-                  ? 'success'
-                  : 'info';
-              onShowToastRef.current(toastType, only.title, only.subtitle);
-            } else {
-              const first = newlyDetected[0];
-              const hasIssue = newlyDetected.some((n) => n.type === 'online_pod_issue');
-              onShowToastRef.current(
-                hasIssue ? 'error' : 'info',
-                `แจ้งเตือนใหม่ ${newlyDetected.length} รายการ`,
-                `${first.title} และอีก ${newlyDetected.length - 1} รายการ`
-              );
-            }
+            const toastType =
+              row.event_type === 'online_pod_issue'
+                ? 'error'
+                : row.severity === 'success'
+                ? 'success'
+                : 'info';
+            onShowToastRef.current(toastType, row.title, row.subtitle);
           }
 
-          // Optional browser notification (user opted in)
           if (
             activePrefs.browserNotifEnabled &&
             getBrowserNotificationPermission() === 'granted'
           ) {
-            if (newlyDetected.length === 1) {
-              const only = newlyDetected[0];
-              fireBrowserDesktopNotification(only.title, only.subtitle, only.id);
-            } else {
-              const first = newlyDetected[0];
-              fireBrowserDesktopNotification(
-                `แจ้งเตือนใหม่ ${newlyDetected.length} รายการ`,
-                `${first.title} และอีก ${newlyDetected.length - 1} รายการ`,
-                `iora-batch-${Date.now()}`
-              );
+            fireBrowserDesktopNotification(row.title, row.subtitle, row.id);
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'app_notification_user_state',
+          filter: `user_id=eq.${userKey}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const nextState = payload.new as SupabaseNotificationUserState;
+            if (nextState?.user_id === userKey) {
+              const normalized: SupabaseNotificationUserState = {
+                user_id: nextState.user_id,
+                read_ids: Array.isArray(nextState.read_ids) ? nextState.read_ids.map(String) : [],
+                read_all_before: nextState.read_all_before || null,
+                cleared_before: nextState.cleared_before || null,
+                updated_at: nextState.updated_at || null,
+              };
+              setUserState(normalized);
+              userStateRef.current = normalized;
             }
           }
         }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          // Reconcile state cleanly after reconnect
+          void loadFromSupabase();
+        }
+      });
 
-        setLastCheckedAt(Date.now());
-      } finally {
-        inFlightRef.current = false;
-        setIsChecking(false);
-      }
-    },
-    [isLoggedIn, subscriptions.hasAny, subscriptions.watchDeliveries, subscriptions.watchCheckIns]
-  );
-
-  // Initial silent baseline poll + 25s interval + visibilitychange resume
-  useEffect(() => {
-    if (!isLoggedIn || !userKey || !sheetsConfig?.spreadsheetId || !subscriptions.hasAny) {
-      return;
-    }
-
-    // Establish silent remote baseline shortly after login so first tick is ready
-    const bootstrapTimer = window.setTimeout(() => {
-      void runPoll();
-    }, 2500);
-
-    let intervalId: number | null = null;
-    if (prefs.autoSyncEnabled) {
-      intervalId = window.setInterval(() => {
-        if (typeof document !== 'undefined' && document.hidden) return;
-        void runPoll();
-      }, POLL_INTERVAL_MS);
-    }
-
-    const handleVisibilityChange = () => {
-      if (typeof document === 'undefined' || document.hidden) return;
-      if (!prefsRef.current.autoSyncEnabled) return;
-      const elapsed = Date.now() - lastPollStartedRef.current;
-      if (elapsed >= VISIBILITY_RESUME_MIN_GAP_MS) {
-        void runPoll();
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
+    channelRef.current = channel;
 
     return () => {
-      window.clearTimeout(bootstrapTimer);
-      if (intervalId !== null) window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      void supabase.removeChannel(channel);
+      if (channelRef.current === channel) {
+        channelRef.current = null;
+      }
     };
-  }, [
-    isLoggedIn,
-    userKey,
-    sheetsConfig?.spreadsheetId,
-    sheetsConfig?.salesSpreadsheetId,
-    sheetsConfig?.onlineOpsSpreadsheetId,
-    subscriptions.hasAny,
-    prefs.autoSyncEnabled,
-    runPoll,
-  ]);
+  }, [isLoggedIn, userKey, subscriptions.hasAny, prefs.autoSyncEnabled, loadFromSupabase]);
+
+  // Derived filtered + read-mapped feed
+  const items = useMemo<AppNotificationItem[]>(() => {
+    if (!currentUser || !subscriptions.hasAny) return [];
+    const result: AppNotificationItem[] = [];
+    for (const row of rawRows) {
+      if (isRowClearedByUser(row, userState)) continue;
+      if (!canUserReceiveSupabaseNotification(row, currentUser, roleList, subscriptions)) continue;
+      result.push(mapSupabaseRowToNotificationItem(row, userState));
+      if (result.length >= MAX_FEED_ITEMS) break;
+    }
+    return result;
+  }, [rawRows, userState, currentUser, roleList, subscriptions]);
 
   const checkNow = useCallback(async () => {
-    await runPoll({ manual: true });
-  }, [runPoll]);
+    await loadFromSupabase();
+  }, [loadFromSupabase]);
 
-  const markAsRead = useCallback((id: string) => {
-    setItems((prev) => {
-      let changed = false;
-      const next = prev.map((item) => {
-        if (item.id === id && !item.read) {
-          changed = true;
-          return { ...item, read: true };
-        }
-        return item;
-      });
-      if (changed && activeUserKeyRef.current) {
-        saveStoredNotificationFeed(activeUserKeyRef.current, next);
-      }
-      return changed ? next : prev;
-    });
-  }, []);
-
-  const markAllAsRead = useCallback(() => {
-    setItems((prev) => {
-      const hasUnread = prev.some((i) => !i.read);
-      if (!hasUnread) return prev;
-      const next = prev.map((i) => ({ ...i, read: true }));
-      if (activeUserKeyRef.current) {
-        saveStoredNotificationFeed(activeUserKeyRef.current, next);
-      }
-      return next;
-    });
-  }, []);
-
-  const clearAll = useCallback(() => {
-    setItems([]);
-    if (activeUserKeyRef.current) {
-      saveStoredNotificationFeed(activeUserKeyRef.current, []);
+  const persistUserState = useCallback((nextState: SupabaseNotificationUserState) => {
+    setUserState(nextState);
+    userStateRef.current = nextState;
+    if (isSupabaseConfigured) {
+      void upsertNotificationUserState(nextState);
     }
   }, []);
+
+  const markAsRead = useCallback(
+    (id: string) => {
+      const uid = activeUserKeyRef.current;
+      if (!uid || !id) return;
+      const cur = userStateRef.current || {
+        user_id: uid,
+        read_ids: [],
+        read_all_before: null,
+        cleared_before: null,
+      };
+      if (cur.read_ids.includes(id)) return;
+      persistUserState({
+        ...cur,
+        user_id: uid,
+        read_ids: [...cur.read_ids, id].slice(-120),
+      });
+    },
+    [persistUserState]
+  );
+
+  const markAllAsRead = useCallback(() => {
+    const uid = activeUserKeyRef.current;
+    if (!uid) return;
+    const cur = userStateRef.current || {
+      user_id: uid,
+      read_ids: [],
+      read_all_before: null,
+      cleared_before: null,
+    };
+    const latestTs = rawRows[0]?.created_at || new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    const effectiveTs = Date.parse(latestTs) > Date.parse(nowIso) ? latestTs : nowIso;
+    persistUserState({
+      ...cur,
+      user_id: uid,
+      read_all_before: effectiveTs,
+      read_ids: [],
+    });
+  }, [persistUserState, rawRows]);
+
+  const clearAll = useCallback(() => {
+    const uid = activeUserKeyRef.current;
+    if (!uid) return;
+    const latestTs = rawRows[0]?.created_at || new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    const effectiveTs = Date.parse(latestTs) > Date.parse(nowIso) ? latestTs : nowIso;
+    persistUserState({
+      user_id: uid,
+      read_ids: [],
+      read_all_before: effectiveTs,
+      cleared_before: effectiveTs,
+    });
+  }, [persistUserState, rawRows]);
 
   const toggleSound = useCallback(() => {
     setPrefs((prev) => {
@@ -583,7 +458,7 @@ export function useRealtimeNotifications({
     onShowToastRef.current?.(
       'success',
       'เปิดแจ้งเตือนมุมจอแล้ว',
-      'ระบบจะแจ้งเตือนเมื่อมีออเดอร์จัดส่งสำเร็จหรือเช็คอินใหม่แม้สลับแท็บอยู่'
+      'ระบบจะแจ้งเตือนทันทีเมื่อมีรายการใหม่เข้ามาแม้สลับแท็บอยู่'
     );
   }, []);
 
@@ -600,6 +475,8 @@ export function useRealtimeNotifications({
     browserPermission,
     isChecking,
     lastCheckedAt,
+    schemaMissing,
+    isSupabaseConfigured,
     checkNow,
     markAsRead,
     markAllAsRead,
@@ -607,7 +484,5 @@ export function useRealtimeNotifications({
     toggleSound,
     toggleAutoSync,
     toggleBrowserNotif,
-    markOrderSeenLocally,
-    markCheckInSeenLocally,
   };
 }

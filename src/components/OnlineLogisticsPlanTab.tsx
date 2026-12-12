@@ -169,6 +169,11 @@ import {
 import { CarryoverPullBanner, PriorDayCarryoverGroup } from './CarryoverPullBanner';
 import { OnlineRolloverModal } from './OnlineRolloverModal';
 import { TotalEmblem } from './TotalLogo';
+import { publishNotificationToSupabase } from '../services/notificationService';
+import {
+  buildOnlinePodNotificationPayload,
+  buildShopeeTaxImportNotificationPayload,
+} from '../utils/realtimeNotifications';
 import {
   isPriorDateWithinWindow,
   isUnfinishedOnlineStatus,
@@ -2236,6 +2241,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         sheetsAdded,
         sheetsUpdated,
       });
+
+      if (parsed.records.length > 0) {
+        void publishNotificationToSupabase(
+          buildShopeeTaxImportNotificationPayload({
+            count: parsed.records.length,
+            matchedCount: matchedInCurrentPlan,
+            fileName: parsed.fileName,
+            actor: currentUser,
+          })
+        );
+      }
 
       onShowToast?.(
         'success',
@@ -6096,6 +6112,27 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             ? 'delivering'
             : 'pending';
         onSalesOrderStatusSynced?.(order.orderNumber, mappedSalesStatus);
+      }
+      if (newStatus === 'completed') {
+        void publishNotificationToSupabase(
+          buildOnlinePodNotificationPayload(
+            {
+              id: `plan-${order.orderNumber}`,
+              planDate: selectedPlanDate,
+              orderNumber: order.orderNumber,
+              platform: order.platform,
+              recipientName: order.recipientName,
+              totalPacks: order.totalPacks,
+              assignedRoute: order.assignedRoute || '',
+              driverName: order.assignedDriver || currentUser?.name || 'แอดมินจัดส่ง',
+              status: 'completed',
+              statusLabel: 'จัดส่งสำเร็จ',
+              deliveredAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+            currentUser
+          )
+        );
       }
       await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       onShowToast?.(

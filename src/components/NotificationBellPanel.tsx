@@ -1,15 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  AtSign,
   Bell,
   BellOff,
   BellRing,
+  Check,
   CheckCheck,
   CheckCircle2,
   ChevronRight,
-  Clock,
+  Copy,
+  Database,
+  FileText,
   MapPin,
+  MessageSquare,
+  Pin,
+  Radio,
+  Receipt,
   RefreshCw,
+  ShoppingBag,
   Trash2,
   Volume2,
   VolumeX,
@@ -17,11 +26,93 @@ import {
 } from 'lucide-react';
 import {
   AppNotificationItem,
+  NotificationFilterCategory,
   NotificationPreferences,
   NotificationSubscriptions,
+  getNotificationCategoryForType,
 } from '../utils/realtimeNotifications';
 
-type FilterCategory = 'all' | 'delivery' | 'checkin';
+const NOTIFICATIONS_SCHEMA_SQL = `-- TOTAL Solution — Realtime Notification Center (Supabase Schema)
+create extension if not exists pgcrypto;
+
+create table if not exists public.app_notifications (
+  id uuid primary key default gen_random_uuid(),
+  event_key text not null unique,
+  event_type text not null check (
+    event_type in (
+      'new_order', 'sales_order_completed', 'online_pod_completed',
+      'online_pod_issue', 'new_checkin', 'tax_invoice_request',
+      'transfer_slip_uploaded', 'chat_message'
+    )
+  ),
+  severity text not null default 'info' check (severity in ('success', 'warning', 'info')),
+  category_label text not null,
+  title text not null check (char_length(title) <= 220),
+  subtitle text not null default '' check (char_length(subtitle) <= 400),
+  actor_id text,
+  actor_name text not null default 'ระบบ',
+  target_tab text not null check (
+    target_tab in ('orders', 'online_delivery', 'checkin', 'sales_billing', 'hired_transfer_slips', 'chat_lounge')
+  ),
+  reference_id text,
+  scope_owner_id text,
+  scope_owner_name text,
+  target_user_ids text[],
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_app_notifications_created_at
+  on public.app_notifications (created_at desc);
+
+create table if not exists public.app_notification_user_state (
+  user_id text primary key check (char_length(trim(user_id)) > 0),
+  read_ids text[] not null default '{}'::text[],
+  read_all_before timestamptz,
+  cleared_before timestamptz,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.app_notifications enable row level security;
+alter table public.app_notification_user_state enable row level security;
+
+drop policy if exists "app_notifications_select_all" on public.app_notifications;
+create policy "app_notifications_select_all" on public.app_notifications for select using (true);
+
+drop policy if exists "app_notifications_insert_valid" on public.app_notifications;
+create policy "app_notifications_insert_valid" on public.app_notifications for insert
+  with check (char_length(trim(event_key)) > 0 and char_length(trim(title)) > 0);
+
+drop policy if exists "app_notif_user_state_select_all" on public.app_notification_user_state;
+create policy "app_notif_user_state_select_all" on public.app_notification_user_state for select using (true);
+
+drop policy if exists "app_notif_user_state_insert_valid" on public.app_notification_user_state;
+create policy "app_notif_user_state_insert_valid" on public.app_notification_user_state for insert
+  with check (char_length(trim(user_id)) > 0);
+
+drop policy if exists "app_notif_user_state_update_valid" on public.app_notification_user_state;
+create policy "app_notif_user_state_update_valid" on public.app_notification_user_state for update
+  using (char_length(trim(user_id)) > 0) with check (char_length(trim(user_id)) > 0);
+
+alter table public.app_notifications replica identity full;
+alter table public.app_notification_user_state replica identity full;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'app_notifications'
+  ) then
+    alter publication supabase_realtime add table public.app_notifications;
+  end if;
+
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'app_notification_user_state'
+  ) then
+    alter publication supabase_realtime add table public.app_notification_user_state;
+  end if;
+end $$;`;
 
 interface NotificationBellPanelProps {
   subscriptions: NotificationSubscriptions;
@@ -31,6 +122,8 @@ interface NotificationBellPanelProps {
   browserPermission: NotificationPermission | 'unsupported';
   isChecking: boolean;
   lastCheckedAt: number | null;
+  schemaMissing?: boolean;
+  isSupabaseConfigured?: boolean;
   onCheckNow: () => void;
   onSelectNotification: (item: AppNotificationItem) => void;
   onMarkAllAsRead: () => void;
@@ -41,7 +134,7 @@ interface NotificationBellPanelProps {
 }
 
 function formatClockThai(epochMs: number | null): string {
-  if (!epochMs) return 'รอเช็กครั้งแรก';
+  if (!epochMs) return 'พร้อมรับแจ้งเตือน';
   return new Date(epochMs).toLocaleTimeString('th-TH', {
     hour: '2-digit',
     minute: '2-digit',
@@ -57,6 +150,8 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
   browserPermission,
   isChecking,
   lastCheckedAt,
+  schemaMissing = false,
+  isSupabaseConfigured = true,
   onCheckNow,
   onSelectNotification,
   onMarkAllAsRead,
@@ -66,7 +161,8 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
   onToggleBrowserNotif,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [filter, setFilter] = useState<FilterCategory>('all');
+  const [filter, setFilter] = useState<NotificationFilterCategory>('all');
+  const [copiedSql, setCopiedSql] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Close on outside click & Escape key
@@ -93,37 +189,130 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
   }, [isOpen]);
 
   const counts = useMemo(() => {
-    let delivery = 0;
-    let checkin = 0;
+    const map: Record<NotificationFilterCategory, number> = {
+      all: items.length,
+      orders: 0,
+      delivery: 0,
+      checkin: 0,
+      docs: 0,
+      chat: 0,
+    };
     for (const item of items) {
-      if (item.type === 'new_checkin') checkin += 1;
-      else delivery += 1;
+      const cat = getNotificationCategoryForType(item.type);
+      map[cat] += 1;
     }
-    return { all: items.length, delivery, checkin };
+    return map;
   }, [items]);
+
+  const availableTabs = useMemo(() => {
+    const tabs: Array<{ id: NotificationFilterCategory; label: string; count: number }> = [
+      { id: 'all', label: 'ทั้งหมด', count: counts.all },
+    ];
+    if (subscriptions.watchOrders) {
+      tabs.push({ id: 'orders', label: 'ออเดอร์', count: counts.orders });
+    }
+    if (subscriptions.watchDeliveries) {
+      tabs.push({ id: 'delivery', label: 'จัดส่ง', count: counts.delivery });
+    }
+    if (subscriptions.watchCheckIns) {
+      tabs.push({ id: 'checkin', label: 'เช็คอิน', count: counts.checkin });
+    }
+    if (subscriptions.watchTaxInvoices || subscriptions.watchTransferSlips) {
+      tabs.push({ id: 'docs', label: 'เอกสาร/สลิป', count: counts.docs });
+    }
+    if (subscriptions.watchChat) {
+      tabs.push({ id: 'chat', label: 'แชท', count: counts.chat });
+    }
+    return tabs;
+  }, [subscriptions, counts]);
 
   const filteredItems = useMemo(() => {
     if (filter === 'all') return items;
-    if (filter === 'checkin') return items.filter((i) => i.type === 'new_checkin');
-    return items.filter((i) => i.type !== 'new_checkin');
+    return items.filter((i) => getNotificationCategoryForType(i.type) === filter);
   }, [items, filter]);
 
   if (!subscriptions.hasAny) {
     return null;
   }
 
-  const showCategoryTabs = subscriptions.watchDeliveries && subscriptions.watchCheckIns;
-
-  const scopeSummary =
-    subscriptions.watchDeliveries && subscriptions.watchCheckIns
-      ? 'ออเดอร์จัดส่งสำเร็จ · เลื่อนส่ง · เช็คอินใหม่'
-      : subscriptions.watchDeliveries
-      ? 'ออเดอร์จัดส่งสำเร็จ · เลื่อนส่ง/ยกเลิก'
-      : 'รายการเช็คอินร้านค้าใหม่';
+  const scopeParts: string[] = [];
+  if (subscriptions.watchOrders) scopeParts.push('ออเดอร์ใหม่');
+  if (subscriptions.watchDeliveries) scopeParts.push('จัดส่ง');
+  if (subscriptions.watchCheckIns) scopeParts.push('เช็คอิน');
+  if (subscriptions.watchTaxInvoices) scopeParts.push('ใบกำกับภาษี');
+  if (subscriptions.watchTransferSlips) scopeParts.push('สลิปโอน');
+  if (subscriptions.watchChat) scopeParts.push('ห้องแชท');
+  const scopeSummary = scopeParts.join(' · ');
 
   const handleRowClick = (item: AppNotificationItem) => {
     setIsOpen(false);
     onSelectNotification(item);
+  };
+
+  const handleCopySql = async () => {
+    try {
+      await navigator.clipboard.writeText(NOTIFICATIONS_SCHEMA_SQL);
+      setCopiedSql(true);
+      window.setTimeout(() => setCopiedSql(false), 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const renderItemVisual = (item: AppNotificationItem) => {
+    switch (item.type) {
+      case 'new_order':
+        return {
+          boxClass: 'bg-blue-50 text-blue-600',
+          icon: <ShoppingBag className="w-[18px] h-[18px]" />,
+        };
+      case 'online_pod_issue':
+        return {
+          boxClass: 'bg-amber-50 text-amber-600',
+          icon: <AlertTriangle className="w-[18px] h-[18px]" />,
+        };
+      case 'new_checkin':
+        return {
+          boxClass:
+            item.severity === 'warning'
+              ? 'bg-amber-50 text-amber-600'
+              : 'bg-indigo-50 text-indigo-600',
+          icon: <MapPin className="w-[18px] h-[18px]" />,
+        };
+      case 'tax_invoice_request':
+        return {
+          boxClass: 'bg-rose-50 text-rose-600',
+          icon: <FileText className="w-[18px] h-[18px]" />,
+        };
+      case 'transfer_slip_uploaded':
+        return {
+          boxClass: 'bg-teal-50 text-teal-600',
+          icon: <Receipt className="w-[18px] h-[18px]" />,
+        };
+      case 'chat_message': {
+        const isPinned = Boolean(item.metadata?.isPinned);
+        const isMention = Boolean(item.metadata?.isMention);
+        return {
+          boxClass: isPinned
+            ? 'bg-amber-50 text-amber-600'
+            : 'bg-violet-50 text-violet-600',
+          icon: isPinned ? (
+            <Pin className="w-[18px] h-[18px]" />
+          ) : isMention ? (
+            <AtSign className="w-[18px] h-[18px]" />
+          ) : (
+            <MessageSquare className="w-[18px] h-[18px]" />
+          ),
+        };
+      }
+      case 'sales_order_completed':
+      case 'online_pod_completed':
+      default:
+        return {
+          boxClass: 'bg-emerald-50 text-emerald-600',
+          icon: <CheckCircle2 className="w-[18px] h-[18px]" />,
+        };
+    }
   };
 
   return (
@@ -169,7 +358,7 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
           id="notification-center-panel"
           role="dialog"
           aria-label="ศูนย์แจ้งเตือน"
-          className="fixed inset-x-3 top-16 z-50 lg:absolute lg:inset-x-auto lg:right-0 lg:top-full lg:mt-2 lg:w-[404px] bg-white rounded-2xl border border-slate-200/90 shadow-xl shadow-slate-900/15 overflow-hidden flex flex-col max-h-[78dvh] lg:max-h-[560px]"
+          className="fixed inset-x-3 top-16 z-50 lg:absolute lg:inset-x-auto lg:right-0 lg:top-full lg:mt-2 lg:w-[420px] bg-white rounded-2xl border border-slate-200/90 shadow-xl shadow-slate-900/15 overflow-hidden flex flex-col max-h-[78dvh] lg:max-h-[580px]"
         >
           {/* Panel Header */}
           <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-slate-100">
@@ -189,11 +378,11 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
                 type="button"
                 onClick={onCheckNow}
                 disabled={isChecking}
-                title="ดึงข้อมูลแจ้งเตือนล่าสุดทันที"
+                title="โหลดรายการแจ้งเตือนล่าสุด"
                 className="h-8 px-2.5 rounded-lg text-[12px] font-semibold text-slate-700 hover:bg-slate-100 active:bg-slate-200/70 disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin text-indigo-600' : ''}`} />
-                <span>เช็กตอนนี้</span>
+                <span>รีเฟรช</span>
               </button>
 
               {unreadCount > 0 && (
@@ -276,35 +465,33 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
                     ? 'bg-white text-emerald-700 border border-emerald-200/80 shadow-2xs'
                     : 'text-slate-400 hover:text-slate-600 hover:bg-slate-200/50'
                 }`}
-                title={prefs.autoSyncEnabled ? 'พักการดึงข้อมูลอัตโนมัติ' : 'เปิดดึงข้อมูลอัตโนมัติทุก 25 วินาที'}
+                title={
+                  prefs.autoSyncEnabled
+                    ? 'พักการรับแจ้งเตือนแบบเรียลไทม์ชั่วคราว'
+                    : 'เปิดรับแจ้งเตือนแบบเรียลไทม์'
+                }
               >
-                <Clock className="w-3.5 h-3.5" />
-                <span>{prefs.autoSyncEnabled ? 'อัตโนมัติ 25วิ' : 'ปิดอัตโนมัติ'}</span>
+                <Radio className="w-3.5 h-3.5" />
+                <span>{prefs.autoSyncEnabled ? 'เรียลไทม์' : 'พักแจ้งเตือน'}</span>
               </button>
             </div>
 
             <span className="text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
-              {isChecking ? 'กำลังเช็ก...' : formatClockThai(lastCheckedAt)}
+              {isChecking ? 'กำลังโหลด...' : formatClockThai(lastCheckedAt)}
             </span>
           </div>
 
-          {/* Category Filter Tabs (only when user watches both deliveries and check-ins) */}
-          {showCategoryTabs && (
-            <div className="px-3.5 pt-2.5 pb-1.5 flex items-center gap-1 border-b border-slate-100">
-              {(
-                [
-                  { id: 'all', label: 'ทั้งหมด', count: counts.all },
-                  { id: 'delivery', label: 'จัดส่ง', count: counts.delivery },
-                  { id: 'checkin', label: 'เช็คอิน', count: counts.checkin },
-                ] as const
-              ).map((tab) => {
+          {/* Category Filter Tabs */}
+          {availableTabs.length > 2 && !schemaMissing && isSupabaseConfigured && (
+            <div className="px-3 pt-2.5 pb-2 flex items-center gap-1 overflow-x-auto border-b border-slate-100">
+              {availableTabs.map((tab) => {
                 const active = filter === tab.id;
                 return (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => setFilter(tab.id)}
-                    className={`h-8 px-3 rounded-lg text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                    className={`h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                       active
                         ? 'bg-slate-900 text-white'
                         : 'text-slate-600 hover:bg-slate-100'
@@ -320,7 +507,58 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
 
           {/* Notification Feed List */}
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-            {filteredItems.length === 0 ? (
+            {!isSupabaseConfigured ? (
+              <div className="px-5 py-8 text-center">
+                <div className="w-11 h-11 rounded-2xl bg-slate-100 text-slate-500 mx-auto mb-3 flex items-center justify-center">
+                  <Database className="w-5 h-5" />
+                </div>
+                <p className="text-[13px] font-semibold text-slate-800">
+                  ยังไม่ได้ตั้งค่าการเชื่อมต่อ Supabase
+                </p>
+                <p className="text-[12px] text-slate-500 mt-1 leading-relaxed">
+                  ตั้งค่า VITE_SUPABASE_URL และ VITE_SUPABASE_ANON_KEY เพื่อเปิดรับแจ้งเตือนแบบเรียลไทม์
+                </p>
+              </div>
+            ) : schemaMissing ? (
+              <div className="px-5 py-6 text-center">
+                <div className="w-11 h-11 rounded-2xl bg-amber-50 text-amber-600 mx-auto mb-3 flex items-center justify-center">
+                  <Database className="w-5 h-5" />
+                </div>
+                <p className="text-[13px] font-bold text-slate-800">
+                  พร้อมใช้งานแล้ว — เหลือรัน SQL สร้างตารางแจ้งเตือน
+                </p>
+                <p className="text-[12px] text-slate-500 mt-1 leading-relaxed">
+                  คัดลอกสคริปต์ด้านล่างไปวางใน Supabase SQL Editor (โปรเจกต์เดียวกับห้องแชท) แล้วกด Run จากนั้นกดรีเฟรช
+                </p>
+                <div className="mt-4 flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySql()}
+                    className="h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    {copiedSql ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>คัดลอก SQL แล้ว</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>คัดลอก SQL สร้างตารางแจ้งเตือน</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onCheckNow}
+                    className="h-9 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>ลองใหม่</span>
+                  </button>
+                </div>
+              </div>
+            ) : filteredItems.length === 0 ? (
               <div className="px-6 py-10 text-center">
                 <div className="w-11 h-11 rounded-2xl bg-slate-100 text-slate-400 mx-auto mb-3 flex items-center justify-center">
                   <Bell className="w-5 h-5" />
@@ -329,21 +567,12 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
                   ยังไม่มีการแจ้งเตือนใหม่
                 </p>
                 <p className="text-[12px] text-slate-500 mt-1 leading-relaxed">
-                  ระบบจะแจ้งเตือนอัตโนมัติเมื่อมีรายการใหม่ ({scopeSummary})
+                  ระบบจะแจ้งเตือนทันทีเมื่อมีรายการใหม่ ({scopeSummary})
                 </p>
               </div>
             ) : (
               filteredItems.map((item) => {
-                const isIssue = item.type === 'online_pod_issue';
-                const isCheckIn = item.type === 'new_checkin';
-
-                const iconBoxClass = isIssue
-                  ? 'bg-amber-50 text-amber-600'
-                  : isCheckIn
-                  ? item.severity === 'warning'
-                    ? 'bg-amber-50 text-amber-600'
-                    : 'bg-indigo-50 text-indigo-600'
-                  : 'bg-emerald-50 text-emerald-600';
+                const visual = renderItemVisual(item);
 
                 return (
                   <button
@@ -357,15 +586,9 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
                     }`}
                   >
                     <div
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${iconBoxClass}`}
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${visual.boxClass}`}
                     >
-                      {isIssue ? (
-                        <AlertTriangle className="w-[18px] h-[18px]" />
-                      ) : isCheckIn ? (
-                        <MapPin className="w-[18px] h-[18px]" />
-                      ) : (
-                        <CheckCircle2 className="w-[18px] h-[18px]" />
-                      )}
+                      {visual.icon}
                     </div>
 
                     <div className="flex-1 min-w-0">

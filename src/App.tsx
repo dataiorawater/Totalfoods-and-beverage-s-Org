@@ -166,7 +166,14 @@ import { ConfirmModal } from './components/ConfirmModal';
 import { UserAvatar } from './components/UserAvatar';
 import { NotificationBellPanel } from './components/NotificationBellPanel';
 import { useRealtimeNotifications } from './hooks/useRealtimeNotifications';
-import { AppNotificationItem } from './utils/realtimeNotifications';
+import {
+  AppNotificationItem,
+  buildCheckInNotificationPayload,
+  buildNewOrderNotificationPayload,
+  buildOrderTaxInvoiceNotificationPayload,
+  buildSalesOrderCompletedNotificationPayload,
+} from './utils/realtimeNotifications';
+import { publishNotificationToSupabase } from './services/notificationService';
 import { ChatLoungeProvider } from './contexts/ChatLoungeContext';
 import { ChatMiniPlayerBar } from './components/ChatMiniPlayerBar';
 
@@ -1168,43 +1175,12 @@ export default function App() {
     []
   );
 
-  const handleFreshOrdersFromNotif = useCallback(
-    (freshOrders: Order[]) => {
-      if (currentUser?.role === 'sales_motorcycle') return;
-      if (!Array.isArray(freshOrders) || freshOrders.length === 0) return;
-      setOrders((prev) => {
-        const existingOnlinePlanOrders = prev.filter((o) => isStoredInOnlinePlanOrder(o));
-        return (
-          mergeOrdersWithOnlineMotocycle(
-            freshOrders,
-            existingOnlinePlanOrders,
-            currentUser?.role
-          ) || sanitizeOrderData(freshOrders)
-        );
-      });
-    },
-    [currentUser?.role, mergeOrdersWithOnlineMotocycle]
-  );
-
-  const handleFreshCheckInsFromNotif = useCallback((freshCheckIns: StoreCheckIn[]) => {
-    if (!Array.isArray(freshCheckIns)) return;
-    setCheckIns((prev) => {
-      const freshIds = new Set(freshCheckIns.map((c) => c.id));
-      const pendingLocal = prev.filter((c) => c.syncedToSheets === false && !freshIds.has(c.id));
-      return [...pendingLocal, ...freshCheckIns];
-    });
-  }, []);
-
   const realtimeNotifications = useRealtimeNotifications({
     isLoggedIn,
     currentUser,
     roleList,
-    sheetsConfig,
-    orders,
-    checkIns,
-    onFreshOrders: handleFreshOrdersFromNotif,
+    activeTab,
     onOnlineOrderStatusSynced: handleSalesOrderStatusSyncedFromOnline,
-    onFreshCheckIns: handleFreshCheckInsFromNotif,
     onShowToast: showToast,
   });
 
@@ -1248,6 +1224,26 @@ export default function App() {
       }
       if (item.targetTab === 'checkin') {
         handleSelectTab('checkin');
+        return;
+      }
+      if (item.targetTab === 'sales_billing') {
+        if (canAccessTab(currentUser, 'sales_billing', roleList)) {
+          handleSelectTab('sales_billing');
+        } else {
+          handleSelectTab('orders');
+        }
+        return;
+      }
+      if (item.targetTab === 'hired_transfer_slips') {
+        if (canAccessTab(currentUser, 'hired_transfer_slips', roleList)) {
+          handleSelectTab('hired_transfer_slips');
+        }
+        return;
+      }
+      if (item.targetTab === 'chat_lounge') {
+        if (canAccessTab(currentUser, 'chat_lounge', roleList)) {
+          handleSelectTab('chat_lounge');
+        }
       }
     },
     [realtimeNotifications, handleSelectTab, orders, currentUser, roleList]
@@ -2502,6 +2498,14 @@ export default function App() {
       source: 'OrderFormModal',
     });
 
+    // Publish realtime notification to Supabase
+    void publishNotificationToSupabase(buildNewOrderNotificationPayload(newOrder, currentUser));
+    if (newOrder.requireTaxInvoice) {
+      void publishNotificationToSupabase(
+        buildOrderTaxInvoiceNotificationPayload(newOrder, currentUser)
+      );
+    }
+
     // Asynchronously sync to Google Sheets if configured
     // Single Source of Truth: BOTH Sales Motocycle AND Sales Preorder write EXCLUSIVELY to Total_DB_Online
     // (SalesDeliveryPlan if >= 400 paid main packs, else OnlineDeliveryPlan "งานพ่วง") — never duplicating into Total_DB_Sales (Orders)
@@ -2643,6 +2647,12 @@ export default function App() {
       ]),
       source: 'OrderFormModal',
     });
+
+    if (!prevOrderSnapshot?.requireTaxInvoice && updatedOrder.requireTaxInvoice) {
+      void publishNotificationToSupabase(
+        buildOrderTaxInvoiceNotificationPayload(updatedOrder, currentUser)
+      );
+    }
 
     // 2. Asynchronously sync updated order to Google Sheets if connected
     // Single Source of Truth: Both Sales Motocycle AND Sales Preorder update EXCLUSIVELY in Total_DB_Online
@@ -3306,7 +3316,9 @@ export default function App() {
     };
 
     setCheckIns((prev) => [optimisticCheckIn, ...prev]);
-    realtimeNotifications.markCheckInSeenLocally(optimisticCheckIn);
+    void publishNotificationToSupabase(
+      buildCheckInNotificationPayload(optimisticCheckIn, currentUser)
+    );
     playNotificationChime('success');
     showToast(
       'success',
@@ -3396,7 +3408,9 @@ export default function App() {
       });
     }
     if (ord && newStatus === 'completed') {
-      realtimeNotifications.markOrderSeenLocally({ ...ord, status: 'completed' });
+      void publishNotificationToSupabase(
+        buildSalesOrderCompletedNotificationPayload({ ...ord, status: 'completed' }, currentUser)
+      );
     }
     if (ord && sheetsConfig?.spreadsheetId) {
       if (isStoredInOnlinePlanOrder(ord)) {
@@ -4985,6 +4999,7 @@ export default function App() {
     <ChatLoungeProvider
       currentUser={currentUser}
       roleList={roleList}
+      staffList={staffList}
       isViewingChatTab={activeTab === 'chat_lounge'}
       onShowToast={showToast}
     >
@@ -5109,6 +5124,8 @@ export default function App() {
                   browserPermission={realtimeNotifications.browserPermission}
                   isChecking={realtimeNotifications.isChecking}
                   lastCheckedAt={realtimeNotifications.lastCheckedAt}
+                  schemaMissing={realtimeNotifications.schemaMissing}
+                  isSupabaseConfigured={realtimeNotifications.isSupabaseConfigured}
                   onCheckNow={() => {
                     void realtimeNotifications.checkNow();
                   }}

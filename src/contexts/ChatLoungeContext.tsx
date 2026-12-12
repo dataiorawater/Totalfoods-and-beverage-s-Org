@@ -45,6 +45,8 @@ import {
 } from '../services/chatLoungeService';
 import { uploadChatImageToDrive } from '../services/googleDrive';
 import { fetchAuthoritativeServerTime } from '../utils/dailySession';
+import { publishNotificationToSupabase } from '../services/notificationService';
+import { buildChatNotificationPayload } from '../utils/realtimeNotifications';
 import { X, Tv, Volume2, VolumeX } from 'lucide-react';
 
 declare global {
@@ -181,6 +183,7 @@ function mergeUniqueMessages(
 interface ChatLoungeProviderProps {
   currentUser: StaffUser | null;
   roleList: RoleDefinition[];
+  staffList?: StaffUser[];
   isViewingChatTab: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
   children: React.ReactNode;
@@ -189,6 +192,7 @@ interface ChatLoungeProviderProps {
 export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   currentUser,
   roleList,
+  staffList = [],
   isViewingChatTab,
   onShowToast,
   children,
@@ -233,6 +237,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   const ytPlayerRef = useRef<any>(null);
   const loadedVideoIdRef = useRef<string | null>(null);
   const lastTypingEmitRef = useRef<number>(0);
+  const lastRegularChatNotifRef = useRef<number>(0);
   const advancingQueueIdRef = useRef<string | null>(null);
   const roomStateRef = useRef<ChatRoomPlayerState | null>(null);
   const isViewingChatTabRef = useRef<boolean>(isViewingChatTab);
@@ -907,8 +912,51 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       });
 
       setMessages((prev) => mergeUniqueMessages(prev, inserted));
+
+      // Publish realtime notification for @mentions immediately, or regular chat messages with 15s anti-spam throttle
+      const isMentionAll = /@(all|everyone|ทุกคน)\b|@(ทุกคน)/i.test(cleanText);
+      const mentionTargetUserIds: string[] = [];
+      if (!isMentionAll && cleanText.includes('@') && staffList.length > 0) {
+        const lowerText = cleanText.toLowerCase();
+        for (const member of staffList) {
+          if (!member?.id || member.id === currentUser.id) continue;
+          const nameClean = String(member.name || '').trim().toLowerCase();
+          const firstToken = nameClean.split(/\s+/)[0] || '';
+          const usernameClean = String(member.username || '').trim().toLowerCase();
+          if (
+            (nameClean && lowerText.includes(`@${nameClean}`)) ||
+            (firstToken.length >= 2 && lowerText.includes(`@${firstToken}`)) ||
+            (usernameClean && lowerText.includes(`@${usernameClean}`))
+          ) {
+            mentionTargetUserIds.push(member.id);
+          }
+        }
+      }
+
+      const nowMs = Date.now();
+      const shouldEmitChatNotif =
+        isMentionAll ||
+        mentionTargetUserIds.length > 0 ||
+        nowMs - lastRegularChatNotifRef.current >= 15_000;
+
+      if (shouldEmitChatNotif) {
+        if (!isMentionAll && mentionTargetUserIds.length === 0) {
+          lastRegularChatNotifRef.current = nowMs;
+        }
+        void publishNotificationToSupabase(
+          buildChatNotificationPayload({
+            messageId: inserted.id,
+            senderId: currentUser.id,
+            senderName: currentUser.name,
+            content: cleanText,
+            hasImage: Boolean(uploadedImageUrl),
+            isMentionAll,
+            mentionTargetUserIds,
+          })
+        );
+      }
     },
-    [currentUser, canViewLounge, currentUserRoleMeta]
+    [currentUser, canViewLounge, currentUserRoleMeta, staffList]
   );
 
   const togglePinMessage = useCallback(
@@ -923,8 +971,20 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         const rest = prev.filter((m) => m.id !== updated.id);
         return updated.is_pinned ? [updated, ...rest].slice(0, 5) : rest;
       });
+      if (updated.is_pinned && currentUser) {
+        void publishNotificationToSupabase(
+          buildChatNotificationPayload({
+            messageId: updated.id,
+            senderId: currentUser.id,
+            senderName: currentUser.name,
+            content: updated.content || '',
+            hasImage: Boolean(updated.image_url),
+            isPinned: true,
+          })
+        );
+      }
     },
-    [canModerateChat, onShowToast]
+    [canModerateChat, currentUser, onShowToast]
   );
 
   const deleteMessage = useCallback(

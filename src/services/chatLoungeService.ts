@@ -177,7 +177,16 @@ export async function searchYouTubeTracks(
 
   const json = await res.json().catch(() => null);
   if (!res.ok || !json?.success) {
-    throw new Error(json?.error || 'ไม่สามารถค้นหาเพลงจาก YouTube ได้ กรุณาลองใหม่อีกครั้ง');
+    const rawErr = json?.error;
+    const errMessage =
+      typeof rawErr === 'string' && rawErr.trim()
+        ? rawErr.trim()
+        : rawErr && typeof rawErr === 'object' && typeof rawErr.message === 'string' && rawErr.message.trim()
+          ? rawErr.message.trim()
+          : typeof json?.message === 'string' && json.message.trim()
+            ? json.message.trim()
+            : `ไม่สามารถค้นหาเพลงจาก YouTube ได้ (รหัส ${res.status}) กรุณาลองใหม่อีกครั้ง`;
+    throw new Error(errMessage);
   }
 
   return Array.isArray(json.items) ? (json.items as YouTubeSearchResultItem[]) : [];

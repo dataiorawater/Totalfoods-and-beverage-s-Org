@@ -9,7 +9,7 @@ export interface YouTubeSearchResultItem {
 export interface YouTubeSearchResponse {
   success: boolean;
   items: YouTubeSearchResultItem[];
-  source?: 'youtube_api' | 'youtube_web' | 'cache';
+  source?: 'youtube_api' | 'youtube_innertube' | 'youtube_web' | 'cache';
   error?: string;
 }
 
@@ -60,42 +60,57 @@ function extractVideoRenderersFromInitialData(data: any, limit: number): YouTube
   const results: YouTubeSearchResultItem[] = [];
   const seen = new Set<string>();
 
+  const pushVideoRenderer = (video: any): boolean => {
+    if (!video) return false;
+    const videoId = typeof video.videoId === 'string' ? video.videoId.trim() : '';
+    if (!YOUTUBE_ID_REGEX.test(videoId) || seen.has(videoId)) return false;
+
+    const titleRuns = Array.isArray(video?.title?.runs) ? video.title.runs : [];
+    const title =
+      titleRuns.map((r: any) => String(r?.text || '')).join('').trim() ||
+      String(video?.title?.simpleText || '').trim();
+    if (!title) return false;
+
+    const channelRuns = Array.isArray(video?.ownerText?.runs)
+      ? video.ownerText.runs
+      : Array.isArray(video?.longBylineText?.runs)
+        ? video.longBylineText.runs
+        : Array.isArray(video?.shortBylineText?.runs)
+          ? video.shortBylineText.runs
+          : [];
+    const channelName = channelRuns.map((r: any) => String(r?.text || '')).join('').trim();
+    const durationText = String(
+      video?.lengthText?.simpleText ||
+        (Array.isArray(video?.lengthText?.runs)
+          ? video.lengthText.runs.map((r: any) => String(r?.text || '')).join('')
+          : '')
+    ).trim();
+
+    seen.add(videoId);
+    results.push({
+      videoId,
+      title: title.slice(0, 220),
+      channelName: channelName.slice(0, 120),
+      durationText: durationText.slice(0, 24),
+      thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    });
+    return results.length >= limit;
+  };
+
   for (const section of sections) {
     const contents = section?.itemSectionRenderer?.contents;
     if (!Array.isArray(contents)) continue;
 
     for (const entry of contents) {
-      const video = entry?.videoRenderer;
-      if (!video) continue;
-
-      const videoId = typeof video.videoId === 'string' ? video.videoId.trim() : '';
-      if (!YOUTUBE_ID_REGEX.test(videoId) || seen.has(videoId)) continue;
-
-      const titleRuns = Array.isArray(video?.title?.runs) ? video.title.runs : [];
-      const title =
-        titleRuns.map((r: any) => String(r?.text || '')).join('').trim() ||
-        String(video?.title?.simpleText || '').trim();
-      if (!title) continue;
-
-      const channelRuns = Array.isArray(video?.ownerText?.runs)
-        ? video.ownerText.runs
-        : Array.isArray(video?.longBylineText?.runs)
-          ? video.longBylineText.runs
-          : [];
-      const channelName = channelRuns.map((r: any) => String(r?.text || '')).join('').trim();
-      const durationText = String(video?.lengthText?.simpleText || '').trim();
-
-      seen.add(videoId);
-      results.push({
-        videoId,
-        title: title.slice(0, 220),
-        channelName: channelName.slice(0, 120),
-        durationText: durationText.slice(0, 24),
-        thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-      });
-
-      if (results.length >= limit) {
+      if (entry?.videoRenderer && pushVideoRenderer(entry.videoRenderer)) {
         return results;
+      }
+      if (entry?.shelfRenderer?.content?.verticalListRenderer?.items) {
+        for (const shelfItem of entry.shelfRenderer.content.verticalListRenderer.items) {
+          if (shelfItem?.videoRenderer && pushVideoRenderer(shelfItem.videoRenderer)) {
+            return results;
+          }
+        }
       }
     }
   }
@@ -149,7 +164,9 @@ export async function searchYouTubeVideosDirect(
           items.push({
             videoId,
             title: decodeHtmlEntities(String(row?.snippet?.title || '')).trim().slice(0, 220),
-            channelName: decodeHtmlEntities(String(row?.snippet?.channelTitle || '')).trim().slice(0, 120),
+            channelName: decodeHtmlEntities(String(row?.snippet?.channelTitle || ''))
+              .trim()
+              .slice(0, 120),
             durationText: '',
             thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
           });
@@ -160,11 +177,49 @@ export async function searchYouTubeVideosDirect(
         }
       }
     } catch {
-      // Fall back to YouTube web search below
+      // Fall back to InnerTube / Web search below
     }
   }
 
-  // 2. Direct YouTube Search (no API key required)
+  // 2. YouTube InnerTube JSON API (fast, structured JSON, bypasses HTML consent walls)
+  try {
+    const innerRes = await fetch('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'Accept-Language': 'th-TH,th;q=0.9,en;q=0.8',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20241126.01.00',
+            hl: 'th',
+            gl: 'TH',
+          },
+        },
+        query,
+        params: 'EgIQAQ%3D%3D', // videos only
+      }),
+      signal: AbortSignal.timeout(9000),
+    });
+
+    if (innerRes.ok) {
+      const data = await innerRes.json();
+      const items = extractVideoRenderersFromInitialData(data, clampedLimit);
+      if (items.length > 0) {
+        setCachedSearch(cacheKey, items);
+        return { success: true, items, source: 'youtube_innertube' };
+      }
+    }
+  } catch {
+    // Fall back to YouTube web HTML below
+  }
+
+  // 3. Direct YouTube Web Search HTML fallback (with consent bypass cookie)
   try {
     const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&hl=th&gl=TH`;
     const webRes = await fetch(searchUrl, {
@@ -172,6 +227,7 @@ export async function searchYouTubeVideosDirect(
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept-Language': 'th-TH,th;q=0.9,en;q=0.8',
+        Cookie: 'CONSENT=YES+cb; SOCS=CAESEwgDEgk2NDY2NDY2NDYaAnRoIAEaBgiA_LyaBg',
       },
       signal: AbortSignal.timeout(9000),
     });
@@ -202,7 +258,10 @@ export async function searchYouTubeVideosDirect(
     return {
       success: false,
       items: [],
-      error: err?.message || 'เกิดข้อผิดพลาดระหว่างค้นหาเพลง กรุณาลองใหม่อีกครั้ง',
+      error:
+        typeof err?.message === 'string' && err.message.trim()
+          ? err.message
+          : 'เกิดข้อผิดพลาดระหว่างค้นหาเพลง กรุณาลองใหม่อีกครั้ง',
     };
   }
 }

@@ -59,6 +59,11 @@ import {
   resolveOnlineDeliveryPhotoUrl,
 } from '../services/googleDrive';
 import { hasPermission } from '../services/permissions';
+import { publishNotificationToSupabase } from '../services/notificationService';
+import {
+  buildBulkDeferNotificationPayload,
+  buildOnlinePodNotificationPayload,
+} from '../utils/realtimeNotifications';
 import {
   OnlineDeliveryStatus,
   OnlineGroupedOrder,
@@ -1268,6 +1273,10 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
           return next;
         });
 
+        void publishNotificationToSupabase(
+          buildOnlinePodNotificationPayload(finalSyncedPod, currentUser)
+        );
+
         commitBgSyncJobs((prev) => prev.filter((j) => j.orderKey !== job.orderKey));
 
         if (job.podStatus === 'completed' && cjRes && !cjRes.success) {
@@ -1730,6 +1739,22 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         saveLocalOnlineDeliveryPods(next);
         return next;
       });
+
+      if (savedPods.length === 1) {
+        void publishNotificationToSupabase(
+          buildOnlinePodNotificationPayload(savedPods[0], currentUser)
+        );
+      } else if (savedPods.length > 1) {
+        void publishNotificationToSupabase(
+          buildBulkDeferNotificationPayload({
+            count: savedPods.length,
+            reason: effectiveReason,
+            planDate: selectedDate,
+            driverName: savedPods[0]?.driverName || currentUser.name || 'คนขับออนไลน์',
+            actorId: currentUser.id,
+          })
+        );
+      }
 
       setIsBulkDeferOpen(false);
       setBulkDeferCustomNote('');
