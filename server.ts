@@ -2499,10 +2499,19 @@ async function startServer() {
               enforce: 'post',
               transform(code, id) {
                 if (id.includes('vite/dist/client/client.mjs') || id === '/@vite/client') {
-                  return code.replace(
-                    /transport\.connect\s*\(\s*createHMRHandler\s*\(\s*handleMessage\s*\)\s*\)\s*;?/,
-                    '/* WebSocket HMR disabled via DISABLE_HMR */'
-                  );
+                  return code
+                    .replace(
+                      /transport\.connect\s*\(\s*createHMRHandler\s*\(\s*handleMessage\s*\)\s*\)\s*;?/,
+                      '/* WebSocket HMR disabled via DISABLE_HMR */'
+                    )
+                    .replace(
+                      /throw\s+new\s+Error\s*\(\s*["']send was called before connect["']\s*\)\s*;?/,
+                      'return;'
+                    )
+                    .replace(
+                      /throw\s+new\s+Error\s*\(\s*["']invoke was called before connect["']\s*\)\s*;?/,
+                      'return;'
+                    );
                 }
                 return null;
               },
