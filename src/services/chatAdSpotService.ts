@@ -205,7 +205,7 @@ export async function upsertChatAdSpotSettings(
 
 export async function uploadAndCreateAdSpot(params: {
   file: File;
-  title: string;
+  title?: string;
   uploadedById: string;
   uploadedByName: string;
   sortOrder: number;
@@ -216,13 +216,14 @@ export async function uploadAndCreateAdSpot(params: {
   const validationError = validateAudioSpotFile(params.file);
   if (validationError) throw new Error(validationError);
 
+  const safeFileName = String(params.file.name || 'spot.mp3');
   const cleanTitle =
-    params.title.trim() ||
-    params.file.name.replace(/\.[^/.]+$/, '').trim() ||
+    String(params.title || '').trim() ||
+    safeFileName.replace(/\.[^/.]+$/, '').trim() ||
     'สปอตโฆษณา';
 
   const durationSeconds = await readAudioFileDuration(params.file);
-  const ext = (params.file.name.split('.').pop() || 'mp3')
+  const ext = (safeFileName.split('.').pop() || 'mp3')
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '') || 'mp3';
   const rand = Math.random().toString(36).slice(2, 8);
@@ -254,7 +255,7 @@ export async function uploadAndCreateAdSpot(params: {
     .insert({
       room_id: CHAT_LOUNGE_ROOM_ID,
       title: cleanTitle.slice(0, 180),
-      file_name: params.file.name.slice(0, 200),
+      file_name: safeFileName.slice(0, 200),
       audio_url: audioUrl,
       storage_path: storagePath,
       duration_seconds: durationSeconds,
