@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   AtSign,
@@ -217,13 +218,17 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
   const [filter, setFilter] = useState<NotificationFilterCategory>('all');
   const [copiedSql, setCopiedSql] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   // Close on outside click & Escape key
   useEffect(() => {
     if (!isOpen) return;
 
     const handlePointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const inTrigger = containerRef.current?.contains(target);
+      const inPanel = panelRef.current?.contains(target);
+      if (!inTrigger && !inPanel) {
         setIsOpen(false);
       }
     };
@@ -396,23 +401,23 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
         )}
       </button>
 
-      {/* Mobile Backdrop */}
-      {isOpen && (
-        <div
-          className="fixed inset-0 bg-slate-950/35 z-40 lg:hidden"
-          onClick={() => setIsOpen(false)}
-          aria-hidden="true"
-        />
-      )}
-
-      {/* Notification Center Popover / Mobile Sheet */}
-      {isOpen && (
-        <div
-          id="notification-center-panel"
-          role="dialog"
-          aria-label="ศูนย์แจ้งเตือน"
-          className="fixed inset-x-3 top-16 z-50 lg:absolute lg:inset-x-auto lg:right-0 lg:top-full lg:mt-2 lg:w-[420px] bg-white rounded-2xl border border-slate-200/90 shadow-xl shadow-slate-900/15 overflow-hidden flex flex-col max-h-[78dvh] lg:max-h-[580px]"
-        >
+      {/* Portaled Backdrop & Notification Center Sheet (Layer 2: below Sidebar z-[90]/[95], above all page content & modals) */}
+      {isOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 bg-slate-950/35 z-[75] lg:hidden"
+              onClick={() => setIsOpen(false)}
+              aria-hidden="true"
+            />
+            <div
+              ref={panelRef}
+              id="notification-center-panel"
+              role="dialog"
+              aria-label="ศูนย์แจ้งเตือน"
+              className="fixed inset-x-3 top-16 z-[80] lg:inset-x-auto lg:right-8 lg:top-[68px] lg:w-[420px] bg-white rounded-2xl border border-slate-200/90 shadow-xl shadow-slate-900/15 overflow-hidden flex flex-col max-h-[78dvh] lg:max-h-[580px]"
+            >
           {/* Panel Header */}
           <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-slate-100">
             <div className="min-w-0 flex items-baseline gap-2">
@@ -742,8 +747,10 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
               </button>
             )}
           </div>
-        </div>
-      )}
+            </div>
+          </>,
+          document.body
+        )}
     </div>
   );
 };

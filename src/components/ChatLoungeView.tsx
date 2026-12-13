@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Database,
   ExternalLink,
@@ -195,6 +197,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   // Navigation & panels
   const [rightPanelTab, setRightPanelTab] = useState<'members' | 'queue'>('queue');
   const [mobileSection, setMobileSection] = useState<'rooms' | 'chat' | 'queue' | 'members'>('chat');
+  const [isMobileMusicExpanded, setIsMobileMusicExpanded] = useState(false);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [copiedSql, setCopiedSql] = useState(false);
   const [thumbFailedId, setThumbFailedId] = useState<string | null>(null);
@@ -220,7 +223,17 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastMessageIdRef = useRef<string | null>(null);
+
+  // Auto-grow chat composer textarea smoothly as user types
+  useEffect(() => {
+    const el = composerTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 44), 120);
+    el.style.height = `${nextHeight}px`;
+  }, [draftText, activeRoomId]);
 
   // Reset scroll tracking & reply when switching rooms
   useEffect(() => {
@@ -856,12 +869,122 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   // =========================================================================
   return (
     <div className="flex flex-col flex-1 min-h-0 h-full w-full lg:max-h-[960px] bg-white border border-slate-200 rounded-xl sm:rounded-2xl overflow-hidden">
-      {/* TOP: Music Stage Header (Midnight Navy #0F172A) */}
-      <div className="bg-[#0F172A] text-white px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-800 shrink-0 space-y-2">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+      {/* TOP: Music Stage Header (Midnight Navy #0F172A — Ultra-compact collapsible on mobile) */}
+      <div className="bg-[#0F172A] text-white border-b border-slate-800 shrink-0">
+        {/* Compact Single-Row Mobile Bar (Visible < lg when collapsed) */}
+        {!isMobileMusicExpanded && (
+          <div className="lg:hidden">
+            <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setIsMobileMusicExpanded(true)}
+                className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                title="ขยายแถบควบคุมเพลงและค้นหาเพลง"
+              >
+                <div className="w-8 h-8 rounded-lg overflow-hidden bg-slate-800 border border-slate-700 shrink-0 flex items-center justify-center">
+                  {roomState?.current_thumbnail && thumbFailedId !== roomState.current_video_id ? (
+                    <img
+                      src={roomState.current_thumbnail}
+                      alt={roomState.current_title || 'ปกเพลงที่กำลังเล่น'}
+                      referrerPolicy="no-referrer"
+                      onError={() => setThumbFailedId(roomState.current_video_id || null)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Music2 className="w-4 h-4 text-slate-400" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-white truncate leading-tight">
+                    {roomState?.current_title || 'ยังไม่มีเพลงในเวที'}
+                  </div>
+                  <div className="text-[10px] text-slate-400 truncate mt-0.5 tabular-nums">
+                    ออนไลน์ {onlineMembers.length} คน
+                    {roomState?.current_video_id && durationSec > 0
+                      ? ` · ${formatTrackTime(currentTimeSec)} / ${formatTrackTime(durationSec)}`
+                      : ''}
+                  </div>
+                </div>
+              </button>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {playerBlockedAutoplay && roomState?.is_playing && (
+                  <button
+                    type="button"
+                    onClick={resumeBlockedAudio}
+                    className="px-2 py-1 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    เปิดเสียง
+                  </button>
+                )}
+                {canControlMusic && (
+                  <button
+                    type="button"
+                    disabled={isControllingTrack || (!roomState?.current_video_id && waitingQueue.length === 0)}
+                    onClick={() => void handleTransportAction(togglePlayPause)}
+                    aria-label={roomState?.is_playing ? 'พักเพลง' : 'เล่นเพลง'}
+                    className="w-7 h-7 rounded-lg bg-[#2563EB] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    {roomState?.is_playing ? (
+                      <Pause className="w-3.5 h-3.5 fill-current" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  aria-label={isMuted ? 'เปิดเสียงเพลง' : 'ปิดเสียงเพลง'}
+                  className="w-7 h-7 rounded-lg bg-white/[0.08] text-slate-200 flex items-center justify-center cursor-pointer"
+                >
+                  {isMuted || volume === 0 ? (
+                    <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsMobileMusicExpanded(true)}
+                  aria-label="เปิดแถบเพลงและค้นหาเพลง"
+                  title="เปิดแถบเพลงและค้นหาเพลง"
+                  className="h-7 px-2 rounded-lg bg-white/[0.08] text-slate-200 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <Search className="w-3 h-3" />
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={leaveRoom}
+                  aria-label="ออกจากห้อง"
+                  title="ออกจากห้องและปิดเสียงทั้งหมด"
+                  className="w-7 h-7 rounded-lg bg-white/[0.08] hover:bg-rose-600 text-slate-300 flex items-center justify-center cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            {/* Slim progress hairline */}
+            <div className="h-[2px] w-full bg-slate-800">
+              <div
+                className="h-full bg-[#3B82F6] transition-[width] duration-300"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Full Music Stage Header (Always visible on lg+, or on mobile when expanded) */}
+        <div
+          className={`${
+            isMobileMusicExpanded ? 'block' : 'hidden lg:block'
+          } px-3 sm:px-5 py-2 sm:py-3 space-y-2`}
+        >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
           {/* Left: Track Info & Live Status */}
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className="w-13 h-9 sm:w-14 sm:h-10 rounded-lg overflow-hidden bg-slate-800 border border-slate-700 shrink-0 flex items-center justify-center relative">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+            <div className="w-11 h-8 sm:w-14 sm:h-10 rounded-lg overflow-hidden bg-slate-800 border border-slate-700 shrink-0 flex items-center justify-center relative">
               {roomState?.current_thumbnail && thumbFailedId !== roomState.current_video_id ? (
                 <img
                   src={roomState.current_thumbnail}
@@ -877,7 +1000,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 min-w-0">
-                <h2 className="text-sm font-semibold text-white truncate">
+                <h2 className="text-xs sm:text-sm font-semibold text-white truncate">
                   {roomState?.current_title || 'ยังไม่มีเพลงในเวที'}
                 </h2>
                 {roomState?.current_video_id && (
@@ -897,7 +1020,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                 <span>
                   {roomState?.requested_by_name
                     ? `ขอโดย ${roomState.requested_by_name}`
-                    : 'พิมพ์ชื่อเพลงหรือวางลิงก์ YouTube ด้านขวาเพื่อเปิดเพลง'}
+                    : 'พิมพ์ชื่อเพลงหรือวางลิงก์ YouTube เพื่อเปิดเพลง'}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums text-slate-300">
@@ -921,6 +1044,18 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                 </span>
               </div>
             </div>
+
+            {/* Mobile Collapse Button */}
+            <button
+              type="button"
+              onClick={() => setIsMobileMusicExpanded(false)}
+              aria-label="ย่อแถบเพลง"
+              title="ย่อแถบเพลงเพื่อเพิ่มพื้นที่แชท"
+              className="lg:hidden h-7 px-2 rounded-lg bg-white/[0.08] text-slate-200 text-[11px] font-medium flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <span>ย่อ</span>
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           {/* Right: Playback + Volume + Video + Leave */}
@@ -1023,7 +1158,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
         </div>
 
         {/* Second Row: Progress Bar + YouTube Search/Request */}
-        <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+        <div className="flex flex-col md:flex-row md:items-center gap-2">
           <div className="flex items-center gap-2.5 flex-1 min-w-0">
             <span className="text-[11px] tabular-nums text-slate-400 w-10 text-right shrink-0">
               {formatTrackTime(currentTimeSec)}
@@ -1202,6 +1337,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
             </div>
           )}
         </div>
+        </div>
       </div>
 
       {/* Multi-Room SQL Upgrade Banner (only if old Supabase schema is detected) */}
@@ -1241,48 +1377,60 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
         </div>
       )}
 
-      {/* Mobile Section Switcher (Visible below lg) */}
-      <div className="lg:hidden flex items-center gap-1 p-1.5 bg-slate-100 border-b border-slate-200 shrink-0">
+      {/* Mobile Section Switcher (Visible below lg — compact) */}
+      <div className="lg:hidden flex items-center gap-1 p-1 bg-slate-100 border-b border-slate-200 shrink-0">
         <button
           type="button"
-          onClick={() => setMobileSection('rooms')}
-          className={`flex-1 py-1.5 px-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+          onClick={() => {
+            setMobileSection('rooms');
+            setIsMobileMusicExpanded(false);
+          }}
+          className={`flex-1 py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
             mobileSection === 'rooms' ? 'bg-white text-[#0F172A] shadow-xs' : 'text-slate-600'
           }`}
         >
-          <Hash className="w-3.5 h-3.5" />
+          <Hash className="w-3 h-3" />
           <span className="tabular-nums">
             ห้อง{totalUnreadOtherRooms > 0 ? ` (${totalUnreadOtherRooms})` : ''}
           </span>
         </button>
         <button
           type="button"
-          onClick={() => setMobileSection('chat')}
-          className={`flex-1 py-1.5 px-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+          onClick={() => {
+            setMobileSection('chat');
+            setIsMobileMusicExpanded(false);
+          }}
+          className={`flex-1 py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
             mobileSection === 'chat' ? 'bg-white text-[#0F172A] shadow-xs' : 'text-slate-600'
           }`}
         >
-          <MessageSquare className="w-3.5 h-3.5" />
+          <MessageSquare className="w-3 h-3" />
           <span>แชท</span>
         </button>
         <button
           type="button"
-          onClick={() => setMobileSection('queue')}
-          className={`flex-1 py-1.5 px-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+          onClick={() => {
+            setMobileSection('queue');
+            setIsMobileMusicExpanded(true);
+          }}
+          className={`flex-1 py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
             mobileSection === 'queue' ? 'bg-white text-[#0F172A] shadow-xs' : 'text-slate-600'
           }`}
         >
-          <ListMusic className="w-3.5 h-3.5" />
+          <ListMusic className="w-3 h-3" />
           <span className="tabular-nums">เพลง ({waitingQueue.length})</span>
         </button>
         <button
           type="button"
-          onClick={() => setMobileSection('members')}
-          className={`flex-1 py-1.5 px-1.5 rounded-lg text-xs font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+          onClick={() => {
+            setMobileSection('members');
+            setIsMobileMusicExpanded(false);
+          }}
+          className={`flex-1 py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
             mobileSection === 'members' ? 'bg-white text-[#0F172A] shadow-xs' : 'text-slate-600'
           }`}
         >
-          <Users className="w-3.5 h-3.5" />
+          <Users className="w-3 h-3" />
           <span className="tabular-nums">ทีม ({onlineMembers.length})</span>
         </button>
       </div>
@@ -1517,8 +1665,8 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
           }`}
         >
           {/* Active Room / DM Header */}
-          <div className="px-4 sm:px-5 py-3 border-b border-slate-200 bg-white flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="px-3 sm:px-5 py-1.5 sm:py-3 border-b border-slate-200 bg-white flex items-center justify-between gap-2 sm:gap-3 shrink-0">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               {activeRoom.room_type === 'dm' && activeDmPartner ? (
                 <UserAvatar
                   name={activeDmPartner.name}
@@ -1528,7 +1676,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                 />
               ) : (
                 <div
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  className={`w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl flex items-center justify-center shrink-0 ${
                     activeRoom.category === 'urgent'
                       ? 'bg-rose-50 text-rose-600'
                       : activeRoom.category === 'meeting'
@@ -1536,13 +1684,13 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                         : 'bg-slate-100 text-slate-600'
                   }`}
                 >
-                  {renderRoomCategoryIcon(activeRoom.category, 'w-4.5 h-4.5')}
+                  {renderRoomCategoryIcon(activeRoom.category, 'w-3.5 h-3.5 sm:w-4.5 sm:h-4.5')}
                 </div>
               )}
 
               <div className="min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <h3 className="text-sm font-bold text-[#0F172A] truncate">
+                <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                  <h3 className="text-[13px] sm:text-sm font-bold text-[#0F172A] truncate">
                     {activeRoomDisplayTitle}
                   </h3>
                   {activeRoom.room_type === 'dm' && (
@@ -1551,7 +1699,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-slate-500 truncate mt-0.5">
+                <p className="hidden sm:block text-xs text-slate-500 truncate mt-0.5">
                   {activeRoom.room_type === 'dm' && activeDmPartner
                     ? `${activeDmPartner.isOnline ? 'ออนไลน์อยู่ขณะนี้' : 'ออฟไลน์'} ${
                         activeDmPartner.roleName ? `· ${activeDmPartner.roleName}` : ''
@@ -1565,13 +1713,13 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
             </div>
 
             {/* Room Actions: Join/Leave Voice + Delete Custom Room */}
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 id="btn-toggle-room-voice"
                 type="button"
                 disabled={isTogglingVoice || voiceStatus === 'connecting'}
                 onClick={() => void handleVoiceAction()}
-                className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
                   isVoiceInActiveRoom
                     ? 'bg-rose-600 hover:bg-rose-700 text-white'
                     : 'bg-emerald-600 hover:bg-emerald-700 text-white'
@@ -2057,17 +2205,17 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
             )}
           </div>
 
-          {/* Typing Indicator */}
-          <div className="px-4 sm:px-5 h-5 flex items-center text-[11px] text-slate-500 shrink-0">
-            {typingUsers.length > 0 && (
+          {/* Typing Indicator (only takes vertical space while someone is actively typing) */}
+          {typingUsers.length > 0 && (
+            <div className="px-3 sm:px-5 py-1 flex items-center text-[11px] text-slate-500 shrink-0">
               <span className="truncate">
                 {typingUsers.map((u) => u.name).slice(0, 3).join(', ')} กำลังพิมพ์...
               </span>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* Message Composer */}
-          <div className="px-4 sm:px-5 pb-3.5 pt-1 border-t border-slate-100 bg-white shrink-0 space-y-2">
+          <div className="px-2.5 sm:px-5 py-2 sm:pb-3.5 sm:pt-2 border-t border-slate-100 bg-white shrink-0 space-y-2">
             {replyTarget && (
               <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-100 text-xs text-slate-700">
                 <span className="truncate">
@@ -2108,7 +2256,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
               </div>
             )}
 
-            <form onSubmit={handleSend} className="flex items-end gap-2">
+            <form onSubmit={handleSend} className="flex items-end gap-1.5 sm:gap-2">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -2124,15 +2272,22 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isSending}
-                title="แนบรูปภาพ (หรือกด Ctrl+V วางรูปได้)"
-                className="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-[#0F172A] flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40"
+                title="แนบรูปภาพ"
+                aria-label="แนบรูปภาพ"
+                className="w-10 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-[#0F172A] flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40"
               >
                 <ImageIcon className="w-4.5 h-4.5" />
               </button>
 
               <textarea
+                ref={composerTextareaRef}
                 id="textarea-lounge-message"
                 rows={1}
+                aria-label={
+                  activeRoom.room_type === 'dm'
+                    ? `ส่งข้อความส่วนตัวถึง ${activeRoomDisplayTitle}`
+                    : `พิมพ์ข้อความใน ${activeRoomDisplayTitle}`
+                }
                 value={draftText}
                 onChange={(e) => {
                   setDraftText(e.target.value);
@@ -2145,19 +2300,15 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                     void handleSend();
                   }
                 }}
-                placeholder={
-                  activeRoom.room_type === 'dm'
-                    ? `ส่งข้อความส่วนตัวถึง ${activeRoomDisplayTitle}...`
-                    : `พิมพ์ข้อความใน ${activeRoomDisplayTitle}... (Enter เพื่อส่ง)`
-                }
-                className="flex-1 min-w-0 max-h-28 resize-none rounded-xl border border-slate-200 focus:border-[#2563EB] focus:outline-none px-3.5 py-2.5 text-sm text-[#0F172A] placeholder:text-slate-400 bg-slate-50/70 focus:bg-white transition-colors"
+                className="flex-1 min-w-0 min-h-[44px] max-h-[120px] resize-none rounded-xl border border-slate-200 focus:border-[#2563EB] focus:outline-none px-3 py-2.5 text-[15px] sm:text-sm leading-snug text-[#0F172A] bg-slate-50/70 focus:bg-white transition-colors"
               />
 
               <button
                 id="btn-lounge-send"
                 type="submit"
                 disabled={isSending || (!draftText.trim() && !attachedFile)}
-                className="h-10 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                aria-label="ส่งข้อความ"
+                className="w-10 sm:w-auto h-11 sm:px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
               >
                 {isSending ? (
                   <Loader2 className="w-4 h-4 animate-spin" />

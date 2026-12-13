@@ -258,7 +258,6 @@ import {
   Phone,
   Store,
   Loader2,
-  Menu,
   RefreshCw,
 } from 'lucide-react';
 
@@ -5007,7 +5006,7 @@ export default function App() {
         {toast && (
           <div
             id="app-toast-banner-login"
-            className="fixed top-4 right-4 z-50 max-w-sm w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
+            className="fixed top-4 right-4 z-[82] max-w-sm w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
           >
             <div
               className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
@@ -5085,7 +5084,7 @@ export default function App() {
       {toast && (
         <div
           id="app-toast-banner"
-          className="fixed top-3 inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-50 sm:max-w-sm sm:w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-3.5 sm:p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
+          className="fixed top-3 inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-[82] sm:max-w-sm sm:w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-3.5 sm:p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
         >
           <div
             className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
@@ -5153,7 +5152,7 @@ export default function App() {
             : 'min-h-[100dvh] overflow-x-clip'
         }`}
       >
-        {/* Top Header Bar (Mobile: Dark Obsidian #0F172A with Sidebar Menu button | Desktop: Crisp White) */}
+        {/* Top Header Bar (Mobile: Dark Obsidian #0F172A | Desktop: Crisp White) */}
         {(() => {
           const mobileTabTitleMap: Partial<Record<typeof activeTab, string>> = {
             dashboard: 'สรุปยอดขาย',
@@ -5190,19 +5189,8 @@ export default function App() {
           const mobileHeaderTitle = mobileTabTitleMap[activeTab] || 'Total solution';
 
           return (
-            <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-2.5 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2 w-full max-w-full shrink-0">
-              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-                {/* Mobile Sidebar Drawer Trigger Button */}
-                <button
-                  id="mobile-header-menu-btn"
-                  type="button"
-                  onClick={() => setIsMobileMenuOpen(true)}
-                  aria-label="เปิดเมนูระบบ"
-                  className="lg:hidden w-10 h-10 -ml-0.5 rounded-xl flex items-center justify-center text-slate-200 hover:text-white hover:bg-white/[0.1] active:scale-95 transition-all shrink-0 cursor-pointer"
-                >
-                  <Menu className="w-5 h-5" />
-                </button>
-
+            <header className="flex sticky top-0 z-30 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md border-b border-slate-800 lg:border-slate-200/80 px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2 w-full max-w-full shrink-0">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                 {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
                 <div className="flex lg:hidden items-center shrink-0">
                   <div className="w-7 h-7 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
@@ -5877,7 +5865,7 @@ export default function App() {
       {/* Popup ยืนยันการบันทึกข้อมูลลูกค้าสำเร็จ + ชวนเช็คอินร้านนี้ทันที */}
       {savedCustomerSuccessPopup && (
         <div
-          className="fixed inset-0 z-[70] bg-slate-900/65 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-[65] bg-slate-900/65 backdrop-blur-[2px] flex items-center justify-center p-4"
           onClick={() => setSavedCustomerSuccessPopup(null)}
         >
           <div
