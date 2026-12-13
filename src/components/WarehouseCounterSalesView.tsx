@@ -1420,7 +1420,7 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
 
           {/* Mobile Sticky Cart Bar */}
           {cartItems.length > 0 && (
-            <div className="lg:hidden fixed bottom-16 left-3 right-3 z-30">
+            <div className="lg:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-30">
               <button
                 type="button"
                 onClick={() =>

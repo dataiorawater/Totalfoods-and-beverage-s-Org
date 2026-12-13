@@ -403,13 +403,28 @@ export async function archivePublicChatRoom(roomId: string): Promise<void> {
     throw new Error('ไม่สามารถลบห้องแชทส่วนกลางได้');
   }
 
-  const { error } = await supabase
+  // Delete directly using the chat_rooms_delete_custom policy (id <> 'main').
+  // Note: Updating is_archived=true previously failed RLS because chat_rooms_select_valid checked is_archived=false.
+  const { error: deleteErr } = await supabase
+    .from('chat_rooms')
+    .delete()
+    .eq('id', roomId)
+    .neq('id', CHAT_LOUNGE_ROOM_ID);
+
+  if (!deleteErr) {
+    return;
+  }
+
+  // Fallback to archiving if a custom deployment only permits update
+  const { error: archiveErr } = await supabase
     .from('chat_rooms')
     .update({ is_archived: true })
     .eq('id', roomId)
     .neq('id', CHAT_LOUNGE_ROOM_ID);
 
-  if (error) throw error;
+  if (archiveErr) {
+    throw deleteErr;
+  }
 }
 
 export async function getOrCreateDmRoom(params: {

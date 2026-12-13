@@ -147,7 +147,7 @@ alter table public.chat_room_state enable row level security;
 drop policy if exists "chat_rooms_select_valid" on public.chat_rooms;
 create policy "chat_rooms_select_valid"
   on public.chat_rooms for select
-  using (is_archived = false);
+  using (true);
 
 drop policy if exists "chat_rooms_insert_valid" on public.chat_rooms;
 create policy "chat_rooms_insert_valid"

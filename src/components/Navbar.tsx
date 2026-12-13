@@ -35,7 +35,6 @@ import {
   canAccessTab,
   getActiveRolesRegistry,
   hasPermission,
-  shouldShowMobileBottomNav,
 } from '../services/permissions';
 
 export type NavTabId =
@@ -574,75 +573,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     onOpenSettings,
   ]);
 
-  const showMobileBottomNav = useMemo(
-    () => shouldShowMobileBottomNav(currentUser),
-    [currentUser]
-  );
-
-  // Build adaptive mobile bottom navigation based on user's actual permitted tabs
-  const hasFullSalesMobileBar = useMemo(
-    () =>
-      canAccessTab(currentUser, 'dashboard', effectiveRoles) &&
-      canAccessTab(currentUser, 'orders', effectiveRoles) &&
-      canAccessTab(currentUser, 'checkin', effectiveRoles) &&
-      canAccessTab(currentUser, 'customers', effectiveRoles) &&
-      canAccessTab(currentUser, 'expenses', effectiveRoles),
-    [currentUser, effectiveRoles]
-  );
-
-  const DRIVER_TAB_KEYS: NavTabId[] = ['driver_jobs', 'driver_map', 'driver_summary', 'driver_expenses'];
-  const isDriverActiveTab = DRIVER_TAB_KEYS.includes(activeTab);
-
-  const driverMobileBottomItems = useMemo(() => {
-    const driverGroup = navGroups.find((g) => g.key === 'driver');
-    return driverGroup ? driverGroup.items.filter((i) => Boolean(i.tab)) : [];
-  }, [navGroups]);
-
-  const useDriverMobileBar =
-    driverMobileBottomItems.length > 0 &&
-    (isDriverActiveTab ||
-      navGroups.every((g) => g.key === 'driver'));
-
-  const dynamicMobileBottomItems = useMemo(() => {
-    if (!showMobileBottomNav) return [] as NavItemConfig[];
-    if (useDriverMobileBar) return driverMobileBottomItems.slice(0, 4);
-    if (hasFullSalesMobileBar) return [] as NavItemConfig[];
-    const flatTabItems = navGroups.flatMap((g) => g.items).filter((i) => Boolean(i.tab));
-    return flatTabItems.slice(0, 5);
-  }, [showMobileBottomNav, useDriverMobileBar, driverMobileBottomItems, hasFullSalesMobileBar, navGroups]);
-
-  const mobileShortLabelMap: Record<string, string> = {
-    dashboard: 'ยอดขาย',
-    orders: 'ออเดอร์',
-    sales_billing: 'เปิดบิล',
-    customers: 'ลูกค้า',
-    checkin: 'เช็คอิน',
-    expenses: 'ค่าใช้จ่าย',
-    logistics_dashboard: 'สรุปจัดส่ง',
-    logistics: 'แผนจัดส่ง',
-    driver_jobs: 'งานของฉัน',
-    driver_map: 'แผนที่',
-    driver_summary: 'สรุปผล',
-    driver_expenses: 'ค่าใช้จ่าย',
-    store_daily_stock: 'นับสต๊อค',
-    store_warehouse_sales: 'ขายโกดัง',
-    store_paper_purchase: 'กระดาษรองน้ำ',
-    fleet_vehicles: 'จัดการรถ',
-    deposits: 'เงินประกัน',
-    hired_vehicles: 'รถจ้าง',
-    partner_trip_fees: 'เที่ยวรถร่วม',
-    company_trip_fees: 'เที่ยวรถบริษัท',
-    hired_transfer_slips: 'สลิปโอนรถเงินสด',
-    maintenance: 'ซ่อมบำรุง',
-    online_delivery: 'จัดส่งออนไลน์',
-    online_customer_cases: 'เคสลูกค้า',
-    chat_lounge: 'ห้องแชท',
-    export: 'ส่งออก',
-    routes: 'สายเยี่ยม',
-    users: 'ผู้ใช้งาน',
-    audit_log: 'ประวัติใช้งาน',
-    settings: 'ตั้งค่า',
-  };
+  // Mobile navigation exclusively uses the left slide-out sidebar drawer.
 
   const getCountToneClass = (tone: NavItemConfig['alertTone'], isActive: boolean) => {
     if (isActive) return 'text-blue-100 font-semibold';
@@ -873,142 +804,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         )}
       </aside>
 
-      {/* =========================================================================
-          2. MOBILE BOTTOM NAVIGATION BAR (Only for Pre-Order/Motocycle Sales & Supervisors and Drivers)
-         ========================================================================= */}
-      {showMobileBottomNav && (
-      <nav
-        aria-label="แถบเมนูหลักด้านล่าง"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0F172A]/95 backdrop-blur-md gpu-layer border-t border-slate-800 px-1.5 pt-1 pb-[max(0.35rem,env(safe-area-inset-bottom))] shadow-[0_-6px_24px_-6px_rgba(15,23,42,0.35)]"
-      >
-        {hasFullSalesMobileBar && !useDriverMobileBar ? (
-          <div className="grid grid-cols-5 items-center">
-            <button
-              id="mobile-tab-dashboard"
-              onClick={() => setActiveTab('dashboard')}
-              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                activeTab === 'dashboard' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
-              }`}
-            >
-              <BarChart3 className={`w-4.5 h-4.5 ${activeTab === 'dashboard' ? 'text-[#3B82F6]' : ''}`} />
-              <span>ยอดขาย</span>
-            </button>
-
-            <button
-              id="mobile-tab-orders"
-              onClick={() => setActiveTab('orders')}
-              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                activeTab === 'orders' || activeTab === 'new_order'
-                  ? 'text-white font-semibold'
-                  : 'text-slate-400 font-medium'
-              }`}
-            >
-              <ListOrdered
-                className={`w-4.5 h-4.5 ${
-                  activeTab === 'orders' || activeTab === 'new_order' ? 'text-[#3B82F6]' : ''
-                }`}
-              />
-              <span>ออเดอร์</span>
-            </button>
-
-            <button
-              id="mobile-tab-checkin"
-              onClick={() => setActiveTab('checkin')}
-              className="flex flex-col items-center -mt-5 cursor-pointer"
-            >
-              <div
-                className={`w-11 h-11 rounded-full bg-[#2563EB] text-white flex items-center justify-center shadow-md shadow-blue-950/40 border-2 border-[#0F172A] active:scale-95 transition-all ${
-                  activeTab === 'checkin' ? 'ring-2 ring-[#3B82F6]/70' : ''
-                }`}
-              >
-                <MapPin className="w-5 h-5" />
-              </div>
-              <span
-                className={`text-[9px] mt-0.5 transition-colors ${
-                  activeTab === 'checkin'
-                    ? 'font-semibold text-white'
-                    : 'font-semibold text-slate-200'
-                }`}
-              >
-                เช็คอิน
-              </span>
-            </button>
-
-            <button
-              id="mobile-tab-customers"
-              onClick={() => setActiveTab('customers')}
-              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                activeTab === 'customers' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
-              }`}
-            >
-              <Users className={`w-4.5 h-4.5 ${activeTab === 'customers' ? 'text-[#3B82F6]' : ''}`} />
-              <span>ลูกค้า</span>
-            </button>
-
-            <button
-              id="mobile-tab-expenses"
-              onClick={() => setActiveTab('expenses')}
-              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 py-1 px-1 rounded-xl text-[10px] transition-colors cursor-pointer ${
-                activeTab === 'expenses' ? 'text-white font-semibold' : 'text-slate-400 font-medium'
-              }`}
-            >
-              <Wallet className={`w-4.5 h-4.5 ${activeTab === 'expenses' ? 'text-[#3B82F6]' : ''}`} />
-              <span>ค่าใช้จ่าย</span>
-            </button>
-          </div>
-        ) : (
-          <div
-            className={`grid items-center gap-0.5 ${
-              dynamicMobileBottomItems.length === 1
-                ? 'grid-cols-1'
-                : dynamicMobileBottomItems.length === 2
-                ? 'grid-cols-2'
-                : dynamicMobileBottomItems.length === 3
-                ? 'grid-cols-3'
-                : dynamicMobileBottomItems.length === 5
-                ? 'grid-cols-5'
-                : 'grid-cols-4'
-            }`}
-          >
-            {dynamicMobileBottomItems.map((item) => {
-              const Icon = item.icon;
-              const isActive =
-                item.tab === activeTab ||
-                (item.tab === 'orders' && activeTab === 'new_order');
-              return (
-                <button
-                  key={item.key}
-                  id={`mobile-tab-${item.key}`}
-                  onClick={() => item.tab && setActiveTab(item.tab)}
-                  className={`relative min-h-[52px] flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-xl text-[11px] leading-none transition-colors active:scale-[0.97] cursor-pointer ${
-                    isActive
-                      ? 'text-white font-bold bg-white/[0.08]'
-                      : 'text-slate-400 hover:text-slate-200 font-medium'
-                  }`}
-                >
-                  {isActive && (
-                    <span className="absolute top-0 left-1/2 -translate-x-1/2 w-7 h-[2.5px] rounded-full bg-[#3B82F6]" />
-                  )}
-                  <Icon className={`w-5 h-5 shrink-0 ${isActive ? 'text-[#3B82F6]' : ''}`} />
-                  <span className="truncate max-w-full">
-                    {mobileShortLabelMap[item.key] || item.label}
-                  </span>
-                  {item.badgeCount !== undefined && item.badgeCount > 0 && item.alertTone !== 'neutral' && (
-                    <span
-                      className={`absolute top-1 right-2 min-w-[15px] h-[15px] px-1 rounded-full text-white text-[9px] font-semibold flex items-center justify-center leading-none ${
-                        item.alertTone === 'rose' ? 'bg-rose-500' : 'bg-amber-500'
-                      }`}
-                    >
-                      {item.badgeCount > 99 ? '99+' : item.badgeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </nav>
-      )}
+      {/* Mobile navigation exclusively uses the slide-out sidebar drawer below */}
 
       {/* MOBILE SIDEBAR MENU: Backdrop + Smooth Slide-Out Left Drawer with Edge Pull-Tab ("ติ่งขอบจอ") */}
       <div
@@ -1068,9 +864,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           }`}
         >
           <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between sticky top-0 bg-[#0F172A] z-10">
-            <h2 className="text-base font-semibold text-white">
-              {showMobileBottomNav ? 'เมนูเพิ่มเติม' : 'เมนูระบบ'}
-            </h2>
+            <h2 className="text-base font-semibold text-white">เมนูระบบ</h2>
             <button
               type="button"
               onClick={() => setIsMobileMenuOpen(false)}

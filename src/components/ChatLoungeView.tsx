@@ -134,6 +134,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     voiceParticipants,
     isVoiceMuted,
     isVoiceDeafened,
+    voiceAudioBlocked,
     canRequestMusic,
     canControlMusic,
     canModerateChat,
@@ -160,6 +161,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     leaveVoiceRoom,
     toggleVoiceMute,
     toggleVoiceDeafen,
+    unlockVoiceAudio,
     requestYouTubeTrack,
     togglePlayPause,
     skipTrack,
@@ -648,8 +650,9 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   // =========================================================================
   if (!isSupabaseConfigured || schemaMissing) {
     return (
-      <div className="max-w-4xl mx-auto space-y-6">
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+      <div className="h-full overflow-y-auto touch-scroll py-2 sm:py-4">
+        <div className="max-w-4xl mx-auto space-y-6 pb-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-8 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
@@ -730,6 +733,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
           </div>
         </div>
       </div>
+      </div>
     );
   }
 
@@ -744,9 +748,10 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     if (canModerateChat) roleCapabilityList.push('ปักหมุดและลบข้อความ');
 
     return (
-      <div className="max-w-3xl mx-auto py-4 sm:py-8">
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="bg-[#0F172A] text-white p-6 sm:p-8">
+      <div className="h-full overflow-y-auto touch-scroll">
+        <div className="max-w-3xl mx-auto py-3 sm:py-8 pb-6">
+          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="bg-[#0F172A] text-white p-5 sm:p-8">
             <div className="flex items-center gap-2 text-xs text-slate-400 mb-3">
               <span>ศูนย์สื่อสารทีมองค์กร</span>
               <span aria-hidden="true">·</span>
@@ -842,6 +847,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
           </div>
         </div>
       </div>
+      </div>
     );
   }
 
@@ -849,9 +855,9 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   // 3. Active Main Lounge (3-Column: Rooms/DMs | Active Room & Voice | Queue/Members)
   // =========================================================================
   return (
-    <div className="flex flex-col h-[calc(100vh-8.25rem)] lg:h-[calc(100vh-6.25rem)] min-h-[560px] max-h-[960px] bg-white border border-slate-200 rounded-2xl overflow-hidden">
+    <div className="flex flex-col flex-1 min-h-0 h-full w-full lg:max-h-[960px] bg-white border border-slate-200 rounded-xl sm:rounded-2xl overflow-hidden">
       {/* TOP: Music Stage Header (Midnight Navy #0F172A) */}
-      <div className="bg-[#0F172A] text-white px-4 sm:px-5 py-3 border-b border-slate-800 shrink-0 space-y-2.5">
+      <div className="bg-[#0F172A] text-white px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-800 shrink-0 space-y-2">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           {/* Left: Track Info & Live Status */}
           <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -1316,50 +1322,72 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                   const unread = unreadByRoom[room.id] || 0;
                   const voiceUsers = voiceOccupancyByRoom[room.id] || [];
                   const isMyVoiceHere = voiceRoomId === room.id;
+                  const canDeleteThisRoom = canCreateRooms && room.id !== CHAT_LOUNGE_ROOM_ID;
 
                   return (
-                    <button
+                    <div
                       key={room.id}
-                      type="button"
-                      onClick={() => void handleSelectRoom(room.id)}
-                      className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                      className={`group flex items-center gap-1 rounded-xl transition-colors ${
                         isActive
-                          ? 'bg-white text-[#0F172A] font-semibold border border-slate-200 shadow-2xs'
+                          ? 'bg-white text-[#0F172A] border border-slate-200 shadow-2xs'
                           : 'text-slate-700 hover:bg-slate-200/60 border border-transparent'
                       }`}
                     >
-                      <span
-                        className={`shrink-0 ${
-                          room.category === 'urgent'
-                            ? 'text-rose-500'
-                            : room.category === 'meeting'
-                              ? 'text-[#2563EB]'
-                              : isActive
-                                ? 'text-[#2563EB]'
-                                : 'text-slate-400'
+                      <button
+                        type="button"
+                        onClick={() => void handleSelectRoom(room.id)}
+                        className={`flex-1 min-w-0 flex items-center gap-2 px-2.5 py-2 text-left cursor-pointer ${
+                          isActive ? 'font-semibold' : ''
                         }`}
                       >
-                        {renderRoomCategoryIcon(room.category, 'w-4 h-4')}
-                      </span>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs truncate">{room.name}</div>
-                        {(voiceUsers.length > 0 || isMyVoiceHere) && (
-                          <div className="flex items-center gap-1 text-[10px] font-medium text-emerald-600 tabular-nums mt-0.5">
-                            <Headphones className="w-3 h-3 shrink-0" />
-                            <span>
-                              กำลังคุยเสียง {Math.max(voiceUsers.length, isMyVoiceHere ? voiceParticipants.length : 0)} คน
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      {unread > 0 && !isActive && (
-                        <span className="text-[11px] font-bold text-[#2563EB] tabular-nums shrink-0">
-                          {unread > 99 ? '99+' : unread}
+                        <span
+                          className={`shrink-0 ${
+                            room.category === 'urgent'
+                              ? 'text-rose-500'
+                              : room.category === 'meeting'
+                                ? 'text-[#2563EB]'
+                                : isActive
+                                  ? 'text-[#2563EB]'
+                                  : 'text-slate-400'
+                          }`}
+                        >
+                          {renderRoomCategoryIcon(room.category, 'w-4 h-4')}
                         </span>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs truncate">{room.name}</div>
+                          {(voiceUsers.length > 0 || isMyVoiceHere) && (
+                            <div className="flex items-center gap-1 text-[10px] font-medium text-emerald-600 tabular-nums mt-0.5">
+                              <Headphones className="w-3 h-3 shrink-0" />
+                              <span>
+                                กำลังคุยเสียง {Math.max(voiceUsers.length, isMyVoiceHere ? voiceParticipants.length : 0)} คน
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        {unread > 0 && !isActive && (
+                          <span className="text-[11px] font-bold text-[#2563EB] tabular-nums shrink-0">
+                            {unread > 99 ? '99+' : unread}
+                          </span>
+                        )}
+                      </button>
+
+                      {canDeleteThisRoom && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRoomPendingDelete(room);
+                          }}
+                          title={`ลบห้อง ${room.name}`}
+                          aria-label={`ลบห้อง ${room.name}`}
+                          className="p-2 mr-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -1681,6 +1709,17 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                   </button>
                 </div>
               </div>
+
+              {voiceAudioBlocked && (
+                <button
+                  type="button"
+                  onClick={() => void unlockVoiceAudio()}
+                  className="w-full px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer"
+                >
+                  <Volume2 className="w-4 h-4 shrink-0" />
+                  <span>เบราว์เซอร์ปิดเสียงอัตโนมัติ — แตะที่นี่เพื่อเปิดเสียงสนทนา</span>
+                </button>
+              )}
 
               {voiceError && (
                 <div className="px-3 py-1.5 rounded-lg bg-rose-950/80 border border-rose-700 text-[11px] text-rose-200">

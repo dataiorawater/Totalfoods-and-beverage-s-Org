@@ -19,6 +19,7 @@ import {
 import { searchYouTubeVideosDirect } from './src/utils/youtubeSearchCore.ts';
 import pushConfigHandler from './api/push/config.ts';
 import pushSendHandler from './api/push/send.ts';
+import voiceIceHandler from './api/chat/voice-ice.ts';
 
 const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
 const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
@@ -2462,6 +2463,11 @@ async function startServer() {
 
     const result = await searchYouTubeVideosDirect(q, Number.isFinite(limit) ? limit : 8);
     return res.status(result.success ? 200 : 502).json(result);
+  });
+
+  // WebRTC Voice Meeting ICE / TURN configuration endpoint
+  app.get('/api/chat/voice-ice', async (req, res) => {
+    await voiceIceHandler(req, res);
   });
 
   // Web Push (VAPID) public config & background delivery endpoints

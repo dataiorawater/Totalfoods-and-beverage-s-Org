@@ -130,6 +130,7 @@ interface ChatLoungeContextValue {
   voiceParticipants: VoiceParticipant[];
   isVoiceMuted: boolean;
   isVoiceDeafened: boolean;
+  voiceAudioBlocked: boolean;
   // Permissions
   canViewLounge: boolean;
   canRequestMusic: boolean;
@@ -170,6 +171,7 @@ interface ChatLoungeContextValue {
   leaveVoiceRoom: () => Promise<void>;
   toggleVoiceMute: () => void;
   toggleVoiceDeafen: () => void;
+  unlockVoiceAudio: () => Promise<void>;
   // Music actions
   requestYouTubeTrack: (urlOrIdOrMeta: string | YouTubeTrackMeta) => Promise<void>;
   togglePlayPause: () => Promise<void>;
@@ -296,6 +298,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   const [voiceParticipants, setVoiceParticipants] = useState<VoiceParticipant[]>([]);
   const [isVoiceMuted, setIsVoiceMuted] = useState(false);
   const [isVoiceDeafened, setIsVoiceDeafened] = useState(false);
+  const [voiceAudioBlocked, setVoiceAudioBlocked] = useState(false);
 
   const [volume, setVolumeState] = useState<number>(() => {
     try {
@@ -458,6 +461,9 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         onStatusChange: (status, err) => {
           setVoiceStatus(status);
           setVoiceError(err || null);
+        },
+        onAudioBlockedChange: (blocked) => {
+          setVoiceAudioBlocked(blocked);
         },
       });
     }
@@ -1174,6 +1180,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     setVoiceParticipants([]);
     setIsVoiceMuted(false);
     setIsVoiceDeafened(false);
+    setVoiceAudioBlocked(false);
     await trackCurrentPresence({ voiceRoomId: null });
   }, [trackCurrentPresence]);
 
@@ -1187,6 +1194,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     setVoiceParticipants([]);
     setIsVoiceMuted(false);
     setIsVoiceDeafened(false);
+    setVoiceAudioBlocked(false);
     setIsJoined(false);
     setShowVideoPip(false);
     setUnreadByRoom({});
@@ -1378,6 +1386,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     }
     voiceEngineRef.current.setDeafened(nextDeafened);
   }, [isVoiceDeafened]);
+
+  const unlockVoiceAudio = useCallback(async () => {
+    if (!voiceEngineRef.current) return;
+    await voiceEngineRef.current.unlockAudioPlayback();
+  }, []);
 
   const loadOlderMessages = useCallback(async () => {
     if (isLoadingOlder || !hasMoreMessages || messages.length === 0) return;
@@ -1858,6 +1871,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       voiceParticipants,
       isVoiceMuted,
       isVoiceDeafened,
+      voiceAudioBlocked,
       canViewLounge,
       canRequestMusic,
       canControlMusic,
@@ -1886,6 +1900,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       leaveVoiceRoom,
       toggleVoiceMute,
       toggleVoiceDeafen,
+      unlockVoiceAudio,
       requestYouTubeTrack,
       togglePlayPause,
       skipTrack,
@@ -1930,6 +1945,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       voiceParticipants,
       isVoiceMuted,
       isVoiceDeafened,
+      voiceAudioBlocked,
       canViewLounge,
       canRequestMusic,
       canControlMusic,
@@ -1958,6 +1974,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       leaveVoiceRoom,
       toggleVoiceMute,
       toggleVoiceDeafen,
+      unlockVoiceAudio,
       requestYouTubeTrack,
       togglePlayPause,
       skipTrack,

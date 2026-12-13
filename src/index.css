@@ -228,3 +228,26 @@
     min-width: 0;
   }
 }
+
+/* Mobile & tablet viewport-fit containment across every view */
+@media (max-width: 1023px) {
+  main {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  main > * {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .overflow-x-auto {
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  [role="dialog"] {
+    max-width: calc(100vw - 1rem);
+    max-height: calc(100dvh - 1.5rem);
+  }
+}

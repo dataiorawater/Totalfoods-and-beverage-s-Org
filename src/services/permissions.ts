@@ -1468,28 +1468,13 @@ export function isTeamSupervisorRole(roleId?: string | null): boolean {
   return clean === 'supervisor_preorder' || clean === 'supervisor_motorcycle';
 }
 
-function isMobileBottomNavRoleId(roleId?: string | null): boolean {
-  const clean = String(roleId || '').trim().toLowerCase();
-  return (
-    clean === 'supervisor_preorder' ||
-    clean === 'supervisor_motorcycle' ||
-    clean === 'sales_preorder' ||
-    clean === 'sales_motorcycle' ||
-    clean === 'sales' ||
-    clean === 'driver'
-  );
-}
-
 /**
- * Only Pre-Order / Motocycle supervisors, Pre-Order / Motocycle sales reps,
- * and Drivers keep the mobile bottom navigation bar (checked across primary + secondary roles).
- * All other roles navigate via the slide-out sidebar drawer on mobile.
+ * Mobile navigation now exclusively uses the slide-out sidebar drawer across all roles.
  */
 export function shouldShowMobileBottomNav(
-  userOrRole?: Pick<StaffUser, 'role' | 'secondaryRoles'> | string | null
+  _userOrRole?: Pick<StaffUser, 'role' | 'secondaryRoles'> | string | null
 ): boolean {
-  const allRoles = getUserAllRoles(userOrRole);
-  return allRoles.some((r) => isMobileBottomNavRoleId(r));
+  return false;
 }
 
 export function getUserSalesDivision(

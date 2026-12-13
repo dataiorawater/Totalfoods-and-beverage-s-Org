@@ -167,7 +167,7 @@ alter table public.chat_music_queue enable row level security;
 alter table public.chat_room_state enable row level security;
 
 drop policy if exists "chat_rooms_select_valid" on public.chat_rooms;
-create policy "chat_rooms_select_valid" on public.chat_rooms for select using (is_archived = false);
+create policy "chat_rooms_select_valid" on public.chat_rooms for select using (true);
 drop policy if exists "chat_rooms_insert_valid" on public.chat_rooms;
 create policy "chat_rooms_insert_valid" on public.chat_rooms for insert with check (
   char_length(trim(name)) between 1 and 80

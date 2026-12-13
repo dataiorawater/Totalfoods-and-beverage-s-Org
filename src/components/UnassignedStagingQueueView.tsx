@@ -1367,7 +1367,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
               onChange={(e) => setBulkVehicleOverride(e.target.value)}
               aria-label="เลือกรถที่จะจับคู่สำหรับรายการที่เลือก"
               title="เลือกรถที่จะจับคู่กับรายการที่เลือก"
-              className="h-8 px-2.5 text-xs font-medium bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-blue-400 max-w-[300px] cursor-pointer"
+              className="h-8 px-2.5 text-xs font-medium bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-blue-400 w-full sm:w-auto max-w-full sm:max-w-[300px] cursor-pointer"
             >
               {renderBulkVehicleOptions()}
             </select>

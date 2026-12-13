@@ -1679,7 +1679,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
                   setPinningStop(null);
                 }}
                 aria-label="เลือกรถที่ต้องการดูเส้นทาง"
-                className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer max-w-[340px]"
+                className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-500 cursor-pointer w-full sm:w-auto max-w-full sm:max-w-[340px]"
               >
                 {truckTrips.map((t) => (
                   <option key={t.tripId} value={t.tripId}>

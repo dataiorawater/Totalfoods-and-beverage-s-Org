@@ -37,7 +37,6 @@ import {
   mergeRolesWithDefaults,
   setActiveRolesRegistry,
   setActiveStaffRegistry,
-  shouldShowMobileBottomNav,
   userHasSalesDivision,
 } from './services/permissions';
 import {
@@ -259,6 +258,7 @@ import {
   Phone,
   Store,
   Loader2,
+  Menu,
   RefreshCw,
 } from 'lucide-react';
 
@@ -5064,7 +5064,7 @@ export default function App() {
   }
 
   const isFullViewportMapTab = activeTab === 'driver_map';
-  const showMobileBottomNav = shouldShowMobileBottomNav(currentUser);
+  const isFullViewportChatTab = activeTab === 'chat_lounge';
 
   return (
     <ChatLoungeProvider
@@ -5076,13 +5076,9 @@ export default function App() {
     >
     <div
       className={`${
-        isFullViewportMapTab
-          ? showMobileBottomNav
-            ? 'h-[100dvh] overflow-hidden pb-[60px] lg:pb-0'
-            : 'h-[100dvh] overflow-hidden pb-0'
-          : showMobileBottomNav
-            ? 'min-h-screen pb-20 lg:pb-0 overflow-x-clip'
-            : 'min-h-screen pb-0 overflow-x-clip'
+        isFullViewportMapTab || isFullViewportChatTab
+          ? 'h-[100dvh] overflow-hidden pb-0'
+          : 'min-h-[100dvh] pb-0 overflow-x-clip'
       } w-full max-w-full bg-[#F1F5F9] text-[#0F172A] font-sans flex flex-col lg:flex-row selection:bg-[#1D4ED8] selection:text-white`}
     >
       {/* Toast Notification Alert */}
@@ -5152,30 +5148,64 @@ export default function App() {
       {/* Main Content Area */}
       <div
         className={`flex-1 min-w-0 max-w-full flex flex-col ${
-          isFullViewportMapTab ? 'h-full min-h-0 overflow-hidden' : 'min-h-screen overflow-x-clip'
+          isFullViewportMapTab || isFullViewportChatTab
+            ? 'h-full min-h-0 overflow-hidden'
+            : 'min-h-[100dvh] overflow-x-clip'
         }`}
       >
-        {/* Top Header Bar (Mobile: Dark Obsidian #0F172A matching bottom menubar | Desktop: Crisp White) */}
+        {/* Top Header Bar (Mobile: Dark Obsidian #0F172A with Sidebar Menu button | Desktop: Crisp White) */}
         {(() => {
-          const isDriverTab =
-            activeTab === 'driver_jobs' ||
-            activeTab === 'driver_map' ||
-            activeTab === 'driver_summary' ||
-            activeTab === 'driver_expenses';
-          const driverTabTitleMap: Partial<Record<typeof activeTab, string>> = {
+          const mobileTabTitleMap: Partial<Record<typeof activeTab, string>> = {
+            dashboard: 'สรุปยอดขาย',
+            orders: 'รายการออเดอร์',
+            new_order: 'ลงออเดอร์ใหม่',
+            sales_billing: 'คิวเปิดบิล',
+            customers: 'ข้อมูลลูกค้า',
+            checkin: 'เช็คอินหน้าร้าน',
+            expenses: 'บันทึกค่าใช้จ่าย',
+            logistics_dashboard: 'สรุปจัดส่ง',
+            logistics: 'แผนจัดส่ง',
             driver_jobs: 'งานจัดส่งของฉัน',
             driver_map: 'แผนที่ลูกค้า',
             driver_summary: 'สรุปผลการจัดส่ง',
             driver_expenses: 'บันทึกค่าใช้จ่าย',
+            store_daily_stock: 'นับสต๊อคประจำวัน',
+            store_warehouse_sales: 'ขายหน้าโกดัง',
+            store_paper_purchase: 'กระดาษรองน้ำ',
+            fleet_vehicles: 'จัดการรถขนส่ง',
+            deposits: 'เงินประกันรถร่วม',
+            hired_vehicles: 'ค่าจ้างรถร่วม',
+            partner_trip_fees: 'เที่ยวรถร่วม',
+            company_trip_fees: 'เที่ยวรถบริษัท',
+            hired_transfer_slips: 'สลิปโอนรถเงินสด',
+            maintenance: 'ซ่อมบำรุงรถ',
+            online_delivery: 'จัดส่งออนไลน์',
+            online_customer_cases: 'เคสลูกค้าออนไลน์',
+            chat_lounge: 'ห้องแชทและประชุม',
+            export: 'ส่งออกรายงาน',
+            routes: 'สายเยี่ยมลูกค้า',
+            users: 'จัดการผู้ใช้งาน',
+            audit_log: 'ประวัติการใช้งาน',
           };
-          const mobileHeaderTitle = (isDriverTab && driverTabTitleMap[activeTab]) || 'Total solution';
+          const mobileHeaderTitle = mobileTabTitleMap[activeTab] || 'Total solution';
 
           return (
-            <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-3 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2.5 w-full max-w-full">
+            <header className="flex sticky top-0 z-20 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md gpu-layer border-b border-slate-800 lg:border-slate-200/80 px-2.5 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2 w-full max-w-full shrink-0">
               <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+                {/* Mobile Sidebar Drawer Trigger Button */}
+                <button
+                  id="mobile-header-menu-btn"
+                  type="button"
+                  onClick={() => setIsMobileMenuOpen(true)}
+                  aria-label="เปิดเมนูระบบ"
+                  className="lg:hidden w-10 h-10 -ml-0.5 rounded-xl flex items-center justify-center text-slate-200 hover:text-white hover:bg-white/[0.1] active:scale-95 transition-all shrink-0 cursor-pointer"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+
                 {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
                 <div className="flex lg:hidden items-center shrink-0">
-                  <div className="w-8 h-8 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
+                  <div className="w-7 h-7 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
                     <TotalEmblem className="w-full h-full" />
                   </div>
                 </div>
@@ -5251,12 +5281,10 @@ export default function App() {
           ref={mainContentRef}
           className={
             isFullViewportMapTab
-              ? `flex-1 min-w-0 min-h-0 flex flex-col w-full max-w-[1600px] mx-auto px-2 sm:px-4 lg:px-6 pt-2 ${showMobileBottomNav ? 'pb-[68px]' : 'pb-2'} lg:py-2.5 overflow-hidden`
-              : activeTab === 'driver_jobs' ||
-                activeTab === 'driver_summary' ||
-                activeTab === 'driver_expenses'
-              ? `flex-1 min-w-0 w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 pt-3 sm:pt-6 ${showMobileBottomNav ? 'pb-24' : 'pb-8'} lg:pb-8 overflow-x-clip`
-              : `flex-1 min-w-0 w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 pt-4 ${showMobileBottomNav ? 'pb-24' : 'pb-8'} sm:py-7 lg:pb-8 overflow-x-clip`
+              ? 'flex-1 min-w-0 min-h-0 flex flex-col w-full max-w-[1600px] mx-auto px-2 sm:px-4 lg:px-6 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:py-2.5 overflow-hidden'
+              : isFullViewportChatTab
+              ? 'flex-1 min-w-0 min-h-0 flex flex-col w-full max-w-[1440px] mx-auto px-1.5 sm:px-4 lg:px-8 py-1.5 sm:py-4 lg:py-5 pb-[max(0.5rem,env(safe-area-inset-bottom))] overflow-hidden'
+              : 'flex-1 min-w-0 w-full max-w-[1360px] mx-auto px-2.5 sm:px-6 lg:px-8 pt-3 sm:pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] lg:pb-8 overflow-x-clip'
           }
         >
           <Suspense fallback={<ViewLoadingFallback />}>
@@ -5708,7 +5736,6 @@ export default function App() {
         </main>
         <ChatMiniPlayerBar
           onOpenChatLounge={() => handleSelectTab('chat_lounge')}
-          hasMobileBottomNav={showMobileBottomNav}
         />
       </div>
 
@@ -5951,7 +5978,7 @@ export default function App() {
         const currentJob = activeJobs[0] || failedJobs[0];
         const isSyncingNow = activeJobs.length > 0;
         return (
-          <div className="fixed bottom-20 lg:bottom-5 right-3 sm:right-5 z-40 max-w-xs sm:max-w-sm animate-in fade-in slide-in-from-bottom-2 duration-150">
+          <div className="fixed bottom-4 lg:bottom-5 right-3 sm:right-5 z-40 max-w-[calc(100vw-1.5rem)] sm:max-w-sm animate-in fade-in slide-in-from-bottom-2 duration-150">
             <div
               className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl shadow-lg border text-xs ${
                 isSyncingNow

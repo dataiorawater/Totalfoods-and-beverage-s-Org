@@ -1,0 +1,6 @@
+# Supabase Edge Functions configuration
+# Allows the app to invoke the `voice-ice` Edge Function using the project anon key
+# (this app manages staff login at the application layer without Supabase Auth sessions).
+
+[functions.voice-ice]
+verify_jwt = false

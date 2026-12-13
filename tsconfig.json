@@ -23,5 +23,10 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "noEmit": true
-  }
+  },
+  "exclude": [
+    "supabase/functions",
+    "node_modules",
+    "dist"
+  ]
 }
