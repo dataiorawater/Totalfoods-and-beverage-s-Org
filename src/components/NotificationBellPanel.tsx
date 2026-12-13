@@ -389,13 +389,13 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
         title="ศูนย์แจ้งเตือนแบบเรียลไทม์"
         className={`relative w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
           isOpen
-            ? 'bg-white/[0.14] text-white lg:bg-indigo-50 lg:text-indigo-700'
-            : 'text-slate-300 hover:text-white hover:bg-white/[0.08] lg:text-slate-600 lg:hover:text-slate-900 lg:hover:bg-slate-100'
+            ? 'bg-white/[0.14] text-white'
+            : 'text-slate-300 hover:text-white hover:bg-white/[0.08]'
         }`}
       >
         <Bell className="w-[19px] h-[19px]" />
         {unreadCount > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none flex items-center justify-center tabular-nums ring-2 ring-[#0F172A] lg:ring-white">
+          <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none flex items-center justify-center tabular-nums ring-2 ring-[#0F172A]">
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}

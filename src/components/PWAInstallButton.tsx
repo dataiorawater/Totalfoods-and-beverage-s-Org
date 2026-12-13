@@ -44,7 +44,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
           title="ติดตั้งลงหน้าจอโฮม iPhone เพื่อเปิดรับแจ้งเตือนตอนล็อกจอ"
           className={
             variant === 'header'
-              ? 'h-9 px-2.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 bg-white/[0.12] hover:bg-white/[0.2] text-white lg:bg-slate-100 lg:hover:bg-slate-200 lg:text-slate-700'
+              ? 'h-9 px-2.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 bg-white/[0.12] hover:bg-white/[0.2] text-white'
               : 'h-8 px-2.5 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer bg-slate-900 hover:bg-slate-800 text-white'
           }
         >

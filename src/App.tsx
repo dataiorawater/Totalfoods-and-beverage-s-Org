@@ -5152,9 +5152,9 @@ export default function App() {
             : 'min-h-[100dvh] overflow-x-clip'
         }`}
       >
-        {/* Top Header Bar (Mobile: Dark Obsidian #0F172A | Desktop: Crisp White) */}
+        {/* Top Header Bar (Unified Dark Obsidian #0F172A + Active Menu Title on Mobile & Desktop) */}
         {(() => {
-          const mobileTabTitleMap: Partial<Record<typeof activeTab, string>> = {
+          const tabTitleMap: Partial<Record<typeof activeTab, string>> = {
             dashboard: 'สรุปยอดขาย',
             orders: 'รายการออเดอร์',
             new_order: 'ลงออเดอร์ใหม่',
@@ -5185,11 +5185,12 @@ export default function App() {
             routes: 'สายเยี่ยมลูกค้า',
             users: 'จัดการผู้ใช้งาน',
             audit_log: 'ประวัติการใช้งาน',
+            settings: 'ตั้งค่าระบบ',
           };
-          const mobileHeaderTitle = mobileTabTitleMap[activeTab] || 'Total solution';
+          const headerTitle = tabTitleMap[activeTab] || 'Total solution';
 
           return (
-            <header className="flex sticky top-0 z-30 bg-[#0F172A] lg:bg-white/95 lg:backdrop-blur-md border-b border-slate-800 lg:border-slate-200/80 px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2 w-full max-w-full shrink-0">
+            <header className="flex sticky top-0 z-30 bg-[#0F172A] border-b border-slate-800 px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2 w-full max-w-full shrink-0">
               <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                 {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
                 <div className="flex lg:hidden items-center shrink-0">
@@ -5198,9 +5199,8 @@ export default function App() {
                   </div>
                 </div>
 
-                <h1 className="font-bold text-[15px] sm:text-base text-white lg:text-[#0F172A] tracking-tight truncate">
-                  <span className="lg:hidden">{mobileHeaderTitle}</span>
-                  <span className="hidden lg:inline">Total solution</span>
+                <h1 className="font-bold text-[15px] sm:text-base text-white tracking-tight truncate">
+                  {headerTitle}
                 </h1>
               </div>
 
@@ -5241,17 +5241,17 @@ export default function App() {
                 <button
                   id="desktop-header-user-badge"
                   onClick={handleOpenRoleSwitcherModal}
-                  className="min-h-[40px] flex items-center gap-2 px-1.5 sm:px-2.5 py-1 rounded-xl hover:bg-white/[0.08] lg:hover:bg-[#F1F5F9] active:bg-white/[0.12] lg:active:bg-slate-200/60 transition-colors text-left cursor-pointer min-w-0"
+                  className="min-h-[40px] flex items-center gap-2 px-1.5 sm:px-2.5 py-1 rounded-xl hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors text-left cursor-pointer min-w-0"
                   title={`โปรไฟล์ของ ${currentUser.name} — คลิกเพื่อดูหรือแก้ไขข้อมูลส่วนตัว`}
                 >
                   <UserAvatar
                     name={currentUser.name}
                     avatar={currentUser.avatar}
                     size="sm"
-                    className="ring-1 ring-white/20 lg:ring-slate-200"
+                    className="ring-1 ring-white/20"
                   />
                   <div className="hidden sm:flex flex-col min-w-0">
-                    <span className="text-[13px] font-semibold text-white lg:text-[#0F172A] leading-tight truncate max-w-[160px]">
+                    <span className="text-[13px] font-semibold text-white leading-tight truncate max-w-[160px]">
                       {currentUser.name}
                     </span>
                     <span className="text-[11px] text-slate-400 leading-tight truncate max-w-[160px]">
