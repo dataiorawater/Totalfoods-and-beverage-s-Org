@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronUp,
@@ -15,25 +17,31 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Megaphone,
   MessageCircle,
   MessageSquare,
   Mic,
   MicOff,
   Music2,
   Pause,
+  Pencil,
   PhoneCall,
   PhoneOff,
   Pin,
   PinOff,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Reply,
   Search,
   Send,
+  Shuffle,
   SkipForward,
+  Square,
   Trash2,
   Tv,
+  Upload,
   UserPlus,
   Users,
   Volume2,
@@ -42,17 +50,25 @@ import {
 } from 'lucide-react';
 import { StaffUser } from '../types';
 import { ExtendedPresenceMember, useChatLounge } from '../contexts/ChatLoungeContext';
-import { CHAT_LOUNGE_ROOM_ID, CHAT_LOUNGE_SCHEMA_SQL } from '../services/supabaseClient';
 import {
+  CHAT_AD_SPOTS_SCHEMA_SQL,
+  CHAT_LOUNGE_ROOM_ID,
+  CHAT_LOUNGE_SCHEMA_SQL,
+} from '../services/supabaseClient';
+import {
+  AUTO_PLAY_GENRES,
+  AutoPlayGenreId,
   ChatLoungeMessage,
   ChatRoom,
   ChatRoomCategory,
   YouTubeSearchResultItem,
   extractYouTubeVideoId,
+  getAutoPlayGenrePreset,
   getDmPartnerId,
   sanitizeSafeHttpsUrl,
   searchYouTubeTracks,
 } from '../services/chatLoungeService';
+import { ChatAdSpot, formatAudioFileSize } from '../services/chatAdSpotService';
 import { getRoleColorStyle } from '../services/permissions';
 import { UserAvatar } from './UserAvatar';
 
@@ -126,6 +142,18 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     isLoadingOlder,
     queue,
     roomState,
+    isShuffleEnabled,
+    isAutoPlayEnabled,
+    autoPlayGenre,
+    isAutoPlayLoading,
+    adSpots,
+    adSpotSettings,
+    adSpotsSchemaMissing,
+    isUploadingAdSpot,
+    isAdSpotOnAir,
+    activeSpotTimeSec,
+    activeSpotDurationSec,
+    previewingSpotId,
     onlineMembers,
     voiceOccupancyByRoom,
     typingUsers,
@@ -168,6 +196,20 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     requestYouTubeTrack,
     togglePlayPause,
     skipTrack,
+    toggleShuffle,
+    toggleAutoPlay,
+    setAutoPlayGenre,
+    startAutoPlayNow,
+    playRandomQueuedTrack,
+    importAdSpotFile,
+    toggleAdSpotItemEnabled,
+    renameAdSpot,
+    reorderAdSpot,
+    removeAdSpot,
+    updateAdSpotSettings,
+    playAdSpotNow,
+    skipActiveAdSpot,
+    togglePreviewAdSpot,
     playQueueItemNow,
     removeQueueItem,
     clearQueue,
@@ -196,14 +238,21 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   const [isControllingTrack, setIsControllingTrack] = useState(false);
 
   // Navigation & panels
-  const [rightPanelTab, setRightPanelTab] = useState<'members' | 'queue'>('queue');
-  const [mobileSection, setMobileSection] = useState<'rooms' | 'chat' | 'queue' | 'members'>('chat');
+  const [rightPanelTab, setRightPanelTab] = useState<'members' | 'queue' | 'spots'>('queue');
+  const [mobileSection, setMobileSection] = useState<'rooms' | 'chat' | 'queue' | 'spots' | 'members'>('chat');
   const [isMobileMusicExpanded, setIsMobileMusicExpanded] = useState(false);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [copiedSql, setCopiedSql] = useState(false);
+  const [copiedAdSpotSql, setCopiedAdSpotSql] = useState(false);
   const [thumbFailedId, setThumbFailedId] = useState<string | null>(null);
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [dismissedUpgradeBanner, setDismissedUpgradeBanner] = useState(false);
+
+  // Audio Ad Spot UI state
+  const [spotTitleInput, setSpotTitleInput] = useState('');
+  const [isSpotDragActive, setIsSpotDragActive] = useState(false);
+  const [editingSpotId, setEditingSpotId] = useState<string | null>(null);
+  const [editingSpotTitle, setEditingSpotTitle] = useState('');
 
   // Modals: Create Room / DM Picker / Confirm Delete Room
   const [isCreateRoomOpen, setIsCreateRoomOpen] = useState(false);
@@ -223,6 +272,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
 
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const spotFileInputRef = useRef<HTMLInputElement | null>(null);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastMessageIdRef = useRef<string | null>(null);
@@ -393,6 +443,21 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     setIsNearBottom(true);
   };
 
+  const enabledAdSpotsCount = useMemo(
+    () => adSpots.filter((s) => s.is_enabled).length,
+    [adSpots]
+  );
+
+  const spotProgressPercent =
+    activeSpotDurationSec > 0
+      ? Math.min(100, Math.max(0, (activeSpotTimeSec / activeSpotDurationSec) * 100))
+      : 0;
+
+  const remainingSongsUntilSpot = Math.max(
+    1,
+    (adSpotSettings.every_n_songs || 3) - (adSpotSettings.songs_since_last_spot || 0)
+  );
+
   const handleCopySql = async () => {
     try {
       await navigator.clipboard.writeText(CHAT_LOUNGE_SCHEMA_SQL);
@@ -402,6 +467,41 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     } catch {
       onShowToast?.('error', 'คัดลอกไม่สำเร็จ', 'กรุณาคลุมข้อความ SQL แล้วคัดลอกด้วยตนเอง');
     }
+  };
+
+  const handleCopyAdSpotSql = async () => {
+    try {
+      await navigator.clipboard.writeText(CHAT_AD_SPOTS_SCHEMA_SQL);
+      setCopiedAdSpotSql(true);
+      onShowToast?.(
+        'success',
+        'คัดลอกสคริปต์ SQL สปอตแล้ว',
+        'นำไปวางและกด Run ในหน้า SQL Editor ของ Supabase จากนั้นกด "ตรวจสอบอีกครั้ง"'
+      );
+      window.setTimeout(() => setCopiedAdSpotSql(false), 2500);
+    } catch {
+      onShowToast?.('error', 'คัดลอกไม่สำเร็จ', 'กรุณาคลุมข้อความ SQL แล้วคัดลอกด้วยตนเอง');
+    }
+  };
+
+  const handleImportSpotFile = async (file?: File | null) => {
+    if (!file) return;
+    try {
+      await importAdSpotFile(file, spotTitleInput.trim() || undefined);
+      setSpotTitleInput('');
+      if (spotFileInputRef.current) {
+        spotFileInputRef.current.value = '';
+      }
+    } catch {
+      // toast handled in context
+    }
+  };
+
+  const handleSaveSpotRename = async (spot: ChatAdSpot) => {
+    const trimmed = editingSpotTitle.trim();
+    setEditingSpotId(null);
+    if (!trimmed || trimmed === spot.title) return;
+    await renameAdSpot(spot, trimmed);
   };
 
   const handleSelectImageFile = (file?: File | null) => {
@@ -883,8 +983,16 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                 className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
                 title="ขยายแถบควบคุมเพลงและค้นหาเพลง"
               >
-                <div className="w-8 h-8 rounded-lg overflow-hidden bg-slate-800 border border-slate-700 shrink-0 flex items-center justify-center">
-                  {roomState?.current_thumbnail && thumbFailedId !== roomState.current_video_id ? (
+                <div
+                  className={`w-8 h-8 rounded-lg overflow-hidden shrink-0 flex items-center justify-center border ${
+                    isAdSpotOnAir
+                      ? 'bg-[#C98A2E]/25 border-[#C98A2E]/70'
+                      : 'bg-slate-800 border-slate-700'
+                  }`}
+                >
+                  {isAdSpotOnAir ? (
+                    <Megaphone className="w-4 h-4 text-[#F3C87B]" />
+                  ) : roomState?.current_thumbnail && thumbFailedId !== roomState.current_video_id ? (
                     <img
                       src={roomState.current_thumbnail}
                       alt={roomState.current_title || 'ปกเพลงที่กำลังเล่น'}
@@ -897,20 +1005,32 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-white truncate leading-tight">
-                    {roomState?.current_title || 'ยังไม่มีเพลงในเวที'}
+                  <div className="text-xs font-semibold text-white truncate leading-tight flex items-center gap-1.5">
+                    {isAdSpotOnAir && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#C98A2E] text-[9px] font-bold tracking-wide text-white shrink-0">
+                        ON AIR
+                      </span>
+                    )}
+                    <span className="truncate">
+                      {isAdSpotOnAir
+                        ? adSpotSettings.active_spot_title || 'กำลังออกอากาศสปอตโฆษณา'
+                        : roomState?.current_title || 'ยังไม่มีเพลงในเวที'}
+                    </span>
                   </div>
-                  <div className="text-[10px] text-slate-400 truncate mt-0.5 tabular-nums">
-                    ออนไลน์ {onlineMembers.length} คน
-                    {roomState?.current_video_id && durationSec > 0
-                      ? ` · ${formatTrackTime(currentTimeSec)} / ${formatTrackTime(durationSec)}`
-                      : ''}
+                  <div className="text-[10px] text-slate-300 truncate mt-0.5 tabular-nums">
+                    {isAdSpotOnAir
+                      ? `${adSpotSettings.active_spot_mode === 'interrupt' ? 'สปอตแทรกทันที' : 'สปอตคั่นเพลง'} · ${formatTrackTime(activeSpotTimeSec)} / ${activeSpotDurationSec > 0 ? formatTrackTime(activeSpotDurationSec) : '--:--'}`
+                      : `ออนไลน์ ${onlineMembers.length} คน${
+                          roomState?.current_video_id && durationSec > 0
+                            ? ` · ${formatTrackTime(currentTimeSec)} / ${formatTrackTime(durationSec)}`
+                            : ''
+                        }`}
                   </div>
                 </div>
               </button>
 
               <div className="flex items-center gap-1 shrink-0">
-                {playerBlockedAutoplay && roomState?.is_playing && (
+                {playerBlockedAutoplay && (roomState?.is_playing || isAdSpotOnAir) && (
                   <button
                     type="button"
                     onClick={resumeBlockedAudio}
@@ -919,20 +1039,74 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                     เปิดเสียง
                   </button>
                 )}
-                {canControlMusic && (
+                {canControlMusic && isAdSpotOnAir ? (
                   <button
                     type="button"
-                    disabled={isControllingTrack || (!roomState?.current_video_id && waitingQueue.length === 0)}
-                    onClick={() => void handleTransportAction(togglePlayPause)}
-                    aria-label={roomState?.is_playing ? 'พักเพลง' : 'เล่นเพลง'}
-                    className="w-7 h-7 rounded-lg bg-[#2563EB] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer"
+                    onClick={() => void handleTransportAction(skipActiveAdSpot)}
+                    className="h-7 px-2 rounded-lg bg-[#C98A2E] hover:bg-[#b57a24] text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
                   >
-                    {roomState?.is_playing ? (
-                      <Pause className="w-3.5 h-3.5 fill-current" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                    )}
+                    <SkipForward className="w-3 h-3" />
+                    <span>ข้ามสปอต</span>
                   </button>
+                ) : (
+                  canControlMusic && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={
+                          isControllingTrack ||
+                          isAutoPlayLoading ||
+                          (!roomState?.current_video_id && waitingQueue.length === 0 && !isAutoPlayEnabled)
+                        }
+                        onClick={() => void handleTransportAction(togglePlayPause)}
+                        aria-label={roomState?.is_playing ? 'พักเพลง' : 'เล่นเพลง'}
+                        className="w-7 h-7 rounded-lg bg-[#1D5297] hover:bg-[#1B75BC] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer"
+                      >
+                        {roomState?.is_playing ? (
+                          <Pause className="w-3.5 h-3.5 fill-current" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isAutoPlayLoading}
+                        onClick={() => void handleTransportAction(toggleAutoPlay)}
+                        aria-pressed={isAutoPlayEnabled}
+                        aria-label={isAutoPlayEnabled ? 'ปิดโหมดเล่นเพลงอัตโนมัติ' : 'เปิดโหมดเล่นเพลงอัตโนมัติ'}
+                        title={
+                          isAutoPlayEnabled
+                            ? `เล่นอัตโนมัติ: เปิด (${getAutoPlayGenrePreset(autoPlayGenre).shortLabel})`
+                            : 'เปิดโหมดเล่นเพลงอัตโนมัติแม้ยังไม่มีคิว'
+                        }
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 ${
+                          isAutoPlayEnabled
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-white/[0.08] text-slate-200 hover:bg-white/[0.14]'
+                        }`}
+                      >
+                        {isAutoPlayLoading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Radio className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={toggleShuffle}
+                        aria-pressed={isShuffleEnabled}
+                        aria-label={isShuffleEnabled ? 'ปิดโหมดสุ่มเล่นเพลง' : 'เปิดโหมดสุ่มเล่นเพลง'}
+                        title={isShuffleEnabled ? 'โหมดสุ่มเล่นเพลง: เปิดอยู่' : 'เปิดโหมดสุ่มเล่นเพลง'}
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                          isShuffleEnabled
+                            ? 'bg-[#C98A2E] text-white'
+                            : 'bg-white/[0.08] text-slate-200 hover:bg-white/[0.14]'
+                        }`}
+                      >
+                        <Shuffle className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )
                 )}
                 <button
                   type="button"
@@ -970,8 +1144,10 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
             {/* Slim progress hairline */}
             <div className="h-[2px] w-full bg-[#0A254A]">
               <div
-                className="h-full bg-[#E6B86A] transition-[width] duration-300"
-                style={{ width: `${progressPercent}%` }}
+                className={`h-full transition-[width] duration-300 ${
+                  isAdSpotOnAir ? 'bg-[#C98A2E]' : 'bg-[#E6B86A]'
+                }`}
+                style={{ width: `${isAdSpotOnAir ? spotProgressPercent : progressPercent}%` }}
               />
             </div>
           </div>
@@ -983,6 +1159,68 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
             isMobileMusicExpanded ? 'block' : 'hidden lg:block'
           } px-3 sm:px-5 py-2 sm:py-3 space-y-2`}
         >
+        {isAdSpotOnAir && (
+          <div className="rounded-xl bg-[#C98A2E]/20 border border-[#C98A2E]/55 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="w-8 h-8 rounded-lg bg-[#C98A2E] text-white flex items-center justify-center shrink-0">
+                <Megaphone className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#C98A2E] text-[10px] font-bold tracking-wide text-white shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                    ON AIR · สปอตโฆษณา
+                  </span>
+                  <span className="text-xs font-semibold text-white truncate">
+                    {adSpotSettings.active_spot_title || 'กำลังออกอากาศสปอตโฆษณา'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 mt-1">
+                  <span className="text-[11px] text-amber-100/90 shrink-0">
+                    {adSpotSettings.active_spot_mode === 'interrupt'
+                      ? adSpotSettings.resume_was_playing
+                        ? 'แทรกทันที · จะกลับมาเล่นเพลงต่ออัตโนมัติ'
+                        : 'ยิงสปอตทันที'
+                      : 'คั่นระหว่างเพลง'}
+                  </span>
+                  <div className="flex-1 h-1.5 bg-[#0A254A]/70 rounded-full overflow-hidden min-w-[60px]">
+                    <div
+                      className="h-full bg-[#F3C87B] transition-[width] duration-300"
+                      style={{ width: `${spotProgressPercent}%` }}
+                    />
+                  </div>
+                  <span className="text-[11px] tabular-nums text-amber-100 shrink-0">
+                    {formatTrackTime(activeSpotTimeSec)} /{' '}
+                    {activeSpotDurationSec > 0 ? formatTrackTime(activeSpotDurationSec) : '--:--'}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {playerBlockedAutoplay && (
+                <button
+                  type="button"
+                  onClick={resumeBlockedAudio}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>เปิดเสียงสปอต</span>
+                </button>
+              )}
+              {canControlMusic && (
+                <button
+                  type="button"
+                  onClick={() => void handleTransportAction(skipActiveAdSpot)}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#C98A2E] hover:bg-[#b57a24] text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                  <span>ข้ามสปอต</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
           {/* Left: Track Info & Live Status */}
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
@@ -1044,6 +1282,35 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                       ? 'กำลังเชื่อมต่อใหม่...'
                       : 'กำลังซิงค์...'}
                 </span>
+                {isShuffleEnabled && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 text-[#E6B86A] font-medium">
+                      <Shuffle className="w-3 h-3" />
+                      <span>โหมดสุ่มเพลง</span>
+                    </span>
+                  </>
+                )}
+                {isAutoPlayEnabled && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 text-emerald-300 font-medium">
+                      <Radio className="w-3 h-3" />
+                      <span>อัตโนมัติ ({getAutoPlayGenrePreset(autoPlayGenre).shortLabel})</span>
+                    </span>
+                  </>
+                )}
+                {!adSpotsSchemaMissing && adSpotSettings.is_enabled && enabledAdSpotsCount > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 text-amber-200 font-medium tabular-nums">
+                      <Megaphone className="w-3 h-3" />
+                      <span>
+                        สปอตทุก {adSpotSettings.every_n_songs} เพลง (อีก {remainingSongsUntilSpot})
+                      </span>
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1062,14 +1329,14 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
 
           {/* Right: Playback + Volume + Video + Leave */}
           <div className="flex items-center flex-wrap gap-2 shrink-0">
-            {playerBlockedAutoplay && roomState?.is_playing && (
+            {playerBlockedAutoplay && (roomState?.is_playing || isAdSpotOnAir) && (
               <button
                 type="button"
                 onClick={resumeBlockedAudio}
                 className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Volume2 className="w-3.5 h-3.5" />
-                <span>กดเปิดเสียงเพลง</span>
+                <span>{isAdSpotOnAir ? 'กดเปิดเสียงสปอต' : 'กดเปิดเสียงเพลง'}</span>
               </button>
             )}
 
@@ -1078,10 +1345,14 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                 <button
                   id="btn-lounge-play-pause"
                   type="button"
-                  disabled={isControllingTrack || (!roomState?.current_video_id && waitingQueue.length === 0)}
+                  disabled={
+                    isControllingTrack ||
+                    isAutoPlayLoading ||
+                    (!roomState?.current_video_id && waitingQueue.length === 0 && !isAutoPlayEnabled)
+                  }
                   onClick={() => void handleTransportAction(togglePlayPause)}
                   title={roomState?.is_playing ? 'พักเพลงทั้งห้อง' : 'เล่นเพลงทั้งห้อง'}
-                  className="w-8 h-8 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-8 h-8 rounded-md bg-[#1D5297] hover:bg-[#1B75BC] disabled:opacity-40 text-white flex items-center justify-center transition-colors cursor-pointer"
                 >
                   {roomState?.is_playing ? (
                     <Pause className="w-4 h-4 fill-current" />
@@ -1092,12 +1363,67 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                 <button
                   id="btn-lounge-skip-track"
                   type="button"
-                  disabled={isControllingTrack || !roomState?.current_video_id}
+                  disabled={isControllingTrack || isAutoPlayLoading || (!roomState?.current_video_id && !isAutoPlayEnabled)}
                   onClick={() => void handleTransportAction(skipTrack)}
-                  title="ข้ามไปเพลงถัดไป"
+                  title={
+                    isAutoPlayEnabled && waitingQueue.length === 0
+                      ? 'ข้ามและสุ่มเพลงอัตโนมัติถัดไป'
+                      : isShuffleEnabled
+                        ? 'สุ่มข้ามไปเพลงถัดไป'
+                        : 'ข้ามไปเพลงถัดไป'
+                  }
                   className="w-8 h-8 rounded-md hover:bg-white/[0.1] disabled:opacity-40 text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
                 >
                   <SkipForward className="w-4 h-4" />
+                </button>
+                <button
+                  id="btn-lounge-shuffle-mode"
+                  type="button"
+                  onClick={toggleShuffle}
+                  aria-pressed={isShuffleEnabled}
+                  title={
+                    isShuffleEnabled
+                      ? 'โหมดสุ่มเล่นเพลง: เปิดอยู่ (คลิกเพื่อปิด)'
+                      : 'เปิดโหมดสุ่มเล่นเพลงทั้งห้อง'
+                  }
+                  className={`h-8 px-2 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    isShuffleEnabled
+                      ? 'bg-[#C98A2E] hover:bg-[#b57a24] text-white shadow-xs'
+                      : 'hover:bg-white/[0.1] text-slate-200'
+                  }`}
+                >
+                  <Shuffle className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{isShuffleEnabled ? 'สุ่ม: เปิด' : 'สุ่มเพลง'}</span>
+                </button>
+                <button
+                  id="btn-lounge-autoplay-mode"
+                  type="button"
+                  disabled={isAutoPlayLoading}
+                  onClick={() => void handleTransportAction(toggleAutoPlay)}
+                  aria-pressed={isAutoPlayEnabled}
+                  title={
+                    isAutoPlayEnabled
+                      ? `เล่นเพลงอัตโนมัติ: เปิด (${getAutoPlayGenrePreset(autoPlayGenre).label})`
+                      : 'เปิดโหมดเล่นเพลงอัตโนมัติ (เล่นต่อเองเมื่อไม่มีคิว)'
+                  }
+                  className={`h-8 px-2 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                    isAutoPlayEnabled
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs'
+                      : 'hover:bg-white/[0.1] text-slate-200'
+                  }`}
+                >
+                  {isAutoPlayLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Radio className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {isAutoPlayLoading
+                      ? 'กำลังเลือก...'
+                      : isAutoPlayEnabled
+                        ? 'อัตโนมัติ: เปิด'
+                        : 'เล่นอัตโนมัติ'}
+                  </span>
                 </button>
               </div>
             )}
@@ -1421,6 +1747,19 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
         >
           <ListMusic className="w-3 h-3" />
           <span className="tabular-nums">เพลง ({waitingQueue.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setMobileSection('spots');
+            setIsMobileMusicExpanded(false);
+          }}
+          className={`flex-1 py-1 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+            mobileSection === 'spots' ? 'bg-white text-[#0F172A] shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          <Megaphone className={`w-3 h-3 ${isAdSpotOnAir ? 'text-[#C98A2E]' : ''}`} />
+          <span className="tabular-nums">สปอต ({adSpots.length})</span>
         </button>
         <button
           type="button"
@@ -2325,38 +2664,60 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
           </div>
         </section>
 
-        {/* RIGHT SIDE PANEL: Queue & Online Members */}
+        {/* RIGHT SIDE PANEL: Queue, Ad Spots & Online Members */}
         <aside
-          className={`w-full lg:w-[272px] xl:w-[296px] border-l border-slate-200 bg-slate-50/60 flex-col shrink-0 ${
-            mobileSection === 'queue' || mobileSection === 'members' ? 'flex' : 'hidden lg:flex'
+          className={`w-full lg:w-[292px] xl:w-[320px] border-l border-slate-200 bg-slate-50/60 flex-col shrink-0 ${
+            mobileSection === 'queue' || mobileSection === 'spots' || mobileSection === 'members'
+              ? 'flex'
+              : 'hidden lg:flex'
           }`}
         >
           {/* Desktop Segmented Switcher */}
-          <div className="hidden lg:block p-3 border-b border-slate-200 bg-white shrink-0">
-            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
+          <div className="hidden lg:block p-2.5 border-b border-slate-200 bg-white shrink-0">
+            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl">
               <button
                 type="button"
                 onClick={() => setRightPanelTab('queue')}
-                className={`py-1.5 px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`py-1.5 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
                   rightPanelTab === 'queue'
                     ? 'bg-white text-[#0F172A] shadow-xs'
                     : 'text-slate-600 hover:text-[#0F172A]'
                 }`}
               >
-                <ListMusic className="w-3.5 h-3.5" />
-                <span className="tabular-nums">คิวเพลง ({waitingQueue.length})</span>
+                <ListMusic className="w-3.5 h-3.5 shrink-0" />
+                <span className="tabular-nums">คิว ({waitingQueue.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightPanelTab('spots')}
+                className={`py-1.5 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
+                  rightPanelTab === 'spots'
+                    ? 'bg-white text-[#0F172A] shadow-xs'
+                    : 'text-slate-600 hover:text-[#0F172A]'
+                }`}
+              >
+                <Megaphone
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isAdSpotOnAir
+                      ? 'text-[#C98A2E]'
+                      : adSpotSettings.is_enabled && enabledAdSpotsCount > 0
+                        ? 'text-[#1D5297]'
+                        : ''
+                  }`}
+                />
+                <span className="tabular-nums">สปอต ({adSpots.length})</span>
               </button>
               <button
                 type="button"
                 onClick={() => setRightPanelTab('members')}
-                className={`py-1.5 px-2 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                className={`py-1.5 px-1.5 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
                   rightPanelTab === 'members'
                     ? 'bg-white text-[#0F172A] shadow-xs'
                     : 'text-slate-600 hover:text-[#0F172A]'
                 }`}
               >
-                <Users className="w-3.5 h-3.5" />
-                <span className="tabular-nums">สมาชิก ({onlineMembers.length})</span>
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span className="tabular-nums">ทีม ({onlineMembers.length})</span>
               </button>
             </div>
           </div>
@@ -2366,26 +2727,152 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
             {(mobileSection === 'queue' ||
               ((mobileSection === 'chat' || mobileSection === 'rooms') && rightPanelTab === 'queue')) && (
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-700">รายการคิวเพลงถัดไป</span>
-                  {canControlMusic && waitingQueue.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void handleTransportAction(clearQueue)}
-                      className="text-[11px] font-medium text-rose-600 hover:text-rose-700 cursor-pointer"
-                    >
-                      ล้างคิวที่รอ
-                    </button>
-                  )}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700">รายการคิวเพลงถัดไป</span>
+                    {canControlMusic && waitingQueue.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleTransportAction(clearQueue)}
+                        className="text-[11px] font-medium text-rose-600 hover:text-rose-700 cursor-pointer"
+                      >
+                        ล้างคิวที่รอ
+                      </button>
+                    )}
+                  </div>
+
+                  {canControlMusic ? (
+                    <div className="space-y-2">
+                      {/* Auto-Play (Hybrid Auto DJ) Control Card */}
+                      <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            disabled={isAutoPlayLoading}
+                            onClick={() => void handleTransportAction(toggleAutoPlay)}
+                            aria-pressed={isAutoPlayEnabled}
+                            className={`flex-1 h-8 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                              isAutoPlayEnabled
+                                ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-500'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {isAutoPlayLoading ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            ) : (
+                              <Radio className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>
+                              {isAutoPlayLoading
+                                ? 'กำลังเลือกเพลง...'
+                                : isAutoPlayEnabled
+                                  ? 'เล่นอัตโนมัติ: เปิด'
+                                  : 'เล่นอัตโนมัติ: ปิด'}
+                            </span>
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label="เลือกแนวเพลงเล่นอัตโนมัติ"
+                            value={autoPlayGenre}
+                            onChange={(e) => setAutoPlayGenre(e.target.value as AutoPlayGenreId)}
+                            className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700 focus:outline-none focus:border-[#1D5297] cursor-pointer"
+                          >
+                            {AUTO_PLAY_GENRES.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                แนว: {g.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={isControllingTrack || isAutoPlayLoading}
+                            onClick={() => void handleTransportAction(() => startAutoPlayNow())}
+                            title="สุ่มเปิดเพลงอัตโนมัติตามแนวที่เลือกทันที"
+                            className="h-8 px-2.5 rounded-lg text-[11px] font-semibold bg-[#12376A] hover:bg-[#1D5297] disabled:opacity-40 text-white inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                            <span>เล่นเลย</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Queue Shuffle Controls */}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={toggleShuffle}
+                          aria-pressed={isShuffleEnabled}
+                          className={`flex-1 min-w-[118px] h-8 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 border transition-colors cursor-pointer whitespace-nowrap ${
+                            isShuffleEnabled
+                              ? 'bg-[#C98A2E] text-white border-[#C98A2E] hover:bg-[#b57a24]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Shuffle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{isShuffleEnabled ? 'สุ่มคิว: เปิด' : 'โหมดสุ่มคิว: ปิด'}</span>
+                        </button>
+                        {waitingQueue.length >= 2 && (
+                          <button
+                            type="button"
+                            disabled={isControllingTrack}
+                            onClick={() => void handleTransportAction(playRandomQueuedTrack)}
+                            title="สุ่มเลือกเพลงจากคิวมาเล่นทันที"
+                            className="h-8 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 bg-[#12376A] hover:bg-[#1D5297] disabled:opacity-40 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <Shuffle className="w-3 h-3 shrink-0" />
+                            <span>สุ่มเล่นเลย</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (isShuffleEnabled || isAutoPlayEnabled) ? (
+                    <div className="space-y-1.5">
+                      {isAutoPlayEnabled && (
+                        <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200/80 text-[11px] font-medium text-emerald-800 flex items-center gap-1.5">
+                          <Radio className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>
+                            เล่นอัตโนมัติเปิดอยู่ · แนว {getAutoPlayGenrePreset(autoPlayGenre).shortLabel}
+                          </span>
+                        </div>
+                      )}
+                      {isShuffleEnabled && (
+                        <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200/80 text-[11px] font-medium text-amber-800 flex items-center gap-1.5">
+                          <Shuffle className="w-3.5 h-3.5 text-[#C98A2E] shrink-0" />
+                          <span>โหมดสุ่มคิวเปิดอยู่ · เพลงถัดไปจะถูกสุ่มจากคิว</span>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
 
                 {waitingQueue.length === 0 ? (
-                  <div className="py-10 px-4 text-center rounded-xl bg-white border border-slate-200">
-                    <Music2 className="w-5 h-5 text-slate-400 mx-auto mb-2" />
-                    <p className="text-xs font-medium text-slate-700">ยังไม่มีเพลงรอในคิว</p>
-                    <p className="text-[11px] text-slate-500 mt-1">
-                      พิมพ์ชื่อเพลงหรือวางลิงก์ YouTube ที่แถบด้านบนเพื่อเพิ่มเพลงต่อคิวได้ทันที
-                    </p>
+                  <div className="py-8 px-4 text-center rounded-xl bg-white border border-slate-200 space-y-2.5">
+                    <Music2 className="w-5 h-5 text-slate-400 mx-auto" />
+                    <div>
+                      <p className="text-xs font-medium text-slate-700">ยังไม่มีเพลงรอในคิว</p>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        {isAutoPlayEnabled
+                          ? `ระบบจะเล่นเพลงอัตโนมัติ (${getAutoPlayGenrePreset(autoPlayGenre).shortLabel}) ต่อให้เองเมื่อเพลงปัจจุบันจบ และจะสลับมาเล่นเพลงที่ทีมขอเข้าคิวก่อนเสมอ`
+                          : 'พิมพ์ชื่อเพลงหรือวางลิงก์ YouTube ที่แถบด้านบน หรือเปิดโหมดเล่นอัตโนมัติเพื่อให้ห้องมีเพลงฟังต่อเนื่อง'}
+                      </p>
+                    </div>
+                    {canControlMusic && !roomState?.current_video_id && (
+                      <button
+                        type="button"
+                        disabled={isControllingTrack || isAutoPlayLoading}
+                        onClick={() => void handleTransportAction(() => startAutoPlayNow())}
+                        className="mt-1 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        {isAutoPlayLoading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Radio className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isAutoPlayLoading ? 'กำลังเปิดเพลงอัตโนมัติ...' : 'เปิดเพลงอัตโนมัติเลย'}</span>
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -2445,6 +2932,488 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                       );
                     })}
                   </div>
+                )}
+              </div>
+            )}
+
+            {(mobileSection === 'spots' ||
+              ((mobileSection === 'chat' || mobileSection === 'rooms') && rightPanelTab === 'spots')) && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                    <Megaphone className="w-3.5 h-3.5 text-[#12376A]" />
+                    <span>ระบบสปอตโฆษณา</span>
+                  </span>
+                  {!adSpotsSchemaMissing && (
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-md ${
+                        isAdSpotOnAir
+                          ? 'bg-[#C98A2E] text-white'
+                          : adSpotSettings.is_enabled && enabledAdSpotsCount > 0
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {isAdSpotOnAir
+                        ? 'ON AIR'
+                        : adSpotSettings.is_enabled && enabledAdSpotsCount > 0
+                          ? `อัตโนมัติทุก ${adSpotSettings.every_n_songs} เพลง`
+                          : 'ปิดโหมดอัตโนมัติ'}
+                    </span>
+                  )}
+                </div>
+
+                {adSpotsSchemaMissing ? (
+                  <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-200 space-y-2.5">
+                    <div className="flex items-start gap-2">
+                      <Database className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <div className="text-[11px] text-amber-950 leading-relaxed">
+                        <div className="font-semibold">ตั้งค่าตารางและที่เก็บไฟล์เสียงบน Supabase (ครั้งเดียว)</div>
+                        <p className="text-amber-800 mt-0.5">
+                          คัดลอกสคริปต์ SQL ด้านล่างไปวางและกด Run ใน Supabase SQL Editor เพื่อสร้างตารางสปอตและ Bucket เก็บไฟล์เสียง
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyAdSpotSql()}
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#12376A] hover:bg-[#1D5297] text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        {copiedAdSpotSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedAdSpotSql ? 'คัดลอก SQL แล้ว' : 'คัดลอกสคริปต์ SQL'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void refreshRoomData()}
+                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>ตรวจสอบ</span>
+                      </button>
+                    </div>
+                    <pre className="p-2 rounded-lg bg-slate-900 text-slate-200 text-[10px] leading-relaxed max-h-36 overflow-auto select-all">
+                      {CHAT_AD_SPOTS_SCHEMA_SQL}
+                    </pre>
+                  </div>
+                ) : (
+                  <>
+                    {/* Live ON AIR Card inside Spots Panel */}
+                    {isAdSpotOnAir && (
+                      <div className="p-2.5 rounded-xl bg-amber-50 border border-[#C98A2E]/60 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#9A6315]">
+                            <span className="w-2 h-2 rounded-full bg-[#C98A2E] animate-pulse" />
+                            <span>กำลังออกอากาศทั้งห้อง</span>
+                          </span>
+                          <span className="text-[11px] font-medium tabular-nums text-amber-800">
+                            {formatTrackTime(activeSpotTimeSec)} /{' '}
+                            {activeSpotDurationSec > 0 ? formatTrackTime(activeSpotDurationSec) : '--:--'}
+                          </span>
+                        </div>
+                        <div className="text-xs font-semibold text-slate-900 truncate">
+                          {adSpotSettings.active_spot_title || 'สปอตโฆษณา'}
+                        </div>
+                        <div className="h-1.5 w-full bg-amber-200/80 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#C98A2E] transition-[width] duration-300"
+                            style={{ width: `${spotProgressPercent}%` }}
+                          />
+                        </div>
+                        {canControlMusic && (
+                          <button
+                            type="button"
+                            onClick={() => void handleTransportAction(skipActiveAdSpot)}
+                            className="w-full py-1.5 px-2.5 rounded-lg bg-[#C98A2E] hover:bg-[#b57a24] text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <SkipForward className="w-3.5 h-3.5" />
+                            <span>ข้ามสปอตและกลับเข้าเพลง</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Auto-Insertion Settings Card */}
+                    <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                      {canControlMusic ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-semibold text-slate-800">
+                                แทรกสปอตระหว่างเพลงอัตโนมัติ
+                              </div>
+                              <div className="text-[10px] text-slate-500 tabular-nums">
+                                {adSpotSettings.is_enabled
+                                  ? `เล่นไปแล้ว ${adSpotSettings.songs_since_last_spot || 0} / ${adSpotSettings.every_n_songs || 3} เพลง`
+                                  : 'ปิดอยู่ (ยังกดยิงสปอตทันทีได้ตลอดเวลา)'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={adSpotSettings.is_enabled}
+                              onClick={() =>
+                                void updateAdSpotSettings({ is_enabled: !adSpotSettings.is_enabled })
+                              }
+                              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                                adSpotSettings.is_enabled ? 'bg-[#12376A]' : 'bg-slate-300'
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                                  adSpotSettings.is_enabled ? 'translate-x-4.5' : 'translate-x-1'
+                                }`}
+                              />
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                            <span className="text-[11px] text-slate-600">ความถี่ในการแทรก</span>
+                            <select
+                              value={adSpotSettings.every_n_songs || 3}
+                              onChange={(e) =>
+                                void updateAdSpotSettings({ every_n_songs: Number(e.target.value) })
+                              }
+                              aria-label="จำนวนเพลงก่อนแทรกสปอต"
+                              className="text-[11px] font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:outline-none focus:border-[#1D5297] cursor-pointer"
+                            >
+                              {[1, 2, 3, 4, 5, 10].map((n) => (
+                                <option key={n} value={n}>
+                                  ทุกๆ {n} เพลง
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-600">ลำดับสปอต</span>
+                            <div className="inline-flex p-0.5 bg-slate-100 rounded-lg">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void updateAdSpotSettings({ rotation_mode: 'sequential' })
+                                }
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                                  adSpotSettings.rotation_mode === 'sequential'
+                                    ? 'bg-white text-[#12376A] shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                เรียงลำดับ
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void updateAdSpotSettings({ rotation_mode: 'random' })}
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                                  adSpotSettings.rotation_mode === 'random'
+                                    ? 'bg-white text-[#12376A] shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                สุ่มสปอต
+                              </button>
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[11px] text-slate-600 space-y-1">
+                          <div className="font-semibold text-slate-800">สถานะระบบสปอตของห้องแชท</div>
+                          <p className="text-slate-500 leading-relaxed">
+                            {adSpotSettings.is_enabled && enabledAdSpotsCount > 0
+                              ? `เปิดแทรกอัตโนมัติทุกๆ ${adSpotSettings.every_n_songs} เพลง (${adSpotSettings.rotation_mode === 'random' ? 'สุ่มสปอต' : 'เรียงลำดับ'}) · ใช้งานอยู่ ${enabledAdSpotsCount} สปอต`
+                              : 'ขณะนี้ปิดโหมดแทรกอัตโนมัติ (ผู้ควบคุมเพลงสามารถยิงสปอตทันทีได้)'}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Audio Importer Card (Controllers Only) */}
+                    {canControlMusic && (
+                      <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                        <div className="text-[11px] font-semibold text-slate-800 flex items-center gap-1.5">
+                          <Upload className="w-3.5 h-3.5 text-[#1D5297]" />
+                          <span>นำเข้าไฟล์เสียงสปอต (Import)</span>
+                        </div>
+                        <input
+                          type="text"
+                          value={spotTitleInput}
+                          onChange={(e) => setSpotTitleInput(e.target.value)}
+                          placeholder="ตั้งชื่อสปอต (ไม่บังคับ — เว้นว่างใช้ชื่อไฟล์)"
+                          disabled={isUploadingAdSpot}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 focus:border-[#1D5297] focus:bg-white focus:outline-none text-xs text-slate-800 placeholder:text-slate-400"
+                        />
+                        <input
+                          ref={spotFileInputRef}
+                          type="file"
+                          accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.webm"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handleImportSpotFile(f);
+                          }}
+                        />
+                        <div
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            if (!isUploadingAdSpot) setIsSpotDragActive(true);
+                          }}
+                          onDragLeave={() => setIsSpotDragActive(false)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setIsSpotDragActive(false);
+                            if (isUploadingAdSpot) return;
+                            const dropped = e.dataTransfer.files?.[0];
+                            if (dropped) void handleImportSpotFile(dropped);
+                          }}
+                          onClick={() => {
+                            if (!isUploadingAdSpot) spotFileInputRef.current?.click();
+                          }}
+                          className={`p-3 rounded-lg border-2 border-dashed text-center transition-colors ${
+                            isUploadingAdSpot
+                              ? 'border-slate-200 bg-slate-50 cursor-wait'
+                              : isSpotDragActive
+                                ? 'border-[#1D5297] bg-blue-50/70 cursor-pointer'
+                                : 'border-slate-300 hover:border-[#1D5297] hover:bg-slate-50 cursor-pointer'
+                          }`}
+                        >
+                          {isUploadingAdSpot ? (
+                            <div className="flex flex-col items-center gap-1.5 py-1 text-slate-600">
+                              <Loader2 className="w-5 h-5 animate-spin text-[#1D5297]" />
+                              <span className="text-[11px] font-medium">กำลังอัปโหลดและซิงค์ขึ้น Supabase...</span>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-center gap-1 py-0.5">
+                              <Upload className="w-4 h-4 text-[#1D5297]" />
+                              <span className="text-[11px] font-semibold text-slate-700">
+                                คลิกเลือกไฟล์ หรือลากไฟล์เสียงมาวาง
+                              </span>
+                              <span className="text-[10px] text-slate-500">
+                                รองรับ MP3, WAV, M4A, OGG, AAC (สูงสุด 15 MB)
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Spot Library List */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 px-0.5">
+                        <span className="font-semibold text-slate-700">คลังสปอตเสียง</span>
+                        <span className="tabular-nums">
+                          เปิดใช้ {enabledAdSpotsCount} / {adSpots.length} ไฟล์
+                        </span>
+                      </div>
+
+                      {adSpots.length === 0 ? (
+                        <div className="py-8 px-4 text-center rounded-xl bg-white border border-slate-200 text-xs text-slate-500 space-y-1">
+                          <Megaphone className="w-5 h-5 mx-auto text-slate-300" />
+                          <div className="font-medium text-slate-600">ยังไม่มีไฟล์สปอตในคลัง</div>
+                          <p className="text-[11px] text-slate-400">
+                            {canControlMusic
+                              ? 'นำเข้าไฟล์เสียง MP3/WAV ด้านบนเพื่อใช้คั่นเพลงหรือยิงสปอตทันที'
+                              : 'รอผู้ควบคุมเพลงนำเข้าไฟล์สปอตเสียง'}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {adSpots.map((spot, idx) => {
+                            const isSpotActive =
+                              isAdSpotOnAir && adSpotSettings.active_spot_id === spot.id;
+                            const isPreviewing = previewingSpotId === spot.id;
+                            const isEditing = editingSpotId === spot.id;
+
+                            return (
+                              <div
+                                key={spot.id}
+                                className={`p-2.5 rounded-xl border transition-colors space-y-2 ${
+                                  isSpotActive
+                                    ? 'bg-amber-50/90 border-[#C98A2E] shadow-xs'
+                                    : spot.is_enabled
+                                      ? 'bg-white border-slate-200'
+                                      : 'bg-slate-50 border-slate-200/80 opacity-75'
+                                }`}
+                              >
+                                <div className="flex items-start gap-2 min-w-0">
+                                  <span
+                                    className={`w-5 h-5 rounded-md text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5 tabular-nums ${
+                                      isSpotActive
+                                        ? 'bg-[#C98A2E] text-white'
+                                        : 'bg-slate-100 text-slate-600'
+                                    }`}
+                                  >
+                                    {idx + 1}
+                                  </span>
+
+                                  <div className="min-w-0 flex-1">
+                                    {isEditing ? (
+                                      <div className="flex items-center gap-1">
+                                        <input
+                                          type="text"
+                                          value={editingSpotTitle}
+                                          onChange={(e) => setEditingSpotTitle(e.target.value)}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              void handleSaveSpotRename(spot);
+                                            } else if (e.key === 'Escape') {
+                                              setEditingSpotId(null);
+                                            }
+                                          }}
+                                          autoFocus
+                                          className="flex-1 min-w-0 px-2 py-0.5 text-xs bg-white border border-[#1D5297] rounded focus:outline-none text-slate-900"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleSaveSpotRename(spot)}
+                                          className="p-1 rounded bg-[#12376A] text-white cursor-pointer"
+                                          title="บันทึกชื่อ"
+                                        >
+                                          <Check className="w-3 h-3" />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="text-xs font-semibold text-slate-900 truncate">
+                                          {spot.title}
+                                        </span>
+                                        {isSpotActive && (
+                                          <span className="px-1.5 py-0.5 rounded bg-[#C98A2E] text-[9px] font-bold text-white shrink-0">
+                                            ON AIR
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                    <div className="text-[10px] text-slate-500 mt-0.5 tabular-nums flex items-center gap-1.5 flex-wrap">
+                                      <span>
+                                        {spot.duration_seconds > 0
+                                          ? formatTrackTime(spot.duration_seconds)
+                                          : 'เสียงสปอต'}
+                                      </span>
+                                      {spot.file_size_bytes > 0 && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span>{formatAudioFileSize(spot.file_size_bytes)}</span>
+                                        </>
+                                      )}
+                                      {!spot.is_enabled && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="text-slate-400">ปิดรอบอัตโนมัติ</span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* Action Toolbar */}
+                                <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100">
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => togglePreviewAdSpot(spot)}
+                                      title={
+                                        isPreviewing
+                                          ? 'หยุดฟังตัวอย่าง'
+                                          : 'ทดลองฟังเฉพาะเครื่องนี้ (ไม่ออกอากาศ)'
+                                      }
+                                      className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                                        isPreviewing
+                                          ? 'bg-[#12376A] text-white'
+                                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                                      }`}
+                                    >
+                                      {isPreviewing ? (
+                                        <>
+                                          <Square className="w-3 h-3 fill-current" />
+                                          <span>หยุดฟัง</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Headphones className="w-3 h-3" />
+                                          <span>ฟังตัวอย่าง</span>
+                                        </>
+                                      )}
+                                    </button>
+
+                                    {canControlMusic && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleTransportAction(() => playAdSpotNow(spot))}
+                                        title="ยิงสปอตออกอากาศทั้งห้องทันที (จะพักเพลงไว้และเล่นต่ออัตโนมัติเมื่อจบ)"
+                                        className="px-2 py-1 rounded-md bg-[#C98A2E] hover:bg-[#b57a24] text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                      >
+                                        <Megaphone className="w-3 h-3" />
+                                        <span>ยิงทันที</span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {canControlMusic && (
+                                    <div className="flex items-center gap-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => void toggleAdSpotItemEnabled(spot)}
+                                        title={
+                                          spot.is_enabled
+                                            ? 'ปิดการเล่นในรอบอัตโนมัติ'
+                                            : 'เปิดใช้ในรอบอัตโนมัติ'
+                                        }
+                                        className={`px-1.5 py-1 rounded-md text-[10px] font-semibold transition-colors cursor-pointer ${
+                                          spot.is_enabled
+                                            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                            : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                                        }`}
+                                      >
+                                        {spot.is_enabled ? 'เปิด' : 'ปิด'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingSpotId(spot.id);
+                                          setEditingSpotTitle(spot.title);
+                                        }}
+                                        title="เปลี่ยนชื่อสปอต"
+                                        className="p-1 rounded-md text-slate-400 hover:text-[#12376A] hover:bg-slate-100 transition-colors cursor-pointer"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={idx === 0}
+                                        onClick={() => void reorderAdSpot(spot, 'up')}
+                                        title="เลื่อนขึ้น"
+                                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-30 transition-colors cursor-pointer"
+                                      >
+                                        <ArrowUp className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={idx === adSpots.length - 1}
+                                        onClick={() => void reorderAdSpot(spot, 'down')}
+                                        title="เลื่อนลง"
+                                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:opacity-30 transition-colors cursor-pointer"
+                                      >
+                                        <ArrowDown className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void removeAdSpot(spot)}
+                                        title="ลบสปอต"
+                                        className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </>
                 )}
               </div>
             )}

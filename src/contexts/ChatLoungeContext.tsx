@@ -20,6 +20,7 @@ import {
   isSupabaseConfigured,
 } from '../services/supabaseClient';
 import {
+  AutoPlayGenreId,
   ChatLoungeMessage,
   ChatMusicQueueItem,
   ChatPresenceMember,
@@ -41,6 +42,7 @@ import {
   fetchPinnedChatMessages,
   fetchRoomPlayerState,
   fetchYouTubeTrackMetadata,
+  getAutoPlayGenrePreset,
   getDmPartnerId,
   getOrCreateDmRoom,
   insertChatMessage,
@@ -49,6 +51,7 @@ import {
   isSupabaseMissingTableError,
   isUserAllowedInRoom,
   jumpToQueuedTrack,
+  pickNextAutoPlayTrack,
   removeQueueTrack,
   sanitizeParticipantToken,
   softDeleteChatMessage,
@@ -56,6 +59,19 @@ import {
   updateMessagePinState,
   upsertRoomPlayerState,
 } from '../services/chatLoungeService';
+import {
+  ChatAdSpot,
+  ChatAdSpotSettings,
+  DEFAULT_AD_SPOT_SETTINGS,
+  deleteChatAdSpot,
+  fetchChatAdSpotSettings,
+  fetchChatAdSpots,
+  isAdSpotSchemaMissingError,
+  pickNextEnabledAdSpot,
+  updateChatAdSpot,
+  uploadAndCreateAdSpot,
+  upsertChatAdSpotSettings,
+} from '../services/chatAdSpotService';
 import { VoiceMeetingEngine, VoiceParticipant } from '../services/voiceMeetingEngine';
 import { uploadChatImageToDrive } from '../services/googleDrive';
 import { fetchAuthoritativeServerTime } from '../utils/dailySession';
@@ -72,6 +88,9 @@ declare global {
 }
 
 const VOLUME_STORAGE_KEY = 'iora_chat_lounge_volume';
+const SHUFFLE_STORAGE_KEY = 'iora_chat_music_shuffle_v1';
+const AUTO_PLAY_STORAGE_KEY = 'iora_chat_music_autoplay_v1';
+const AUTO_PLAY_GENRE_STORAGE_KEY = 'iora_chat_music_autoplay_genre_v1';
 const DM_SOUND_STORAGE_KEY = 'iora_dm_sound_enabled';
 const FLOATING_DM_HEADS_STORAGE_PREFIX = 'iora_floating_dm_heads_v1_';
 const FLOATING_DM_OPEN_STORAGE_PREFIX = 'iora_floating_dm_open_v1_';
@@ -142,6 +161,11 @@ export interface ChatTypingUser {
 export interface ExtendedPresenceMember extends ChatPresenceMember {
   activeRoomId?: string;
   voiceRoomId?: string | null;
+  shuffleEnabled?: boolean;
+  shuffleUpdatedAt?: number;
+  autoPlayEnabled?: boolean;
+  autoPlayGenre?: AutoPlayGenreId;
+  autoPlayUpdatedAt?: number;
 }
 
 interface ChatLoungeContextValue {
@@ -169,6 +193,19 @@ interface ChatLoungeContextValue {
   // Music & presence
   queue: ChatMusicQueueItem[];
   roomState: ChatRoomPlayerState | null;
+  isShuffleEnabled: boolean;
+  isAutoPlayEnabled: boolean;
+  autoPlayGenre: AutoPlayGenreId;
+  isAutoPlayLoading: boolean;
+  // Audio Ad Spots (Supabase Storage + Realtime synced)
+  adSpots: ChatAdSpot[];
+  adSpotSettings: ChatAdSpotSettings;
+  adSpotsSchemaMissing: boolean;
+  isUploadingAdSpot: boolean;
+  isAdSpotOnAir: boolean;
+  activeSpotTimeSec: number;
+  activeSpotDurationSec: number;
+  previewingSpotId: string | null;
   onlineMembers: ExtendedPresenceMember[];
   voiceOccupancyByRoom: Record<string, ExtendedPresenceMember[]>;
   typingUsers: ChatTypingUser[];
@@ -246,6 +283,23 @@ interface ChatLoungeContextValue {
   requestYouTubeTrack: (urlOrIdOrMeta: string | YouTubeTrackMeta) => Promise<void>;
   togglePlayPause: () => Promise<void>;
   skipTrack: () => Promise<void>;
+  toggleShuffle: () => void;
+  toggleAutoPlay: () => Promise<void>;
+  setAutoPlayGenre: (genre: AutoPlayGenreId) => void;
+  startAutoPlayNow: (genreOverride?: AutoPlayGenreId) => Promise<void>;
+  playRandomQueuedTrack: () => Promise<void>;
+  // Audio Ad Spot actions
+  importAdSpotFile: (file: File, customTitle?: string) => Promise<void>;
+  toggleAdSpotItemEnabled: (spot: ChatAdSpot) => Promise<void>;
+  renameAdSpot: (spot: ChatAdSpot, nextTitle: string) => Promise<void>;
+  reorderAdSpot: (spot: ChatAdSpot, direction: 'up' | 'down') => Promise<void>;
+  removeAdSpot: (spot: ChatAdSpot) => Promise<void>;
+  updateAdSpotSettings: (
+    patch: Partial<Pick<ChatAdSpotSettings, 'is_enabled' | 'every_n_songs' | 'rotation_mode'>>
+  ) => Promise<void>;
+  playAdSpotNow: (spot: ChatAdSpot) => Promise<void>;
+  skipActiveAdSpot: () => Promise<void>;
+  togglePreviewAdSpot: (spot: ChatAdSpot) => void;
   playQueueItemNow: (item: ChatMusicQueueItem) => Promise<void>;
   removeQueueItem: (item: ChatMusicQueueItem) => Promise<void>;
   clearQueue: () => Promise<void>;
@@ -358,6 +412,82 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
 
   const [queue, setQueue] = useState<ChatMusicQueueItem[]>([]);
   const [roomState, setRoomState] = useState<ChatRoomPlayerState | null>(null);
+  const [isShuffleEnabled, setIsShuffleEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SHUFFLE_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const isShuffleEnabledRef = useRef<boolean>(isShuffleEnabled);
+  const shuffleUpdatedAtRef = useRef<number>(0);
+  const [isAutoPlayEnabled, setIsAutoPlayEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(AUTO_PLAY_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [autoPlayGenre, setAutoPlayGenreState] = useState<AutoPlayGenreId>(() => {
+    try {
+      const saved = localStorage.getItem(AUTO_PLAY_GENRE_STORAGE_KEY);
+      return getAutoPlayGenrePreset(saved).id;
+    } catch {
+      return 'smart';
+    }
+  });
+  const [isAutoPlayLoading, setIsAutoPlayLoading] = useState<boolean>(false);
+  const isAutoPlayEnabledRef = useRef<boolean>(isAutoPlayEnabled);
+  const autoPlayGenreRef = useRef<AutoPlayGenreId>(autoPlayGenre);
+  const autoPlayUpdatedAtRef = useRef<number>(0);
+  const autoPlayInFlightRef = useRef<boolean>(false);
+  const runAutoPlayFallbackRef = useRef<
+    (opts?: {
+      previousVideoId?: string | null;
+      previousAuthor?: string | null;
+      genreOverride?: AutoPlayGenreId;
+      silent?: boolean;
+      allowWhenPlaying?: boolean;
+    }) => Promise<boolean>
+  >(async () => false);
+
+  // Audio Ad Spots state & dedicated HTML5 Audio Engine refs
+  const [adSpots, setAdSpots] = useState<ChatAdSpot[]>([]);
+  const [adSpotSettings, setAdSpotSettings] = useState<ChatAdSpotSettings>({
+    ...DEFAULT_AD_SPOT_SETTINGS,
+  });
+  const [adSpotsSchemaMissing, setAdSpotsSchemaMissing] = useState(false);
+  const [isUploadingAdSpot, setIsUploadingAdSpot] = useState(false);
+  const [activeSpotTimeSec, setActiveSpotTimeSec] = useState(0);
+  const [activeSpotDurationSec, setActiveSpotDurationSec] = useState(0);
+  const [previewingSpotId, setPreviewingSpotId] = useState<string | null>(null);
+  const adSpotsRef = useRef<ChatAdSpot[]>([]);
+  const adSpotSettingsRef = useRef<ChatAdSpotSettings>({ ...DEFAULT_AD_SPOT_SETTINGS });
+  const adSpotsSchemaMissingRef = useRef<boolean>(false);
+  const spotAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const loadedSpotKeyRef = useRef<string | null>(null);
+  const finishingSpotKeyRef = useRef<string | null>(null);
+  const finishActiveAdSpotRef = useRef<(expectedSpotKey: string, forcedByUser?: boolean) => Promise<void>>(
+    async () => {}
+  );
+  const lastEndedSongMetaRef = useRef<{ videoId: string | null; author: string | null }>({
+    videoId: null,
+    author: null,
+  });
+
+  useEffect(() => {
+    adSpotsRef.current = adSpots;
+  }, [adSpots]);
+
+  useEffect(() => {
+    adSpotSettingsRef.current = adSpotSettings;
+  }, [adSpotSettings]);
+
+  useEffect(() => {
+    adSpotsSchemaMissingRef.current = adSpotsSchemaMissing;
+  }, [adSpotsSchemaMissing]);
+
   const [onlineMembers, setOnlineMembers] = useState<ExtendedPresenceMember[]>([]);
   const [typingUsers, setTypingUsers] = useState<ChatTypingUser[]>([]);
 
@@ -627,9 +757,37 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   }, [typingUsers.length]);
 
   const trackCurrentPresence = useCallback(
-    async (overrides?: { activeRoomId?: string; voiceRoomId?: string | null }) => {
+    async (overrides?: {
+      activeRoomId?: string;
+      voiceRoomId?: string | null;
+      shuffleEnabled?: boolean;
+      shuffleUpdatedAt?: number;
+      autoPlayEnabled?: boolean;
+      autoPlayGenre?: AutoPlayGenreId;
+      autoPlayUpdatedAt?: number;
+    }) => {
       const ch = channelRef.current;
       if (!ch || !currentUser) return;
+      const nextShuffleEnabled =
+        overrides && 'shuffleEnabled' in overrides
+          ? overrides.shuffleEnabled
+          : isShuffleEnabledRef.current;
+      const nextShuffleUpdatedAt =
+        overrides && 'shuffleUpdatedAt' in overrides
+          ? overrides.shuffleUpdatedAt
+          : shuffleUpdatedAtRef.current;
+      const nextAutoPlayEnabled =
+        overrides && 'autoPlayEnabled' in overrides
+          ? overrides.autoPlayEnabled
+          : isAutoPlayEnabledRef.current;
+      const nextAutoPlayGenre =
+        overrides && 'autoPlayGenre' in overrides
+          ? overrides.autoPlayGenre
+          : autoPlayGenreRef.current;
+      const nextAutoPlayUpdatedAt =
+        overrides && 'autoPlayUpdatedAt' in overrides
+          ? overrides.autoPlayUpdatedAt
+          : autoPlayUpdatedAtRef.current;
       try {
         await ch.track({
           userId: currentUser.id,
@@ -642,6 +800,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           activeRoomId: overrides?.activeRoomId ?? activeRoomIdRef.current,
           voiceRoomId:
             overrides && 'voiceRoomId' in overrides ? overrides.voiceRoomId : voiceRoomIdRef.current,
+          shuffleEnabled: nextShuffleEnabled,
+          shuffleUpdatedAt: nextShuffleUpdatedAt,
+          autoPlayEnabled: nextAutoPlayEnabled,
+          autoPlayGenre: nextAutoPlayGenre,
+          autoPlayUpdatedAt: nextAutoPlayUpdatedAt,
           joinedAt: new Date().toISOString(),
         });
       } catch {
@@ -710,6 +873,25 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       setPinnedMessages(fetchedPinned);
       setRoomState(fetchedState);
       setQueue(fetchedQueue);
+
+      // Load Audio Ad Spots & Settings independently so missing ad-spot tables never block chat/music
+      try {
+        const [fetchedSpots, fetchedSpotSettings] = await Promise.all([
+          fetchChatAdSpots(),
+          fetchChatAdSpotSettings(),
+        ]);
+        if (seq === roomLoadSeqRef.current) {
+          setAdSpotsSchemaMissing(false);
+          setAdSpots(fetchedSpots);
+          setAdSpotSettings(fetchedSpotSettings);
+        }
+      } catch (spotErr) {
+        if (seq === roomLoadSeqRef.current) {
+          if (isAdSpotSchemaMissingError(spotErr)) {
+            setAdSpotsSchemaMissing(true);
+          }
+        }
+      }
     } catch (err: any) {
       if (isSupabaseMissingTableError(err)) {
         setSchemaMissing(true);
@@ -732,11 +914,21 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     }
   }, [currentUser, canViewLounge, isViewingChatTab, isJoined, refreshRoomData]);
 
-  // Sync YouTube IFrame Player with roomState
+  // Sync YouTube IFrame Player with roomState (yields whenever an Audio Ad Spot is ON AIR)
   const syncPlayerToRoomState = useCallback(
     (state: ChatRoomPlayerState | null, forceSeek = false) => {
       const player = ytPlayerRef.current;
       if (!player || !isPlayerReady || !isJoinedRef.current) return;
+
+      const activeSpot = adSpotSettingsRef.current;
+      if (activeSpot.active_spot_id && activeSpot.active_spot_started_at) {
+        try {
+          player.pauseVideo?.();
+        } catch {
+          // ignore
+        }
+        return;
+      }
 
       const videoId = state?.current_video_id || null;
       if (!videoId) {
@@ -878,28 +1070,135 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
               ) {
                 advancingQueueIdRef.current = finishedQueueId;
                 const jitterMs = 250 + Math.floor(Math.random() * 750);
+                const prevVideoId = latest.current_video_id;
+                const prevAuthor = latest.current_author || null;
+                lastEndedSongMetaRef.current = { videoId: prevVideoId, author: prevAuthor };
                 window.setTimeout(() => {
                   if (roomStateRef.current?.current_queue_id !== finishedQueueId) return;
-                  void advanceToNextQueuedTrack({
-                    previousQueueId: finishedQueueId,
-                    markPreviousAs: 'played',
-                    updatedBy: currentUser?.name || 'ระบบอัตโนมัติ',
-                    serverNowIso: new Date(getServerNowMs()).toISOString(),
-                    onlyIfCurrentMatches: true,
-                  })
-                    .then((nextState) => {
-                      if (nextState) setRoomState(nextState);
-                    })
-                    .catch(() => {
+                  void (async () => {
+                    try {
+                      // Check if an automatic between-songs Ad Spot should fire now
+                      const spotSettings = adSpotSettingsRef.current;
+                      const enabledSpots = adSpotsRef.current.filter(
+                        (s) => s.is_enabled && s.audio_url
+                      );
+                      const shouldConsiderSpots =
+                        !adSpotsSchemaMissingRef.current &&
+                        spotSettings.is_enabled &&
+                        enabledSpots.length > 0 &&
+                        !spotSettings.active_spot_id;
+
+                      if (shouldConsiderSpots) {
+                        const liveRoom = await fetchRoomPlayerState().catch(() => null);
+                        if (!liveRoom || liveRoom.current_queue_id !== finishedQueueId) {
+                          return; // Another peer already claimed end-of-song transition
+                        }
+                        const liveSpotSettings = await fetchChatAdSpotSettings().catch(
+                          () => spotSettings
+                        );
+                        if (liveSpotSettings.active_spot_id) return;
+
+                        const nextSongCount = (liveSpotSettings.songs_since_last_spot || 0) + 1;
+                        const intervalN = Math.max(1, Number(liveSpotSettings.every_n_songs || 3));
+
+                        if (nextSongCount >= intervalN) {
+                          const pickedSpot = pickNextEnabledAdSpot(enabledSpots, liveSpotSettings);
+                          if (pickedSpot) {
+                            const serverNowIso = new Date(getServerNowMs()).toISOString();
+                            // Mark finished track played & pause stage cleanly while spot airs
+                            const supabase = getSupabaseClient();
+                            if (supabase) {
+                              await supabase
+                                .from('chat_music_queue')
+                                .update({ status: 'played' })
+                                .eq('id', finishedQueueId)
+                                .eq('room_id', CHAT_LOUNGE_ROOM_ID);
+                            }
+                            const clearedState = await upsertRoomPlayerState({
+                              current_queue_id: null,
+                              current_video_id: null,
+                              current_title: null,
+                              current_author: null,
+                              current_thumbnail: null,
+                              requested_by_name: null,
+                              is_playing: false,
+                              started_at: null,
+                              paused_at_seconds: 0,
+                              updated_by: currentUser?.name || 'ระบบสปอตอัตโนมัติ',
+                            });
+                            setRoomState(clearedState);
+                            broadcastPlayerSync(clearedState);
+
+                            const nextSpotSettings = await upsertChatAdSpotSettings({
+                              ...liveSpotSettings,
+                              songs_since_last_spot: 0,
+                              last_spot_index: pickedSpot.nextIndex,
+                              active_spot_id: pickedSpot.spot.id,
+                              active_spot_title: pickedSpot.spot.title,
+                              active_spot_audio_url: pickedSpot.spot.audio_url,
+                              active_spot_duration: pickedSpot.spot.duration_seconds || 0,
+                              active_spot_mode: 'between',
+                              active_spot_started_at: serverNowIso,
+                              resume_was_playing: false,
+                              updated_by: currentUser?.name || 'ระบบสปอตอัตโนมัติ',
+                            });
+                            setAdSpotSettings(nextSpotSettings);
+                            if (channelRef.current) {
+                              void channelRef.current.send({
+                                type: 'broadcast',
+                                event: 'spot:sync',
+                                payload: { settings: nextSpotSettings },
+                              });
+                            }
+                            return;
+                          }
+                        } else {
+                          const incremented = await upsertChatAdSpotSettings({
+                            ...liveSpotSettings,
+                            songs_since_last_spot: nextSongCount,
+                            updated_by: currentUser?.name || 'ระบบอัตโนมัติ',
+                          }).catch(() => null);
+                          if (incremented) {
+                            setAdSpotSettings(incremented);
+                            if (channelRef.current) {
+                              void channelRef.current.send({
+                                type: 'broadcast',
+                                event: 'spot:sync',
+                                payload: { settings: incremented },
+                              });
+                            }
+                          }
+                        }
+                      }
+
+                      const nextState = await advanceToNextQueuedTrack({
+                        previousQueueId: finishedQueueId,
+                        markPreviousAs: 'played',
+                        updatedBy: currentUser?.name || 'ระบบอัตโนมัติ',
+                        serverNowIso: new Date(getServerNowMs()).toISOString(),
+                        onlyIfCurrentMatches: true,
+                        shuffle: isShuffleEnabledRef.current,
+                      });
+                      if (!nextState) return;
+                      setRoomState(nextState);
+                      // Hybrid Auto-Play: if user queue is empty and Auto-Play is ON, fill automatically
+                      if (!nextState.current_video_id && isAutoPlayEnabledRef.current) {
+                        await runAutoPlayFallbackRef.current({
+                          previousVideoId: prevVideoId,
+                          previousAuthor: prevAuthor,
+                          silent: true,
+                        });
+                      }
+                    } catch {
                       // ignore race error
-                    })
-                    .finally(() => {
+                    } finally {
                       window.setTimeout(() => {
                         if (advancingQueueIdRef.current === finishedQueueId) {
                           advancingQueueIdRef.current = null;
                         }
                       }, 2500);
-                    });
+                    }
+                  })();
                 }, jitterMs);
               }
             }
@@ -928,18 +1227,148 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
 
   useEffect(() => {
     const player = ytPlayerRef.current;
-    if (!player || !isPlayerReady) return;
-    try {
-      if (isMuted) {
-        player.mute?.();
-      } else {
-        player.unMute?.();
-        player.setVolume?.(volume);
+    if (player && isPlayerReady) {
+      try {
+        if (isMuted) {
+          player.mute?.();
+        } else {
+          player.unMute?.();
+          player.setVolume?.(volume);
+        }
+      } catch {
+        // ignore
       }
+    }
+    const spotAudio = spotAudioRef.current;
+    if (spotAudio) {
+      try {
+        const shouldSilence = isMuted || Boolean(voiceRoomId);
+        spotAudio.muted = shouldSilence;
+        spotAudio.volume = shouldSilence ? 0 : Math.max(0, Math.min(1, volume / 100));
+      } catch {
+        // ignore
+      }
+    }
+  }, [volume, isMuted, isPlayerReady, voiceRoomId]);
+
+  // Dedicated HTML5 Audio Engine for Synchronized Ad Spots
+  useEffect(() => {
+    const activeSpotId = adSpotSettings.active_spot_id;
+    const activeAudioUrl = adSpotSettings.active_spot_audio_url;
+    const activeStartedAt = adSpotSettings.active_spot_started_at;
+
+    if (!isJoined || !activeSpotId || !activeAudioUrl || !activeStartedAt) {
+      if (spotAudioRef.current) {
+        try {
+          spotAudioRef.current.pause();
+          spotAudioRef.current.src = '';
+        } catch {
+          // ignore
+        }
+      }
+      loadedSpotKeyRef.current = null;
+      setActiveSpotTimeSec(0);
+      setActiveSpotDurationSec(0);
+      if (isJoined && isPlayerReady) {
+        syncPlayerToRoomState(roomStateRef.current, false);
+      }
+      return;
+    }
+
+    // Pause YouTube immediately while ad spot is ON AIR
+    try {
+      ytPlayerRef.current?.pauseVideo?.();
     } catch {
       // ignore
     }
-  }, [volume, isMuted, isPlayerReady]);
+
+    const spotKey = `${activeSpotId}|${activeStartedAt}`;
+    const startedMs = new Date(activeStartedAt).getTime();
+    const expectedSec = Number.isFinite(startedMs)
+      ? Math.max(0, (getServerNowMs() - startedMs) / 1000)
+      : 0;
+
+    // If this spot already exceeded its duration by > 2.5s (e.g. stale state), finish cleanly
+    const knownDuration = Number(adSpotSettings.active_spot_duration || 0);
+    if (knownDuration > 0 && expectedSec > knownDuration + 2.5) {
+      void finishActiveAdSpotRef.current(spotKey, false);
+      return;
+    }
+
+    if (knownDuration > 0) {
+      setActiveSpotDurationSec(knownDuration);
+    }
+
+    if (loadedSpotKeyRef.current === spotKey && spotAudioRef.current) {
+      return;
+    }
+
+    loadedSpotKeyRef.current = spotKey;
+    const audio = spotAudioRef.current || new Audio();
+    spotAudioRef.current = audio;
+    audio.preload = 'auto';
+
+    const shouldSilence = isMuted || Boolean(voiceRoomId);
+    audio.muted = shouldSilence;
+    audio.volume = shouldSilence ? 0 : Math.max(0, Math.min(1, volume / 100));
+
+    audio.onloadedmetadata = () => {
+      if (loadedSpotKeyRef.current !== spotKey) return;
+      const dur = Number(audio.duration || 0);
+      if (Number.isFinite(dur) && dur > 0) {
+        setActiveSpotDurationSec(dur);
+        if (expectedSec > 0.4 && expectedSec < dur - 0.5) {
+          try {
+            audio.currentTime = expectedSec;
+          } catch {
+            // ignore seek failure
+          }
+        }
+      }
+    };
+
+    audio.ontimeupdate = () => {
+      if (loadedSpotKeyRef.current !== spotKey) return;
+      setActiveSpotTimeSec(Number(audio.currentTime || 0));
+    };
+
+    audio.onended = () => {
+      if (loadedSpotKeyRef.current !== spotKey) return;
+      const jitterMs = 200 + Math.floor(Math.random() * 550);
+      window.setTimeout(() => {
+        if (loadedSpotKeyRef.current !== spotKey) return;
+        void finishActiveAdSpotRef.current(spotKey, false);
+      }, jitterMs);
+    };
+
+    audio.onerror = () => {
+      if (loadedSpotKeyRef.current !== spotKey) return;
+      window.setTimeout(() => {
+        if (loadedSpotKeyRef.current !== spotKey) return;
+        void finishActiveAdSpotRef.current(spotKey, false);
+      }, 1000);
+    };
+
+    audio.src = activeAudioUrl;
+    audio.load();
+    void audio
+      .play()
+      .then(() => {
+        setPlayerBlockedAutoplay(false);
+      })
+      .catch(() => {
+        setPlayerBlockedAutoplay(true);
+      });
+  }, [
+    isJoined,
+    isPlayerReady,
+    adSpotSettings.active_spot_id,
+    adSpotSettings.active_spot_audio_url,
+    adSpotSettings.active_spot_started_at,
+    adSpotSettings.active_spot_duration,
+    getServerNowMs,
+    syncPlayerToRoomState,
+  ]);
 
   useEffect(() => {
     if (!isJoined) return;
@@ -947,6 +1376,28 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
 
     const interval = window.setInterval(() => {
       tickCount += 1;
+      const activeSpot = adSpotSettingsRef.current;
+      if (activeSpot.active_spot_id && activeSpot.active_spot_started_at) {
+        const audio = spotAudioRef.current;
+        if (audio && !audio.paused && Number.isFinite(audio.currentTime)) {
+          setActiveSpotTimeSec(audio.currentTime);
+        } else {
+          const startedMs = new Date(activeSpot.active_spot_started_at).getTime();
+          if (Number.isFinite(startedMs)) {
+            const elapsed = Math.max(0, (getServerNowMs() - startedMs) / 1000);
+            setActiveSpotTimeSec(elapsed);
+            if (
+              activeSpot.active_spot_duration > 0 &&
+              elapsed > activeSpot.active_spot_duration + 3
+            ) {
+              const spotKey = `${activeSpot.active_spot_id}|${activeSpot.active_spot_started_at}`;
+              void finishActiveAdSpotRef.current(spotKey, false);
+            }
+          }
+        }
+        return;
+      }
+
       const latest = roomStateRef.current;
       const player = ytPlayerRef.current;
 
@@ -990,7 +1441,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     }, 500);
 
     return () => window.clearInterval(interval);
-  }, [isJoined, isPlayerReady, computeExpectedSeconds]);
+  }, [isJoined, isPlayerReady, computeExpectedSeconds, getServerNowMs]);
 
   // Subscribe to Supabase Realtime (Presence + Multi-room Postgres Changes + Broadcast) while joined
   useEffect(() => {
@@ -1035,6 +1486,74 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           a.name.localeCompare(b.name, 'th')
         );
         setOnlineMembers(sorted);
+
+        // Inherit the latest room shuffle mode state from active peers (zero-migration sync)
+        let latestPeerShuffle: { enabled: boolean; updatedAt: number } | null = null;
+        sorted.forEach((member) => {
+          if (
+            typeof member.shuffleEnabled === 'boolean' &&
+            typeof member.shuffleUpdatedAt === 'number' &&
+            member.shuffleUpdatedAt > shuffleUpdatedAtRef.current
+          ) {
+            if (!latestPeerShuffle || member.shuffleUpdatedAt > latestPeerShuffle.updatedAt) {
+              latestPeerShuffle = {
+                enabled: member.shuffleEnabled,
+                updatedAt: member.shuffleUpdatedAt,
+              };
+            }
+          }
+        });
+        if (latestPeerShuffle) {
+          const picked = latestPeerShuffle as { enabled: boolean; updatedAt: number };
+          shuffleUpdatedAtRef.current = picked.updatedAt;
+          isShuffleEnabledRef.current = picked.enabled;
+          setIsShuffleEnabled(picked.enabled);
+          try {
+            localStorage.setItem(SHUFFLE_STORAGE_KEY, String(picked.enabled));
+          } catch {
+            // ignore
+          }
+        }
+
+        // Inherit the latest room Auto-Play mode & genre from active peers
+        let latestPeerAutoPlay: {
+          enabled: boolean;
+          genre: AutoPlayGenreId;
+          updatedAt: number;
+        } | null = null;
+        sorted.forEach((member) => {
+          if (
+            typeof member.autoPlayEnabled === 'boolean' &&
+            typeof member.autoPlayUpdatedAt === 'number' &&
+            member.autoPlayUpdatedAt > autoPlayUpdatedAtRef.current
+          ) {
+            if (!latestPeerAutoPlay || member.autoPlayUpdatedAt > latestPeerAutoPlay.updatedAt) {
+              latestPeerAutoPlay = {
+                enabled: member.autoPlayEnabled,
+                genre: getAutoPlayGenrePreset(member.autoPlayGenre).id,
+                updatedAt: member.autoPlayUpdatedAt,
+              };
+            }
+          }
+        });
+        if (latestPeerAutoPlay) {
+          const pickedAuto = latestPeerAutoPlay as {
+            enabled: boolean;
+            genre: AutoPlayGenreId;
+            updatedAt: number;
+          };
+          autoPlayUpdatedAtRef.current = pickedAuto.updatedAt;
+          isAutoPlayEnabledRef.current = pickedAuto.enabled;
+          autoPlayGenreRef.current = pickedAuto.genre;
+          setIsAutoPlayEnabled(pickedAuto.enabled);
+          setAutoPlayGenreState(pickedAuto.genre);
+          try {
+            localStorage.setItem(AUTO_PLAY_STORAGE_KEY, String(pickedAuto.enabled));
+            localStorage.setItem(AUTO_PLAY_GENRE_STORAGE_KEY, pickedAuto.genre);
+          } catch {
+            // ignore
+          }
+        }
       })
       .on(
         'postgres_changes',
@@ -1212,6 +1731,53 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           }
         }
       )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'chat_ad_spots',
+          filter: `room_id=eq.${CHAT_LOUNGE_ROOM_ID}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const spot = payload.new as ChatAdSpot;
+            if (!spot?.id) return;
+            setAdSpotsSchemaMissing(false);
+            setAdSpots((prev) => {
+              const filtered = prev.filter((s) => s.id !== spot.id);
+              const next = [...filtered, spot];
+              next.sort(
+                (a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at)
+              );
+              return next;
+            });
+          } else if (payload.eventType === 'DELETE') {
+            const oldSpot = payload.old as { id?: string };
+            if (oldSpot?.id) {
+              setAdSpots((prev) => prev.filter((s) => s.id !== oldSpot.id));
+            }
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'chat_ad_spot_settings',
+          filter: `room_id=eq.${CHAT_LOUNGE_ROOM_ID}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const nextSettings = payload.new as ChatAdSpotSettings;
+            if (nextSettings?.room_id === CHAT_LOUNGE_ROOM_ID) {
+              setAdSpotsSchemaMissing(false);
+              setAdSpotSettings({ ...DEFAULT_AD_SPOT_SETTINGS, ...nextSettings });
+            }
+          }
+        }
+      )
       .on('broadcast', { event: 'typing' }, ({ payload }) => {
         if (!payload?.userId || payload.userId === currentUser.id) return;
         const roomId = String(payload.roomId || CHAT_LOUNGE_ROOM_ID);
@@ -1230,6 +1796,54 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           syncPlayerToRoomState(payload.state as ChatRoomPlayerState, true);
         }
       })
+      .on('broadcast', { event: 'spot:sync' }, ({ payload }) => {
+        if (payload?.settings) {
+          setAdSpotsSchemaMissing(false);
+          setAdSpotSettings({
+            ...DEFAULT_AD_SPOT_SETTINGS,
+            ...(payload.settings as Partial<ChatAdSpotSettings>),
+          });
+        }
+      })
+      .on('broadcast', { event: 'player:shuffle' }, ({ payload }) => {
+        if (typeof payload?.enabled === 'boolean') {
+          const nextUpdatedAt = Number(payload.updatedAt || Date.now());
+          if (nextUpdatedAt >= shuffleUpdatedAtRef.current) {
+            shuffleUpdatedAtRef.current = nextUpdatedAt;
+            isShuffleEnabledRef.current = payload.enabled;
+            setIsShuffleEnabled(payload.enabled);
+            try {
+              localStorage.setItem(SHUFFLE_STORAGE_KEY, String(payload.enabled));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      })
+      .on('broadcast', { event: 'player:autoplay' }, ({ payload }) => {
+        const nextUpdatedAt = Number(payload?.updatedAt || Date.now());
+        if (nextUpdatedAt < autoPlayUpdatedAtRef.current) return;
+        autoPlayUpdatedAtRef.current = nextUpdatedAt;
+        if (typeof payload?.enabled === 'boolean') {
+          isAutoPlayEnabledRef.current = payload.enabled;
+          setIsAutoPlayEnabled(payload.enabled);
+          try {
+            localStorage.setItem(AUTO_PLAY_STORAGE_KEY, String(payload.enabled));
+          } catch {
+            // ignore
+          }
+        }
+        if (typeof payload?.genre === 'string') {
+          const validGenre = getAutoPlayGenrePreset(payload.genre).id;
+          autoPlayGenreRef.current = validGenre;
+          setAutoPlayGenreState(validGenre);
+          try {
+            localStorage.setItem(AUTO_PLAY_GENRE_STORAGE_KEY, validGenre);
+          } catch {
+            // ignore
+          }
+        }
+      })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
           setConnectionStatus('connected');
@@ -1243,6 +1857,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             avatar: currentUser.avatar || undefined,
             activeRoomId: activeRoomIdRef.current,
             voiceRoomId: voiceRoomIdRef.current,
+            shuffleEnabled: isShuffleEnabledRef.current,
+            shuffleUpdatedAt: shuffleUpdatedAtRef.current,
+            autoPlayEnabled: isAutoPlayEnabledRef.current,
+            autoPlayGenre: autoPlayGenreRef.current,
+            autoPlayUpdatedAt: autoPlayUpdatedAtRef.current,
             joinedAt: new Date().toISOString(),
           });
           void refreshRoomData();
@@ -1668,6 +2287,24 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   const leaveRoom = useCallback(() => {
     if (voiceEngineRef.current) {
       void voiceEngineRef.current.leave();
+    }
+    if (spotAudioRef.current) {
+      try {
+        spotAudioRef.current.pause();
+        spotAudioRef.current.src = '';
+      } catch {
+        // ignore
+      }
+      loadedSpotKeyRef.current = null;
+    }
+    if (previewAudioRef.current) {
+      try {
+        previewAudioRef.current.pause();
+        previewAudioRef.current.src = '';
+      } catch {
+        // ignore
+      }
+      setPreviewingSpotId(null);
     }
     setVoiceRoomId(null);
     setVoiceStatus('idle');
@@ -2362,6 +2999,118 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     ]
   );
 
+  const runAutoPlayFallback = useCallback(
+    async (opts?: {
+      previousVideoId?: string | null;
+      previousAuthor?: string | null;
+      genreOverride?: AutoPlayGenreId;
+      silent?: boolean;
+      allowWhenPlaying?: boolean;
+    }): Promise<boolean> => {
+      if (autoPlayInFlightRef.current) return false;
+      autoPlayInFlightRef.current = true;
+      setIsAutoPlayLoading(true);
+      try {
+        // Double-check live DB state first: if someone just added a track or started playing, respect that!
+        if (!opts?.allowWhenPlaying) {
+          const [liveState, liveQueue] = await Promise.all([
+            fetchRoomPlayerState().catch(() => null),
+            fetchActiveMusicQueue().catch(() => []),
+          ]);
+          if (liveState?.current_video_id) {
+            setRoomState(liveState);
+            return false;
+          }
+          const waiting = liveQueue.filter((q) => q.status === 'queued');
+          if (waiting.length > 0) {
+            const nextQueued = await advanceToNextQueuedTrack({
+              previousQueueId: null,
+              markPreviousAs: 'played',
+              updatedBy: currentUser?.name || 'Auto DJ',
+              serverNowIso: new Date(getServerNowMs()).toISOString(),
+              shuffle: isShuffleEnabledRef.current,
+            });
+            if (nextQueued) {
+              setRoomState(nextQueued);
+              broadcastPlayerSync(nextQueued);
+              return true;
+            }
+          }
+        }
+
+        const chosenGenre = opts?.genreOverride || autoPlayGenreRef.current;
+        const picked = await pickNextAutoPlayTrack({
+          genre: chosenGenre,
+          currentVideoId: opts?.previousVideoId ?? roomStateRef.current?.current_video_id ?? null,
+          currentAuthor: opts?.previousAuthor ?? roomStateRef.current?.current_author ?? null,
+        });
+
+        if (!picked) {
+          if (!opts?.silent) {
+            onShowToast?.(
+              'info',
+              'ไม่พบเพลงสำหรับเล่นอัตโนมัติในขณะนี้',
+              'ลองเปลี่ยนแนวเพลง หรือค้นหาเพลงเพิ่มเข้าคิวด้วยตนเอง'
+            );
+          }
+          return false;
+        }
+
+        // Mark any currently playing track as skipped if user forced immediate Auto-Play jump
+        const latestBeforeInsert = roomStateRef.current;
+        if (opts?.allowWhenPlaying && latestBeforeInsert?.current_queue_id) {
+          await advanceToNextQueuedTrack({
+            previousQueueId: latestBeforeInsert.current_queue_id,
+            markPreviousAs: 'skipped',
+            updatedBy: currentUser?.name || 'Auto DJ',
+            serverNowIso: new Date(getServerNowMs()).toISOString(),
+          }).catch(() => null);
+        }
+
+        const serverNowIso = new Date(getServerNowMs()).toISOString();
+        const { item, nextRoomState } = await enqueueYouTubeTrack({
+          meta: picked.meta,
+          requestedById: 'auto_dj',
+          requestedByName: picked.sourceLabel,
+          startImmediately: true,
+          serverNowIso,
+        });
+
+        setQueue((prev) => {
+          if (prev.some((q) => q.id === item.id)) return prev;
+          return [...prev, item];
+        });
+
+        if (nextRoomState) {
+          setRoomState(nextRoomState);
+          broadcastPlayerSync(nextRoomState);
+        }
+
+        if (!opts?.silent) {
+          onShowToast?.('success', `เริ่มเล่นอัตโนมัติ (${picked.sourceLabel})`, picked.meta.title);
+        }
+        return true;
+      } catch (err) {
+        if (!opts?.silent) {
+          onShowToast?.(
+            'error',
+            'ไม่สามารถเปิดเพลงอัตโนมัติได้',
+            err instanceof Error ? err.message : 'กรุณาลองใหม่อีกครั้ง'
+          );
+        }
+        return false;
+      } finally {
+        autoPlayInFlightRef.current = false;
+        setIsAutoPlayLoading(false);
+      }
+    },
+    [currentUser, getServerNowMs, broadcastPlayerSync, onShowToast]
+  );
+
+  useEffect(() => {
+    runAutoPlayFallbackRef.current = runAutoPlayFallback;
+  }, [runAutoPlayFallback]);
+
   const togglePlayPause = useCallback(async () => {
     if (!currentUser || !canControlMusic) {
       onShowToast?.('error', 'ไม่มีสิทธิ์ควบคุมเพลง', 'เฉพาะแอดมินและหัวหน้างานเท่านั้นที่สั่งเล่น/พักเพลงทั้งห้องได้');
@@ -2375,10 +3124,14 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         markPreviousAs: 'played',
         updatedBy: currentUser.name,
         serverNowIso: new Date(getServerNowMs()).toISOString(),
+        shuffle: isShuffleEnabledRef.current,
       });
       if (nextState) {
         setRoomState(nextState);
         broadcastPlayerSync(nextState);
+        if (!nextState.current_video_id && isAutoPlayEnabledRef.current) {
+          await runAutoPlayFallback({ silent: false });
+        }
       }
       return;
     }
@@ -2413,6 +3166,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     computeExpectedSeconds,
     getServerNowMs,
     broadcastPlayerSync,
+    runAutoPlayFallback,
     onShowToast,
   ]);
 
@@ -2422,17 +3176,705 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       return;
     }
     const latest = roomStateRef.current;
+    const prevVideoId = latest?.current_video_id || null;
+    const prevAuthor = latest?.current_author || null;
     const nextState = await advanceToNextQueuedTrack({
       previousQueueId: latest?.current_queue_id || null,
       markPreviousAs: 'skipped',
       updatedBy: currentUser.name,
       serverNowIso: new Date(getServerNowMs()).toISOString(),
+      shuffle: isShuffleEnabledRef.current,
     });
     if (nextState) {
       setRoomState(nextState);
       broadcastPlayerSync(nextState);
+      if (!nextState.current_video_id && isAutoPlayEnabledRef.current) {
+        await runAutoPlayFallback({
+          previousVideoId: prevVideoId,
+          previousAuthor: prevAuthor,
+          silent: false,
+        });
+      }
+    }
+  }, [
+    currentUser,
+    canControlMusic,
+    getServerNowMs,
+    broadcastPlayerSync,
+    runAutoPlayFallback,
+    onShowToast,
+  ]);
+
+  const toggleShuffle = useCallback(() => {
+    if (!currentUser || !canControlMusic) {
+      onShowToast?.('error', 'ไม่มีสิทธิ์ควบคุมเพลง', 'เฉพาะแอดมินและหัวหน้างานเท่านั้นที่ปรับโหมดสุ่มเพลงได้');
+      return;
+    }
+    const next = !isShuffleEnabledRef.current;
+    const now = Date.now();
+    isShuffleEnabledRef.current = next;
+    shuffleUpdatedAtRef.current = now;
+    setIsShuffleEnabled(next);
+    try {
+      localStorage.setItem(SHUFFLE_STORAGE_KEY, String(next));
+    } catch {
+      // ignore
+    }
+    if (channelRef.current) {
+      void channelRef.current.send({
+        type: 'broadcast',
+        event: 'player:shuffle',
+        payload: {
+          enabled: next,
+          updatedAt: now,
+          updatedBy: currentUser.name,
+        },
+      });
+    }
+    void trackCurrentPresence({ shuffleEnabled: next, shuffleUpdatedAt: now });
+    onShowToast?.(
+      'info',
+      next ? 'เปิดโหมดสุ่มเล่นเพลงแล้ว' : 'ปิดโหมดสุ่มเล่นเพลงแล้ว',
+      next
+        ? 'ระบบจะสุ่มเพลงถัดไปจากคิวอัตโนมัติทั้งห้อง'
+        : 'ระบบจะเล่นเพลงเรียงตามลำดับคิวตามปกติ'
+    );
+  }, [currentUser, canControlMusic, trackCurrentPresence, onShowToast]);
+
+  const setAutoPlayGenre = useCallback(
+    (genre: AutoPlayGenreId) => {
+      if (!currentUser || !canControlMusic) {
+        onShowToast?.('error', 'ไม่มีสิทธิ์ควบคุมเพลง', 'เฉพาะแอดมินและหัวหน้างานเท่านั้นที่เปลี่ยนแนวเพลงอัตโนมัติได้');
+        return;
+      }
+      const preset = getAutoPlayGenrePreset(genre);
+      const now = Date.now();
+      autoPlayGenreRef.current = preset.id;
+      autoPlayUpdatedAtRef.current = now;
+      setAutoPlayGenreState(preset.id);
+      try {
+        localStorage.setItem(AUTO_PLAY_GENRE_STORAGE_KEY, preset.id);
+      } catch {
+        // ignore
+      }
+      if (channelRef.current) {
+        void channelRef.current.send({
+          type: 'broadcast',
+          event: 'player:autoplay',
+          payload: {
+            enabled: isAutoPlayEnabledRef.current,
+            genre: preset.id,
+            updatedAt: now,
+            updatedBy: currentUser.name,
+          },
+        });
+      }
+      void trackCurrentPresence({
+        autoPlayEnabled: isAutoPlayEnabledRef.current,
+        autoPlayGenre: preset.id,
+        autoPlayUpdatedAt: now,
+      });
+      onShowToast?.('info', `เปลี่ยนแนวเล่นอัตโนมัติเป็น "${preset.shortLabel}"`, 'มีผลทันทีเมื่อเพลงถัดไปเริ่มเล่น');
+    },
+    [currentUser, canControlMusic, trackCurrentPresence, onShowToast]
+  );
+
+  const toggleAutoPlay = useCallback(async () => {
+    if (!currentUser || !canControlMusic) {
+      onShowToast?.('error', 'ไม่มีสิทธิ์ควบคุมเพลง', 'เฉพาะแอดมินและหัวหน้างานเท่านั้นที่เปิด-ปิดโหมดเล่นอัตโนมัติได้');
+      return;
+    }
+    const next = !isAutoPlayEnabledRef.current;
+    const now = Date.now();
+    isAutoPlayEnabledRef.current = next;
+    autoPlayUpdatedAtRef.current = now;
+    setIsAutoPlayEnabled(next);
+    try {
+      localStorage.setItem(AUTO_PLAY_STORAGE_KEY, String(next));
+    } catch {
+      // ignore
+    }
+    if (channelRef.current) {
+      void channelRef.current.send({
+        type: 'broadcast',
+        event: 'player:autoplay',
+        payload: {
+          enabled: next,
+          genre: autoPlayGenreRef.current,
+          updatedAt: now,
+          updatedBy: currentUser.name,
+        },
+      });
+    }
+    void trackCurrentPresence({
+      autoPlayEnabled: next,
+      autoPlayGenre: autoPlayGenreRef.current,
+      autoPlayUpdatedAt: now,
+    });
+
+    if (next) {
+      const preset = getAutoPlayGenrePreset(autoPlayGenreRef.current);
+      // If stage is currently idle with no track, start playing automatically right away!
+      if (!roomStateRef.current?.current_video_id) {
+        onShowToast?.('info', 'เปิดโหมดเล่นอัตโนมัติแล้ว', `กำลังเลือกเพลงแนว ${preset.shortLabel} ให้ห้องแชท...`);
+        await runAutoPlayFallback({ silent: false });
+      } else {
+        onShowToast?.(
+          'info',
+          'เปิดโหมดเล่นอัตโนมัติแล้ว',
+          `ระบบจะเล่นคิวที่ขอก่อน และเติมเพลงแนว "${preset.shortLabel}" ต่อให้อัตโนมัติเมื่อคิวหมด`
+        );
+      }
+    } else {
+      onShowToast?.('info', 'ปิดโหมดเล่นอัตโนมัติแล้ว', 'เมื่อคิวเพลงหมด ระบบจะหยุดเล่นตามปกติ');
+    }
+  }, [currentUser, canControlMusic, trackCurrentPresence, runAutoPlayFallback, onShowToast]);
+
+  const startAutoPlayNow = useCallback(
+    async (genreOverride?: AutoPlayGenreId) => {
+      if (!currentUser || !canControlMusic) {
+        onShowToast?.('error', 'ไม่มีสิทธิ์ควบคุมเพลง', 'เฉพาะแอดมินและหัวหน้างานเท่านั้นที่สั่งเปิดเพลงอัตโนมัติได้');
+        return;
+      }
+      const nextGenre = genreOverride
+        ? getAutoPlayGenrePreset(genreOverride).id
+        : autoPlayGenreRef.current;
+      const now = Date.now();
+      isAutoPlayEnabledRef.current = true;
+      autoPlayGenreRef.current = nextGenre;
+      autoPlayUpdatedAtRef.current = now;
+      setIsAutoPlayEnabled(true);
+      setAutoPlayGenreState(nextGenre);
+      try {
+        localStorage.setItem(AUTO_PLAY_STORAGE_KEY, 'true');
+        localStorage.setItem(AUTO_PLAY_GENRE_STORAGE_KEY, nextGenre);
+      } catch {
+        // ignore
+      }
+      if (channelRef.current) {
+        void channelRef.current.send({
+          type: 'broadcast',
+          event: 'player:autoplay',
+          payload: {
+            enabled: true,
+            genre: nextGenre,
+            updatedAt: now,
+            updatedBy: currentUser.name,
+          },
+        });
+      }
+      void trackCurrentPresence({
+        autoPlayEnabled: true,
+        autoPlayGenre: nextGenre,
+        autoPlayUpdatedAt: now,
+      });
+
+      await runAutoPlayFallback({
+        genreOverride: nextGenre,
+        silent: false,
+        allowWhenPlaying: Boolean(roomStateRef.current?.current_video_id),
+      });
+    },
+    [currentUser, canControlMusic, trackCurrentPresence, runAutoPlayFallback, onShowToast]
+  );
+
+  const playRandomQueuedTrack = useCallback(async () => {
+    if (!currentUser || !canControlMusic) {
+      onShowToast?.('error', 'ไม่มีสิทธิ์ควบคุมเพลง', 'เฉพาะแอดมินและหัวหน้างานเท่านั้นที่สุ่มเปลี่ยนเพลงได้');
+      return;
+    }
+    const latest = roomStateRef.current;
+    const nextState = await advanceToNextQueuedTrack({
+      previousQueueId: latest?.current_queue_id || null,
+      markPreviousAs: 'skipped',
+      updatedBy: currentUser.name,
+      serverNowIso: new Date(getServerNowMs()).toISOString(),
+      shuffle: true,
+    });
+    if (nextState) {
+      setRoomState(nextState);
+      broadcastPlayerSync(nextState);
+      if (nextState.current_title) {
+        onShowToast?.('success', 'สุ่มเล่นเพลงถัดไปแล้ว', nextState.current_title);
+      }
     }
   }, [currentUser, canControlMusic, getServerNowMs, broadcastPlayerSync, onShowToast]);
+
+  const isAdSpotOnAir = Boolean(
+    adSpotSettings.active_spot_id &&
+      adSpotSettings.active_spot_audio_url &&
+      adSpotSettings.active_spot_started_at
+  );
+
+  const broadcastSpotSync = useCallback((settings: ChatAdSpotSettings) => {
+    if (!channelRef.current) return;
+    void channelRef.current.send({
+      type: 'broadcast',
+      event: 'spot:sync',
+      payload: { settings },
+    });
+  }, []);
+
+  const stopLocalPreviewAudio = useCallback(() => {
+    if (previewAudioRef.current) {
+      try {
+        previewAudioRef.current.pause();
+        previewAudioRef.current.src = '';
+      } catch {
+        // ignore
+      }
+      previewAudioRef.current = null;
+    }
+    setPreviewingSpotId(null);
+  }, []);
+
+  const finishActiveAdSpot = useCallback(
+    async (expectedSpotKey: string, forcedByUser = false) => {
+      if (!expectedSpotKey) return;
+      if (!forcedByUser && finishingSpotKeyRef.current === expectedSpotKey) return;
+      finishingSpotKeyRef.current = expectedSpotKey;
+
+      try {
+        const currentSettings = adSpotSettingsRef.current;
+        const liveSettings = forcedByUser
+          ? currentSettings
+          : await fetchChatAdSpotSettings().catch(() => currentSettings);
+
+        const liveKey =
+          liveSettings.active_spot_id && liveSettings.active_spot_started_at
+            ? `${liveSettings.active_spot_id}|${liveSettings.active_spot_started_at}`
+            : null;
+
+        if (!liveKey) return;
+        if (!forcedByUser && liveKey !== expectedSpotKey) return;
+
+        const prevMode = liveSettings.active_spot_mode;
+        const shouldResumePausedTrack = Boolean(liveSettings.resume_was_playing);
+        const actorName = currentUser?.name || 'ระบบสปอตอัตโนมัติ';
+
+        const clearedSpotSettings = await upsertChatAdSpotSettings({
+          ...liveSettings,
+          active_spot_id: null,
+          active_spot_title: null,
+          active_spot_audio_url: null,
+          active_spot_duration: 0,
+          active_spot_mode: null,
+          active_spot_started_at: null,
+          resume_was_playing: false,
+          updated_by: actorName,
+        });
+
+        // Stop local HTML5 spot audio immediately
+        loadedSpotKeyRef.current = null;
+        if (spotAudioRef.current) {
+          try {
+            spotAudioRef.current.pause();
+            spotAudioRef.current.removeAttribute('src');
+            spotAudioRef.current.load();
+          } catch {
+            // ignore
+          }
+        }
+        setActiveSpotTimeSec(0);
+        setActiveSpotDurationSec(0);
+        setAdSpotSettings(clearedSpotSettings);
+        broadcastSpotSync(clearedSpotSettings);
+
+        const serverNowMs = getServerNowMs();
+        const serverNowIso = new Date(serverNowMs).toISOString();
+
+        if (prevMode === 'interrupt') {
+          if (shouldResumePausedTrack) {
+            const liveRoom =
+              (await fetchRoomPlayerState().catch(() => null)) || roomStateRef.current;
+            if (liveRoom?.current_video_id && !liveRoom.is_playing) {
+              const resumeAt = Math.max(0, Math.floor(liveRoom.paused_at_seconds || 0));
+              const adjustedStartIso = new Date(serverNowMs - resumeAt * 1000).toISOString();
+              const resumedState = await upsertRoomPlayerState({
+                ...liveRoom,
+                is_playing: true,
+                started_at: adjustedStartIso,
+                paused_at_seconds: resumeAt,
+                updated_by: actorName,
+              });
+              setRoomState(resumedState);
+              broadcastPlayerSync(resumedState);
+              syncPlayerToRoomState(resumedState, true);
+            }
+          }
+          return;
+        }
+
+        // Between-songs spot finished -> advance to next queued song or Hybrid Auto-Play
+        const nextState = await advanceToNextQueuedTrack({
+          previousQueueId: null,
+          markPreviousAs: 'played',
+          updatedBy: actorName,
+          serverNowIso,
+          shuffle: isShuffleEnabledRef.current,
+        });
+        if (nextState) {
+          setRoomState(nextState);
+          broadcastPlayerSync(nextState);
+          if (!nextState.current_video_id && isAutoPlayEnabledRef.current) {
+            void runAutoPlayFallback({
+              previousVideoId: lastEndedSongMetaRef.current.videoId,
+              previousAuthor: lastEndedSongMetaRef.current.author,
+              silent: true,
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('[ChatLounge] finishActiveAdSpot failed:', err);
+      } finally {
+        window.setTimeout(() => {
+          if (finishingSpotKeyRef.current === expectedSpotKey) {
+            finishingSpotKeyRef.current = null;
+          }
+        }, 1200);
+      }
+    },
+    [
+      currentUser,
+      getServerNowMs,
+      broadcastSpotSync,
+      broadcastPlayerSync,
+      syncPlayerToRoomState,
+      runAutoPlayFallback,
+    ]
+  );
+
+  useEffect(() => {
+    finishActiveAdSpotRef.current = finishActiveAdSpot;
+  }, [finishActiveAdSpot]);
+
+  const importAdSpotFile = useCallback(
+    async (file: File, customTitle?: string) => {
+      if (!currentUser || !canControlMusic) {
+        onShowToast?.(
+          'error',
+          'ไม่มีสิทธิ์นำเข้าสปอต',
+          'เฉพาะผู้ที่มีสิทธิ์ควบคุมเพลงเท่านั้นที่นำเข้าไฟล์เสียงได้'
+        );
+        return;
+      }
+      setIsUploadingAdSpot(true);
+      try {
+        const nextOrder =
+          adSpotsRef.current.reduce((max, item) => Math.max(max, item.sort_order ?? 0), -1) + 1;
+        const created = await uploadAndCreateAdSpot({
+          file,
+          title: customTitle,
+          uploadedById: currentUser.id,
+          uploadedByName: currentUser.name,
+          sortOrder: nextOrder,
+        });
+        setAdSpotsSchemaMissing(false);
+        setAdSpots((prev) => {
+          if (prev.some((item) => item.id === created.id)) return prev;
+          return [...prev, created].sort(
+            (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
+          );
+        });
+        onShowToast?.('success', 'นำเข้าไฟล์สปอตเรียบร้อยแล้ว', created.title);
+      } catch (err: any) {
+        if (isAdSpotSchemaMissingError(err)) {
+          setAdSpotsSchemaMissing(true);
+          onShowToast?.(
+            'error',
+            'ยังไม่ได้ติดตั้งตารางและที่เก็บไฟล์สปอตบน Supabase',
+            'กรุณาคัดลอกสคริปต์ SQL ในแท็บ "สปอต" ไปรันใน Supabase SQL Editor ก่อนใช้งาน'
+          );
+        } else {
+          onShowToast?.(
+            'error',
+            'นำเข้าไฟล์เสียงไม่สำเร็จ',
+            err?.message || 'กรุณาตรวจสอบชนิดและขนาดไฟล์เสียงอีกครั้ง'
+          );
+        }
+        throw err;
+      } finally {
+        setIsUploadingAdSpot(false);
+      }
+    },
+    [currentUser, canControlMusic, onShowToast]
+  );
+
+  const toggleAdSpotItemEnabled = useCallback(
+    async (spot: ChatAdSpot) => {
+      if (!currentUser || !canControlMusic) {
+        onShowToast?.('error', 'ไม่มีสิทธิ์แก้ไขสปอต', 'เฉพาะผู้ควบคุมเพลงเท่านั้นที่ปรับสถานะสปอตได้');
+        return;
+      }
+      try {
+        const updated = await updateChatAdSpot(spot.id, { is_enabled: !spot.is_enabled });
+        setAdSpots((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      } catch (err: any) {
+        onShowToast?.('error', 'อัปเดตสปอตไม่สำเร็จ', err?.message || 'ลองใหม่อีกครั้ง');
+      }
+    },
+    [currentUser, canControlMusic, onShowToast]
+  );
+
+  const renameAdSpot = useCallback(
+    async (spot: ChatAdSpot, nextTitle: string) => {
+      if (!currentUser || !canControlMusic) {
+        onShowToast?.('error', 'ไม่มีสิทธิ์แก้ไขสปอต', 'เฉพาะผู้ควบคุมเพลงเท่านั้นที่แก้ไขชื่อสปอตได้');
+        return;
+      }
+      const trimmed = nextTitle.trim();
+      if (!trimmed) return;
+      try {
+        const updated = await updateChatAdSpot(spot.id, { title: trimmed });
+        setAdSpots((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+        onShowToast?.('success', 'เปลี่ยนชื่อสปอตแล้ว', trimmed);
+      } catch (err: any) {
+        onShowToast?.('error', 'เปลี่ยนชื่อสปอตไม่สำเร็จ', err?.message || 'ลองใหม่อีกครั้ง');
+      }
+    },
+    [currentUser, canControlMusic, onShowToast]
+  );
+
+  const reorderAdSpot = useCallback(
+    async (spot: ChatAdSpot, direction: 'up' | 'down') => {
+      if (!currentUser || !canControlMusic) return;
+      const list = [...adSpotsRef.current].sort((a, b) => {
+        if ((a.sort_order ?? 0) !== (b.sort_order ?? 0)) {
+          return (a.sort_order ?? 0) - (b.sort_order ?? 0);
+        }
+        return a.created_at.localeCompare(b.created_at);
+      });
+      const idx = list.findIndex((item) => item.id === spot.id);
+      if (idx === -1) return;
+      const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (swapIdx < 0 || swapIdx >= list.length) return;
+
+      const reordered = [...list];
+      const [moved] = reordered.splice(idx, 1);
+      reordered.splice(swapIdx, 0, moved);
+
+      const normalized = reordered.map((item, index) => ({
+        ...item,
+        sort_order: index,
+      }));
+      setAdSpots(normalized);
+
+      try {
+        await Promise.all([
+          updateChatAdSpot(normalized[idx].id, { sort_order: normalized[idx].sort_order }),
+          updateChatAdSpot(normalized[swapIdx].id, { sort_order: normalized[swapIdx].sort_order }),
+        ]);
+      } catch (err: any) {
+        onShowToast?.('error', 'จัดลำดับสปอตไม่สำเร็จ', err?.message || 'ลองใหม่อีกครั้ง');
+      }
+    },
+    [currentUser, canControlMusic, onShowToast]
+  );
+
+  const skipActiveAdSpot = useCallback(async () => {
+    if (!currentUser || !canControlMusic) {
+      onShowToast?.('error', 'ไม่มีสิทธิ์ข้ามสปอต', 'เฉพาะผู้ควบคุมเพลงเท่านั้นที่ข้ามสปอตได้');
+      return;
+    }
+    const latestSpot = adSpotSettingsRef.current;
+    if (!latestSpot.active_spot_id || !latestSpot.active_spot_started_at) return;
+    const spotKey = `${latestSpot.active_spot_id}|${latestSpot.active_spot_started_at}`;
+    await finishActiveAdSpot(spotKey, true);
+    onShowToast?.('info', 'ข้ามสปอตโฆษณาแล้ว', 'กลับเข้าสู่ระบบเล่นเพลงตามปกติ');
+  }, [currentUser, canControlMusic, finishActiveAdSpot, onShowToast]);
+
+  const removeAdSpot = useCallback(
+    async (spot: ChatAdSpot) => {
+      if (!currentUser || !canControlMusic) {
+        onShowToast?.('error', 'ไม่มีสิทธิ์ลบสปอต', 'เฉพาะผู้ควบคุมเพลงเท่านั้นที่ลบไฟล์สปอตได้');
+        return;
+      }
+      if (previewingSpotId === spot.id) {
+        stopLocalPreviewAudio();
+      }
+      if (adSpotSettingsRef.current.active_spot_id === spot.id) {
+        await skipActiveAdSpot();
+      }
+      try {
+        await deleteChatAdSpot(spot);
+        setAdSpots((prev) => prev.filter((item) => item.id !== spot.id));
+        onShowToast?.('info', 'ลบสปอตโฆษณาแล้ว', spot.title);
+      } catch (err: any) {
+        onShowToast?.('error', 'ลบสปอตไม่สำเร็จ', err?.message || 'ลองใหม่อีกครั้ง');
+      }
+    },
+    [currentUser, canControlMusic, previewingSpotId, stopLocalPreviewAudio, skipActiveAdSpot, onShowToast]
+  );
+
+  const updateAdSpotSettings = useCallback(
+    async (
+      patch: Partial<Pick<ChatAdSpotSettings, 'is_enabled' | 'every_n_songs' | 'rotation_mode'>>
+    ) => {
+      if (!currentUser || !canControlMusic) {
+        onShowToast?.('error', 'ไม่มีสิทธิ์ตั้งค่าสปอต', 'เฉพาะผู้ควบคุมเพลงเท่านั้นที่เปลี่ยนการตั้งค่าสปอตได้');
+        return;
+      }
+      try {
+        const latest = adSpotSettingsRef.current;
+        const nextEvery =
+          patch.every_n_songs !== undefined
+            ? Math.max(1, Math.min(50, Math.round(patch.every_n_songs)))
+            : latest.every_n_songs;
+        const updated = await upsertChatAdSpotSettings({
+          ...latest,
+          ...patch,
+          every_n_songs: nextEvery,
+          updated_by: currentUser.name,
+        });
+        setAdSpotSettings(updated);
+        broadcastSpotSync(updated);
+      } catch (err: any) {
+        if (isAdSpotSchemaMissingError(err)) {
+          setAdSpotsSchemaMissing(true);
+        }
+        onShowToast?.('error', 'บันทึกการตั้งค่าสปอตไม่สำเร็จ', err?.message || 'ลองใหม่อีกครั้ง');
+      }
+    },
+    [currentUser, canControlMusic, broadcastSpotSync, onShowToast]
+  );
+
+  const playAdSpotNow = useCallback(
+    async (spot: ChatAdSpot) => {
+      if (!currentUser || !canControlMusic) {
+        onShowToast?.(
+          'error',
+          'ไม่มีสิทธิ์ยิงสปอตโฆษณา',
+          'เฉพาะผู้ควบคุมเพลงเท่านั้นที่ยิงสปอตออกอากาศให้ทั้งห้องได้'
+        );
+        return;
+      }
+      if (!spot.audio_url) {
+        onShowToast?.('error', 'ไม่พบไฟล์เสียงสปอต', 'กรุณานำเข้าไฟล์เสียงใหม่อีกครั้ง');
+        return;
+      }
+
+      stopLocalPreviewAudio();
+
+      try {
+        const serverNowMs = getServerNowMs();
+        const serverNowIso = new Date(serverNowMs).toISOString();
+        const latestRoom = roomStateRef.current;
+        const hadPlayingTrack = Boolean(latestRoom?.current_video_id && latestRoom?.is_playing);
+
+        if (latestRoom?.current_video_id && latestRoom.is_playing) {
+          let exactSec = Math.max(0, latestRoom.paused_at_seconds || 0);
+          try {
+            const ytTime = ytPlayerRef.current?.getCurrentTime?.();
+            if (typeof ytTime === 'number' && Number.isFinite(ytTime) && ytTime >= 0) {
+              exactSec = Math.floor(ytTime);
+            } else if (latestRoom.started_at) {
+              const startedMs = new Date(latestRoom.started_at).getTime();
+              if (Number.isFinite(startedMs)) {
+                exactSec = Math.max(0, Math.floor((serverNowMs - startedMs) / 1000));
+              }
+            }
+          } catch {
+            // fallback to existing paused_at_seconds
+          }
+
+          try {
+            ytPlayerRef.current?.pauseVideo?.();
+          } catch {
+            // ignore
+          }
+
+          const pausedRoomState = await upsertRoomPlayerState({
+            ...latestRoom,
+            is_playing: false,
+            started_at: null,
+            paused_at_seconds: exactSec,
+            updated_by: currentUser.name,
+          });
+          setRoomState(pausedRoomState);
+          broadcastPlayerSync(pausedRoomState);
+        }
+
+        const latestSettings = adSpotSettingsRef.current;
+        const spotIndex = adSpotsRef.current.findIndex((item) => item.id === spot.id);
+        const nextSpotSettings = await upsertChatAdSpotSettings({
+          ...latestSettings,
+          songs_since_last_spot: 0,
+          last_spot_index: spotIndex >= 0 ? spotIndex : latestSettings.last_spot_index,
+          active_spot_id: spot.id,
+          active_spot_title: spot.title,
+          active_spot_audio_url: spot.audio_url,
+          active_spot_duration: spot.duration_seconds || 0,
+          active_spot_mode: 'interrupt',
+          active_spot_started_at: serverNowIso,
+          resume_was_playing: hadPlayingTrack,
+          updated_by: currentUser.name,
+        });
+
+        setAdSpotSettings(nextSpotSettings);
+        broadcastSpotSync(nextSpotSettings);
+        onShowToast?.(
+          'success',
+          'กำลังออกอากาศสปอตโฆษณา',
+          hadPlayingTrack
+            ? `${spot.title} (จะกลับมาเล่นเพลงต่ออัตโนมัติเมื่อจบสปอต)`
+            : spot.title
+        );
+      } catch (err: any) {
+        if (isAdSpotSchemaMissingError(err)) {
+          setAdSpotsSchemaMissing(true);
+        }
+        onShowToast?.('error', 'เปิดสปอตไม่สำเร็จ', err?.message || 'ลองใหม่อีกครั้ง');
+      }
+    },
+    [
+      currentUser,
+      canControlMusic,
+      stopLocalPreviewAudio,
+      getServerNowMs,
+      broadcastPlayerSync,
+      broadcastSpotSync,
+      onShowToast,
+    ]
+  );
+
+  const togglePreviewAdSpot = useCallback(
+    (spot: ChatAdSpot) => {
+      if (previewingSpotId === spot.id) {
+        stopLocalPreviewAudio();
+        return;
+      }
+      stopLocalPreviewAudio();
+      if (!spot.audio_url) return;
+
+      const audio = new Audio(spot.audio_url);
+      audio.volume = isMuted ? 0.5 : Math.max(0.25, Math.min(1, volume / 100));
+      previewAudioRef.current = audio;
+      setPreviewingSpotId(spot.id);
+
+      audio.onended = () => {
+        if (previewAudioRef.current === audio) {
+          previewAudioRef.current = null;
+          setPreviewingSpotId(null);
+        }
+      };
+      audio.onerror = () => {
+        if (previewAudioRef.current === audio) {
+          previewAudioRef.current = null;
+          setPreviewingSpotId(null);
+        }
+        onShowToast?.('error', 'ไม่สามารถเล่นไฟล์ตัวอย่างได้', 'ตรวจสอบไฟล์เสียงหรือการเชื่อมต่ออีกครั้ง');
+      };
+
+      void audio.play().catch(() => {
+        if (previewAudioRef.current === audio) {
+          previewAudioRef.current = null;
+          setPreviewingSpotId(null);
+        }
+        onShowToast?.('error', 'เบราว์เซอร์บล็อกการเล่นเสียงตัวอย่าง', 'กรุณากดปุ่มฟังตัวอย่างอีกครั้ง');
+      });
+    },
+    [previewingSpotId, stopLocalPreviewAudio, isMuted, volume, onShowToast]
+  );
 
   const playQueueItemNow = useCallback(
     async (item: ChatMusicQueueItem) => {
@@ -2518,6 +3960,19 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   }, []);
 
   const resumeBlockedAudio = useCallback(() => {
+    if (isAdSpotOnAir && spotAudioRef.current) {
+      try {
+        spotAudioRef.current.muted = false;
+        spotAudioRef.current.volume = Math.max(0, Math.min(1, volume / 100));
+        void spotAudioRef.current.play();
+        setIsMuted(false);
+        setPlayerBlockedAutoplay(false);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
     const player = ytPlayerRef.current;
     if (!player) return;
     try {
@@ -2529,7 +3984,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     } catch {
       // ignore
     }
-  }, [volume]);
+  }, [volume, isAdSpotOnAir]);
 
   const contextValue = useMemo<ChatLoungeContextValue>(
     () => ({
@@ -2554,6 +4009,18 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       isLoadingOlder,
       queue,
       roomState,
+      isShuffleEnabled,
+      isAutoPlayEnabled,
+      autoPlayGenre,
+      isAutoPlayLoading,
+      adSpots,
+      adSpotSettings,
+      adSpotsSchemaMissing,
+      isUploadingAdSpot,
+      isAdSpotOnAir,
+      activeSpotTimeSec,
+      activeSpotDurationSec,
+      previewingSpotId,
       onlineMembers,
       voiceOccupancyByRoom,
       typingUsers: visibleTypingUsers,
@@ -2613,6 +4080,20 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       requestYouTubeTrack,
       togglePlayPause,
       skipTrack,
+      toggleShuffle,
+      toggleAutoPlay,
+      setAutoPlayGenre,
+      startAutoPlayNow,
+      playRandomQueuedTrack,
+      importAdSpotFile,
+      toggleAdSpotItemEnabled,
+      renameAdSpot,
+      reorderAdSpot,
+      removeAdSpot,
+      updateAdSpotSettings,
+      playAdSpotNow,
+      skipActiveAdSpot,
+      togglePreviewAdSpot,
       playQueueItemNow,
       removeQueueItem,
       clearQueue,
@@ -2643,6 +4124,18 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       isLoadingOlder,
       queue,
       roomState,
+      isShuffleEnabled,
+      isAutoPlayEnabled,
+      autoPlayGenre,
+      isAutoPlayLoading,
+      adSpots,
+      adSpotSettings,
+      adSpotsSchemaMissing,
+      isUploadingAdSpot,
+      isAdSpotOnAir,
+      activeSpotTimeSec,
+      activeSpotDurationSec,
+      previewingSpotId,
       onlineMembers,
       voiceOccupancyByRoom,
       visibleTypingUsers,
@@ -2702,6 +4195,20 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       requestYouTubeTrack,
       togglePlayPause,
       skipTrack,
+      toggleShuffle,
+      toggleAutoPlay,
+      setAutoPlayGenre,
+      startAutoPlayNow,
+      playRandomQueuedTrack,
+      importAdSpotFile,
+      toggleAdSpotItemEnabled,
+      renameAdSpot,
+      reorderAdSpot,
+      removeAdSpot,
+      updateAdSpotSettings,
+      playAdSpotNow,
+      skipActiveAdSpot,
+      togglePreviewAdSpot,
       playQueueItemNow,
       removeQueueItem,
       clearQueue,

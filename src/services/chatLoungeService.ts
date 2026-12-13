@@ -192,6 +192,255 @@ export async function searchYouTubeTracks(
   return Array.isArray(json.items) ? (json.items as YouTubeSearchResultItem[]) : [];
 }
 
+export type AutoPlayGenreId =
+  | 'smart'
+  | 'thai_pop'
+  | 'thai_chill'
+  | 'lukthung'
+  | 'inter_chill'
+  | 'lofi'
+  | 'room_history';
+
+export interface AutoPlayGenrePreset {
+  id: AutoPlayGenreId;
+  label: string;
+  shortLabel: string;
+  queries: string[];
+}
+
+export const AUTO_PLAY_GENRES: AutoPlayGenrePreset[] = [
+  {
+    id: 'smart',
+    label: 'ผสมอัตโนมัติ (แนะนำ)',
+    shortLabel: 'ผสมอัตโนมัติ',
+    queries: [
+      'เพลงไทยฮิต 2025 official mv',
+      'เพลงไทยฟังสบาย คาเฟ่ official mv',
+      'เพลงสตริงฮิต ยุค 2000 official mv',
+      'เพลงป๊อปไทย ฟังเพลิน official audio',
+      'T-Pop hit songs official mv',
+      'เพลงอินดี้ไทย ฟังชิลล์ official mv',
+    ],
+  },
+  {
+    id: 'thai_pop',
+    label: 'เพลงไทยฮิต',
+    shortLabel: 'ไทยฮิต',
+    queries: [
+      'เพลงไทยฮิต 2025 official mv',
+      'เพลงไทยมาแรง 2025 official mv',
+      'T-Pop hit 2024 2025 official mv',
+      'เพลงสตริงใหม่ล่าสุด official mv',
+      'เพลงไทยยอดนิยม official mv',
+    ],
+  },
+  {
+    id: 'thai_chill',
+    label: 'สตริงชิลล์ / ยุค 90-2000',
+    shortLabel: 'สตริง 90-2000',
+    queries: [
+      'เพลงยุค 90 ไทย official mv',
+      'เพลงยุค 2000 ไทย ฮิต official mv',
+      'เพลงอะคูสติกไทย ฟังสบาย official',
+      'เพลงสตริงฟังชิลล์ ทำงาน official mv',
+      'เพลงรักยุค 2000 official mv',
+    ],
+  },
+  {
+    id: 'lukthung',
+    label: 'ลูกทุ่ง / อินดี้',
+    shortLabel: 'ลูกทุ่ง/อินดี้',
+    queries: [
+      'เพลงลูกทุ่งฮิต 2025 official mv',
+      'เพลงลูกทุ่งอินดี้ มาแรง official mv',
+      'เพลงอีสานอินดี้ ยอดนิยม official mv',
+      'เพลงเพื่อชีวิต ฮิต official mv',
+    ],
+  },
+  {
+    id: 'inter_chill',
+    label: 'สากลฟังสบาย',
+    shortLabel: 'สากลชิลล์',
+    queries: [
+      'chill pop songs official audio',
+      'acoustic pop hits official video',
+      'feel good english pop songs official mv',
+      'easy listening english songs official',
+    ],
+  },
+  {
+    id: 'lofi',
+    label: 'Lo-Fi / ดนตรีทำงาน',
+    shortLabel: 'Lo-Fi ทำงาน',
+    queries: [
+      'lofi hip hop chill beats study music',
+      'chill jazz cafe instrumental work music',
+      'bossa nova coffee shop jazz music',
+      'relaxing piano cafe instrumental music',
+    ],
+  },
+  {
+    id: 'room_history',
+    label: 'สุ่มเพลงเก่าในห้อง',
+    shortLabel: 'เพลงเก่าในห้อง',
+    queries: [],
+  },
+];
+
+export function getAutoPlayGenrePreset(genreId?: string | null): AutoPlayGenrePreset {
+  return AUTO_PLAY_GENRES.find((g) => g.id === genreId) || AUTO_PLAY_GENRES[0];
+}
+
+function parseDurationTextToSeconds(durationText?: string | null): number {
+  const raw = String(durationText || '').trim();
+  if (!raw || !raw.includes(':')) return 0;
+  const parts = raw
+    .split(':')
+    .map((p) => Number(p.trim()))
+    .filter((n) => Number.isFinite(n) && n >= 0);
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+export async function fetchRecentPlayedMusicHistory(limit = 40): Promise<ChatMusicQueueItem[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from('chat_music_queue')
+    .select('*')
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .in('status', ['played', 'playing', 'skipped'])
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (error) return [];
+  return (data || []) as ChatMusicQueueItem[];
+}
+
+export async function pickNextAutoPlayTrack(params: {
+  genre: AutoPlayGenreId;
+  currentVideoId?: string | null;
+  currentAuthor?: string | null;
+  excludeVideoIds?: string[];
+}): Promise<{ meta: YouTubeTrackMeta; sourceLabel: string } | null> {
+  const preset = getAutoPlayGenrePreset(params.genre);
+  const history = await fetchRecentPlayedMusicHistory(45);
+
+  const recentExclude = new Set<string>();
+  if (params.currentVideoId) recentExclude.add(params.currentVideoId);
+  (params.excludeVideoIds || []).forEach((id) => {
+    if (id) recentExclude.add(id);
+  });
+  // Avoid repeating the 12 most recent songs in the room
+  history.slice(0, 12).forEach((item) => {
+    if (item.video_id) recentExclude.add(item.video_id);
+  });
+
+  // Deduplicated unique room favorites (played tracks only, not skipped)
+  const uniquePlayedMap = new Map<string, ChatMusicQueueItem>();
+  history.forEach((item) => {
+    if (item.status === 'played' && item.video_id && !uniquePlayedMap.has(item.video_id)) {
+      uniquePlayedMap.set(item.video_id, item);
+    }
+  });
+  const uniquePlayed = Array.from(uniquePlayedMap.values());
+
+  const pickFromRoomHistory = (relaxRecent: boolean): { meta: YouTubeTrackMeta; sourceLabel: string } | null => {
+    const strictPool = uniquePlayed.filter((item) => !recentExclude.has(item.video_id));
+    const relaxedPool = uniquePlayed.filter((item) => item.video_id !== params.currentVideoId);
+    const pool = strictPool.length > 0 ? strictPool : relaxRecent ? relaxedPool : [];
+    if (pool.length === 0) return null;
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    return {
+      meta: {
+        videoId: chosen.video_id,
+        title: chosen.title,
+        authorName: chosen.author_name || '',
+        thumbnailUrl:
+          sanitizeSafeHttpsUrl(chosen.thumbnail_url) ||
+          `https://i.ytimg.com/vi/${chosen.video_id}/hqdefault.jpg`,
+      },
+      sourceLabel: 'Auto DJ · เพลงเก่าในห้อง',
+    };
+  };
+
+  // 1. Room-history-only mode
+  if (preset.id === 'room_history') {
+    const fromHistory = pickFromRoomHistory(true);
+    if (fromHistory) return fromHistory;
+  }
+
+  // 2. Smart hybrid mode: 30% chance to replay a room favorite if there are enough older played tracks
+  if (preset.id === 'smart' && uniquePlayed.length >= 5 && Math.random() < 0.3) {
+    const fromHistory = pickFromRoomHistory(false);
+    if (fromHistory) return fromHistory;
+  }
+
+  // 3. Build search query (optionally inspired by current artist in smart mode)
+  const fallbackPreset =
+    preset.queries.length > 0 ? preset : getAutoPlayGenrePreset('thai_pop');
+  let query =
+    fallbackPreset.queries[Math.floor(Math.random() * fallbackPreset.queries.length)] ||
+    'เพลงไทยฮิต official mv';
+
+  const cleanAuthor = String(params.currentAuthor || '')
+    .replace(/\b(official|topic|vevo|channel|music|records|entertainment)\b/gi, '')
+    .replace(/[-|•]/g, ' ')
+    .trim();
+
+  if (
+    preset.id === 'smart' &&
+    cleanAuthor.length >= 2 &&
+    cleanAuthor.length <= 36 &&
+    Math.random() < 0.35
+  ) {
+    query = `${cleanAuthor} เพลง official mv`;
+  }
+
+  const pickFromSearchResults = (
+    items: YouTubeSearchResultItem[]
+  ): YouTubeSearchResultItem | null => {
+    const fresh = items.filter((item) => item.videoId && !recentExclude.has(item.videoId));
+    const pool = fresh.length > 0 ? fresh : items.filter((i) => i.videoId !== params.currentVideoId);
+    if (pool.length === 0) return null;
+
+    // Prefer standard song length (1.5 - 11 mins) except in Lo-Fi mode where longer mixes are fine
+    const maxSec = preset.id === 'lofi' ? 4200 : 660;
+    const minSec = 75;
+    const ideal = pool.filter((item) => {
+      const sec = parseDurationTextToSeconds(item.durationText);
+      return sec === 0 || (sec >= minSec && sec <= maxSec);
+    });
+    const finalPool = (ideal.length > 0 ? ideal : pool).slice(0, 8);
+    return finalPool[Math.floor(Math.random() * finalPool.length)] || null;
+  };
+
+  try {
+    const results = await searchYouTubeTracks(query, 12);
+    const chosen = pickFromSearchResults(results);
+    if (chosen) {
+      return {
+        meta: {
+          videoId: chosen.videoId,
+          title: chosen.title,
+          authorName: chosen.channelName || '',
+          thumbnailUrl:
+            sanitizeSafeHttpsUrl(chosen.thumbnailUrl) ||
+            `https://i.ytimg.com/vi/${chosen.videoId}/hqdefault.jpg`,
+        },
+        sourceLabel: `Auto DJ · ${preset.shortLabel}`,
+      };
+    }
+  } catch {
+    // Fallback below
+  }
+
+  // Fallback to room history if YouTube search fails temporarily
+  return pickFromRoomHistory(true);
+}
+
 export function isSupabaseMissingTableError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = String((err as { code?: unknown }).code || '');
@@ -789,6 +1038,7 @@ export async function advanceToNextQueuedTrack(params: {
   updatedBy: string;
   serverNowIso: string;
   onlyIfCurrentMatches?: boolean;
+  shuffle?: boolean;
 }): Promise<ChatRoomPlayerState | null> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
@@ -796,7 +1046,7 @@ export async function advanceToNextQueuedTrack(params: {
   if (params.onlyIfCurrentMatches && params.previousQueueId) {
     const current = await fetchRoomPlayerState();
     if (!current || current.current_queue_id !== params.previousQueueId) {
-      return current;
+      return null;
     }
   }
 
@@ -814,10 +1064,18 @@ export async function advanceToNextQueuedTrack(params: {
     .eq('room_id', CHAT_LOUNGE_ROOM_ID)
     .eq('status', 'queued')
     .order('created_at', { ascending: true })
-    .limit(1);
+    .limit(params.shuffle ? 50 : 1);
 
   if (nextErr) throw nextErr;
-  const nextTrack = (nextRows?.[0] as ChatMusicQueueItem | undefined) || undefined;
+  const candidates = ((nextRows || []) as ChatMusicQueueItem[]).filter(
+    (item) => item.id !== params.previousQueueId
+  );
+  const nextTrack =
+    candidates.length > 0
+      ? params.shuffle
+        ? candidates[Math.floor(Math.random() * candidates.length)]
+        : candidates[0]
+      : undefined;
 
   if (nextTrack) {
     await supabase

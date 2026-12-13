@@ -228,3 +228,108 @@ begin
     alter publication supabase_realtime add table public.chat_room_state;
   end if;
 end $$;`;
+
+export const CHAT_AD_SPOTS_SCHEMA_SQL = `-- TOTAL Solution — Chat Lounge Audio Ad Spots & Storage Bucket (Supabase Schema)
+create extension if not exists pgcrypto;
+
+create table if not exists public.chat_ad_spots (
+  id uuid primary key default gen_random_uuid(),
+  room_id text not null default 'main' check (room_id = 'main'),
+  title text not null check (char_length(trim(title)) between 1 and 180),
+  file_name text not null default '',
+  audio_url text not null check (audio_url ~ '^https://'),
+  storage_path text not null,
+  duration_seconds double precision not null default 0 check (duration_seconds >= 0),
+  file_size_bytes bigint not null default 0 check (file_size_bytes >= 0),
+  is_enabled boolean not null default true,
+  sort_order integer not null default 0,
+  uploaded_by_id text not null,
+  uploaded_by_name text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_chat_ad_spots_room_order
+  on public.chat_ad_spots (room_id, sort_order asc, created_at asc);
+
+create table if not exists public.chat_ad_spot_settings (
+  room_id text primary key check (room_id = 'main'),
+  is_enabled boolean not null default false,
+  every_n_songs integer not null default 3 check (every_n_songs between 1 and 50),
+  rotation_mode text not null default 'sequential' check (rotation_mode in ('sequential', 'random')),
+  songs_since_last_spot integer not null default 0 check (songs_since_last_spot >= 0),
+  last_spot_index integer not null default -1,
+  active_spot_id uuid references public.chat_ad_spots(id) on delete set null,
+  active_spot_title text,
+  active_spot_audio_url text check (active_spot_audio_url is null or active_spot_audio_url ~ '^https://'),
+  active_spot_duration double precision not null default 0 check (active_spot_duration >= 0),
+  active_spot_mode text check (active_spot_mode is null or active_spot_mode in ('between', 'interrupt')),
+  active_spot_started_at timestamptz,
+  resume_was_playing boolean not null default false,
+  updated_by text,
+  updated_at timestamptz not null default now()
+);
+
+insert into public.chat_ad_spot_settings (room_id, is_enabled, every_n_songs, rotation_mode)
+values ('main', false, 3, 'sequential')
+on conflict (room_id) do nothing;
+
+alter table public.chat_ad_spots enable row level security;
+alter table public.chat_ad_spot_settings enable row level security;
+
+drop policy if exists "chat_ad_spots_select_main" on public.chat_ad_spots;
+create policy "chat_ad_spots_select_main" on public.chat_ad_spots for select using (room_id = 'main');
+drop policy if exists "chat_ad_spots_insert_main" on public.chat_ad_spots;
+create policy "chat_ad_spots_insert_main" on public.chat_ad_spots for insert with check (room_id = 'main' and char_length(trim(title)) between 1 and 180 and audio_url ~ '^https://');
+drop policy if exists "chat_ad_spots_update_main" on public.chat_ad_spots;
+create policy "chat_ad_spots_update_main" on public.chat_ad_spots for update using (room_id = 'main') with check (room_id = 'main');
+drop policy if exists "chat_ad_spots_delete_main" on public.chat_ad_spots;
+create policy "chat_ad_spots_delete_main" on public.chat_ad_spots for delete using (room_id = 'main');
+
+drop policy if exists "chat_ad_spot_settings_select_main" on public.chat_ad_spot_settings;
+create policy "chat_ad_spot_settings_select_main" on public.chat_ad_spot_settings for select using (room_id = 'main');
+drop policy if exists "chat_ad_spot_settings_insert_main" on public.chat_ad_spot_settings;
+create policy "chat_ad_spot_settings_insert_main" on public.chat_ad_spot_settings for insert with check (room_id = 'main');
+drop policy if exists "chat_ad_spot_settings_update_main" on public.chat_ad_spot_settings;
+create policy "chat_ad_spot_settings_update_main" on public.chat_ad_spot_settings for update using (room_id = 'main') with check (room_id = 'main');
+
+alter table public.chat_ad_spots replica identity full;
+alter table public.chat_ad_spot_settings replica identity full;
+
+do $$
+begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chat_ad_spots') then
+    alter publication supabase_realtime add table public.chat_ad_spots;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chat_ad_spot_settings') then
+    alter publication supabase_realtime add table public.chat_ad_spot_settings;
+  end if;
+end $$;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'chat-ad-spots',
+  'chat-ad-spots',
+  true,
+  15728640,
+  array['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/x-m4a', 'audio/aac', 'audio/ogg', 'audio/webm']
+)
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "chat_ad_spots_storage_select" on storage.objects;
+create policy "chat_ad_spots_storage_select"
+  on storage.objects for select
+  using (bucket_id = 'chat-ad-spots');
+
+drop policy if exists "chat_ad_spots_storage_insert" on storage.objects;
+create policy "chat_ad_spots_storage_insert"
+  on storage.objects for insert
+  with check (bucket_id = 'chat-ad-spots');
+
+drop policy if exists "chat_ad_spots_storage_delete" on storage.objects;
+create policy "chat_ad_spots_storage_delete"
+  on storage.objects for delete
+  using (bucket_id = 'chat-ad-spots');`;
+
