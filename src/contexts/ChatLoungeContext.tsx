@@ -23,26 +23,41 @@ import {
   ChatLoungeMessage,
   ChatMusicQueueItem,
   ChatPresenceMember,
+  ChatRoom,
+  ChatRoomCategory,
   ChatRoomPlayerState,
+  DEFAULT_MAIN_CHAT_ROOM,
   YouTubeTrackMeta,
   advanceToNextQueuedTrack,
+  archivePublicChatRoom,
   clearWaitingMusicQueue,
+  createPublicChatRoom,
   enqueueYouTubeTrack,
   extractYouTubeVideoId,
+  fetchAccessibleChatRooms,
   fetchActiveMusicQueue,
   fetchInitialChatMessages,
   fetchOlderChatMessages,
   fetchPinnedChatMessages,
   fetchRoomPlayerState,
   fetchYouTubeTrackMetadata,
+  getDmPartnerId,
+  getOrCreateDmRoom,
   insertChatMessage,
+  isDmRoomId,
+  isMultiRoomSchemaUpgradeNeededError,
   isSupabaseMissingTableError,
+  isSupervisorOrAboveRole,
+  isUserAllowedInRoom,
   jumpToQueuedTrack,
   removeQueueTrack,
+  sanitizeParticipantToken,
   softDeleteChatMessage,
+  touchChatRoomLastMessage,
   updateMessagePinState,
   upsertRoomPlayerState,
 } from '../services/chatLoungeService';
+import { VoiceMeetingEngine, VoiceParticipant } from '../services/voiceMeetingEngine';
 import { uploadChatImageToDrive } from '../services/googleDrive';
 import { fetchAuthoritativeServerTime } from '../utils/dailySession';
 import { publishNotificationToSupabase } from '../services/notificationService';
@@ -69,7 +84,13 @@ export type ChatConnectionStatus =
 export interface ChatTypingUser {
   userId: string;
   name: string;
+  roomId: string;
   expiresAt: number;
+}
+
+export interface ExtendedPresenceMember extends ChatPresenceMember {
+  activeRoomId?: string;
+  voiceRoomId?: string | null;
 }
 
 interface ChatLoungeContextValue {
@@ -78,22 +99,43 @@ interface ChatLoungeContextValue {
   isViewingChatTab: boolean;
   connectionStatus: ChatConnectionStatus;
   schemaMissing: boolean;
+  multiRoomSchemaNeeded: boolean;
   errorMessage: string | null;
+  // Multi-room & DM state
+  rooms: ChatRoom[];
+  publicRooms: ChatRoom[];
+  dmRooms: ChatRoom[];
+  activeRoomId: string;
+  activeRoom: ChatRoom;
+  unreadByRoom: Record<string, number>;
+  staffDirectory: StaffUser[];
+  // Active room feed
   messages: ChatLoungeMessage[];
   pinnedMessages: ChatLoungeMessage[];
   hasMoreMessages: boolean;
   isLoadingInitial: boolean;
   isLoadingOlder: boolean;
+  // Music & presence
   queue: ChatMusicQueueItem[];
   roomState: ChatRoomPlayerState | null;
-  onlineMembers: ChatPresenceMember[];
+  onlineMembers: ExtendedPresenceMember[];
+  voiceOccupancyByRoom: Record<string, ExtendedPresenceMember[]>;
   typingUsers: ChatTypingUser[];
   unreadCount: number;
+  // Real-time voice meeting state
+  voiceRoomId: string | null;
+  voiceRoomName: string | null;
+  voiceStatus: 'idle' | 'connecting' | 'connected' | 'error';
+  voiceError: string | null;
+  voiceParticipants: VoiceParticipant[];
+  isVoiceMuted: boolean;
+  isVoiceDeafened: boolean;
   // Permissions
   canViewLounge: boolean;
   canRequestMusic: boolean;
   canControlMusic: boolean;
   canModerateChat: boolean;
+  canCreateRooms: boolean;
   // Personal audio & video state
   volume: number;
   isMuted: boolean;
@@ -106,6 +148,14 @@ interface ChatLoungeContextValue {
   joinRoom: () => Promise<void>;
   leaveRoom: () => void;
   refreshRoomData: () => Promise<void>;
+  selectRoom: (roomId: string) => Promise<void>;
+  createRoom: (params: {
+    name: string;
+    description?: string;
+    category?: Exclude<ChatRoomCategory, 'dm'>;
+  }) => Promise<ChatRoom>;
+  deleteRoom: (roomId: string) => Promise<void>;
+  openDirectMessage: (target: { userId: string; name: string }) => Promise<ChatRoom>;
   loadOlderMessages: () => Promise<void>;
   sendMessage: (params: {
     content: string;
@@ -115,6 +165,12 @@ interface ChatLoungeContextValue {
   togglePinMessage: (message: ChatLoungeMessage) => Promise<void>;
   deleteMessage: (message: ChatLoungeMessage) => Promise<void>;
   notifyTyping: () => void;
+  // Voice actions
+  joinVoiceRoom: (targetRoomId?: string) => Promise<void>;
+  leaveVoiceRoom: () => Promise<void>;
+  toggleVoiceMute: () => void;
+  toggleVoiceDeafen: () => void;
+  // Music actions
   requestYouTubeTrack: (urlOrIdOrMeta: string | YouTubeTrackMeta) => Promise<void>;
   togglePlayPause: () => Promise<void>;
   skipTrack: () => Promise<void>;
@@ -180,6 +236,19 @@ function mergeUniqueMessages(
   return merged;
 }
 
+function upsertRoomList(prev: ChatRoom[], incoming: ChatRoom): ChatRoom[] {
+  if (incoming.is_archived) {
+    return prev.filter((r) => r.id !== incoming.id);
+  }
+  const idx = prev.findIndex((r) => r.id === incoming.id);
+  if (idx >= 0) {
+    const next = [...prev];
+    next[idx] = incoming;
+    return next;
+  }
+  return [incoming, ...prev];
+}
+
 interface ChatLoungeProviderProps {
   currentUser: StaffUser | null;
   roleList: RoleDefinition[];
@@ -202,7 +271,12 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     isSupabaseConfigured ? 'idle' : 'unconfigured'
   );
   const [schemaMissing, setSchemaMissing] = useState(false);
+  const [multiRoomSchemaNeeded, setMultiRoomSchemaNeeded] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [rooms, setRooms] = useState<ChatRoom[]>([DEFAULT_MAIN_CHAT_ROOM]);
+  const [activeRoomId, setActiveRoomId] = useState<string>(CHAT_LOUNGE_ROOM_ID);
+  const [unreadByRoom, setUnreadByRoom] = useState<Record<string, number>>({});
 
   const [messages, setMessages] = useState<ChatLoungeMessage[]>([]);
   const [pinnedMessages, setPinnedMessages] = useState<ChatLoungeMessage[]>([]);
@@ -212,9 +286,16 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
 
   const [queue, setQueue] = useState<ChatMusicQueueItem[]>([]);
   const [roomState, setRoomState] = useState<ChatRoomPlayerState | null>(null);
-  const [onlineMembers, setOnlineMembers] = useState<ChatPresenceMember[]>([]);
+  const [onlineMembers, setOnlineMembers] = useState<ExtendedPresenceMember[]>([]);
   const [typingUsers, setTypingUsers] = useState<ChatTypingUser[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+
+  // Voice meeting state
+  const [voiceRoomId, setVoiceRoomId] = useState<string | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceParticipants, setVoiceParticipants] = useState<VoiceParticipant[]>([]);
+  const [isVoiceMuted, setIsVoiceMuted] = useState(false);
+  const [isVoiceDeafened, setIsVoiceDeafened] = useState(false);
 
   const [volume, setVolumeState] = useState<number>(() => {
     try {
@@ -233,19 +314,28 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
 
   const serverOffsetMsRef = useRef<number>(0);
   const channelRef = useRef<RealtimeChannel | null>(null);
+  const voiceEngineRef = useRef<VoiceMeetingEngine | null>(null);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<any>(null);
   const loadedVideoIdRef = useRef<string | null>(null);
   const lastTypingEmitRef = useRef<number>(0);
   const lastRegularChatNotifRef = useRef<number>(0);
   const advancingQueueIdRef = useRef<string | null>(null);
+  const roomLoadSeqRef = useRef<number>(0);
+
   const roomStateRef = useRef<ChatRoomPlayerState | null>(null);
   const isViewingChatTabRef = useRef<boolean>(isViewingChatTab);
   const isJoinedRef = useRef<boolean>(isJoined);
+  const activeRoomIdRef = useRef<string>(activeRoomId);
+  const voiceRoomIdRef = useRef<string | null>(voiceRoomId);
+  const roomsRef = useRef<ChatRoom[]>(rooms);
 
   roomStateRef.current = roomState;
   isViewingChatTabRef.current = isViewingChatTab;
   isJoinedRef.current = isJoined;
+  activeRoomIdRef.current = activeRoomId;
+  voiceRoomIdRef.current = voiceRoomId;
+  roomsRef.current = rooms;
 
   const canViewLounge = useMemo(
     () => Boolean(currentUser && hasPermission(currentUser, 'chat_lounge:view', roleList)),
@@ -276,6 +366,72 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     };
   }, [currentUser, roleList]);
 
+  const canCreateRooms = useMemo(
+    () => Boolean(currentUser && (isSupervisorOrAboveRole(currentUserRoleMeta.roleId) || canModerateChat)),
+    [currentUser, currentUserRoleMeta.roleId, canModerateChat]
+  );
+
+  const publicRooms = useMemo(() => {
+    const list = rooms.filter((r) => r.room_type !== 'dm' && !r.is_archived);
+    if (!list.some((r) => r.id === CHAT_LOUNGE_ROOM_ID)) {
+      list.unshift(DEFAULT_MAIN_CHAT_ROOM);
+    }
+    return [...list].sort((a, b) => {
+      if (a.id === CHAT_LOUNGE_ROOM_ID) return -1;
+      if (b.id === CHAT_LOUNGE_ROOM_ID) return 1;
+      return new Date(b.last_message_at).getTime() - new Date(a.last_message_at).getTime();
+    });
+  }, [rooms]);
+
+  const dmRooms = useMemo(() => {
+    if (!currentUser) return [];
+    return rooms
+      .filter((r) => r.room_type === 'dm' && !r.is_archived && isUserAllowedInRoom(r, currentUser.id))
+      .sort((a, b) => new Date(b.last_message_at).getTime() - new Date(a.last_message_at).getTime());
+  }, [rooms, currentUser]);
+
+  const activeRoom = useMemo(() => {
+    const found = rooms.find((r) => r.id === activeRoomId);
+    if (found) return found;
+    return DEFAULT_MAIN_CHAT_ROOM;
+  }, [rooms, activeRoomId]);
+
+  const voiceRoomName = useMemo(() => {
+    if (!voiceRoomId) return null;
+    const found = rooms.find((r) => r.id === voiceRoomId);
+    if (!found) return voiceRoomId === CHAT_LOUNGE_ROOM_ID ? 'ห้องแชทส่วนกลาง' : 'ห้องประชุมเสียง';
+    if (found.room_type === 'dm' && currentUser) {
+      const partnerId = getDmPartnerId(found, currentUser.id);
+      const partnerName =
+        (partnerId && found.dm_participant_names?.[partnerId]) ||
+        (partnerId && staffList.find((s) => s.id === partnerId)?.name) ||
+        found.name;
+      return `โทรส่วนตัว · ${partnerName}`;
+    }
+    return found.name;
+  }, [voiceRoomId, rooms, currentUser, staffList]);
+
+  const voiceOccupancyByRoom = useMemo(() => {
+    const map: Record<string, ExtendedPresenceMember[]> = {};
+    onlineMembers.forEach((member) => {
+      if (member.voiceRoomId) {
+        if (!map[member.voiceRoomId]) map[member.voiceRoomId] = [];
+        map[member.voiceRoomId].push(member);
+      }
+    });
+    return map;
+  }, [onlineMembers]);
+
+  const unreadCount = useMemo(
+    () => (Object.values(unreadByRoom) as number[]).reduce((sum, n) => sum + (Number(n) || 0), 0),
+    [unreadByRoom]
+  );
+
+  const visibleTypingUsers = useMemo(
+    () => typingUsers.filter((u) => u.roomId === activeRoomId),
+    [typingUsers, activeRoomId]
+  );
+
   const getServerNowMs = useCallback(() => Date.now() + serverOffsetMsRef.current, []);
 
   const computeExpectedSeconds = useCallback(
@@ -291,6 +447,31 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     },
     [getServerNowMs]
   );
+
+  // Lazily create VoiceMeetingEngine instance once
+  const getVoiceEngine = useCallback((): VoiceMeetingEngine => {
+    if (!voiceEngineRef.current) {
+      voiceEngineRef.current = new VoiceMeetingEngine({
+        onParticipantsChange: (participants) => {
+          setVoiceParticipants(participants);
+        },
+        onStatusChange: (status, err) => {
+          setVoiceStatus(status);
+          setVoiceError(err || null);
+        },
+      });
+    }
+    return voiceEngineRef.current;
+  }, []);
+
+  // Cleanup voice engine on unmount
+  useEffect(() => {
+    return () => {
+      if (voiceEngineRef.current) {
+        void voiceEngineRef.current.leave();
+      }
+    };
+  }, []);
 
   // Sync authoritative server clock offset once on mount
   useEffect(() => {
@@ -309,12 +490,17 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     };
   }, []);
 
-  // Reset unread count when user views the chat lounge tab
+  // Clear unread count for active room when viewing chat tab
   useEffect(() => {
     if (isViewingChatTab) {
-      setUnreadCount(0);
+      setUnreadByRoom((prev) => {
+        if (!prev[activeRoomId]) return prev;
+        const next = { ...prev };
+        delete next[activeRoomId];
+        return next;
+      });
     }
-  }, [isViewingChatTab]);
+  }, [isViewingChatTab, activeRoomId]);
 
   // Auto-prune expired typing indicators
   useEffect(() => {
@@ -326,23 +512,85 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     return () => window.clearInterval(timer);
   }, [typingUsers.length]);
 
+  const trackCurrentPresence = useCallback(
+    async (overrides?: { activeRoomId?: string; voiceRoomId?: string | null }) => {
+      const ch = channelRef.current;
+      if (!ch || !currentUser) return;
+      try {
+        await ch.track({
+          userId: currentUser.id,
+          name: currentUser.name,
+          roleId: currentUserRoleMeta.roleId,
+          roleName: currentUserRoleMeta.roleName,
+          roleColor: currentUserRoleMeta.roleColor,
+          position: currentUser.position || undefined,
+          avatar: currentUser.avatar || undefined,
+          activeRoomId: overrides?.activeRoomId ?? activeRoomIdRef.current,
+          voiceRoomId:
+            overrides && 'voiceRoomId' in overrides ? overrides.voiceRoomId : voiceRoomIdRef.current,
+          joinedAt: new Date().toISOString(),
+        });
+      } catch {
+        // ignore transient track failure
+      }
+    },
+    [currentUser, currentUserRoleMeta]
+  );
+
+  const loadMessagesForRoom = useCallback(async (targetRoomId: string) => {
+    const seq = ++roomLoadSeqRef.current;
+    setIsLoadingInitial(true);
+    try {
+      const [fetchedMessages, fetchedPinned] = await Promise.all([
+        fetchInitialChatMessages(targetRoomId, 50),
+        fetchPinnedChatMessages(targetRoomId),
+      ]);
+      if (seq !== roomLoadSeqRef.current) return;
+      setMessages(fetchedMessages);
+      setHasMoreMessages(fetchedMessages.length >= 50);
+      setPinnedMessages(fetchedPinned);
+    } catch (err: any) {
+      if (seq !== roomLoadSeqRef.current) return;
+      if (isSupabaseMissingTableError(err)) {
+        setSchemaMissing(true);
+      } else if (isMultiRoomSchemaUpgradeNeededError(err)) {
+        setMultiRoomSchemaNeeded(true);
+      }
+      throw err;
+    } finally {
+      if (seq === roomLoadSeqRef.current) {
+        setIsLoadingInitial(false);
+      }
+    }
+  }, []);
+
   const refreshRoomData = useCallback(async () => {
     if (!isSupabaseConfigured) {
       setConnectionStatus('unconfigured');
       return;
     }
 
+    const targetRoomId = activeRoomIdRef.current || CHAT_LOUNGE_ROOM_ID;
+    const seq = ++roomLoadSeqRef.current;
     setIsLoadingInitial(true);
     setErrorMessage(null);
     try {
-      const [fetchedMessages, fetchedPinned, fetchedState, fetchedQueue] = await Promise.all([
-        fetchInitialChatMessages(50),
-        fetchPinnedChatMessages(),
-        fetchRoomPlayerState(),
-        fetchActiveMusicQueue(),
-      ]);
+      const [roomsRes, fetchedMessages, fetchedPinned, fetchedState, fetchedQueue] =
+        await Promise.all([
+          currentUser
+            ? fetchAccessibleChatRooms(currentUser.id)
+            : Promise.resolve({ rooms: [DEFAULT_MAIN_CHAT_ROOM], multiRoomSupported: false }),
+          fetchInitialChatMessages(targetRoomId, 50),
+          fetchPinnedChatMessages(targetRoomId),
+          fetchRoomPlayerState(),
+          fetchActiveMusicQueue(),
+        ]);
+
+      if (seq !== roomLoadSeqRef.current) return;
 
       setSchemaMissing(false);
+      setMultiRoomSchemaNeeded(!roomsRes.multiRoomSupported);
+      setRooms(roomsRes.rooms);
       setMessages(fetchedMessages);
       setHasMoreMessages(fetchedMessages.length >= 50);
       setPinnedMessages(fetchedPinned);
@@ -356,9 +604,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         setErrorMessage(err?.message || 'ไม่สามารถเชื่อมต่อข้อมูลห้องแชทจาก Supabase ได้');
       }
     } finally {
-      setIsLoadingInitial(false);
+      if (seq === roomLoadSeqRef.current) {
+        setIsLoadingInitial(false);
+      }
     }
-  }, []);
+  }, [currentUser]);
 
   // Lightweight lobby preview when user opens the Chat Lounge tab before clicking Join
   useEffect(() => {
@@ -435,7 +685,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     [computeExpectedSeconds, isMuted, isPlayerReady, volume]
   );
 
-  // Create persistent YouTube IFrame Player once user joins the room
+  // Create persistent YouTube IFrame Player once user joins the lounge
   useEffect(() => {
     if (!isJoined) {
       if (ytPlayerRef.current) {
@@ -503,7 +753,6 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
               if (d > 0) setDurationSec(d);
             }
 
-            // Track ended -> automatically advance to next track safely (optimistic lock)
             if (event.data === YTState.ENDED) {
               const latest = roomStateRef.current;
               const finishedQueueId = latest?.current_queue_id || null;
@@ -542,7 +791,6 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             }
           },
           onError: () => {
-            // Video unplayable/restricted — notify softly without breaking room
             onShowToast?.(
               'info',
               'ไม่สามารถเล่นวิดีโอนี้ได้',
@@ -558,14 +806,12 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     };
   }, [isJoined]);
 
-  // Apply roomState changes to player whenever roomState or readiness updates
   useEffect(() => {
     if (isJoined && isPlayerReady) {
       syncPlayerToRoomState(roomState, false);
     }
   }, [isJoined, isPlayerReady, roomState, syncPlayerToRoomState]);
 
-  // Apply personal volume & mute changes immediately
   useEffect(() => {
     const player = ytPlayerRef.current;
     if (!player || !isPlayerReady) return;
@@ -581,7 +827,6 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     }
   }, [volume, isMuted, isPlayerReady]);
 
-  // Smooth progress ticker + periodic gentle drift correction
   useEffect(() => {
     if (!isJoined) return;
     let tickCount = 0;
@@ -610,14 +855,12 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             setCurrentTimeSec(computeExpectedSeconds(latest));
           }
 
-          // Detect if browser blocked autoplay while room is playing
           if (latest.is_playing && (ytState === -1 || ytState === 5) && tickCount >= 4) {
             setPlayerBlockedAutoplay(true);
           } else if (ytState === 1) {
             setPlayerBlockedAutoplay(false);
           }
 
-          // Gentle drift check every ~8 seconds
           if (tickCount % 16 === 0 && latest.is_playing && ytState === 1) {
             const expected = computeExpectedSeconds(latest);
             if (Math.abs(t - expected) > 3.5) {
@@ -635,7 +878,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     return () => window.clearInterval(interval);
   }, [isJoined, isPlayerReady, computeExpectedSeconds]);
 
-  // Subscribe to Supabase Realtime (Presence + Postgres Changes + Broadcast) while joined
+  // Subscribe to Supabase Realtime (Presence + Multi-room Postgres Changes + Broadcast) while joined
   useEffect(() => {
     if (!isJoined || !currentUser || !isSupabaseConfigured) {
       if (channelRef.current) {
@@ -665,8 +908,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
 
     channel
       .on('presence', { event: 'sync' }, () => {
-        const state = channel.presenceState<ChatPresenceMember>();
-        const deduped = new Map<string, ChatPresenceMember>();
+        const state = channel.presenceState<ExtendedPresenceMember>();
+        const deduped = new Map<string, ExtendedPresenceMember>();
         Object.values(state).forEach((entries) => {
           entries.forEach((entry) => {
             if (entry?.userId) {
@@ -684,33 +927,95 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         {
           event: '*',
           schema: 'public',
+          table: 'chat_rooms',
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const room = payload.new as ChatRoom;
+            if (!room?.id) return;
+            if (!isUserAllowedInRoom(room, currentUser.id)) {
+              setRooms((prev) => prev.filter((r) => r.id !== room.id));
+              return;
+            }
+            setMultiRoomSchemaNeeded(false);
+            setRooms((prev) => upsertRoomList(prev, room));
+          } else if (payload.eventType === 'DELETE') {
+            const oldRoom = payload.old as { id?: string };
+            if (oldRoom?.id && oldRoom.id !== CHAT_LOUNGE_ROOM_ID) {
+              setRooms((prev) => prev.filter((r) => r.id !== oldRoom.id));
+              if (activeRoomIdRef.current === oldRoom.id) {
+                setActiveRoomId(CHAT_LOUNGE_ROOM_ID);
+                void loadMessagesForRoom(CHAT_LOUNGE_ROOM_ID).catch(() => {});
+              }
+            }
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
           table: 'chat_messages',
-          filter: `room_id=eq.${CHAT_LOUNGE_ROOM_ID}`,
         },
         (payload) => {
           if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
             const record = payload.new as ChatLoungeMessage;
-            if (!record?.id) return;
+            if (!record?.id || !record.room_id) return;
 
-            setMessages((prev) => mergeUniqueMessages(prev, record));
-            setPinnedMessages((prev) => {
-              const without = prev.filter((m) => m.id !== record.id);
-              if (record.is_pinned && !record.is_deleted) {
-                return [record, ...without].slice(0, 5);
+            // Enforce DM privacy on client stream
+            if (isDmRoomId(record.room_id)) {
+              const myToken = sanitizeParticipantToken(currentUser.id);
+              const parts = record.room_id.slice(3).split('__');
+              if (!parts.includes(myToken)) return;
+            }
+
+            if (record.room_id === activeRoomIdRef.current) {
+              setMessages((prev) => mergeUniqueMessages(prev, record));
+              setPinnedMessages((prev) => {
+                const without = prev.filter((m) => m.id !== record.id);
+                if (record.is_pinned && !record.is_deleted) {
+                  return [record, ...without].slice(0, 5);
+                }
+                return without;
+              });
+            }
+
+            if (payload.eventType === 'INSERT') {
+              const previewText =
+                record.content?.trim() || (record.image_url ? '[ส่งรูปภาพ]' : '');
+              setRooms((prev) => {
+                const exists = prev.some((r) => r.id === record.room_id);
+                if (!exists) {
+                  // A brand-new DM or room received a message -> pull room list
+                  void fetchAccessibleChatRooms(currentUser.id)
+                    .then((res) => setRooms(res.rooms))
+                    .catch(() => {});
+                  return prev;
+                }
+                return prev.map((r) =>
+                  r.id === record.room_id
+                    ? {
+                        ...r,
+                        last_message_at: record.created_at,
+                        last_message_preview: previewText.slice(0, 120),
+                      }
+                    : r
+                );
+              });
+
+              const isLookingAtThisRoom =
+                isViewingChatTabRef.current && record.room_id === activeRoomIdRef.current;
+              if (record.sender_id !== currentUser.id && !isLookingAtThisRoom) {
+                setUnreadByRoom((prev) => ({
+                  ...prev,
+                  [record.room_id]: (prev[record.room_id] || 0) + 1,
+                }));
               }
-              return without;
-            });
-
-            if (
-              payload.eventType === 'INSERT' &&
-              record.sender_id !== currentUser.id &&
-              !isViewingChatTabRef.current
-            ) {
-              setUnreadCount((c) => c + 1);
             }
           } else if (payload.eventType === 'DELETE') {
-            const oldRec = payload.old as { id?: string };
-            if (oldRec?.id) {
+            const oldRec = payload.old as { id?: string; room_id?: string };
+            if (oldRec?.id && (!oldRec.room_id || oldRec.room_id === activeRoomIdRef.current)) {
               setMessages((prev) => prev.filter((m) => m.id !== oldRec.id));
               setPinnedMessages((prev) => prev.filter((m) => m.id !== oldRec.id));
             }
@@ -767,10 +1072,14 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       )
       .on('broadcast', { event: 'typing' }, ({ payload }) => {
         if (!payload?.userId || payload.userId === currentUser.id) return;
+        const roomId = String(payload.roomId || CHAT_LOUNGE_ROOM_ID);
         const expiresAt = Date.now() + 3500;
         setTypingUsers((prev) => {
-          const rest = prev.filter((u) => u.userId !== payload.userId);
-          return [...rest, { userId: payload.userId, name: String(payload.name || ''), expiresAt }];
+          const rest = prev.filter((u) => !(u.userId === payload.userId && u.roomId === roomId));
+          return [
+            ...rest,
+            { userId: payload.userId, name: String(payload.name || ''), roomId, expiresAt },
+          ];
         });
       })
       .on('broadcast', { event: 'player:sync' }, ({ payload }) => {
@@ -790,9 +1099,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             roleColor: currentUserRoleMeta.roleColor,
             position: currentUser.position || undefined,
             avatar: currentUser.avatar || undefined,
+            activeRoomId: activeRoomIdRef.current,
+            voiceRoomId: voiceRoomIdRef.current,
             joinedAt: new Date().toISOString(),
           });
-          // Re-sync full state cleanly after reconnect
           void refreshRoomData();
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           setConnectionStatus('reconnecting');
@@ -820,11 +1130,16 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     currentUserRoleMeta.roleColor,
     refreshRoomData,
     syncPlayerToRoomState,
+    loadMessagesForRoom,
   ]);
 
-  // Leave room automatically if user logs out
+  // Leave lounge & voice automatically if user logs out
   useEffect(() => {
     if (!currentUser && isJoined) {
+      if (voiceEngineRef.current) {
+        void voiceEngineRef.current.leave();
+      }
+      setVoiceRoomId(null);
       setIsJoined(false);
     }
   }, [currentUser, isJoined]);
@@ -845,22 +1160,231 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       return;
     }
     setIsJoined(true);
-    setUnreadCount(0);
+    setUnreadByRoom({});
     await refreshRoomData();
   }, [currentUser, canViewLounge, refreshRoomData]);
 
+  const leaveVoiceRoom = useCallback(async () => {
+    if (voiceEngineRef.current) {
+      await voiceEngineRef.current.leave();
+    }
+    setVoiceRoomId(null);
+    setVoiceStatus('idle');
+    setVoiceError(null);
+    setVoiceParticipants([]);
+    setIsVoiceMuted(false);
+    setIsVoiceDeafened(false);
+    await trackCurrentPresence({ voiceRoomId: null });
+  }, [trackCurrentPresence]);
+
   const leaveRoom = useCallback(() => {
+    if (voiceEngineRef.current) {
+      void voiceEngineRef.current.leave();
+    }
+    setVoiceRoomId(null);
+    setVoiceStatus('idle');
+    setVoiceError(null);
+    setVoiceParticipants([]);
+    setIsVoiceMuted(false);
+    setIsVoiceDeafened(false);
     setIsJoined(false);
     setShowVideoPip(false);
-    setUnreadCount(0);
+    setUnreadByRoom({});
   }, []);
+
+  const selectRoom = useCallback(
+    async (roomId: string) => {
+      if (!currentUser) return;
+      const target = roomsRef.current.find((r) => r.id === roomId);
+      if (target && !isUserAllowedInRoom(target, currentUser.id)) {
+        onShowToast?.('error', 'ไม่มีสิทธิ์เข้าห้องนี้', 'ห้องนี้เป็นแชทส่วนตัวของผู้อื่น');
+        return;
+      }
+
+      setActiveRoomId(roomId);
+      setUnreadByRoom((prev) => {
+        if (!prev[roomId]) return prev;
+        const next = { ...prev };
+        delete next[roomId];
+        return next;
+      });
+      void trackCurrentPresence({ activeRoomId: roomId });
+
+      try {
+        await loadMessagesForRoom(roomId);
+      } catch (err: any) {
+        onShowToast?.('error', 'โหลดข้อความในห้องไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+      }
+    },
+    [currentUser, loadMessagesForRoom, onShowToast, trackCurrentPresence]
+  );
+
+  const createRoom = useCallback(
+    async (params: {
+      name: string;
+      description?: string;
+      category?: Exclude<ChatRoomCategory, 'dm'>;
+    }): Promise<ChatRoom> => {
+      if (!currentUser || !canCreateRooms) {
+        throw new Error('เฉพาะระดับหัวหน้างานขึ้นไปเท่านั้นที่สามารถสร้างห้องแชทใหม่ได้');
+      }
+
+      try {
+        const created = await createPublicChatRoom({
+          name: params.name,
+          description: params.description,
+          category: params.category || 'general',
+          createdById: currentUser.id,
+          createdByName: currentUser.name,
+          createdByRoleId: currentUserRoleMeta.roleId,
+        });
+        setMultiRoomSchemaNeeded(false);
+        setRooms((prev) => upsertRoomList(prev, created));
+        setActiveRoomId(created.id);
+        setMessages([]);
+        setPinnedMessages([]);
+        setHasMoreMessages(false);
+        void trackCurrentPresence({ activeRoomId: created.id });
+        onShowToast?.('success', 'สร้างห้องแชทใหม่แล้ว', `ห้อง "${created.name}" พร้อมให้ทุกคนเข้าร่วมแล้ว`);
+        return created;
+      } catch (err: any) {
+        if (isMultiRoomSchemaUpgradeNeededError(err)) {
+          setMultiRoomSchemaNeeded(true);
+          throw new Error(
+            'ยังไม่ได้อัปเดตสคริปต์ SQL สำหรับระบบหลายห้องใน Supabase — กรุณากดคัดลอก SQL ด้านบนแล้วรันใน Supabase SQL Editor 1 ครั้ง'
+          );
+        }
+        throw err;
+      }
+    },
+    [currentUser, canCreateRooms, currentUserRoleMeta.roleId, onShowToast, trackCurrentPresence]
+  );
+
+  const deleteRoom = useCallback(
+    async (roomId: string) => {
+      if (!currentUser || !canCreateRooms) {
+        onShowToast?.('error', 'ไม่มีสิทธิ์ลบห้อง', 'เฉพาะหัวหน้างานขึ้นไปและแอดมินเท่านั้นที่ลบห้องได้');
+        return;
+      }
+      if (roomId === CHAT_LOUNGE_ROOM_ID) return;
+
+      await archivePublicChatRoom(roomId);
+      setRooms((prev) => prev.filter((r) => r.id !== roomId));
+      if (voiceRoomIdRef.current === roomId) {
+        await leaveVoiceRoom();
+      }
+      if (activeRoomIdRef.current === roomId) {
+        await selectRoom(CHAT_LOUNGE_ROOM_ID);
+      }
+      onShowToast?.('success', 'ปิดห้องแชทเรียบร้อย', 'ย้ายกลับไปยังห้องแชทส่วนกลางแล้ว');
+    },
+    [currentUser, canCreateRooms, leaveVoiceRoom, selectRoom, onShowToast]
+  );
+
+  const openDirectMessage = useCallback(
+    async (target: { userId: string; name: string }): Promise<ChatRoom> => {
+      if (!currentUser) throw new Error('กรุณาเข้าสู่ระบบก่อน');
+      if (target.userId === currentUser.id) {
+        throw new Error('ไม่สามารถทักแชทส่วนตัวหาตนเองได้');
+      }
+
+      try {
+        const dmRoom = await getOrCreateDmRoom({
+          myUserId: currentUser.id,
+          myUserName: currentUser.name,
+          myRoleId: currentUserRoleMeta.roleId,
+          partnerUserId: target.userId,
+          partnerUserName: target.name,
+        });
+        setMultiRoomSchemaNeeded(false);
+        setRooms((prev) => upsertRoomList(prev, dmRoom));
+        setActiveRoomId(dmRoom.id);
+        setUnreadByRoom((prev) => {
+          if (!prev[dmRoom.id]) return prev;
+          const next = { ...prev };
+          delete next[dmRoom.id];
+          return next;
+        });
+        void trackCurrentPresence({ activeRoomId: dmRoom.id });
+        await loadMessagesForRoom(dmRoom.id);
+        return dmRoom;
+      } catch (err: any) {
+        if (isMultiRoomSchemaUpgradeNeededError(err)) {
+          setMultiRoomSchemaNeeded(true);
+          throw new Error(
+            'ยังไม่ได้อัปเดตสคริปต์ SQL สำหรับระบบแชทส่วนตัวใน Supabase — กรุณากดคัดลอก SQL แล้วรันใน Supabase SQL Editor 1 ครั้ง'
+          );
+        }
+        throw err;
+      }
+    },
+    [currentUser, currentUserRoleMeta.roleId, loadMessagesForRoom, trackCurrentPresence]
+  );
+
+  const joinVoiceRoom = useCallback(
+    async (targetRoomId?: string) => {
+      if (!currentUser || !canViewLounge) return;
+      const roomToJoin = targetRoomId || activeRoomIdRef.current || CHAT_LOUNGE_ROOM_ID;
+      const engine = getVoiceEngine();
+
+      try {
+        await engine.join(roomToJoin, {
+          userId: currentUser.id,
+          name: currentUser.name,
+          roleName: currentUserRoleMeta.roleName,
+          roleColor: currentUserRoleMeta.roleColor,
+          avatar: currentUser.avatar || undefined,
+        });
+        setVoiceRoomId(roomToJoin);
+        setIsVoiceMuted(false);
+        setIsVoiceDeafened(false);
+        await trackCurrentPresence({ voiceRoomId: roomToJoin });
+
+        // Auto-mute personal YouTube music while in a voice meeting so voices stay crisp
+        if (roomStateRef.current?.is_playing && !isMuted) {
+          setIsMuted(true);
+          onShowToast?.(
+            'info',
+            'เข้าร่วมห้องประชุมเสียงแล้ว',
+            'ปิดเสียงเพลงพื้นหลังให้ชั่วคราวเพื่อให้ได้ยินเสียงประชุมชัดเจน (เปิดคืนได้ทุกเมื่อ)'
+          );
+        } else {
+          onShowToast?.('success', 'เข้าร่วมคุยด้วยเสียงแล้ว', 'ไมโครโฟนของคุณพร้อมสนทนาแบบเรียลไทม์');
+        }
+      } catch (err: any) {
+        onShowToast?.(
+          'error',
+          'ไม่สามารถเข้าร่วมห้องเสียงได้',
+          err?.message || 'กรุณาตรวจสอบสิทธิ์ไมโครโฟนในเบราว์เซอร์'
+        );
+      }
+    },
+    [currentUser, canViewLounge, currentUserRoleMeta, getVoiceEngine, trackCurrentPresence, isMuted, onShowToast]
+  );
+
+  const toggleVoiceMute = useCallback(() => {
+    if (!voiceEngineRef.current || !voiceRoomIdRef.current) return;
+    const nextMuted = !isVoiceMuted;
+    setIsVoiceMuted(nextMuted);
+    voiceEngineRef.current.setMuted(nextMuted);
+  }, [isVoiceMuted]);
+
+  const toggleVoiceDeafen = useCallback(() => {
+    if (!voiceEngineRef.current || !voiceRoomIdRef.current) return;
+    const nextDeafened = !isVoiceDeafened;
+    setIsVoiceDeafened(nextDeafened);
+    if (nextDeafened) {
+      setIsVoiceMuted(true);
+    }
+    voiceEngineRef.current.setDeafened(nextDeafened);
+  }, [isVoiceDeafened]);
 
   const loadOlderMessages = useCallback(async () => {
     if (isLoadingOlder || !hasMoreMessages || messages.length === 0) return;
     setIsLoadingOlder(true);
     try {
       const oldest = messages[0];
-      const older = await fetchOlderChatMessages(oldest.created_at, 50);
+      const older = await fetchOlderChatMessages(oldest.created_at, activeRoomIdRef.current, 50);
       setHasMoreMessages(older.length >= 50);
       if (older.length > 0) {
         setMessages((prev) => {
@@ -886,6 +1410,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       const cleanText = params.content.trim();
       if (!cleanText && !params.imageFile) return;
 
+      const targetRoomId = activeRoomIdRef.current || CHAT_LOUNGE_ROOM_ID;
+      const currentRoomObj =
+        roomsRef.current.find((r) => r.id === targetRoomId) || DEFAULT_MAIN_CHAT_ROOM;
+
       let uploadedImageUrl: string | null = null;
       if (params.imageFile) {
         const uploaded = await uploadChatImageToDrive(params.imageFile, currentUser.name);
@@ -898,22 +1426,56 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           }`.slice(0, 120)
         : null;
 
-      const inserted = await insertChatMessage({
-        sender_id: currentUser.id,
-        sender_name: currentUser.name,
-        sender_role_id: currentUserRoleMeta.roleId,
-        sender_role_name: currentUserRoleMeta.roleName,
-        sender_role_color: currentUserRoleMeta.roleColor,
-        sender_avatar: currentUser.avatar || null,
-        content: cleanText,
-        image_url: uploadedImageUrl,
-        reply_to_id: params.replyTo?.id || null,
-        reply_preview: replyPreview,
-      });
+      let inserted: ChatLoungeMessage;
+      try {
+        inserted = await insertChatMessage({
+          room_id: targetRoomId,
+          sender_id: currentUser.id,
+          sender_name: currentUser.name,
+          sender_role_id: currentUserRoleMeta.roleId,
+          sender_role_name: currentUserRoleMeta.roleName,
+          sender_role_color: currentUserRoleMeta.roleColor,
+          sender_avatar: currentUser.avatar || null,
+          content: cleanText,
+          image_url: uploadedImageUrl,
+          reply_to_id: params.replyTo?.id || null,
+          reply_preview: replyPreview,
+        });
+      } catch (err: any) {
+        if (targetRoomId !== CHAT_LOUNGE_ROOM_ID && isMultiRoomSchemaUpgradeNeededError(err)) {
+          setMultiRoomSchemaNeeded(true);
+          throw new Error(
+            'กรุณารันสคริปต์ SQL อัปเดตตารางห้องแชทบน Supabase ก่อนส่งข้อความในห้องใหม่หรือแชทส่วนตัว'
+          );
+        }
+        throw err;
+      }
 
       setMessages((prev) => mergeUniqueMessages(prev, inserted));
+      const previewText = cleanText || (uploadedImageUrl ? '[รูปภาพ]' : '');
+      void touchChatRoomLastMessage(targetRoomId, previewText);
 
-      // Publish realtime notification for @mentions immediately, or regular chat messages with 15s anti-spam throttle
+      // Notifications: private DM targets ONLY the recipient; public rooms handle mentions + throttle
+      if (currentRoomObj.room_type === 'dm') {
+        const partnerId = getDmPartnerId(currentRoomObj, currentUser.id);
+        if (partnerId) {
+          void publishNotificationToSupabase(
+            buildChatNotificationPayload({
+              messageId: inserted.id,
+              senderId: currentUser.id,
+              senderName: currentUser.name,
+              content: cleanText,
+              hasImage: Boolean(uploadedImageUrl),
+              isDirectMessage: true,
+              dmTargetUserId: partnerId,
+              roomId: targetRoomId,
+              roomName: currentRoomObj.name,
+            })
+          );
+        }
+        return;
+      }
+
       const isMentionAll = /@(all|everyone|ทุกคน)\b|@(ทุกคน)/i.test(cleanText);
       const mentionTargetUserIds: string[] = [];
       if (!isMentionAll && cleanText.includes('@') && staffList.length > 0) {
@@ -952,6 +1514,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             hasImage: Boolean(uploadedImageUrl),
             isMentionAll,
             mentionTargetUserIds,
+            roomId: targetRoomId,
+            roomName: currentRoomObj.name,
           })
         );
       }
@@ -965,13 +1529,17 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         onShowToast?.('error', 'ไม่มีสิทธิ์ดำเนินการ', 'เฉพาะแอดมินและหัวหน้างานเท่านั้นที่ปักหมุดข้อความได้');
         return;
       }
-      const updated = await updateMessagePinState(message.id, !message.is_pinned);
+      const targetRoomId = message.room_id || activeRoomIdRef.current;
+      const currentRoomObj =
+        roomsRef.current.find((r) => r.id === targetRoomId) || DEFAULT_MAIN_CHAT_ROOM;
+
+      const updated = await updateMessagePinState(message.id, !message.is_pinned, targetRoomId);
       setMessages((prev) => mergeUniqueMessages(prev, updated));
       setPinnedMessages((prev) => {
         const rest = prev.filter((m) => m.id !== updated.id);
         return updated.is_pinned ? [updated, ...rest].slice(0, 5) : rest;
       });
-      if (updated.is_pinned && currentUser) {
+      if (updated.is_pinned && currentUser && currentRoomObj.room_type !== 'dm') {
         void publishNotificationToSupabase(
           buildChatNotificationPayload({
             messageId: updated.id,
@@ -980,6 +1548,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             content: updated.content || '',
             hasImage: Boolean(updated.image_url),
             isPinned: true,
+            roomId: targetRoomId,
+            roomName: currentRoomObj.name,
           })
         );
       }
@@ -994,7 +1564,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         onShowToast?.('error', 'ไม่มีสิทธิ์ลบข้อความ', 'คุณสามารถลบได้เฉพาะข้อความของตนเองเท่านั้น');
         return;
       }
-      const updated = await softDeleteChatMessage(message.id);
+      const updated = await softDeleteChatMessage(
+        message.id,
+        message.room_id || activeRoomIdRef.current
+      );
       setMessages((prev) => mergeUniqueMessages(prev, updated));
       setPinnedMessages((prev) => prev.filter((m) => m.id !== updated.id));
     },
@@ -1009,7 +1582,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     void channelRef.current.send({
       type: 'broadcast',
       event: 'typing',
-      payload: { userId: currentUser.id, name: currentUser.name },
+      payload: {
+        userId: currentUser.id,
+        name: currentUser.name,
+        roomId: activeRoomIdRef.current,
+      },
     });
   }, [currentUser]);
 
@@ -1086,7 +1663,6 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
 
     const latest = roomStateRef.current;
     if (!latest?.current_video_id) {
-      // If idle but queue has songs, start the first queued track
       const nextState = await advanceToNextQueuedTrack({
         previousQueueId: null,
         markPreviousAs: 'played',
@@ -1255,7 +1831,15 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       isViewingChatTab,
       connectionStatus,
       schemaMissing,
+      multiRoomSchemaNeeded,
       errorMessage,
+      rooms,
+      publicRooms,
+      dmRooms,
+      activeRoomId,
+      activeRoom,
+      unreadByRoom,
+      staffDirectory: staffList,
       messages,
       pinnedMessages,
       hasMoreMessages,
@@ -1264,12 +1848,21 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       queue,
       roomState,
       onlineMembers,
-      typingUsers,
+      voiceOccupancyByRoom,
+      typingUsers: visibleTypingUsers,
       unreadCount,
+      voiceRoomId,
+      voiceRoomName,
+      voiceStatus,
+      voiceError,
+      voiceParticipants,
+      isVoiceMuted,
+      isVoiceDeafened,
       canViewLounge,
       canRequestMusic,
       canControlMusic,
       canModerateChat,
+      canCreateRooms,
       volume,
       isMuted,
       showVideoPip,
@@ -1280,11 +1873,19 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       joinRoom,
       leaveRoom,
       refreshRoomData,
+      selectRoom,
+      createRoom,
+      deleteRoom,
+      openDirectMessage,
       loadOlderMessages,
       sendMessage,
       togglePinMessage,
       deleteMessage,
       notifyTyping,
+      joinVoiceRoom,
+      leaveVoiceRoom,
+      toggleVoiceMute,
+      toggleVoiceDeafen,
       requestYouTubeTrack,
       togglePlayPause,
       skipTrack,
@@ -1302,7 +1903,15 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       isViewingChatTab,
       connectionStatus,
       schemaMissing,
+      multiRoomSchemaNeeded,
       errorMessage,
+      rooms,
+      publicRooms,
+      dmRooms,
+      activeRoomId,
+      activeRoom,
+      unreadByRoom,
+      staffList,
       messages,
       pinnedMessages,
       hasMoreMessages,
@@ -1311,12 +1920,21 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       queue,
       roomState,
       onlineMembers,
-      typingUsers,
+      voiceOccupancyByRoom,
+      visibleTypingUsers,
       unreadCount,
+      voiceRoomId,
+      voiceRoomName,
+      voiceStatus,
+      voiceError,
+      voiceParticipants,
+      isVoiceMuted,
+      isVoiceDeafened,
       canViewLounge,
       canRequestMusic,
       canControlMusic,
       canModerateChat,
+      canCreateRooms,
       volume,
       isMuted,
       showVideoPip,
@@ -1327,11 +1945,19 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       joinRoom,
       leaveRoom,
       refreshRoomData,
+      selectRoom,
+      createRoom,
+      deleteRoom,
+      openDirectMessage,
       loadOlderMessages,
       sendMessage,
       togglePinMessage,
       deleteMessage,
       notifyTyping,
+      joinVoiceRoom,
+      leaveVoiceRoom,
+      toggleVoiceMute,
+      toggleVoiceDeafen,
       requestYouTubeTrack,
       togglePlayPause,
       skipTrack,

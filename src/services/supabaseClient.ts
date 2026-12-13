@@ -39,12 +39,52 @@ export function getSupabaseClient(): SupabaseClient | null {
 
 export const CHAT_LOUNGE_ROOM_ID = 'main';
 
-export const CHAT_LOUNGE_SCHEMA_SQL = `-- TOTAL Solution — Team Chat Lounge & Synced YouTube Music (Supabase Schema)
+export const CHAT_LOUNGE_SCHEMA_SQL = `-- TOTAL Solution — Team Chat Lounge, Multi-Rooms, Direct Messages & Music (Supabase Schema)
 create extension if not exists pgcrypto;
+
+create table if not exists public.chat_rooms (
+  id text primary key check (
+    id ~ '^(main|room_[a-z0-9_-]{3,60}|dm:[A-Za-z0-9._:@-]+__[A-Za-z0-9._:@-]+)$'
+  ),
+  name text not null check (char_length(trim(name)) between 1 and 80),
+  description text not null default '' check (char_length(description) <= 240),
+  room_type text not null default 'public' check (room_type in ('public', 'dm')),
+  category text not null default 'general' check (category in ('general', 'meeting', 'urgent', 'dm')),
+  dm_participants text[] not null default '{}'::text[],
+  dm_participant_names jsonb not null default '{}'::jsonb,
+  created_by_id text not null,
+  created_by_name text not null,
+  created_by_role_id text not null default 'staff',
+  is_archived boolean not null default false,
+  last_message_at timestamptz not null default now(),
+  last_message_preview text not null default '' check (char_length(last_message_preview) <= 160),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_chat_rooms_type_archived
+  on public.chat_rooms (room_type, is_archived, last_message_at desc);
+
+create index if not exists idx_chat_rooms_dm_participants
+  on public.chat_rooms using gin (dm_participants);
+
+insert into public.chat_rooms (
+  id, name, description, room_type, category, created_by_id, created_by_name, created_by_role_id
+)
+values (
+  'main',
+  'ห้องแชทส่วนกลาง',
+  'พูดคุยประสานงาน ส่งรูปภาพ ประชุมเสียง และเปิดเพลง YouTube ฟังร่วมกันทั้งองค์กร',
+  'public',
+  'general',
+  'system',
+  'ระบบ',
+  'admin'
+)
+on conflict (id) do nothing;
 
 create table if not exists public.chat_messages (
   id uuid primary key default gen_random_uuid(),
-  room_id text not null default 'main' check (room_id = 'main'),
+  room_id text not null default 'main',
   sender_id text not null,
   sender_name text not null,
   sender_role_id text not null default 'staff',
@@ -59,6 +99,25 @@ create table if not exists public.chat_messages (
   is_deleted boolean not null default false,
   created_at timestamptz not null default now()
 );
+
+do $$
+declare
+  c_name text;
+begin
+  for c_name in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.chat_messages'::regclass
+      and contype = 'c'
+      and pg_get_constraintdef(oid) ilike '%room_id%'
+  loop
+    execute format('alter table public.chat_messages drop constraint if exists %I', c_name);
+  end loop;
+end $$;
+
+alter table public.chat_messages
+  add constraint chat_messages_room_id_multi_check
+  check (room_id ~ '^(main|room_[a-z0-9_-]{3,60}|dm:[A-Za-z0-9._:@-]+__[A-Za-z0-9._:@-]+)$');
 
 create index if not exists idx_chat_messages_room_created
   on public.chat_messages (room_id, created_at desc);
@@ -102,16 +161,36 @@ insert into public.chat_room_state (room_id, is_playing, paused_at_seconds)
 values ('main', false, 0)
 on conflict (room_id) do nothing;
 
+alter table public.chat_rooms enable row level security;
 alter table public.chat_messages enable row level security;
 alter table public.chat_music_queue enable row level security;
 alter table public.chat_room_state enable row level security;
 
+drop policy if exists "chat_rooms_select_valid" on public.chat_rooms;
+create policy "chat_rooms_select_valid" on public.chat_rooms for select using (is_archived = false);
+drop policy if exists "chat_rooms_insert_valid" on public.chat_rooms;
+create policy "chat_rooms_insert_valid" on public.chat_rooms for insert with check (
+  char_length(trim(name)) between 1 and 80
+  and char_length(trim(created_by_id)) > 0
+  and (
+    (room_type = 'dm' and array_length(dm_participants, 1) = 2)
+    or (room_type = 'public' and created_by_role_id in ('admin', 'manager', 'supervisor', 'supervisor_preorder', 'supervisor_motorcycle'))
+  )
+);
+drop policy if exists "chat_rooms_update_valid" on public.chat_rooms;
+create policy "chat_rooms_update_valid" on public.chat_rooms for update using (true) with check (char_length(trim(name)) between 1 and 80);
+drop policy if exists "chat_rooms_delete_custom" on public.chat_rooms;
+create policy "chat_rooms_delete_custom" on public.chat_rooms for delete using (id <> 'main');
+
 drop policy if exists "chat_messages_select_main" on public.chat_messages;
-create policy "chat_messages_select_main" on public.chat_messages for select using (room_id = 'main');
+drop policy if exists "chat_messages_select_multi" on public.chat_messages;
+create policy "chat_messages_select_multi" on public.chat_messages for select using (room_id ~ '^(main|room_[a-z0-9_-]{3,60}|dm:[A-Za-z0-9._:@-]+__[A-Za-z0-9._:@-]+)$');
 drop policy if exists "chat_messages_insert_main" on public.chat_messages;
-create policy "chat_messages_insert_main" on public.chat_messages for insert with check (room_id = 'main' and char_length(trim(sender_id)) > 0 and char_length(trim(sender_name)) > 0);
+drop policy if exists "chat_messages_insert_multi" on public.chat_messages;
+create policy "chat_messages_insert_multi" on public.chat_messages for insert with check (room_id ~ '^(main|room_[a-z0-9_-]{3,60}|dm:[A-Za-z0-9._:@-]+__[A-Za-z0-9._:@-]+)$' and char_length(trim(sender_id)) > 0 and char_length(trim(sender_name)) > 0);
 drop policy if exists "chat_messages_update_main" on public.chat_messages;
-create policy "chat_messages_update_main" on public.chat_messages for update using (room_id = 'main') with check (room_id = 'main');
+drop policy if exists "chat_messages_update_multi" on public.chat_messages;
+create policy "chat_messages_update_multi" on public.chat_messages for update using (room_id ~ '^(main|room_[a-z0-9_-]{3,60}|dm:[A-Za-z0-9._:@-]+__[A-Za-z0-9._:@-]+)$') with check (room_id ~ '^(main|room_[a-z0-9_-]{3,60}|dm:[A-Za-z0-9._:@-]+__[A-Za-z0-9._:@-]+)$');
 
 drop policy if exists "chat_music_queue_select_main" on public.chat_music_queue;
 create policy "chat_music_queue_select_main" on public.chat_music_queue for select using (room_id = 'main');
@@ -129,12 +208,16 @@ create policy "chat_room_state_insert_main" on public.chat_room_state for insert
 drop policy if exists "chat_room_state_update_main" on public.chat_room_state;
 create policy "chat_room_state_update_main" on public.chat_room_state for update using (room_id = 'main') with check (room_id = 'main');
 
+alter table public.chat_rooms replica identity full;
 alter table public.chat_messages replica identity full;
 alter table public.chat_music_queue replica identity full;
 alter table public.chat_room_state replica identity full;
 
 do $$
 begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chat_rooms') then
+    alter publication supabase_realtime add table public.chat_rooms;
+  end if;
   if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chat_messages') then
     alter publication supabase_realtime add table public.chat_messages;
   end if;

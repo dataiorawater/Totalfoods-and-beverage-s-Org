@@ -124,17 +124,24 @@ export function compressImageFile(
 
     img.onload = () => {
       try {
+        const safeMaxWidth = Math.max(64, Math.round(Number(maxWidth) || 960));
+        const safeMaxHeight = Math.max(64, Math.round(Number(maxHeight) || 960));
+        const safeQuality =
+          Number.isFinite(quality) && quality > 0.05 && quality <= 1 ? quality : 0.75;
+
         let width = img.naturalWidth || img.width;
         let height = img.naturalHeight || img.height;
 
-        if (width > maxWidth || height > maxHeight) {
-          if (width > height) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          } else {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
-          }
+        if (!width || !height) {
+          cleanup();
+          reject(new Error('ไม่สามารถอ่านขนาดไฟล์รูปภาพได้'));
+          return;
+        }
+
+        if (width > safeMaxWidth || height > safeMaxHeight) {
+          const scale = Math.min(safeMaxWidth / width, safeMaxHeight / height);
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
         }
 
         const canvas = document.createElement('canvas');
@@ -144,7 +151,7 @@ export function compressImageFile(
 
         if (!ctx) {
           cleanup();
-          resolve(typeof fileOrBlobOrUrl === 'string' ? fileOrBlobOrUrl : '');
+          reject(new Error('เบราว์เซอร์ไม่รองรับการประมวลผลรูปภาพ'));
           return;
         }
 
@@ -153,12 +160,17 @@ export function compressImageFile(
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        const dataUrl = canvas.toDataURL('image/jpeg', safeQuality);
 
         // Immediate memory release for low-spec mobile devices
         canvas.width = 0;
         canvas.height = 0;
         cleanup();
+
+        if (!dataUrl || !/^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
+          reject(new Error('ไม่สามารถเข้ารหัสไฟล์รูปภาพได้ กรุณาลองเลือกไฟล์ใหม่อีกครั้ง'));
+          return;
+        }
         resolve(dataUrl);
       } catch (err) {
         cleanup();

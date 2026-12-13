@@ -204,14 +204,309 @@ export function isSupabaseMissingTableError(err: unknown): boolean {
   );
 }
 
-export async function fetchInitialChatMessages(limit = 50): Promise<ChatLoungeMessage[]> {
+export type ChatRoomType = 'public' | 'dm';
+export type ChatRoomCategory = 'general' | 'meeting' | 'urgent' | 'dm';
+
+export interface ChatRoom {
+  id: string;
+  name: string;
+  description: string;
+  room_type: ChatRoomType;
+  category: ChatRoomCategory;
+  dm_participants: string[];
+  dm_participant_names?: Record<string, string> | null;
+  created_by_id: string;
+  created_by_name: string;
+  created_by_role_id: string;
+  is_archived: boolean;
+  last_message_at: string;
+  last_message_preview?: string;
+  created_at: string;
+}
+
+export const DEFAULT_MAIN_CHAT_ROOM: ChatRoom = {
+  id: CHAT_LOUNGE_ROOM_ID,
+  name: 'ห้องแชทส่วนกลาง',
+  description: 'พูดคุยประสานงาน ส่งรูปภาพ ประชุมเสียง และเปิดเพลง YouTube ฟังร่วมกันทั้งองค์กร',
+  room_type: 'public',
+  category: 'general',
+  dm_participants: [],
+  dm_participant_names: {},
+  created_by_id: 'system',
+  created_by_name: 'ระบบ',
+  created_by_role_id: 'admin',
+  is_archived: false,
+  last_message_at: new Date(0).toISOString(),
+  last_message_preview: '',
+  created_at: new Date(0).toISOString(),
+};
+
+const SUPERVISOR_PLUS_ROLE_IDS = new Set([
+  'admin',
+  'manager',
+  'supervisor',
+  'supervisor_preorder',
+  'supervisor_motorcycle',
+]);
+
+export function isSupervisorOrAboveRole(roleId?: string | null): boolean {
+  if (!roleId) return false;
+  return SUPERVISOR_PLUS_ROLE_IDS.has(String(roleId).trim().toLowerCase());
+}
+
+export function sanitizeParticipantToken(raw: string): string {
+  const clean = String(raw || '')
+    .trim()
+    .replace(/[^A-Za-z0-9._:@-]/g, '_');
+  return clean || 'user';
+}
+
+export function buildDmRoomId(userIdA: string, userIdB: string): string {
+  const a = sanitizeParticipantToken(userIdA);
+  const b = sanitizeParticipantToken(userIdB);
+  const sorted = [a, b].sort((x, y) => x.localeCompare(y));
+  return `dm:${sorted[0]}__${sorted[1]}`;
+}
+
+export function isDmRoomId(roomId: string): boolean {
+  return typeof roomId === 'string' && roomId.startsWith('dm:') && roomId.includes('__');
+}
+
+export function getDmPartnerId(room: Pick<ChatRoom, 'id' | 'dm_participants'>, myUserId: string): string | null {
+  if (Array.isArray(room.dm_participants) && room.dm_participants.length >= 2) {
+    const other = room.dm_participants.find((id) => id !== myUserId);
+    if (other) return other;
+  }
+  if (isDmRoomId(room.id)) {
+    const parts = room.id.slice(3).split('__');
+    const myToken = sanitizeParticipantToken(myUserId);
+    const other = parts.find((p) => p !== myToken);
+    if (other) return other;
+  }
+  return null;
+}
+
+export function isUserAllowedInRoom(room: ChatRoom, myUserId: string): boolean {
+  if (room.room_type !== 'dm') return !room.is_archived;
+  if (Array.isArray(room.dm_participants) && room.dm_participants.includes(myUserId)) {
+    return !room.is_archived;
+  }
+  if (isDmRoomId(room.id)) {
+    const parts = room.id.slice(3).split('__');
+    return parts.includes(sanitizeParticipantToken(myUserId));
+  }
+  return false;
+}
+
+export function generatePublicRoomId(): string {
+  const timePart = Date.now().toString(36);
+  const randPart = Math.random().toString(36).slice(2, 6);
+  return `room_${timePart}_${randPart}`;
+}
+
+export function isMultiRoomSchemaUpgradeNeededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = String((err as { code?: unknown }).code || '');
+  const message = String((err as { message?: unknown }).message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    code === '23514' ||
+    code === '42501' ||
+    message.includes('chat_rooms') ||
+    message.includes('room_id_check') ||
+    message.includes('row-level security')
+  );
+}
+
+export async function fetchAccessibleChatRooms(
+  myUserId: string
+): Promise<{ rooms: ChatRoom[]; multiRoomSupported: boolean }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return { rooms: [DEFAULT_MAIN_CHAT_ROOM], multiRoomSupported: false };
+  }
+
+  const { data, error } = await supabase
+    .from('chat_rooms')
+    .select('*')
+    .eq('is_archived', false)
+    .order('last_message_at', { ascending: false })
+    .limit(120);
+
+  if (error) {
+    if (isSupabaseMissingTableError(error)) {
+      return { rooms: [DEFAULT_MAIN_CHAT_ROOM], multiRoomSupported: false };
+    }
+    throw error;
+  }
+
+  const rawRooms = (data || []) as ChatRoom[];
+  const accessible = rawRooms.filter((r) => isUserAllowedInRoom(r, myUserId));
+  if (!accessible.some((r) => r.id === CHAT_LOUNGE_ROOM_ID)) {
+    accessible.unshift(DEFAULT_MAIN_CHAT_ROOM);
+  }
+  return { rooms: accessible, multiRoomSupported: true };
+}
+
+export async function createPublicChatRoom(params: {
+  name: string;
+  description?: string;
+  category?: Exclude<ChatRoomCategory, 'dm'>;
+  createdById: string;
+  createdByName: string;
+  createdByRoleId: string;
+}): Promise<ChatRoom> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+  if (!isSupervisorOrAboveRole(params.createdByRoleId)) {
+    throw new Error('เฉพาะระดับหัวหน้างานขึ้นไปเท่านั้นที่สามารถสร้างห้องแชทใหม่ได้');
+  }
+
+  const cleanName = String(params.name || '').trim().slice(0, 80);
+  if (!cleanName) {
+    throw new Error('กรุณาระบุชื่อห้องแชท');
+  }
+
+  const cleanDesc = String(params.description || '').trim().slice(0, 240);
+  const roomId = generatePublicRoomId();
+  const nowIso = new Date().toISOString();
+
+  const { data, error } = await supabase
+    .from('chat_rooms')
+    .insert({
+      id: roomId,
+      name: cleanName,
+      description: cleanDesc,
+      room_type: 'public',
+      category: params.category || 'general',
+      dm_participants: [],
+      dm_participant_names: {},
+      created_by_id: params.createdById,
+      created_by_name: params.createdByName,
+      created_by_role_id: params.createdByRoleId,
+      is_archived: false,
+      last_message_at: nowIso,
+      last_message_preview: `สร้างห้องโดย ${params.createdByName}`,
+    })
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return data as ChatRoom;
+}
+
+export async function archivePublicChatRoom(roomId: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+  if (roomId === CHAT_LOUNGE_ROOM_ID) {
+    throw new Error('ไม่สามารถลบห้องแชทส่วนกลางได้');
+  }
+
+  const { error } = await supabase
+    .from('chat_rooms')
+    .update({ is_archived: true })
+    .eq('id', roomId)
+    .neq('id', CHAT_LOUNGE_ROOM_ID);
+
+  if (error) throw error;
+}
+
+export async function getOrCreateDmRoom(params: {
+  myUserId: string;
+  myUserName: string;
+  myRoleId: string;
+  partnerUserId: string;
+  partnerUserName: string;
+}): Promise<ChatRoom> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+  if (!params.partnerUserId || params.partnerUserId === params.myUserId) {
+    throw new Error('ไม่สามารถส่งข้อความส่วนตัวถึงตนเองได้');
+  }
+
+  const dmRoomId = buildDmRoomId(params.myUserId, params.partnerUserId);
+
+  const { data: existing, error: fetchErr } = await supabase
+    .from('chat_rooms')
+    .select('*')
+    .eq('id', dmRoomId)
+    .maybeSingle();
+
+  if (fetchErr && !isSupabaseMissingTableError(fetchErr)) {
+    throw fetchErr;
+  }
+  if (fetchErr && isSupabaseMissingTableError(fetchErr)) {
+    throw fetchErr;
+  }
+  if (existing) {
+    return existing as ChatRoom;
+  }
+
+  const participants = [params.myUserId, params.partnerUserId].sort((a, b) => a.localeCompare(b));
+  const participantNames: Record<string, string> = {
+    [params.myUserId]: params.myUserName,
+    [params.partnerUserId]: params.partnerUserName,
+  };
+  const nowIso = new Date().toISOString();
+
+  const { data, error } = await supabase
+    .from('chat_rooms')
+    .upsert(
+      {
+        id: dmRoomId,
+        name: `${params.myUserName} · ${params.partnerUserName}`.slice(0, 80),
+        description: 'ข้อความส่วนตัว 1 ต่อ 1',
+        room_type: 'dm',
+        category: 'dm',
+        dm_participants: participants,
+        dm_participant_names: participantNames,
+        created_by_id: params.myUserId,
+        created_by_name: params.myUserName,
+        created_by_role_id: params.myRoleId,
+        is_archived: false,
+        last_message_at: nowIso,
+        last_message_preview: '',
+      },
+      { onConflict: 'id' }
+    )
+    .select('*')
+    .single();
+
+  if (error) throw error;
+  return data as ChatRoom;
+}
+
+export async function touchChatRoomLastMessage(
+  roomId: string,
+  preview: string
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+  try {
+    await supabase
+      .from('chat_rooms')
+      .update({
+        last_message_at: new Date().toISOString(),
+        last_message_preview: String(preview || '').trim().slice(0, 150),
+      })
+      .eq('id', roomId);
+  } catch {
+    // non-fatal if chat_rooms table not migrated yet
+  }
+}
+
+export async function fetchInitialChatMessages(
+  roomId: string = CHAT_LOUNGE_ROOM_ID,
+  limit = 50
+): Promise<ChatLoungeMessage[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
 
   const { data, error } = await supabase
     .from('chat_messages')
     .select('*')
-    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .eq('room_id', roomId)
     .order('created_at', { ascending: false })
     .limit(limit);
 
@@ -221,6 +516,7 @@ export async function fetchInitialChatMessages(limit = 50): Promise<ChatLoungeMe
 
 export async function fetchOlderChatMessages(
   beforeCreatedAt: string,
+  roomId: string = CHAT_LOUNGE_ROOM_ID,
   limit = 50
 ): Promise<ChatLoungeMessage[]> {
   const supabase = getSupabaseClient();
@@ -229,7 +525,7 @@ export async function fetchOlderChatMessages(
   const { data, error } = await supabase
     .from('chat_messages')
     .select('*')
-    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .eq('room_id', roomId)
     .lt('created_at', beforeCreatedAt)
     .order('created_at', { ascending: false })
     .limit(limit);
@@ -238,14 +534,16 @@ export async function fetchOlderChatMessages(
   return ((data || []) as ChatLoungeMessage[]).reverse();
 }
 
-export async function fetchPinnedChatMessages(): Promise<ChatLoungeMessage[]> {
+export async function fetchPinnedChatMessages(
+  roomId: string = CHAT_LOUNGE_ROOM_ID
+): Promise<ChatLoungeMessage[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
 
   const { data, error } = await supabase
     .from('chat_messages')
     .select('*')
-    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .eq('room_id', roomId)
     .eq('is_pinned', true)
     .eq('is_deleted', false)
     .order('created_at', { ascending: false })
@@ -256,6 +554,7 @@ export async function fetchPinnedChatMessages(): Promise<ChatLoungeMessage[]> {
 }
 
 export async function insertChatMessage(payload: {
+  room_id?: string;
   sender_id: string;
   sender_name: string;
   sender_role_id: string;
@@ -270,13 +569,14 @@ export async function insertChatMessage(payload: {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
 
+  const targetRoomId = payload.room_id || CHAT_LOUNGE_ROOM_ID;
   const safeImageUrl = sanitizeSafeHttpsUrl(payload.image_url);
   const safeAvatar = sanitizeSafeHttpsUrl(payload.sender_avatar);
 
   const { data, error } = await supabase
     .from('chat_messages')
     .insert({
-      room_id: CHAT_LOUNGE_ROOM_ID,
+      room_id: targetRoomId,
       sender_id: payload.sender_id,
       sender_name: payload.sender_name,
       sender_role_id: payload.sender_role_id,
@@ -297,7 +597,8 @@ export async function insertChatMessage(payload: {
 
 export async function updateMessagePinState(
   messageId: string,
-  isPinned: boolean
+  isPinned: boolean,
+  roomId: string = CHAT_LOUNGE_ROOM_ID
 ): Promise<ChatLoungeMessage> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
@@ -306,7 +607,7 @@ export async function updateMessagePinState(
     .from('chat_messages')
     .update({ is_pinned: isPinned })
     .eq('id', messageId)
-    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .eq('room_id', roomId)
     .select('*')
     .single();
 
@@ -314,7 +615,10 @@ export async function updateMessagePinState(
   return data as ChatLoungeMessage;
 }
 
-export async function softDeleteChatMessage(messageId: string): Promise<ChatLoungeMessage> {
+export async function softDeleteChatMessage(
+  messageId: string,
+  roomId: string = CHAT_LOUNGE_ROOM_ID
+): Promise<ChatLoungeMessage> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
 
@@ -327,7 +631,7 @@ export async function softDeleteChatMessage(messageId: string): Promise<ChatLoun
       image_url: null,
     })
     .eq('id', messageId)
-    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .eq('room_id', roomId)
     .select('*')
     .single();
 

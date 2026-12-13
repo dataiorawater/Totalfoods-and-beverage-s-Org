@@ -602,10 +602,39 @@ export function buildChatNotificationPayload(params: {
   isPinned?: boolean;
   isMentionAll?: boolean;
   mentionTargetUserIds?: string[];
+  isDirectMessage?: boolean;
+  dmTargetUserId?: string;
+  roomId?: string;
+  roomName?: string;
 }): PublishNotificationInput {
   const preview =
     params.content.trim() || (params.hasImage ? 'ส่งรูปภาพใหม่ในห้องแชท' : 'ส่งข้อความใหม่');
   const snippet = preview.length > 120 ? `${preview.slice(0, 120)}…` : preview;
+  const roomTag =
+    params.roomId && params.roomId !== 'main' && params.roomName
+      ? ` · ห้อง ${params.roomName}`
+      : '';
+
+  if (params.isDirectMessage && params.dmTargetUserId) {
+    return {
+      eventKey: `chat_dm::${params.messageId}`,
+      type: 'chat_message',
+      severity: 'info',
+      categoryLabel: 'ข้อความส่วนตัว (DM)',
+      title: `${params.senderName} ส่งข้อความส่วนตัวถึงคุณ`,
+      subtitle: snippet,
+      actorId: params.senderId,
+      actorName: params.senderName,
+      targetTab: 'chat_lounge',
+      referenceId: params.roomId || params.messageId,
+      targetUserIds: [params.dmTargetUserId],
+      metadata: {
+        isDirectMessage: true,
+        isMention: true,
+        roomId: params.roomId || null,
+      },
+    };
+  }
 
   if (params.isPinned) {
     return {
@@ -613,13 +642,13 @@ export function buildChatNotificationPayload(params: {
       type: 'chat_message',
       severity: 'warning',
       categoryLabel: 'ปักหมุดในห้องแชท',
-      title: `${params.senderName} ปักหมุดข้อความในห้องแชท`,
+      title: `${params.senderName} ปักหมุดข้อความ${roomTag || 'ในห้องแชท'}`,
       subtitle: snippet,
       actorId: params.senderId,
       actorName: params.senderName,
       targetTab: 'chat_lounge',
-      referenceId: params.messageId,
-      metadata: { isPinned: true },
+      referenceId: params.roomId || params.messageId,
+      metadata: { isPinned: true, roomId: params.roomId || 'main' },
     };
   }
 
@@ -633,15 +662,19 @@ export function buildChatNotificationPayload(params: {
       severity: 'info',
       categoryLabel: params.isMentionAll ? 'แท็กทุกคนในห้องแชท' : 'แท็กคุณในห้องแชท',
       title: params.isMentionAll
-        ? `${params.senderName} แท็กทุกคนในห้องแชท`
-        : `${params.senderName} แท็กคุณในห้องแชท`,
+        ? `${params.senderName} แท็กทุกคน${roomTag || 'ในห้องแชท'}`
+        : `${params.senderName} แท็กคุณ${roomTag || 'ในห้องแชท'}`,
       subtitle: snippet,
       actorId: params.senderId,
       actorName: params.senderName,
       targetTab: 'chat_lounge',
-      referenceId: params.messageId,
+      referenceId: params.roomId || params.messageId,
       targetUserIds: params.isMentionAll ? null : params.mentionTargetUserIds || null,
-      metadata: { isMention: true, isMentionAll: Boolean(params.isMentionAll) },
+      metadata: {
+        isMention: true,
+        isMentionAll: Boolean(params.isMentionAll),
+        roomId: params.roomId || 'main',
+      },
     };
   }
 
@@ -649,14 +682,14 @@ export function buildChatNotificationPayload(params: {
     eventKey: `chat_msg::${params.messageId}`,
     type: 'chat_message',
     severity: 'info',
-    categoryLabel: 'ห้องแชททีม',
-    title: `ข้อความใหม่จาก ${params.senderName}`,
+    categoryLabel: params.roomName ? `ห้อง ${params.roomName}` : 'ห้องแชททีม',
+    title: `ข้อความใหม่จาก ${params.senderName}${roomTag}`,
     subtitle: snippet,
     actorId: params.senderId,
     actorName: params.senderName,
     targetTab: 'chat_lounge',
-    referenceId: params.messageId,
-    metadata: { isMention: false },
+    referenceId: params.roomId || params.messageId,
+    metadata: { isMention: false, roomId: params.roomId || 'main' },
   };
 }
 

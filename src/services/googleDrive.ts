@@ -1140,7 +1140,7 @@ export async function uploadChatImageToDrive(
   file: File,
   senderName: string
 ): Promise<DriveUploadResult> {
-  const compressedDataUrl = await compressImageFile(file, 1400, 0.82);
+  const compressedDataUrl = await compressImageFile(file, 1400, 1400, 0.82);
   const { gasUrl, spreadsheetId, checkInPhotoFolderId } = getConfiguredSheetsSettings();
   const targetFolderId = checkInPhotoFolderId || DEFAULT_CHECKIN_PHOTO_FOLDER_ID;
 
@@ -1150,8 +1150,17 @@ export async function uploadChatImageToDrive(
   const customFileName = `chat_${year}${month}${day}_${hour}${minute}_${safeSender}_${randomSuffix}.jpg`;
 
   const mimeMatch = compressedDataUrl.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,/);
-  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-  const base64Data = compressedDataUrl.replace(/^data:[a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+;base64,/, '');
+  if (!mimeMatch) {
+    throw new Error('ไฟล์รูปภาพไม่ถูกต้องหรือไม่สามารถแปลงเป็นข้อมูลรูปภาพได้ กรุณาลองเลือกไฟล์อื่น');
+  }
+  const mimeType = mimeMatch[1];
+  const base64Data = compressedDataUrl
+    .slice(mimeMatch[0].length)
+    .replace(/\s+/g, '');
+
+  if (!base64Data || base64Data.length < 32) {
+    throw new Error('ข้อมูลรูปภาพว่างเปล่า กรุณาลองเลือกรูปภาพใหม่อีกครั้ง');
+  }
 
   const performUpload = (cfg: { gasUrl?: string; spreadsheetId: string }) =>
     callDriveApiWithFallback(
