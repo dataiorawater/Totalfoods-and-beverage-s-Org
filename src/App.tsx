@@ -175,6 +175,7 @@ import {
 import { publishNotificationToSupabase } from './services/notificationService';
 import { ChatLoungeProvider } from './contexts/ChatLoungeContext';
 import { ChatMiniPlayerBar } from './components/ChatMiniPlayerBar';
+import { FloatingMessengerDock } from './components/FloatingMessengerDock';
 import { PWAInstallButton } from './components/PWAInstallButton';
 
 // Resilient lazy loader: retries once on transient network/Vite dep re-opt error,
@@ -2853,6 +2854,10 @@ export default function App() {
     targetOrder: Order,
     rawBillNumber: string
   ): Promise<boolean> => {
+    if (!hasPermission(currentUser, 'sales_billing:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์แก้ไขหมายเลขบิล', 'บัญชีของคุณมีสิทธิ์เฉพาะดูรายการรอเปิดบิลเท่านั้น');
+      return false;
+    }
     const cleanBill = String(rawBillNumber || '').trim();
     const nowIso = new Date().toISOString();
     const updatedOrder: Order = {
@@ -2919,6 +2924,10 @@ export default function App() {
   const handleBatchSaveOrderBillNumbers = async (
     entries: Array<{ order: Order; billNumber: string }>
   ): Promise<boolean> => {
+    if (!hasPermission(currentUser, 'sales_billing:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์แก้ไขหมายเลขบิล', 'บัญชีของคุณมีสิทธิ์เฉพาะดูรายการรอเปิดบิลเท่านั้น');
+      return false;
+    }
     if (!entries || entries.length === 0) return false;
     const nowIso = new Date().toISOString();
     const byOrderId = new Map<string, string>();
@@ -5725,6 +5734,11 @@ export default function App() {
         <ChatMiniPlayerBar
           onOpenChatLounge={() => handleSelectTab('chat_lounge')}
         />
+        <FloatingMessengerDock
+          currentUser={currentUser}
+          onOpenChatLounge={() => handleSelectTab('chat_lounge')}
+          onShowToast={showToast}
+        />
       </div>
 
       {/* Modals */}
@@ -5813,7 +5827,7 @@ export default function App() {
           onEditOrder={handleStartEditOrder}
           onDeleteOrder={handleDeleteOrder}
           onQuickSaveBillNumber={
-            hasAnyPermission(currentUser, ['orders:edit', 'logistics:edit'], roleList)
+            hasPermission(currentUser, 'sales_billing:edit', roleList)
               ? handleSaveOrderBillNumber
               : undefined
           }

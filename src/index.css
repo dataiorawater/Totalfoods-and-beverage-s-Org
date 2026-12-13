@@ -257,3 +257,17 @@
   isolation: isolate;
   z-index: 0;
 }
+
+@keyframes dm-preview-shrink {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0%;
+  }
+}
+
+.dm-preview-countdown {
+  animation: dm-preview-shrink 5s linear forwards;
+}
+

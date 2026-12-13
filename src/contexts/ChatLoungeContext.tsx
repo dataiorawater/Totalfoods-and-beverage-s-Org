@@ -47,7 +47,6 @@ import {
   isDmRoomId,
   isMultiRoomSchemaUpgradeNeededError,
   isSupabaseMissingTableError,
-  isSupervisorOrAboveRole,
   isUserAllowedInRoom,
   jumpToQueuedTrack,
   removeQueueTrack,
@@ -62,7 +61,7 @@ import { uploadChatImageToDrive } from '../services/googleDrive';
 import { fetchAuthoritativeServerTime } from '../utils/dailySession';
 import { publishNotificationToSupabase } from '../services/notificationService';
 import { buildChatNotificationPayload } from '../utils/realtimeNotifications';
-import { X, Tv, Volume2, VolumeX } from 'lucide-react';
+import { GripHorizontal, Maximize2, Minimize2, X, Tv, Volume2, VolumeX } from 'lucide-react';
 
 declare global {
   interface Window {
@@ -72,6 +71,57 @@ declare global {
 }
 
 const VOLUME_STORAGE_KEY = 'iora_chat_lounge_volume';
+const DM_SOUND_STORAGE_KEY = 'iora_dm_sound_enabled';
+const FLOATING_DM_HEADS_STORAGE_PREFIX = 'iora_floating_dm_heads_v1_';
+const FLOATING_DM_OPEN_STORAGE_PREFIX = 'iora_floating_dm_open_v1_';
+const DM_PREVIEW_DURATION_MS = 5000;
+const MAX_FLOATING_DM_HEADS = 6;
+const MAX_OPEN_FLOATING_DM_DESKTOP = 3;
+
+export interface FloatingDmPreview {
+  roomId: string;
+  messageId: string;
+  senderId: string;
+  senderName: string;
+  senderAvatar?: string | null;
+  text: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+function playDmBubbleChime(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const playTone = (freq: number, startOffset: number, duration: number, peakGain: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.02);
+    };
+
+    // Gentle friendly 2-note Messenger-like pop chime (softer & distinct from job alerts)
+    playTone(659.25, 0, 0.11, 0.065);
+    playTone(880.0, 0.085, 0.14, 0.075);
+
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 450);
+  } catch {
+    // Ignore browser autoplay restrictions before first gesture
+  }
+}
 
 export type ChatConnectionStatus =
   | 'unconfigured'
@@ -133,6 +183,7 @@ interface ChatLoungeContextValue {
   voiceAudioBlocked: boolean;
   // Permissions
   canViewLounge: boolean;
+  canUseVoice: boolean;
   canRequestMusic: boolean;
   canControlMusic: boolean;
   canModerateChat: boolean;
@@ -145,6 +196,14 @@ interface ChatLoungeContextValue {
   durationSec: number;
   isPlayerReady: boolean;
   playerBlockedAutoplay: boolean;
+  // Floating Messenger DM state (bottom-right Chat Heads + 5s preview + floating windows)
+  floatingDmHeads: string[];
+  openFloatingDmIds: string[];
+  dmMessagesByRoom: Record<string, ChatLoungeMessage[]>;
+  dmLoadingByRoom: Record<string, boolean>;
+  dmPreviews: Record<string, FloatingDmPreview>;
+  totalDmUnreadCount: number;
+  dmSoundEnabled: boolean;
   // Actions
   joinRoom: () => Promise<void>;
   leaveRoom: () => void;
@@ -157,6 +216,16 @@ interface ChatLoungeContextValue {
   }) => Promise<ChatRoom>;
   deleteRoom: (roomId: string) => Promise<void>;
   openDirectMessage: (target: { userId: string; name: string }) => Promise<ChatRoom>;
+  openFloatingDm: (roomId: string) => Promise<void>;
+  minimizeFloatingDm: (roomId: string) => void;
+  closeFloatingDm: (roomId: string) => void;
+  dismissDmPreview: (roomId: string) => void;
+  startFloatingDmWithUser: (target: { userId: string; name: string }) => Promise<ChatRoom>;
+  sendFloatingDmMessage: (
+    roomId: string,
+    params: { content: string; imageFile?: File | null }
+  ) => Promise<void>;
+  toggleDmSound: () => void;
   loadOlderMessages: () => Promise<void>;
   sendMessage: (params: {
     content: string;
@@ -310,21 +379,49 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   });
   const [isMuted, setIsMuted] = useState(false);
   const [showVideoPip, setShowVideoPip] = useState(false);
+  const [pipPos, setPipPos] = useState<{ x: number; y: number } | null>(null);
+  const [pipSize, setPipSize] = useState<'compact' | 'normal'>('normal');
+  const [isDraggingPip, setIsDraggingPip] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
   const [isPlayerReady, setIsPlayerReady] = useState(false);
   const [playerBlockedAutoplay, setPlayerBlockedAutoplay] = useState(false);
 
+  // Floating Messenger DM state
+  const [floatingDmHeads, setFloatingDmHeads] = useState<string[]>([]);
+  const [openFloatingDmIds, setOpenFloatingDmIds] = useState<string[]>([]);
+  const [dmMessagesByRoom, setDmMessagesByRoom] = useState<Record<string, ChatLoungeMessage[]>>({});
+  const [dmLoadingByRoom, setDmLoadingByRoom] = useState<Record<string, boolean>>({});
+  const [dmPreviews, setDmPreviews] = useState<Record<string, FloatingDmPreview>>({});
+  const [dmSoundEnabled, setDmSoundEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(DM_SOUND_STORAGE_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
   const serverOffsetMsRef = useRef<number>(0);
   const channelRef = useRef<RealtimeChannel | null>(null);
+  const bgDmChannelRef = useRef<RealtimeChannel | null>(null);
   const voiceEngineRef = useRef<VoiceMeetingEngine | null>(null);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
+  const pipContainerRef = useRef<HTMLDivElement | null>(null);
+  const pipDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
   const ytPlayerRef = useRef<any>(null);
   const loadedVideoIdRef = useRef<string | null>(null);
   const lastTypingEmitRef = useRef<number>(0);
   const lastRegularChatNotifRef = useRef<number>(0);
   const advancingQueueIdRef = useRef<string | null>(null);
   const roomLoadSeqRef = useRef<number>(0);
+  const dmPreviewTimersRef = useRef<Record<string, number>>({});
 
   const roomStateRef = useRef<ChatRoomPlayerState | null>(null);
   const isViewingChatTabRef = useRef<boolean>(isViewingChatTab);
@@ -332,6 +429,9 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   const activeRoomIdRef = useRef<string>(activeRoomId);
   const voiceRoomIdRef = useRef<string | null>(voiceRoomId);
   const roomsRef = useRef<ChatRoom[]>(rooms);
+  const openFloatingDmIdsRef = useRef<string[]>(openFloatingDmIds);
+  const dmMessagesByRoomRef = useRef<Record<string, ChatLoungeMessage[]>>(dmMessagesByRoom);
+  const dmSoundEnabledRef = useRef<boolean>(dmSoundEnabled);
 
   roomStateRef.current = roomState;
   isViewingChatTabRef.current = isViewingChatTab;
@@ -339,9 +439,16 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   activeRoomIdRef.current = activeRoomId;
   voiceRoomIdRef.current = voiceRoomId;
   roomsRef.current = rooms;
+  openFloatingDmIdsRef.current = openFloatingDmIds;
+  dmMessagesByRoomRef.current = dmMessagesByRoom;
+  dmSoundEnabledRef.current = dmSoundEnabled;
 
   const canViewLounge = useMemo(
     () => Boolean(currentUser && hasPermission(currentUser, 'chat_lounge:view', roleList)),
+    [currentUser, roleList]
+  );
+  const canUseVoice = useMemo(
+    () => Boolean(currentUser && hasPermission(currentUser, 'chat_lounge:voice', roleList)),
     [currentUser, roleList]
   );
   const canRequestMusic = useMemo(
@@ -370,8 +477,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   }, [currentUser, roleList]);
 
   const canCreateRooms = useMemo(
-    () => Boolean(currentUser && (isSupervisorOrAboveRole(currentUserRoleMeta.roleId) || canModerateChat)),
-    [currentUser, currentUserRoleMeta.roleId, canModerateChat]
+    () => Boolean(currentUser && hasPermission(currentUser, 'chat_lounge:manage_rooms', roleList)),
+    [currentUser, roleList]
   );
 
   const publicRooms = useMemo(() => {
@@ -970,7 +1077,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             if (!record?.id || !record.room_id) return;
 
             // Enforce DM privacy on client stream
-            if (isDmRoomId(record.room_id)) {
+            const isDm = isDmRoomId(record.room_id);
+            if (isDm) {
               const myToken = sanitizeParticipantToken(currentUser.id);
               const parts = record.room_id.slice(3).split('__');
               if (!parts.includes(myToken)) return;
@@ -984,6 +1092,18 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
                   return [record, ...without].slice(0, 5);
                 }
                 return without;
+              });
+            }
+
+            // Keep floating DM message cache live when updated or inserted
+            if (isDm && dmMessagesByRoomRef.current[record.room_id]) {
+              setDmMessagesByRoom((prev) => {
+                const existing = prev[record.room_id];
+                if (!existing) return prev;
+                return {
+                  ...prev,
+                  [record.room_id]: mergeUniqueMessages(existing, record),
+                };
               });
             }
 
@@ -1010,13 +1130,22 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
                 );
               });
 
-              const isLookingAtThisRoom =
+              const isLookingInFullLounge =
                 isViewingChatTabRef.current && record.room_id === activeRoomIdRef.current;
-              if (record.sender_id !== currentUser.id && !isLookingAtThisRoom) {
+              const isLookingInFloatingDm =
+                isDm &&
+                !isViewingChatTabRef.current &&
+                openFloatingDmIdsRef.current.includes(record.room_id);
+
+              if (record.sender_id !== currentUser.id && !isLookingInFullLounge && !isLookingInFloatingDm) {
                 setUnreadByRoom((prev) => ({
                   ...prev,
                   [record.room_id]: (prev[record.room_id] || 0) + 1,
                 }));
+
+                if (isDm && !isViewingChatTabRef.current) {
+                  triggerIncomingDmChatHead(record);
+                }
               }
             }
           } else if (payload.eventType === 'DELETE') {
@@ -1024,6 +1153,12 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             if (oldRec?.id && (!oldRec.room_id || oldRec.room_id === activeRoomIdRef.current)) {
               setMessages((prev) => prev.filter((m) => m.id !== oldRec.id));
               setPinnedMessages((prev) => prev.filter((m) => m.id !== oldRec.id));
+            }
+            if (oldRec?.id && oldRec.room_id && dmMessagesByRoomRef.current[oldRec.room_id]) {
+              setDmMessagesByRoom((prev) => ({
+                ...prev,
+                [oldRec.room_id!]: (prev[oldRec.room_id!] || []).filter((m) => m.id !== oldRec.id),
+              }));
             }
           }
         }
@@ -1150,6 +1285,345 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     }
   }, [currentUser, isJoined]);
 
+  // Helper: Show incoming DM as a circular Chat Head + 5-second message preview (never auto-pops full window)
+  const dismissDmPreview = useCallback((roomId: string) => {
+    const existingTimer = dmPreviewTimersRef.current[roomId];
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+      delete dmPreviewTimersRef.current[roomId];
+    }
+    setDmPreviews((prev) => {
+      if (!prev[roomId]) return prev;
+      const next = { ...prev };
+      delete next[roomId];
+      return next;
+    });
+  }, []);
+
+  const triggerIncomingDmChatHead = useCallback(
+    (record: ChatLoungeMessage) => {
+      const roomId = record.room_id;
+      const now = Date.now();
+      const previewText =
+        record.content?.trim() || (record.image_url ? 'ส่งรูปภาพใหม่' : 'ส่งข้อความใหม่');
+
+      setFloatingDmHeads((prev) => {
+        const without = prev.filter((id) => id !== roomId);
+        return [roomId, ...without].slice(0, MAX_FLOATING_DM_HEADS);
+      });
+
+      const existingTimer = dmPreviewTimersRef.current[roomId];
+      if (existingTimer) {
+        window.clearTimeout(existingTimer);
+      }
+
+      setDmPreviews((prev) => ({
+        ...prev,
+        [roomId]: {
+          roomId,
+          messageId: record.id,
+          senderId: record.sender_id,
+          senderName: record.sender_name || 'เพื่อนร่วมงาน',
+          senderAvatar: record.sender_avatar || null,
+          text: previewText.slice(0, 140),
+          createdAt: now,
+          expiresAt: now + DM_PREVIEW_DURATION_MS,
+        },
+      }));
+
+      dmPreviewTimersRef.current[roomId] = window.setTimeout(() => {
+        delete dmPreviewTimersRef.current[roomId];
+        setDmPreviews((prev) => {
+          if (!prev[roomId]) return prev;
+          const next = { ...prev };
+          delete next[roomId];
+          return next;
+        });
+      }, DM_PREVIEW_DURATION_MS);
+
+      if (dmSoundEnabledRef.current) {
+        playDmBubbleChime();
+      }
+    },
+    []
+  );
+
+  // Restore saved Chat Heads / open windows when switching logged-in user, and clean timers on unmount
+  useEffect(() => {
+    (Object.values(dmPreviewTimersRef.current) as number[]).forEach((t) => window.clearTimeout(t));
+    dmPreviewTimersRef.current = {};
+    setDmPreviews({});
+    setDmMessagesByRoom({});
+    setDmLoadingByRoom({});
+
+    if (!currentUser?.id || !canViewLounge) {
+      setFloatingDmHeads([]);
+      setOpenFloatingDmIds([]);
+      return;
+    }
+
+    try {
+      const savedHeadsRaw = localStorage.getItem(`${FLOATING_DM_HEADS_STORAGE_PREFIX}${currentUser.id}`);
+      const parsedHeads = savedHeadsRaw ? JSON.parse(savedHeadsRaw) : [];
+      const validHeads = Array.isArray(parsedHeads)
+        ? parsedHeads.filter((id): id is string => typeof id === 'string' && isDmRoomId(id)).slice(0, MAX_FLOATING_DM_HEADS)
+        : [];
+      setFloatingDmHeads(validHeads);
+
+      const savedOpenRaw = localStorage.getItem(`${FLOATING_DM_OPEN_STORAGE_PREFIX}${currentUser.id}`);
+      const parsedOpen = savedOpenRaw ? JSON.parse(savedOpenRaw) : [];
+      const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+      const validOpen = isMobileViewport
+        ? []
+        : Array.isArray(parsedOpen)
+          ? parsedOpen
+              .filter((id): id is string => typeof id === 'string' && isDmRoomId(id))
+              .slice(0, MAX_OPEN_FLOATING_DM_DESKTOP)
+          : [];
+      setOpenFloatingDmIds(validOpen);
+    } catch {
+      setFloatingDmHeads([]);
+      setOpenFloatingDmIds([]);
+    }
+  }, [currentUser?.id, canViewLounge]);
+
+  // Persist floating DM heads & open windows per user
+  useEffect(() => {
+    if (!currentUser?.id || !canViewLounge) return;
+    try {
+      localStorage.setItem(
+        `${FLOATING_DM_HEADS_STORAGE_PREFIX}${currentUser.id}`,
+        JSON.stringify(floatingDmHeads)
+      );
+      localStorage.setItem(
+        `${FLOATING_DM_OPEN_STORAGE_PREFIX}${currentUser.id}`,
+        JSON.stringify(openFloatingDmIds)
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [currentUser?.id, canViewLounge, floatingDmHeads, openFloatingDmIds]);
+
+  // Cleanup preview timers on unmount
+  useEffect(() => {
+    return () => {
+      (Object.values(dmPreviewTimersRef.current) as number[]).forEach((t) => window.clearTimeout(t));
+      dmPreviewTimersRef.current = {};
+    };
+  }, []);
+
+  // Load DM messages automatically for any restored open floating windows
+  useEffect(() => {
+    if (!currentUser?.id || !canViewLounge || !isSupabaseConfigured) return;
+    openFloatingDmIds.forEach((roomId) => {
+      if (dmMessagesByRoomRef.current[roomId]) return;
+      setDmLoadingByRoom((prev) => (prev[roomId] ? prev : { ...prev, [roomId]: true }));
+      void fetchInitialChatMessages(roomId, 40)
+        .then((msgs) => {
+          setDmMessagesByRoom((prev) => ({ ...prev, [roomId]: msgs }));
+        })
+        .catch(() => {})
+        .finally(() => {
+          setDmLoadingByRoom((prev) => ({ ...prev, [roomId]: false }));
+        });
+    });
+  }, [currentUser?.id, canViewLounge, openFloatingDmIds]);
+
+  // Lightweight Background DM Listener — receives 1-on-1 DMs immediately after login even before entering Chat Lounge
+  useEffect(() => {
+    if (!currentUser?.id || !canViewLounge || !isSupabaseConfigured || isJoined) {
+      if (bgDmChannelRef.current) {
+        const supabase = getSupabaseClient();
+        if (supabase) {
+          void supabase.removeChannel(bgDmChannelRef.current);
+        }
+        bgDmChannelRef.current = null;
+      }
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    let cancelled = false;
+    void fetchAccessibleChatRooms(currentUser.id)
+      .then((res) => {
+        if (!cancelled) {
+          setRooms(res.rooms);
+        }
+      })
+      .catch(() => {});
+
+    const bgChannel = supabase.channel(`chat_dm_bg:${currentUser.id}`);
+    bgChannel
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'chat_rooms',
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const room = payload.new as ChatRoom;
+            if (!room?.id || !isDmRoomId(room.id)) return;
+            if (!isUserAllowedInRoom(room, currentUser.id)) return;
+            setRooms((prev) => upsertRoomList(prev, room));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'chat_messages',
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const record = payload.new as ChatLoungeMessage;
+            if (!record?.id || !record.room_id || !isDmRoomId(record.room_id)) return;
+
+            const myToken = sanitizeParticipantToken(currentUser.id);
+            const parts = record.room_id.slice(3).split('__');
+            if (!parts.includes(myToken)) return;
+
+            if (dmMessagesByRoomRef.current[record.room_id]) {
+              setDmMessagesByRoom((prev) => {
+                const existing = prev[record.room_id];
+                if (!existing) return prev;
+                return {
+                  ...prev,
+                  [record.room_id]: mergeUniqueMessages(existing, record),
+                };
+              });
+            }
+
+            if (payload.eventType === 'INSERT') {
+              const previewText =
+                record.content?.trim() || (record.image_url ? '[ส่งรูปภาพ]' : '');
+              setRooms((prev) => {
+                const exists = prev.some((r) => r.id === record.room_id);
+                if (!exists) {
+                  void fetchAccessibleChatRooms(currentUser.id)
+                    .then((res) => setRooms(res.rooms))
+                    .catch(() => {});
+                  return prev;
+                }
+                return prev.map((r) =>
+                  r.id === record.room_id
+                    ? {
+                        ...r,
+                        last_message_at: record.created_at,
+                        last_message_preview: previewText.slice(0, 120),
+                      }
+                    : r
+                );
+              });
+
+              const isOpenNow = openFloatingDmIdsRef.current.includes(record.room_id);
+              if (record.sender_id !== currentUser.id && !isOpenNow) {
+                setUnreadByRoom((prev) => ({
+                  ...prev,
+                  [record.room_id]: (prev[record.room_id] || 0) + 1,
+                }));
+                triggerIncomingDmChatHead(record);
+              }
+            }
+          } else if (payload.eventType === 'DELETE') {
+            const oldRec = payload.old as { id?: string; room_id?: string };
+            if (oldRec?.id && oldRec.room_id && dmMessagesByRoomRef.current[oldRec.room_id]) {
+              setDmMessagesByRoom((prev) => ({
+                ...prev,
+                [oldRec.room_id!]: (prev[oldRec.room_id!] || []).filter((m) => m.id !== oldRec.id),
+              }));
+            }
+          }
+        }
+      )
+      .subscribe();
+
+    bgDmChannelRef.current = bgChannel;
+
+    return () => {
+      cancelled = true;
+      void supabase.removeChannel(bgChannel);
+      if (bgDmChannelRef.current === bgChannel) {
+        bgDmChannelRef.current = null;
+      }
+    };
+  }, [currentUser?.id, canViewLounge, isJoined, triggerIncomingDmChatHead]);
+
+  // Clamp draggable YouTube Video PiP inside viewport whenever window resizes
+  useEffect(() => {
+    const handleResize = () => {
+      setPipPos((prev) => {
+        if (!prev) return prev;
+        const rect = pipContainerRef.current?.getBoundingClientRect();
+        const w = rect?.width || 320;
+        const h = rect?.height || 220;
+        const maxX = Math.max(8, window.innerWidth - w - 8);
+        const maxY = Math.max(8, window.innerHeight - h - 8);
+        return {
+          x: Math.min(Math.max(8, prev.x), maxX),
+          y: Math.min(Math.max(8, prev.y), maxY),
+        };
+      });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const handlePipDragStart = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement)?.closest('button')) return;
+    const container = pipContainerRef.current;
+    if (!container) return;
+
+    e.preventDefault();
+    const rect = container.getBoundingClientRect();
+    const startOriginX = rect.left;
+    const startOriginY = rect.top;
+
+    pipDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: startOriginX,
+      originY: startOriginY,
+    };
+    setPipPos({ x: startOriginX, y: startOriginY });
+    setIsDraggingPip(true);
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const drag = pipDragRef.current;
+      if (!drag || moveEvent.pointerId !== drag.pointerId) return;
+      const curRect = pipContainerRef.current?.getBoundingClientRect();
+      const w = curRect?.width || rect.width || 320;
+      const h = curRect?.height || rect.height || 220;
+      const nextX = drag.originX + (moveEvent.clientX - drag.startX);
+      const nextY = drag.originY + (moveEvent.clientY - drag.startY);
+      const maxX = Math.max(8, window.innerWidth - w - 8);
+      const maxY = Math.max(8, window.innerHeight - h - 8);
+      setPipPos({
+        x: Math.min(Math.max(8, nextX), maxX),
+        y: Math.min(Math.max(8, nextY), maxY),
+      });
+    };
+
+    const onPointerEnd = (endEvent: PointerEvent) => {
+      if (pipDragRef.current && endEvent.pointerId !== pipDragRef.current.pointerId) return;
+      pipDragRef.current = null;
+      setIsDraggingPip(false);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('pointercancel', onPointerEnd);
+  }, []);
+
   const broadcastPlayerSync = useCallback((state: ChatRoomPlayerState | null) => {
     if (!channelRef.current || !state) return;
     void channelRef.current.send({
@@ -1166,7 +1640,13 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       return;
     }
     setIsJoined(true);
-    setUnreadByRoom({});
+    setUnreadByRoom((prev) => {
+      const target = activeRoomIdRef.current;
+      if (!prev[target]) return prev;
+      const next = { ...prev };
+      delete next[target];
+      return next;
+    });
     await refreshRoomData();
   }, [currentUser, canViewLounge, refreshRoomData]);
 
@@ -1197,7 +1677,14 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     setVoiceAudioBlocked(false);
     setIsJoined(false);
     setShowVideoPip(false);
-    setUnreadByRoom({});
+    setUnreadByRoom((prev) => {
+      const next: Record<string, number> = {};
+      Object.entries(prev).forEach(([k, v]) => {
+        const count = Number(v) || 0;
+        if (isDmRoomId(k) && count > 0) next[k] = count;
+      });
+      return next;
+    });
   }, []);
 
   const selectRoom = useCallback(
@@ -1210,6 +1697,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       }
 
       setActiveRoomId(roomId);
+      dismissDmPreview(roomId);
       setUnreadByRoom((prev) => {
         if (!prev[roomId]) return prev;
         const next = { ...prev };
@@ -1224,7 +1712,155 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         onShowToast?.('error', 'โหลดข้อความในห้องไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
       }
     },
-    [currentUser, loadMessagesForRoom, onShowToast, trackCurrentPresence]
+    [currentUser, dismissDmPreview, loadMessagesForRoom, onShowToast, trackCurrentPresence]
+  );
+
+  const openFloatingDm = useCallback(
+    async (roomId: string) => {
+      if (!currentUser || !canViewLounge || !isDmRoomId(roomId)) return;
+
+      dismissDmPreview(roomId);
+      setUnreadByRoom((prev) => {
+        if (!prev[roomId]) return prev;
+        const next = { ...prev };
+        delete next[roomId];
+        return next;
+      });
+
+      setFloatingDmHeads((prev) => {
+        const without = prev.filter((id) => id !== roomId);
+        return [roomId, ...without].slice(0, MAX_FLOATING_DM_HEADS);
+      });
+
+      const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+      const maxOpen = isMobileViewport ? 1 : MAX_OPEN_FLOATING_DM_DESKTOP;
+
+      setOpenFloatingDmIds((prev) => {
+        const without = prev.filter((id) => id !== roomId);
+        return [roomId, ...without].slice(0, maxOpen);
+      });
+
+      if (!dmMessagesByRoomRef.current[roomId] && isSupabaseConfigured) {
+        setDmLoadingByRoom((prev) => ({ ...prev, [roomId]: true }));
+        try {
+          const initialMsgs = await fetchInitialChatMessages(roomId, 40);
+          setDmMessagesByRoom((prev) => ({ ...prev, [roomId]: initialMsgs }));
+        } catch (err: any) {
+          onShowToast?.('error', 'โหลดข้อความแชทส่วนตัวไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+        } finally {
+          setDmLoadingByRoom((prev) => ({ ...prev, [roomId]: false }));
+        }
+      }
+    },
+    [currentUser, canViewLounge, dismissDmPreview, onShowToast]
+  );
+
+  const minimizeFloatingDm = useCallback((roomId: string) => {
+    setOpenFloatingDmIds((prev) => prev.filter((id) => id !== roomId));
+  }, []);
+
+  const closeFloatingDm = useCallback(
+    (roomId: string) => {
+      dismissDmPreview(roomId);
+      setOpenFloatingDmIds((prev) => prev.filter((id) => id !== roomId));
+      setFloatingDmHeads((prev) => prev.filter((id) => id !== roomId));
+    },
+    [dismissDmPreview]
+  );
+
+  const startFloatingDmWithUser = useCallback(
+    async (target: { userId: string; name: string }): Promise<ChatRoom> => {
+      if (!currentUser) throw new Error('กรุณาเข้าสู่ระบบก่อน');
+      if (target.userId === currentUser.id) {
+        throw new Error('ไม่สามารถทักแชทส่วนตัวหาตนเองได้');
+      }
+
+      const dmRoom = await getOrCreateDmRoom({
+        myUserId: currentUser.id,
+        myUserName: currentUser.name,
+        myRoleId: currentUserRoleMeta.roleId,
+        partnerUserId: target.userId,
+        partnerUserName: target.name,
+      });
+      setMultiRoomSchemaNeeded(false);
+      setRooms((prev) => upsertRoomList(prev, dmRoom));
+      await openFloatingDm(dmRoom.id);
+      return dmRoom;
+    },
+    [currentUser, currentUserRoleMeta.roleId, openFloatingDm]
+  );
+
+  const sendFloatingDmMessage = useCallback(
+    async (roomId: string, params: { content: string; imageFile?: File | null }) => {
+      if (!currentUser || !canViewLounge || !isDmRoomId(roomId)) return;
+      const cleanText = params.content.trim();
+      if (!cleanText && !params.imageFile) return;
+
+      let uploadedImageUrl: string | null = null;
+      if (params.imageFile) {
+        const uploaded = await uploadChatImageToDrive(params.imageFile, currentUser.name);
+        uploadedImageUrl = uploaded.thumbnailUrl || uploaded.webViewLink || null;
+      }
+
+      const inserted = await insertChatMessage({
+        room_id: roomId,
+        sender_id: currentUser.id,
+        sender_name: currentUser.name,
+        sender_role_id: currentUserRoleMeta.roleId,
+        sender_role_name: currentUserRoleMeta.roleName,
+        sender_role_color: currentUserRoleMeta.roleColor,
+        sender_avatar: currentUser.avatar || null,
+        content: cleanText,
+        image_url: uploadedImageUrl,
+        reply_to_id: null,
+        reply_preview: null,
+      });
+
+      setDmMessagesByRoom((prev) => ({
+        ...prev,
+        [roomId]: mergeUniqueMessages(prev[roomId] || [], inserted),
+      }));
+
+      if (activeRoomIdRef.current === roomId) {
+        setMessages((prev) => mergeUniqueMessages(prev, inserted));
+      }
+
+      const previewText = cleanText || (uploadedImageUrl ? '[รูปภาพ]' : '');
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === roomId
+            ? {
+                ...r,
+                last_message_at: inserted.created_at,
+                last_message_preview: previewText.slice(0, 120),
+              }
+            : r
+        )
+      );
+      void touchChatRoomLastMessage(roomId, previewText);
+    },
+    [currentUser, canViewLounge, currentUserRoleMeta]
+  );
+
+  const toggleDmSound = useCallback(() => {
+    setDmSoundEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(DM_SOUND_STORAGE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const totalDmUnreadCount = useMemo(
+    () =>
+      Object.entries(unreadByRoom).reduce(
+        (sum, [roomId, count]) => (isDmRoomId(roomId) ? sum + (Number(count) || 0) : sum),
+        0
+      ),
+    [unreadByRoom]
   );
 
   const createRoom = useCallback(
@@ -1234,7 +1870,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       category?: Exclude<ChatRoomCategory, 'dm'>;
     }): Promise<ChatRoom> => {
       if (!currentUser || !canCreateRooms) {
-        throw new Error('เฉพาะระดับหัวหน้างานขึ้นไปเท่านั้นที่สามารถสร้างห้องแชทใหม่ได้');
+        throw new Error('คุณไม่มีสิทธิ์สร้างหรือจัดการห้องแชทใหม่ กรุณาติดต่อผู้ดูแลระบบ');
       }
 
       try {
@@ -1245,6 +1881,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           createdById: currentUser.id,
           createdByName: currentUser.name,
           createdByRoleId: currentUserRoleMeta.roleId,
+          hasManageRoomPermission: canCreateRooms,
         });
         setMultiRoomSchemaNeeded(false);
         setRooms((prev) => upsertRoomList(prev, created));
@@ -1271,7 +1908,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   const deleteRoom = useCallback(
     async (roomId: string) => {
       if (!currentUser || !canCreateRooms) {
-        onShowToast?.('error', 'ไม่มีสิทธิ์ลบห้อง', 'เฉพาะหัวหน้างานขึ้นไปและแอดมินเท่านั้นที่ลบห้องได้');
+        onShowToast?.('error', 'ไม่มีสิทธิ์ลบห้อง', 'คุณไม่มีสิทธิ์ลบห้องแชท กรุณาติดต่อผู้ดูแลระบบ');
         return;
       }
       if (roomId === CHAT_LOUNGE_ROOM_ID) return;
@@ -1332,6 +1969,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   const joinVoiceRoom = useCallback(
     async (targetRoomId?: string) => {
       if (!currentUser || !canViewLounge) return;
+      if (!canUseVoice) {
+        onShowToast?.('error', 'ไม่มีสิทธิ์ใช้งานประชุมเสียง', 'บัญชีของคุณยังไม่ได้เปิดสิทธิ์เข้าร่วมห้องประชุมคุยด้วยเสียง');
+        return;
+      }
       const roomToJoin = targetRoomId || activeRoomIdRef.current || CHAT_LOUNGE_ROOM_ID;
       const engine = getVoiceEngine();
 
@@ -1367,7 +2008,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         );
       }
     },
-    [currentUser, canViewLounge, currentUserRoleMeta, getVoiceEngine, trackCurrentPresence, isMuted, onShowToast]
+    [currentUser, canViewLounge, canUseVoice, currentUserRoleMeta, getVoiceEngine, trackCurrentPresence, isMuted, onShowToast]
   );
 
   const toggleVoiceMute = useCallback(() => {
@@ -1468,23 +2109,13 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       const previewText = cleanText || (uploadedImageUrl ? '[รูปภาพ]' : '');
       void touchChatRoomLastMessage(targetRoomId, previewText);
 
-      // Notifications: private DM targets ONLY the recipient; public rooms handle mentions + throttle
+      // Private 1-on-1 DMs are delivered exclusively via Floating Messenger Chat Heads (never top bell)
       if (currentRoomObj.room_type === 'dm') {
-        const partnerId = getDmPartnerId(currentRoomObj, currentUser.id);
-        if (partnerId) {
-          void publishNotificationToSupabase(
-            buildChatNotificationPayload({
-              messageId: inserted.id,
-              senderId: currentUser.id,
-              senderName: currentUser.name,
-              content: cleanText,
-              hasImage: Boolean(uploadedImageUrl),
-              isDirectMessage: true,
-              dmTargetUserId: partnerId,
-              roomId: targetRoomId,
-              roomName: currentRoomObj.name,
-            })
-          );
+        if (dmMessagesByRoomRef.current[targetRoomId]) {
+          setDmMessagesByRoom((prev) => ({
+            ...prev,
+            [targetRoomId]: mergeUniqueMessages(prev[targetRoomId] || [], inserted),
+          }));
         }
         return;
       }
@@ -1873,6 +2504,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       isVoiceDeafened,
       voiceAudioBlocked,
       canViewLounge,
+      canUseVoice,
       canRequestMusic,
       canControlMusic,
       canModerateChat,
@@ -1884,6 +2516,13 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       durationSec,
       isPlayerReady,
       playerBlockedAutoplay,
+      floatingDmHeads,
+      openFloatingDmIds,
+      dmMessagesByRoom,
+      dmLoadingByRoom,
+      dmPreviews,
+      totalDmUnreadCount,
+      dmSoundEnabled,
       joinRoom,
       leaveRoom,
       refreshRoomData,
@@ -1891,6 +2530,13 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       createRoom,
       deleteRoom,
       openDirectMessage,
+      openFloatingDm,
+      minimizeFloatingDm,
+      closeFloatingDm,
+      dismissDmPreview,
+      startFloatingDmWithUser,
+      sendFloatingDmMessage,
+      toggleDmSound,
       loadOlderMessages,
       sendMessage,
       togglePinMessage,
@@ -1947,6 +2593,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       isVoiceDeafened,
       voiceAudioBlocked,
       canViewLounge,
+      canUseVoice,
       canRequestMusic,
       canControlMusic,
       canModerateChat,
@@ -1958,6 +2605,13 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       durationSec,
       isPlayerReady,
       playerBlockedAutoplay,
+      floatingDmHeads,
+      openFloatingDmIds,
+      dmMessagesByRoom,
+      dmLoadingByRoom,
+      dmPreviews,
+      totalDmUnreadCount,
+      dmSoundEnabled,
       joinRoom,
       leaveRoom,
       refreshRoomData,
@@ -1965,6 +2619,13 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       createRoom,
       deleteRoom,
       openDirectMessage,
+      openFloatingDm,
+      minimizeFloatingDm,
+      closeFloatingDm,
+      dismissDmPreview,
+      startFloatingDmWithUser,
+      sendFloatingDmMessage,
+      toggleDmSound,
       loadOlderMessages,
       sendMessage,
       togglePinMessage,
@@ -1988,33 +2649,67 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     ]
   );
 
+  const isPipVisible = Boolean(showVideoPip && roomState?.current_video_id);
+
   return (
     <ChatLoungeContext.Provider value={contextValue}>
       {children}
 
-      {/* Persistent non-reparented YouTube IFrame container — never reloads when switching tabs */}
+      {/* Persistent non-reparented YouTube IFrame container — freely draggable & never reloads when switching tabs */}
       {isJoined && (
         <div
+          ref={pipContainerRef}
+          style={
+            isPipVisible && pipPos
+              ? { left: `${pipPos.x}px`, top: `${pipPos.y}px` }
+              : undefined
+          }
           className={
-            showVideoPip && roomState?.current_video_id
-              ? 'fixed bottom-20 right-4 sm:right-6 z-40 w-[300px] sm:w-[340px] rounded-xl overflow-hidden bg-[#0F172A] border border-slate-700 shadow-2xl transition-opacity duration-200'
+            isPipVisible
+              ? `fixed ${
+                  pipPos ? '' : 'bottom-20 right-4 sm:right-6'
+                } z-[3600] ${
+                  pipSize === 'compact'
+                    ? 'w-[250px] sm:w-[276px]'
+                    : 'w-[300px] sm:w-[368px]'
+                } rounded-xl overflow-hidden bg-[#0F172A] border ${
+                  isDraggingPip ? 'border-[#3B82F6] ring-2 ring-[#3B82F6]/40' : 'border-slate-700'
+                } shadow-2xl select-none`
               : 'fixed -bottom-10 -right-10 w-1 h-1 opacity-0 pointer-events-none overflow-hidden'
           }
-          aria-hidden={!showVideoPip}
+          aria-hidden={!isPipVisible}
         >
-          {showVideoPip && roomState?.current_video_id && (
-            <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[#0F172A] border-b border-slate-800 text-white">
-              <div className="flex items-center gap-2 min-w-0">
+          {isPipVisible && roomState?.current_video_id && (
+            <div
+              onPointerDown={handlePipDragStart}
+              onDoubleClick={() => setPipPos(null)}
+              title="ลากเพื่อเลื่อนตำแหน่งหน้าต่างวิดีโอ (ดับเบิลคลิกเพื่อรีเซ็ตมุมเดิม)"
+              className="flex items-center justify-between gap-2 px-2.5 py-2 bg-[#0F172A] border-b border-slate-800 text-white cursor-grab active:cursor-grabbing touch-none select-none"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <GripHorizontal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <Tv className="w-3.5 h-3.5 text-[#3B82F6] shrink-0" />
                 <span className="text-xs font-medium truncate">
                   {roomState.current_title || 'กำลังเล่นวิดีโอ'}
                 </span>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPipSize((prev) => (prev === 'normal' ? 'compact' : 'normal'))}
+                  className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded-md cursor-pointer transition-colors"
+                  title={pipSize === 'normal' ? 'ย่อขนาดจอวิดีโอ' : 'ขยายขนาดจอวิดีโอ'}
+                >
+                  {pipSize === 'normal' ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={toggleMute}
-                  className="p-1 text-slate-300 hover:text-white rounded-md cursor-pointer"
+                  className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded-md cursor-pointer transition-colors"
                   title={isMuted ? 'เปิดเสียง' : 'ปิดเสียง'}
                 >
                   {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
@@ -2022,7 +2717,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowVideoPip(false)}
-                  className="p-1 text-slate-300 hover:text-white rounded-md cursor-pointer"
+                  className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded-md cursor-pointer transition-colors"
                   title="ย่อหน้าต่างวิดีโอ (เพลงยังเล่นต่อ)"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -2030,8 +2725,12 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
               </div>
             </div>
           )}
-          <div className={showVideoPip && roomState?.current_video_id ? 'w-full aspect-video bg-black' : 'w-1 h-1'}>
+          <div className={isPipVisible ? 'relative w-full aspect-video bg-black' : 'w-1 h-1'}>
             <div ref={playerContainerRef} className="w-full h-full" />
+            {/* Pointer shield while dragging so YouTube iframe never captures pointermove */}
+            {isPipVisible && isDraggingPip && (
+              <div className="absolute inset-0 z-10 cursor-grabbing bg-transparent" />
+            )}
           </div>
         </div>
       )}

@@ -27,7 +27,7 @@ export interface PermissionRowDef {
 }
 
 export interface PermissionModuleDef {
-  id: 'sales' | 'logistics' | 'online' | 'driver' | 'store' | 'lounge' | 'system';
+  id: 'sales' | 'logistics' | 'finance' | 'store' | 'online' | 'driver' | 'lounge' | 'system';
   title: string;
   description: string;
   rows: PermissionRowDef[];
@@ -99,7 +99,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   {
     id: 'logistics',
     title: '2. เมนูโลจิสติกส์ (Logistics)',
-    description: 'ภาพรวมการจัดส่ง แผนงานจัดส่ง จัดการรถ บำรุงรักษารถ ค่าใช้จ่ายรถเงินสด สลิปโอนรถเงินสด และจัดการเงินประกัน',
+    description: 'ภาพรวมการจัดส่ง แผนงานจัดส่ง จัดการรถขนส่ง และบำรุงรักษารถ',
     rows: [
       {
         id: 'logistics_dashboard',
@@ -139,6 +139,28 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
           { key: 'maintenance:edit', label: 'เพิ่ม/แก้ไขบันทึก', shortLabel: 'แก้ไข' },
         ],
       },
+    ],
+  },
+  {
+    id: 'finance',
+    title: '3. เมนูการเงิน-ค่าใช้จ่าย (Finance & Expenses)',
+    description: 'คิวเปิดบิล ค่าใช้จ่ายรถเงินสด ค่าเที่ยวรถร่วม/รถบริษัท สลิปโอนรถเงินสด และจัดการเงินประกัน',
+    rows: [
+      {
+        id: 'sales_billing',
+        label: 'ออเดอร์ที่ต้องเปิดบิล',
+        description: 'ตรวจสอบคิวออเดอร์รอเปิดบิลรายวันและบันทึกเลขที่บิล',
+        viewKey: 'sales_billing:view',
+        actions: [
+          { key: 'sales_billing:view', label: 'ดูรายการรอเปิดบิล', shortLabel: 'ดูคิวบิล' },
+          {
+            key: 'sales_billing:edit',
+            label: 'บันทึกและแก้ไขเลขที่บิล',
+            shortLabel: 'บันทึกเลขบิล',
+            tone: 'accent',
+          },
+        ],
+      },
       {
         id: 'hired_vehicles',
         label: 'ค่าใช้จ่ายรถเงินสด',
@@ -147,6 +169,26 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
         actions: [
           { key: 'hired_vehicles:view', label: 'ดูรายการ', shortLabel: 'ดู' },
           { key: 'hired_vehicles:edit', label: 'เพิ่ม/แก้ไขเที่ยววิ่ง', shortLabel: 'แก้ไข' },
+        ],
+      },
+      {
+        id: 'partner_trip_fees',
+        label: 'ค่าเที่ยวรถร่วม',
+        description: 'ตรวจสอบและจัดการรายการค่าเที่ยวรถร่วมขนส่ง',
+        viewKey: 'partner_trip_fees:view',
+        actions: [
+          { key: 'partner_trip_fees:view', label: 'ดูรายการค่าเที่ยวรถร่วม', shortLabel: 'ดู' },
+          { key: 'partner_trip_fees:edit', label: 'เพิ่ม/แก้ไขค่าเที่ยวรถร่วม', shortLabel: 'แก้ไข' },
+        ],
+      },
+      {
+        id: 'company_trip_fees',
+        label: 'ค่าเที่ยวรถบริษัท',
+        description: 'ตรวจสอบและจัดการรายการค่าเที่ยวรถบริษัท',
+        viewKey: 'company_trip_fees:view',
+        actions: [
+          { key: 'company_trip_fees:view', label: 'ดูรายการค่าเที่ยวรถบริษัท', shortLabel: 'ดู' },
+          { key: 'company_trip_fees:edit', label: 'เพิ่ม/แก้ไขค่าเที่ยวรถบริษัท', shortLabel: 'แก้ไข' },
         ],
       },
       {
@@ -184,8 +226,8 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   },
   {
     id: 'store',
-    title: '3. เมนูสโตร์ (Store)',
-    description: 'จัดการคลังสินค้า ตรวจนับสต๊อคประจำวัน และตรวจสอบประวัติการนับย้อนหลัง',
+    title: '4. เมนูสโตร์ (Store)',
+    description: 'ตรวจนับสต๊อคประจำวัน ขายหน้าโกดัง และรับซื้อกระดาษรองน้ำ',
     rows: [
       {
         id: 'store_daily_stock',
@@ -236,7 +278,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   },
   {
     id: 'online',
-    title: '4. เมนูแอดมินออนไลน์ (Online Admin)',
+    title: '5. เมนูแอดมินออนไลน์ (Online Admin)',
     description: 'ข้อมูลการจัดส่งออนไลน์ (Shopee / Lazada / TikTok) และบันทึกเคสลูกค้า',
     rows: [
       {
@@ -279,8 +321,8 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   },
   {
     id: 'driver',
-    title: '5. เมนูพนักงานขับรถ (Driver)',
-    description: 'งานจัดส่งของฉัน แผนที่ลูกค้า และสรุปผลการจัดส่งรายวันสำหรับคนขับรถ',
+    title: '6. เมนูพนักงานขับรถ (Driver)',
+    description: 'งานจัดส่งของฉัน แผนที่ลูกค้า สรุปผลการจัดส่งรายวัน และบันทึกค่าใช้จ่ายคนขับ',
     rows: [
       {
         id: 'driver_jobs',
@@ -326,9 +368,55 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
     ],
   },
   {
+    id: 'lounge',
+    title: '7. เมนูสื่อสารทีม (Team Lounge & Voice)',
+    description: 'ห้องแชทหลายห้อง แชทส่วนตัว ส่งรูปภาพ ประชุมคุยด้วยเสียงเรียลไทม์ และเปิดเพลง YouTube ร่วมกัน',
+    rows: [
+      {
+        id: 'chat_lounge',
+        label: 'ห้องแชท ประชุมเสียง และเพลง',
+        description: 'เข้าห้องแชท ทักแชทส่วนตัว ประชุมคุยด้วยเสียง สร้าง/ลบห้องแชท ขอเพลง ควบคุมคิว และดูแลข้อความ',
+        viewKey: 'chat_lounge:view',
+        actions: [
+          { key: 'chat_lounge:view', label: 'เข้าห้องแชท ส่งข้อความ/รูปภาพ และแชทส่วนตัว', shortLabel: 'แชท/DM' },
+          {
+            key: 'chat_lounge:voice',
+            label: 'เข้าร่วมและเปิดประชุมคุยด้วยเสียงแบบเรียลไทม์',
+            shortLabel: 'ประชุมเสียง',
+            tone: 'accent',
+          },
+          {
+            key: 'chat_lounge:manage_rooms',
+            label: 'สร้างห้องแชทใหม่และลบห้องที่สร้างไว้',
+            shortLabel: 'สร้าง/ลบห้อง',
+            tone: 'accent',
+          },
+          {
+            key: 'chat_lounge:request_music',
+            label: 'ขอเพลง YouTube เข้าคิว',
+            shortLabel: 'ขอเพลง',
+            tone: 'accent',
+          },
+          {
+            key: 'chat_lounge:control_music',
+            label: 'ควบคุมเพลง (เล่น/พัก/ข้าม/ลบคิว)',
+            shortLabel: 'คุมเพลง',
+            tone: 'accent',
+          },
+          {
+            key: 'chat_lounge:moderate',
+            label: 'ปักหมุดและลบข้อความทุกคน',
+            shortLabel: 'ดูแลแชท',
+            tone: 'danger',
+          },
+        ],
+      },
+    ],
+  },
+  {
     id: 'system',
-    title: '6. เมนูการจัดการ (System & Management)',
-    description: 'สิทธิ์ผู้ใช้งาน สายการเข้าเยี่ยม ส่งออกรายงาน และตั้งค่าระบบ',
+    title: '8. เมนูการจัดการ (System & Management)',
+    description: 'สิทธิ์ผู้ใช้งาน สายการเข้าเยี่ยม ส่งออกรายงาน ประวัติการใช้งาน และตั้งค่าระบบ',
     rows: [
       {
         id: 'users',
@@ -364,40 +452,6 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
         description: 'เชื่อม Google Sheets, Drive โฟลเดอร์รูป และ LINE แจ้งเตือน',
         viewKey: 'settings:manage',
         actions: [{ key: 'settings:manage', label: 'ตั้งค่าระบบได้', shortLabel: 'ตั้งค่าระบบ', tone: 'danger' }],
-      },
-    ],
-  },
-  {
-    id: 'lounge',
-    title: '7. ห้องแชทและเพลง (Team Lounge)',
-    description: 'ห้องแชทกลางเรียลไทม์ ส่งรูปภาพ และเปิดเพลง YouTube พร้อมกันทั้งองค์กร',
-    rows: [
-      {
-        id: 'chat_lounge',
-        label: 'ห้องแชทและฟังเพลง',
-        description: 'เข้าห้องแชท ส่งข้อความ/รูปภาพ ขอเพลง YouTube ควบคุมคิวเพลง และดูแลข้อความ',
-        viewKey: 'chat_lounge:view',
-        actions: [
-          { key: 'chat_lounge:view', label: 'เข้าห้องแชทและส่งข้อความ', shortLabel: 'แชท/ฟังเพลง' },
-          {
-            key: 'chat_lounge:request_music',
-            label: 'ขอเพลง YouTube เข้าคิว',
-            shortLabel: 'ขอเพลง',
-            tone: 'accent',
-          },
-          {
-            key: 'chat_lounge:control_music',
-            label: 'ควบคุมเพลง (เล่น/พัก/ข้าม/ลบคิว)',
-            shortLabel: 'คุมเพลง',
-            tone: 'accent',
-          },
-          {
-            key: 'chat_lounge:moderate',
-            label: 'ปักหมุดและลบข้อความทุกคน',
-            shortLabel: 'ดูแลแชท',
-            tone: 'danger',
-          },
-        ],
       },
     ],
   },
@@ -484,6 +538,8 @@ const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
   'orders:create',
   'orders:edit',
   'orders:update_status',
+  'sales_billing:view',
+  'sales_billing:edit',
   'customers:view',
   'customers:create',
   'customers:edit',
@@ -496,6 +552,7 @@ const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
   'online_delivery:view',
   'online_customer_cases:view',
   'chat_lounge:view',
+  'chat_lounge:voice',
   'chat_lounge:request_music',
 ];
 
@@ -505,6 +562,8 @@ const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
   'orders:create',
   'orders:edit',
   'orders:update_status',
+  'sales_billing:view',
+  'sales_billing:edit',
   'customers:view',
   'customers:create',
   'customers:edit',
@@ -518,10 +577,12 @@ const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
   'logistics:view',
   'logistics:edit',
   'fleet_vehicles:view',
+  'maintenance:view',
   'deposits:view',
   'hired_vehicles:view',
+  'partner_trip_fees:view',
+  'company_trip_fees:view',
   'hired_transfer_slips:view',
-  'maintenance:view',
   'online_delivery:view',
   'online_delivery:check',
   'online_customer_cases:view',
@@ -542,6 +603,8 @@ const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
   'export:run',
   'audit_log:view',
   'chat_lounge:view',
+  'chat_lounge:voice',
+  'chat_lounge:manage_rooms',
   'chat_lounge:request_music',
   'chat_lounge:control_music',
   'chat_lounge:moderate',
@@ -631,15 +694,21 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'logistics:edit',
       'fleet_vehicles:view',
       'fleet_vehicles:edit',
+      'maintenance:view',
+      'maintenance:edit',
+      'sales_billing:view',
+      'sales_billing:edit',
       'deposits:view',
       'deposits:edit',
       'hired_vehicles:view',
       'hired_vehicles:edit',
+      'partner_trip_fees:view',
+      'partner_trip_fees:edit',
+      'company_trip_fees:view',
+      'company_trip_fees:edit',
       'hired_transfer_slips:view',
       'hired_transfer_slips:edit',
       'hired_transfer_slips:delete',
-      'maintenance:view',
-      'maintenance:edit',
       'online_delivery:view',
       'online_customer_cases:view',
       'driver_jobs:view',
@@ -649,6 +718,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_summary:view',
       'driver_expenses:view',
       'chat_lounge:view',
+      'chat_lounge:voice',
       'chat_lounge:request_music',
     ],
     scopes: { sales: 'own', expenses: 'own' },
@@ -667,6 +737,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_summary:view',
       'driver_expenses:view',
       'chat_lounge:view',
+      'chat_lounge:voice',
       'chat_lounge:request_music',
     ],
     scopes: { sales: 'own', expenses: 'own' },
@@ -686,6 +757,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'online_customer_cases:delete',
       'logistics_dashboard:view',
       'logistics:view',
+      'sales_billing:view',
       'driver_jobs:view',
       'driver_jobs:view_all',
       'driver_map:view',
@@ -693,6 +765,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_expenses:view',
       'export:run',
       'chat_lounge:view',
+      'chat_lounge:voice',
       'chat_lounge:request_music',
     ],
     scopes: { sales: 'all', expenses: 'own' },
@@ -700,7 +773,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'store',
     name: 'สโตร์ (Store)',
-    description: 'เข้าใช้งานเมนูสโตร์ ตรวจนับสต๊อครายวัน ใช้เครื่องคิดเลขพาเลท บันทึกและตรวจสอบประวัติสต๊อค',
+    description: 'เข้าใช้งานเมนูสโตร์ ตรวจนับสต๊อครายวัน ขายหน้าโกดัง และรับซื้อกระดาษรองน้ำ',
     color: 'teal',
     isSystem: true,
     baseTeam: 'store',
@@ -712,6 +785,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_paper_purchase:view',
       'store_paper_purchase:edit',
       'chat_lounge:view',
+      'chat_lounge:voice',
       'chat_lounge:request_music',
     ],
     scopes: { sales: 'own', expenses: 'own' },
@@ -719,7 +793,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'accounting',
     name: 'ฝ่ายบัญชี / การเงิน (Accounting)',
-    description: 'ตรวจสอบยอดขาย ออเดอร์ ค่าใช้จ่าย เงินประกัน ค่ารถเงินสด สลิปโอนรถเงินสด เมนูแอดมินออนไลน์ นับสต๊อครายวัน และส่งออกรายงาน Excel',
+    description: 'ตรวจสอบยอดขาย ออเดอร์ คิวเปิดบิล ค่าใช้จ่าย เงินประกัน ค่ารถเงินสด ค่าเที่ยวรถ สลิปโอนรถเงินสด เมนูแอดมินออนไลน์ เมนูสโตร์ และส่งออกรายงาน Excel',
     color: 'rose',
     isSystem: true,
     baseTeam: 'accounting',
@@ -731,11 +805,17 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'logistics_dashboard:view',
       'logistics:view',
       'fleet_vehicles:view',
+      'maintenance:view',
+      'sales_billing:view',
+      'sales_billing:edit',
       'deposits:view',
       'hired_vehicles:view',
+      'partner_trip_fees:view',
+      'partner_trip_fees:edit',
+      'company_trip_fees:view',
+      'company_trip_fees:edit',
       'hired_transfer_slips:view',
       'hired_transfer_slips:edit',
-      'maintenance:view',
       'online_delivery:view',
       'online_delivery:check',
       'online_customer_cases:view',
@@ -745,6 +825,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'export:run',
       'audit_log:view',
       'chat_lounge:view',
+      'chat_lounge:voice',
       'chat_lounge:request_music',
     ],
     scopes: { sales: 'all', expenses: 'all' },
@@ -752,7 +833,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
   {
     id: 'viewer',
     name: 'ผู้ตรวจสอบ (Viewer)',
-    description: 'ดูข้อมูลภาพรวม ออเดอร์ โลจิสติกส์ เมนูแอดมินออนไลน์ พนักงานขับรถ สโตร์ และส่งออกรายงานแบบอ่านอย่างเดียว',
+    description: 'ดูข้อมูลภาพรวม ออเดอร์ โลจิสติกส์ การเงิน-ค่าใช้จ่าย เมนูแอดมินออนไลน์ พนักงานขับรถ สโตร์ และส่งออกรายงานแบบอ่านอย่างเดียว',
     color: 'slate',
     isSystem: true,
     baseTeam: 'general',
@@ -765,10 +846,13 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'logistics_dashboard:view',
       'logistics:view',
       'fleet_vehicles:view',
+      'maintenance:view',
+      'sales_billing:view',
       'deposits:view',
       'hired_vehicles:view',
+      'partner_trip_fees:view',
+      'company_trip_fees:view',
       'hired_transfer_slips:view',
-      'maintenance:view',
       'online_delivery:view',
       'online_customer_cases:view',
       'driver_map:view',
@@ -779,6 +863,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_paper_purchase:view',
       'export:run',
       'chat_lounge:view',
+      'chat_lounge:voice',
     ],
     scopes: { sales: 'all', expenses: 'all' },
   },
@@ -968,6 +1053,7 @@ const STORE_WAREHOUSE_SALES_MIGRATION_CUTOFF = '2026-12-10T00:00:00.000Z';
 const STORE_PAPER_PURCHASE_MIGRATION_CUTOFF = '2026-12-11T00:00:00.000Z';
 const AUDIT_LOG_MIGRATION_CUTOFF = '2026-12-12T00:00:00.000Z';
 const CHAT_LOUNGE_MIGRATION_CUTOFF = '2026-12-13T00:00:00.000Z';
+const FINANCE_AND_VOICE_MIGRATION_CUTOFF = '2026-12-13T12:00:00.000Z';
 
 export function getDefaultRoleTemplate(roleId: string): RoleDefinition | undefined {
   const cleanId = String(roleId || '').trim().toLowerCase();
@@ -1123,11 +1209,67 @@ function migrateLegacyRolePermissions(
       cleanRoleId === 'supervisor_motorcycle' ||
       next.has('users:manage')
     ) {
+      next.add('chat_lounge:voice');
+      next.add('chat_lounge:manage_rooms');
       next.add('chat_lounge:request_music');
       next.add('chat_lounge:control_music');
       next.add('chat_lounge:moderate');
     } else if (cleanRoleId !== 'viewer') {
+      next.add('chat_lounge:voice');
       next.add('chat_lounge:request_music');
+    } else {
+      next.add('chat_lounge:voice');
+    }
+  }
+
+  // Roles saved before dedicated Finance (sales_billing / trip_fees) & Voice/Room permissions were introduced
+  const hasExplicitFinanceOrVoiceKeys = permissions.some(
+    (p) =>
+      p.startsWith('sales_billing:') ||
+      p.startsWith('partner_trip_fees:') ||
+      p.startsWith('company_trip_fees:') ||
+      p === 'chat_lounge:voice' ||
+      p === 'chat_lounge:manage_rooms'
+  );
+  if (
+    !hasExplicitFinanceOrVoiceKeys &&
+    (!updatedAt || updatedAt < FINANCE_AND_VOICE_MIGRATION_CUTOFF)
+  ) {
+    if (next.has('orders:view') || next.has('logistics:view')) {
+      next.add('sales_billing:view');
+    }
+    if (
+      next.has('orders:edit') ||
+      next.has('orders:update_status') ||
+      next.has('logistics:edit') ||
+      cleanRoleId === 'accounting'
+    ) {
+      next.add('sales_billing:view');
+      next.add('sales_billing:edit');
+    }
+    if (next.has('hired_vehicles:view')) {
+      next.add('partner_trip_fees:view');
+      next.add('company_trip_fees:view');
+    }
+    if (next.has('hired_vehicles:edit') || cleanRoleId === 'accounting') {
+      next.add('partner_trip_fees:view');
+      next.add('partner_trip_fees:edit');
+      next.add('company_trip_fees:view');
+      next.add('company_trip_fees:edit');
+    }
+    if (next.has('chat_lounge:view')) {
+      next.add('chat_lounge:voice');
+    }
+    if (
+      next.has('chat_lounge:moderate') ||
+      next.has('users:manage') ||
+      cleanRoleId === 'admin' ||
+      cleanRoleId === 'manager' ||
+      cleanRoleId === 'supervisor' ||
+      cleanRoleId === 'supervisor_preorder' ||
+      cleanRoleId === 'supervisor_motorcycle'
+    ) {
+      next.add('chat_lounge:manage_rooms');
     }
   }
 
@@ -1775,7 +1917,7 @@ export type AppNavTabId =
 export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   dashboard: 'dashboard:view',
   orders: 'orders:view',
-  sales_billing: 'orders:view',
+  sales_billing: 'sales_billing:view',
   new_order: 'orders:create',
   customers: 'customers:view',
   checkin: 'checkin:view',
@@ -1794,8 +1936,8 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
-  partner_trip_fees: 'hired_vehicles:view',
-  company_trip_fees: 'hired_vehicles:view',
+  partner_trip_fees: 'partner_trip_fees:view',
+  company_trip_fees: 'company_trip_fees:view',
   hired_transfer_slips: 'hired_transfer_slips:view',
   maintenance: 'maintenance:view',
   chat_lounge: 'chat_lounge:view',
@@ -1844,12 +1986,6 @@ export function canAccessTab(
   tab: AppNavTabId,
   roles?: RoleDefinition[]
 ): boolean {
-  if (tab === 'sales_billing') {
-    return (
-      hasPermission(user, 'orders:view', roles) ||
-      hasPermission(user, 'logistics:view', roles)
-    );
-  }
   const required = TAB_REQUIRED_PERMISSION[tab];
   if (!required) return false;
   return hasPermission(user, required, roles);

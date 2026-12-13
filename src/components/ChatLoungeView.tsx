@@ -137,6 +137,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     isVoiceMuted,
     isVoiceDeafened,
     voiceAudioBlocked,
+    canUseVoice,
     canRequestMusic,
     canControlMusic,
     canModerateChat,
@@ -754,7 +755,8 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   // 2. Lobby Gate (Before clicking Join — unlocks browser audio autoplay)
   // =========================================================================
   if (!isJoined) {
-    const roleCapabilityList: string[] = ['แชทหลายห้องและส่งรูปภาพ', 'ทักแชทส่วนตัว 1-ต่อ-1', 'ประชุมคุยด้วยเสียง'];
+    const roleCapabilityList: string[] = ['แชทหลายห้องและส่งรูปภาพ', 'ทักแชทส่วนตัว 1-ต่อ-1'];
+    if (canUseVoice) roleCapabilityList.push('ประชุมคุยด้วยเสียง');
     if (canCreateRooms) roleCapabilityList.push('สร้างและจัดการห้องแชทใหม่');
     if (canRequestMusic || canControlMusic) roleCapabilityList.push('ขอเพลง YouTube เข้าคิว');
     if (canControlMusic) roleCapabilityList.push('ควบคุมการเล่นและคิวเพลง');
@@ -1714,34 +1716,36 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
 
             {/* Room Actions: Join/Leave Voice + Delete Custom Room */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              <button
-                id="btn-toggle-room-voice"
-                type="button"
-                disabled={isTogglingVoice || voiceStatus === 'connecting'}
-                onClick={() => void handleVoiceAction()}
-                className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
-                  isVoiceInActiveRoom
-                    ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                }`}
-              >
-                {isTogglingVoice || voiceStatus === 'connecting' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : isVoiceInActiveRoom ? (
-                  <PhoneOff className="w-3.5 h-3.5" />
-                ) : (
-                  <PhoneCall className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {isVoiceInActiveRoom
-                    ? 'ออกจากเสียง'
-                    : activeRoom.room_type === 'dm'
-                      ? 'โทรคุยเสียง'
-                      : activeRoomVoiceMembers.length > 0
-                        ? `เข้าร่วมเสียง (${activeRoomVoiceMembers.length})`
-                        : 'เปิดประชุมเสียง'}
-                </span>
-              </button>
+              {(canUseVoice || isVoiceInActiveRoom) && (
+                <button
+                  id="btn-toggle-room-voice"
+                  type="button"
+                  disabled={isTogglingVoice || voiceStatus === 'connecting'}
+                  onClick={() => void handleVoiceAction()}
+                  className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                    isVoiceInActiveRoom
+                      ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                      : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  }`}
+                >
+                  {isTogglingVoice || voiceStatus === 'connecting' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : isVoiceInActiveRoom ? (
+                    <PhoneOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <PhoneCall className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isVoiceInActiveRoom
+                      ? 'ออกจากเสียง'
+                      : activeRoom.room_type === 'dm'
+                        ? 'โทรคุยเสียง'
+                        : activeRoomVoiceMembers.length > 0
+                          ? `เข้าร่วมเสียง (${activeRoomVoiceMembers.length})`
+                          : 'เปิดประชุมเสียง'}
+                  </span>
+                </button>
+              )}
 
               {canCreateRooms &&
                 activeRoom.room_type === 'public' &&

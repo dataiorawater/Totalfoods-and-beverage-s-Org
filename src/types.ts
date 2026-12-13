@@ -230,46 +230,55 @@ export type PermissionKey =
   | 'fleet_vehicles:view'
   | 'fleet_vehicles:edit'
   | 'fleet_vehicles:delete'
-  | 'deposits:view'
-  | 'deposits:edit'
+  | 'maintenance:view'
+  | 'maintenance:edit'
+  // 3. เมนูการเงิน-ค่าใช้จ่าย (Finance & Expenses)
+  | 'sales_billing:view'
+  | 'sales_billing:edit'
   | 'hired_vehicles:view'
   | 'hired_vehicles:edit'
+  | 'partner_trip_fees:view'
+  | 'partner_trip_fees:edit'
+  | 'company_trip_fees:view'
+  | 'company_trip_fees:edit'
   | 'hired_transfer_slips:view'
   | 'hired_transfer_slips:edit'
   | 'hired_transfer_slips:delete'
-  | 'maintenance:view'
-  | 'maintenance:edit'
-  // 3. เมนูแอดมินออนไลน์ (Online Admin)
-  | 'online_delivery:view'
-  | 'online_delivery:check'
-  | 'online_customer_cases:view'
-  | 'online_customer_cases:edit'
-  | 'online_customer_cases:delete'
-  // 4. เมนูพนักงานขับรถ (Driver)
-  | 'driver_jobs:view'
-  | 'driver_jobs:submit'
-  | 'driver_jobs:view_all'
-  | 'driver_map:view'
-  | 'driver_summary:view'
-  | 'driver_expenses:view'
-  // 5. เมนูสโตร์ (Store)
+  | 'deposits:view'
+  | 'deposits:edit'
+  // 4. เมนูสโตร์ (Store)
   | 'store_daily_stock:view'
   | 'store_daily_stock:edit'
   | 'store_warehouse_sales:view'
   | 'store_warehouse_sales:edit'
   | 'store_paper_purchase:view'
   | 'store_paper_purchase:edit'
-  // 6. การจัดการ (System & Tools)
+  // 5. เมนูแอดมินออนไลน์ (Online Admin)
+  | 'online_delivery:view'
+  | 'online_delivery:check'
+  | 'online_customer_cases:view'
+  | 'online_customer_cases:edit'
+  | 'online_customer_cases:delete'
+  // 6. เมนูพนักงานขับรถ (Driver)
+  | 'driver_jobs:view'
+  | 'driver_jobs:submit'
+  | 'driver_jobs:view_all'
+  | 'driver_map:view'
+  | 'driver_summary:view'
+  | 'driver_expenses:view'
+  // 7. เมนูสื่อสารทีม (Team Lounge & Voice)
+  | 'chat_lounge:view'
+  | 'chat_lounge:voice'
+  | 'chat_lounge:manage_rooms'
+  | 'chat_lounge:request_music'
+  | 'chat_lounge:control_music'
+  | 'chat_lounge:moderate'
+  // 8. เมนูการจัดการ (System & Management)
   | 'users:manage'
   | 'routes:manage'
   | 'export:run'
   | 'audit_log:view'
-  | 'settings:manage'
-  // 7. ห้องแชทและเพลง (Team Lounge)
-  | 'chat_lounge:view'
-  | 'chat_lounge:request_music'
-  | 'chat_lounge:control_music'
-  | 'chat_lounge:moderate';
+  | 'settings:manage';
 
 export interface UserPermissionOverrides {
   grant?: PermissionKey[];

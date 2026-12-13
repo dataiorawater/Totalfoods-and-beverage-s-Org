@@ -356,11 +356,12 @@ export async function createPublicChatRoom(params: {
   createdById: string;
   createdByName: string;
   createdByRoleId: string;
+  hasManageRoomPermission?: boolean;
 }): Promise<ChatRoom> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
-  if (!isSupervisorOrAboveRole(params.createdByRoleId)) {
-    throw new Error('เฉพาะระดับหัวหน้างานขึ้นไปเท่านั้นที่สามารถสร้างห้องแชทใหม่ได้');
+  if (!params.hasManageRoomPermission && !isSupervisorOrAboveRole(params.createdByRoleId)) {
+    throw new Error('คุณไม่มีสิทธิ์สร้างหรือจัดการห้องแชทใหม่ กรุณาติดต่อผู้ดูแลระบบ');
   }
 
   const cleanName = String(params.name || '').trim().slice(0, 80);

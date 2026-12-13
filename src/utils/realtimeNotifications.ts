@@ -195,6 +195,15 @@ export function canUserReceiveSupabaseNotification(
     return false;
   }
 
+  // Direct Messages (1-on-1 DMs) are routed exclusively to the floating Messenger Chat Heads dock
+  if (
+    row.event_type === 'chat_message' &&
+    (String(row.event_key || '').startsWith('chat_dm::') ||
+      Boolean(row.metadata && (row.metadata as Record<string, unknown>).isDirectMessage))
+  ) {
+    return false;
+  }
+
   // Targeted notifications (e.g. @mention in chat)
   if (Array.isArray(row.target_user_ids) && row.target_user_ids.length > 0) {
     if (!row.target_user_ids.includes(user.id)) return false;
