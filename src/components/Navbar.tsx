@@ -29,6 +29,8 @@ import {
   Layers,
   History,
   MessageSquare,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
 import {
@@ -98,6 +100,8 @@ interface NavbarProps {
   isMobileMenuOpen?: boolean;
   onSetMobileMenuOpen?: (open: boolean) => void;
   roleList?: RoleDefinition[];
+  isDarkMode?: boolean;
+  onToggleDarkMode?: () => void;
 }
 
 interface NavItemConfig {
@@ -149,6 +153,8 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
   isMobileMenuOpen: controlledMobileMenuOpen,
   onSetMobileMenuOpen,
   roleList,
+  isDarkMode = false,
+  onToggleDarkMode,
 }) => {
   const [internalMobileMenuOpen, setInternalMobileMenuOpen] = useState(false);
   const isMobileMenuOpen =
@@ -600,15 +606,18 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
             : 'w-full justify-between px-3 py-2.5'
         } flex items-center rounded-xl text-[13px] transition-all duration-150 cursor-pointer group relative ${
           isActive
-            ? 'bg-[#2563EB] text-white font-semibold shadow-sm shadow-blue-950/40'
-            : 'text-slate-400 hover:text-white hover:bg-white/[0.06] font-medium'
+            ? 'bg-[#1D5297] text-white font-semibold shadow-sm shadow-black/25 ring-1 ring-[#C98A2E]/60'
+            : 'text-blue-100/75 hover:text-white hover:bg-white/[0.08] font-medium'
         }`}
       >
+        {isActive && !isSidebarCollapsed && (
+          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r-full bg-[#C98A2E]" />
+        )}
         <div className={`flex items-center ${isSidebarCollapsed ? 'justify-center' : 'gap-3 min-w-0'}`}>
           <div className="relative flex items-center justify-center shrink-0">
             <Icon
               className={`w-[18px] h-[18px] transition-colors ${
-                isActive ? 'text-white' : 'text-slate-400 group-hover:text-slate-200'
+                isActive ? 'text-white' : 'text-blue-200/70 group-hover:text-white'
               }`}
             />
             {isSidebarCollapsed && item.badgeCount !== undefined && item.badgeCount > 0 && (
@@ -617,8 +626,8 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
                   item.alertTone === 'rose'
                     ? 'bg-rose-500'
                     : item.alertTone === 'amber'
-                    ? 'bg-amber-500'
-                    : 'bg-[#2563EB]'
+                    ? 'bg-[#C98A2E]'
+                    : 'bg-[#1D5297]'
                 }`}
               >
                 {item.badgeCount > 99 ? '99+' : item.badgeCount}
@@ -655,18 +664,21 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       <button
         key={item.key}
         onClick={handleClick}
-        className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13px] transition-colors cursor-pointer ${
+        className={`relative w-full min-h-[42px] flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-[13px] transition-colors cursor-pointer ${
           isActive
-            ? 'bg-[#2563EB] text-white font-semibold'
-            : 'text-slate-300 hover:text-white hover:bg-white/[0.06] font-medium'
+            ? 'bg-[#1D5297] text-white font-semibold ring-1 ring-[#C98A2E]/60'
+            : 'text-blue-100/85 hover:text-white hover:bg-white/[0.08] font-medium'
         }`}
       >
-        <div className="flex items-center gap-3 min-w-0">
-          <Icon className={`w-[18px] h-[18px] shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-          <span className="truncate">{item.label}</span>
+        {isActive && (
+          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r-full bg-[#C98A2E]" />
+        )}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Icon className={`w-[17px] h-[17px] shrink-0 ${isActive ? 'text-white' : 'text-blue-200/75'}`} />
+          <span className="whitespace-nowrap">{item.label}</span>
         </div>
         {item.countText && (
-          <span className={`text-xs tabular-nums shrink-0 ml-2 ${getCountToneClass(item.alertTone, isActive)}`}>
+          <span className={`text-[11px] tabular-nums shrink-0 ${getCountToneClass(item.alertTone, isActive)}`}>
             {item.countText}
           </span>
         )}
@@ -677,12 +689,16 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
   return (
     <>
       {/* =========================================================================
-          1. DESKTOP LEFT SIDEBAR (Style 3: Obsidian Midnight Navy + Royal Blue)
+          1. DESKTOP LEFT SIDEBAR (Executive Navy #12376A & Warm Amber Gold #C98A2E)
          ========================================================================= */}
       <aside
         className={`hidden lg:flex ${
           isSidebarCollapsed ? 'w-[76px]' : 'w-60 xl:w-[252px]'
-        } h-screen sticky top-0 bg-[#0F172A] text-slate-200 border-r border-slate-800/80 flex-col shrink-0 z-[5000] select-none transition-[width] duration-200 ease-in-out`}
+        } h-screen sticky top-0 ${
+          isDarkMode
+            ? 'bg-[#0A1A32] border-[#1B3152]'
+            : 'bg-[#12376A] border-[#0C2952]'
+        } text-slate-200 border-r flex-col shrink-0 z-[5000] select-none transition-[width,background-color] duration-200 ease-in-out`}
       >
         {/* Collapse / Expand Toggle */}
         <button
@@ -692,7 +708,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           title={isSidebarCollapsed ? 'แสดงแถบเมนูเต็ม' : 'ย่อแถบเมนู'}
           aria-label={isSidebarCollapsed ? 'แสดงแถบเมนูเต็ม' : 'ย่อแถบเมนู'}
           aria-expanded={!isSidebarCollapsed}
-          className="absolute -right-3 top-7 z-[5001] w-6 h-6 rounded-full bg-[#1E293B] border border-slate-700 shadow-sm text-slate-300 hover:text-white hover:bg-[#2563EB] hover:border-[#2563EB] active:scale-95 flex items-center justify-center transition-all cursor-pointer"
+          className="absolute -right-3 top-7 z-[5001] w-6 h-6 rounded-full bg-[#12376A] border border-[#C98A2E]/60 shadow-sm text-blue-100 hover:text-white hover:bg-[#C98A2E] hover:border-[#C98A2E] active:scale-95 flex items-center justify-center transition-all cursor-pointer"
         >
           {isSidebarCollapsed ? (
             <ChevronRight className="w-3.5 h-3.5" />
@@ -711,9 +727,10 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         >
           <div className={`flex items-center ${isSidebarCollapsed ? 'justify-center' : 'gap-3'}`}>
             <div
+              data-keep-light="true"
               className={`${
                 isSidebarCollapsed ? 'w-10 h-10' : 'w-9 h-9'
-              } rounded-xl bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs`}
+              } rounded-xl bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs ring-1 ring-[#C98A2E]/35`}
               title="TOTAL Solution"
             >
               <TotalEmblem className="w-full h-full shrink-0" />
@@ -723,30 +740,31 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
                 <div className="font-semibold text-[15px] tracking-tight text-white leading-none truncate">
                   TOTAL Solution
                 </div>
-                <p className="text-[11px] text-slate-400 mt-1 truncate">
+                <p className="text-[11px] text-[#E6B86A] mt-1 truncate font-medium">
                   Foods &amp; Beverage
                 </p>
               </div>
             )}
           </div>
 
-          {/* Primary Action Button (Crisp White Contrast on Obsidian Rail) */}
+          {/* Primary Action Button */}
           {canCreateOrder && (
             <div className={isSidebarCollapsed ? 'mt-4 flex justify-center w-full' : 'mt-5'}>
               <button
                 id="sidebar-btn-new-order"
+                data-keep-light="true"
                 onClick={onOpenNewOrder}
                 title="ลงออเดอร์ใหม่"
                 className={`${
                   isSidebarCollapsed
                     ? 'w-10 h-10 p-0 rounded-xl'
                     : 'w-full py-2.5 px-3.5 rounded-xl gap-2'
-                } flex items-center justify-center bg-white hover:bg-slate-100 active:scale-[0.98] text-[#0F172A] font-semibold text-[13px] transition-all cursor-pointer shadow-xs ${
-                  activeTab === 'new_order' ? 'ring-2 ring-[#3B82F6] ring-offset-2 ring-offset-[#0F172A]' : ''
+                } flex items-center justify-center bg-white hover:bg-[#FAF9F6] active:scale-[0.98] text-[#12376A] font-semibold text-[13px] transition-all cursor-pointer shadow-xs ${
+                  activeTab === 'new_order' ? 'ring-2 ring-[#C98A2E] ring-offset-2 ring-offset-[#12376A]' : ''
                 }`}
               >
-                <Plus className="w-4 h-4 shrink-0 text-[#2563EB]" />
-                {!isSidebarCollapsed && <span>ลงออเดอร์ใหม่</span>}
+                <Plus className="w-4 h-4 shrink-0 text-[#1D5297]" />
+                {!isSidebarCollapsed && <span data-keep-light="true" className="text-[#12376A]">ลงออเดอร์ใหม่</span>}
               </button>
             </div>
           )}
@@ -761,10 +779,10 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           {navGroups.map((group) => (
             <div key={group.key} className="w-full">
               {isSidebarCollapsed ? (
-                group.showDividerWhenCollapsed && <div className="w-8 border-t border-white/[0.08] mx-auto mb-3" />
+                group.showDividerWhenCollapsed && <div className="w-8 border-t border-white/[0.12] mx-auto mb-3" />
               ) : (
                 <div className="px-3 mb-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/55">
                     {group.label}
                   </span>
                 </div>
@@ -777,9 +795,47 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           ))}
         </div>
 
-        {/* Subtle Footer Sync Utility */}
-        {sheetsConfig?.spreadsheetId && onRefreshDatabase && (
-          <div className={`${isSidebarCollapsed ? 'px-0 py-3 flex justify-center' : 'p-3.5'} border-t border-white/[0.08]`}>
+        {/* Footer Utilities: Night Mode Switch + Sync Utility */}
+        <div className={`${isSidebarCollapsed ? 'px-0 py-3 flex flex-col items-center gap-2' : 'p-3 space-y-1.5'} border-t border-white/[0.12]`}>
+          {onToggleDarkMode && (
+            <button
+              id={isSidebarCollapsed ? 'sidebar-btn-theme-toggle-collapsed' : 'sidebar-btn-theme-toggle'}
+              type="button"
+              role="switch"
+              aria-checked={isDarkMode}
+              onClick={onToggleDarkMode}
+              title={isDarkMode ? 'สลับเป็นโหมดกลางวัน' : 'สลับเป็นโหมดกลางคืน'}
+              className={`${
+                isSidebarCollapsed ? 'w-10 h-10 p-0 justify-center' : 'w-full py-2 px-3 justify-between'
+              } flex items-center rounded-xl text-xs font-medium text-blue-100/90 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer`}
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                {isDarkMode ? (
+                  <Moon className="w-4 h-4 shrink-0 text-[#E6B86A]" />
+                ) : (
+                  <Sun className="w-4 h-4 shrink-0 text-[#E6B86A]" />
+                )}
+                {!isSidebarCollapsed && (
+                  <span className="truncate">{isDarkMode ? 'โหมดกลางคืน' : 'โหมดกลางวัน'}</span>
+                )}
+              </span>
+              {!isSidebarCollapsed && (
+                <span
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                    isDarkMode ? 'bg-[#C98A2E]' : 'bg-white/20'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                      isDarkMode ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                    }`}
+                  />
+                </span>
+              )}
+            </button>
+          )}
+
+          {sheetsConfig?.spreadsheetId && onRefreshDatabase && (
             <button
               id={isSidebarCollapsed ? 'sidebar-btn-refresh-db-collapsed' : 'sidebar-btn-refresh-db'}
               type="button"
@@ -788,20 +844,20 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
               title={isLoadingData ? 'กำลังซิงค์ฐานข้อมูล...' : 'รีเฟรชฐานข้อมูล'}
               className={`${
                 isSidebarCollapsed ? 'w-10 h-10 p-0 justify-center' : 'w-full py-2 px-3 justify-between'
-              } flex items-center rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-50`}
+              } flex items-center rounded-xl text-xs font-medium text-blue-100/75 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-50`}
             >
               <span className="inline-flex items-center gap-2 truncate">
-                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isLoadingData ? 'animate-spin text-[#3B82F6]' : 'text-slate-400'}`} />
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isLoadingData ? 'animate-spin text-[#E6B86A]' : 'text-blue-200/75'}`} />
                 {!isSidebarCollapsed && (
                   <span className="truncate">{isLoadingData ? 'กำลังซิงค์ข้อมูล...' : 'รีเฟรชฐานข้อมูล'}</span>
                 )}
               </span>
               {!isSidebarCollapsed && (
-                <span className="text-[10px] text-slate-500 shrink-0">Sheets</span>
+                <span className="text-[10px] text-blue-200/50 shrink-0">Sheets</span>
               )}
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </aside>
 
       {/* Mobile navigation exclusively uses the slide-out sidebar drawer below */}
@@ -810,7 +866,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       <div
         aria-hidden={!isMobileMenuOpen}
         onClick={() => setIsMobileMenuOpen(false)}
-        className={`lg:hidden fixed inset-0 z-[5000] bg-slate-950/60 backdrop-blur-[1px] transition-opacity duration-300 ${
+        className={`lg:hidden fixed inset-0 h-[100dvh] z-[5000] bg-slate-950/60 backdrop-blur-[1px] transition-opacity duration-300 ${
           isMobileMenuOpen
             ? 'opacity-100 pointer-events-auto'
             : 'opacity-0 pointer-events-none'
@@ -819,11 +875,12 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
       <div
         role="dialog"
+        data-mobile-sidebar="true"
         aria-modal={isMobileMenuOpen}
         aria-label="เมนูเพิ่มเติม"
         onTouchStart={handleDrawerTouchStart}
         onTouchEnd={handleDrawerTouchEnd}
-        className={`lg:hidden fixed inset-y-0 left-0 w-[82vw] max-w-[320px] transition-transform duration-300 ease-out will-change-transform ${
+        className={`lg:hidden fixed top-0 bottom-0 left-0 h-[100dvh] min-h-[100dvh] w-fit min-w-[216px] max-w-[78vw] transition-transform duration-300 ease-out will-change-transform ${
           isMobileMenuOpen ? 'z-[5010] translate-x-0' : 'z-[4990] -translate-x-full'
         }`}
       >
@@ -837,58 +894,73 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           title={isMobileMenuOpen ? 'ซ่อนเมนูเพิ่มเติม' : 'เปิดเมนูเพิ่มเติม'}
           className={`absolute left-full top-1/2 -translate-y-1/2 flex flex-col items-center justify-center gap-1 w-8 py-3 px-0.5 rounded-r-2xl border border-l-0 transition-all duration-200 cursor-pointer select-none touch-pan-y active:scale-95 ${
             isMobileMenuOpen
-              ? 'bg-[#0F172A] text-white border-slate-700 shadow-[6px_0_20px_-4px_rgba(15,23,42,0.55)]'
-              : 'bg-[#0F172A]/90 hover:bg-[#0F172A] text-slate-100 border-slate-700/90 shadow-[4px_0_16px_-2px_rgba(15,23,42,0.4)] backdrop-blur-md'
+              ? `${isDarkMode ? 'bg-[#0A1A32]' : 'bg-[#12376A]'} text-white border-[#C98A2E]/60 shadow-[6px_0_20px_-4px_rgba(18,55,106,0.55)]`
+              : `${isDarkMode ? 'bg-[#0A1A32]/95' : 'bg-[#12376A]/95'} hover:bg-[#12376A] text-slate-100 border-[#C98A2E]/50 shadow-[4px_0_16px_-2px_rgba(18,55,106,0.4)] backdrop-blur-md`
           }`}
         >
           <span
             className={`w-1 h-4 rounded-full transition-colors ${
-              isMobileMenuOpen ? 'bg-slate-500' : 'bg-[#3B82F6]'
+              isMobileMenuOpen ? 'bg-blue-200/50' : 'bg-[#C98A2E]'
             }`}
           />
           {isMobileMenuOpen ? (
             <ChevronLeft className="w-4 h-4 text-slate-200 shrink-0" />
           ) : (
-            <ChevronRight className="w-4 h-4 text-[#60A5FA] shrink-0" />
+            <ChevronRight className="w-4 h-4 text-[#E6B86A] shrink-0" />
           )}
-          <span className="text-[9px] font-semibold leading-none tracking-tight text-slate-200">
+          <span className="text-[9px] font-semibold leading-none tracking-tight text-slate-100">
             {isMobileMenuOpen ? 'ปิด' : 'เมนู'}
           </span>
         </button>
 
-        {/* Drawer Panel */}
+        {/* Drawer Panel — spans full top-to-bottom viewport height */}
         <div
           aria-hidden={!isMobileMenuOpen}
-          className={`bg-[#0F172A] text-slate-200 w-full h-full shadow-2xl border-r border-slate-800 flex flex-col overflow-hidden ${
+          className={`${
+            isDarkMode ? 'bg-[#0A1A32] border-[#1B3152]' : 'bg-[#12376A] border-[#0C2952]'
+          } text-slate-200 w-full h-full min-h-full shadow-2xl border-r flex flex-col overflow-hidden ${
             isMobileMenuOpen ? 'pointer-events-auto' : 'pointer-events-none'
           }`}
         >
-          <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between sticky top-0 bg-[#0F172A] z-10">
-            <h2 className="text-base font-semibold text-white">เมนูระบบ</h2>
+          <div
+            className={`px-4 py-3.5 pt-[max(0.875rem,env(safe-area-inset-top))] border-b border-white/[0.12] flex items-center justify-between gap-3 shrink-0 ${
+              isDarkMode ? 'bg-[#0A1A32]' : 'bg-[#12376A]'
+            } z-10`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <div
+                data-keep-light="true"
+                className="w-7 h-7 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0"
+              >
+                <TotalEmblem className="w-full h-full" />
+              </div>
+              <h2 className="text-sm font-semibold text-white whitespace-nowrap">เมนูระบบ</h2>
+            </div>
             <button
               type="button"
               onClick={() => setIsMobileMenuOpen(false)}
               aria-label="ปิดเมนู"
               tabIndex={isMobileMenuOpen ? 0 : -1}
-              className="p-2 text-slate-400 hover:text-white hover:bg-white/[0.08] rounded-full transition-colors cursor-pointer"
+              className="p-1.5 text-blue-200 hover:text-white hover:bg-white/[0.1] rounded-full transition-colors cursor-pointer shrink-0"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="p-4 overflow-y-auto sidebar-scrollbar space-y-5 pb-[max(2rem,env(safe-area-inset-bottom))]">
+          <div className="flex-1 min-h-0 px-3 py-3.5 overflow-y-auto sidebar-scrollbar space-y-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
             {canCreateOrder && (
               <button
                 type="button"
+                data-keep-light="true"
                 onClick={() => {
                   onOpenNewOrder();
                   setIsMobileMenuOpen(false);
                 }}
                 tabIndex={isMobileMenuOpen ? 0 : -1}
-                className="w-full py-2.5 px-3.5 rounded-xl bg-white hover:bg-slate-100 text-[#0F172A] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="w-full py-2.5 px-3.5 rounded-xl bg-white hover:bg-[#FAF9F6] text-[#12376A] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
-                <Plus className="w-4 h-4 text-[#2563EB]" />
-                <span>ลงออเดอร์ใหม่</span>
+                <Plus className="w-4 h-4 text-[#1D5297]" />
+                <span data-keep-light="true" className="text-[#12376A]">ลงออเดอร์ใหม่</span>
               </button>
             )}
 
@@ -898,7 +970,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
               return (
                 <div key={group.key}>
                   <div className="px-3.5 mb-1.5">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/55">
                       {group.label}
                     </span>
                   </div>
@@ -909,8 +981,39 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
               );
             })}
 
-            {sheetsConfig?.spreadsheetId && onRefreshDatabase && (
-              <div className="pt-3 border-t border-white/[0.08]">
+            <div className="pt-3 border-t border-white/[0.12] space-y-2">
+              {onToggleDarkMode && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isDarkMode}
+                  onClick={onToggleDarkMode}
+                  tabIndex={isMobileMenuOpen ? 0 : -1}
+                  className="w-full py-2.5 px-3.5 bg-white/[0.08] hover:bg-white/[0.14] rounded-xl text-xs font-semibold text-white flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {isDarkMode ? (
+                      <Moon className="w-4 h-4 text-[#E6B86A]" />
+                    ) : (
+                      <Sun className="w-4 h-4 text-[#E6B86A]" />
+                    )}
+                    <span>{isDarkMode ? 'โหมดกลางคืน' : 'โหมดกลางวัน'}</span>
+                  </span>
+                  <span
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                      isDarkMode ? 'bg-[#C98A2E]' : 'bg-white/25'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                        isDarkMode ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                      }`}
+                    />
+                  </span>
+                </button>
+              )}
+
+              {sheetsConfig?.spreadsheetId && onRefreshDatabase && (
                 <button
                   type="button"
                   onClick={() => {
@@ -919,13 +1022,13 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
                   }}
                   disabled={isLoadingData}
                   tabIndex={isMobileMenuOpen ? 0 : -1}
-                  className="w-full py-2.5 bg-white/[0.08] hover:bg-white/[0.12] rounded-xl text-xs font-semibold text-white flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                  className="w-full py-2.5 bg-white/[0.08] hover:bg-white/[0.14] rounded-xl text-xs font-semibold text-white flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 text-[#3B82F6] ${isLoadingData ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-3.5 h-3.5 text-[#E6B86A] ${isLoadingData ? 'animate-spin' : ''}`} />
                   <span>{isLoadingData ? 'กำลังซิงค์ฐานข้อมูล...' : 'รีเฟรชฐานข้อมูล'}</span>
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
       </div>

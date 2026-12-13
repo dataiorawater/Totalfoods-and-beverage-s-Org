@@ -164,7 +164,7 @@ const FloatingDmWindow: React.FC<FloatingDmWindowProps> = ({
   return (
     <div className={containerClass} role="region" aria-label={`แชทส่วนตัวกับ ${partner.name}`}>
       {/* Header */}
-      <div className="px-3 py-2.5 bg-[#0F172A] text-white flex items-center justify-between gap-2 shrink-0">
+      <div className="px-3 py-2.5 bg-[#12376A] text-white flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="relative shrink-0">
             <UserAvatar
@@ -790,9 +790,9 @@ export const FloatingMessengerDock: React.FC<FloatingMessengerDockProps> = ({
             {isLauncherOpen && (
               <div className="absolute bottom-14 right-0 w-[calc(100vw-1.5rem)] max-w-[320px] bg-white rounded-2xl border border-slate-200/95 shadow-2xl overflow-hidden flex flex-col max-h-[min(70dvh,460px)]">
                 {/* Popover Header */}
-                <div className="px-3.5 py-2.5 bg-[#0F172A] text-white flex items-center justify-between gap-2 shrink-0">
+                <div className="px-3.5 py-2.5 bg-[#12376A] text-white flex items-center justify-between gap-2 shrink-0">
                   <div className="flex items-center gap-2 min-w-0">
-                    <MessageCircle className="w-4 h-4 text-[#3B82F6] shrink-0" />
+                    <MessageCircle className="w-4 h-4 text-[#E6B86A] shrink-0" />
                     <span className="text-xs font-bold truncate">แชทส่วนตัว</span>
                     {totalDmUnreadCount > 0 && (
                       <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold tabular-nums">
@@ -975,8 +975,8 @@ export const FloatingMessengerDock: React.FC<FloatingMessengerDockProps> = ({
               aria-label="เปิดรายการแชทส่วนตัว"
               className={`relative w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shadow-lg ring-2 ring-white transition-all cursor-pointer active:scale-95 ${
                 isLauncherOpen
-                  ? 'bg-[#2563EB] text-white'
-                  : 'bg-[#0F172A] hover:bg-slate-800 text-white'
+                  ? 'bg-[#1D5297] text-white ring-[#C98A2E]'
+                  : 'bg-[#12376A] hover:bg-[#1D5297] text-white'
               }`}
             >
               {isLauncherOpen ? (

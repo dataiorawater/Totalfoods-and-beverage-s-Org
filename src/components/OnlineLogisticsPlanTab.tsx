@@ -6756,12 +6756,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         {/* Compact Single-Row Header Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div
-              className={`w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0 ${
-                isSalesPlanMode ? 'bg-[#0F766E]' : 'bg-[#1D4ED8]'
-              }`}
-            >
-              <Truck className="w-3.5 h-3.5" />
+            <div className="w-8 h-8 rounded-lg page-header-icon flex items-center justify-center shrink-0">
+              <Truck className="w-4 h-4" />
             </div>
             <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
               <h2 className="text-sm font-bold text-slate-900 tracking-tight whitespace-nowrap">

@@ -1855,7 +1855,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 sm:p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shadow-blue-600/20 shrink-0">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl page-header-icon flex items-center justify-center shadow-sm shrink-0">
               <Truck className="w-5 h-5" />
             </div>
             <div className="min-w-0">

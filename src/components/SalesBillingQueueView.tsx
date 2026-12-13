@@ -351,7 +351,7 @@ export const SalesBillingQueueView: React.FC<SalesBillingQueueViewProps> = ({
       {/* Top Workspace Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
             <Receipt className="w-5 h-5" />
           </div>
           <div className="min-w-0">

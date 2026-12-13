@@ -980,7 +980,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
           <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-5 lg:p-6 transition-all">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-4">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white flex items-center justify-center shrink-0 shadow-md shadow-blue-500/20">
+            <div className="w-11 h-11 rounded-2xl page-header-icon flex items-center justify-center shrink-0">
               <CircleDollarSign className="w-6 h-6" />
             </div>
             <div>

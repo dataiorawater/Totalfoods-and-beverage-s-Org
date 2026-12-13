@@ -55,7 +55,7 @@ export const ChatMiniPlayerBar: React.FC<ChatMiniPlayerBarProps> = ({
   return (
     <div
       aria-label="แถบห้องแชท ประชุมเสียง และเพลงต่อเนื่อง"
-      className="sticky bottom-0 z-30 w-full bg-[#0F172A] text-white border-t border-slate-800 px-3 sm:px-6 min-h-13 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2.5 sm:gap-3 shrink-0"
+      className="sticky bottom-0 z-30 w-full bg-[#12376A] text-white border-t border-[#0C2952] px-3 sm:px-6 min-h-13 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2.5 sm:gap-3 shrink-0"
     >
       {/* Left: Active Voice Meeting OR Track Artwork & Title */}
       <button

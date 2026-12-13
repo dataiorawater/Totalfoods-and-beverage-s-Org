@@ -1060,7 +1060,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       <div className="bg-white rounded-2xl sm:rounded-xl border border-slate-200 px-3.5 py-3 sm:px-4 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center justify-between gap-2.5 min-w-0">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
               <Wallet className="w-5 h-5" />
             </div>
             <div className="min-w-0">

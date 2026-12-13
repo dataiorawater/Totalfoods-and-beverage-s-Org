@@ -574,7 +574,7 @@ export const DepositManagementView: React.FC<DepositManagementViewProps> = ({
          ================================================================= */}
       <div className="nordic-card p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-2xl bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
+          <div className="w-11 h-11 rounded-2xl page-header-icon flex items-center justify-center shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
           <h1 className="text-lg sm:text-xl font-bold text-[#111827] tracking-tight">

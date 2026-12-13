@@ -1752,7 +1752,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
         {/* Row 1 on mobile: Status Summary + Touch-Friendly Quick Actions */}
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg page-header-icon flex items-center justify-center shrink-0">
               <MapIcon className="w-4 h-4" />
             </div>
             <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 min-w-0">

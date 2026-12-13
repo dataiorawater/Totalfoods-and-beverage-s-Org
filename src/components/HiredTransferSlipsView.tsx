@@ -39,6 +39,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Printer,
+  Receipt,
   RefreshCw,
   RotateCcw,
   Search,
@@ -712,13 +713,18 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
       {/* 1. Header Bar (Single-Elevation Card) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 lg:p-5">
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight truncate">
-              สลิปโอนรถเงินสด
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              ทั้งหมด {slips.length.toLocaleString('th-TH')} สลิป · {dateSummaries.length} วันวิ่งงาน
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
+              <Receipt className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight truncate">
+                สลิปโอนรถเงินสด
+              </h1>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                ทั้งหมด {slips.length.toLocaleString('th-TH')} สลิป · {dateSummaries.length} วันวิ่งงาน
+              </p>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">

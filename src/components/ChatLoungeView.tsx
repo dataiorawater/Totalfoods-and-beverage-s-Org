@@ -766,8 +766,8 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
       <div className="h-full overflow-y-auto touch-scroll">
         <div className="max-w-3xl mx-auto py-3 sm:py-8 pb-6">
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-            <div className="bg-[#0F172A] text-white p-5 sm:p-8">
-            <div className="flex items-center gap-2 text-xs text-slate-400 mb-3">
+            <div className="bg-[#12376A] text-white p-5 sm:p-8">
+            <div className="flex items-center gap-2 text-xs text-[#C7D9EE] mb-3">
               <span>ศูนย์สื่อสารทีมองค์กร</span>
               <span aria-hidden="true">·</span>
               <span>แชทหลายห้อง · ประชุมเสียง · แชทส่วนตัว</span>
@@ -778,7 +778,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                 <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
                   ห้องแชท ประชุมเสียง และฟังเพลง
                 </h2>
-                <p className="text-sm text-slate-300 leading-relaxed">
+                <p className="text-sm text-[#D7E4F3] leading-relaxed">
                   พูดคุยประสานงานแยกตามห้อง ส่งรูปภาพ ทักข้อความส่วนตัวหาเพื่อนร่วมงาน เปิดประชุมคุยด้วยเสียงแบบเรียลไทม์ และฟังเพลง YouTube ร่วมกันต่อเนื่องได้แม้สลับไปทำงานหน้าอื่น
                 </p>
               </div>
@@ -787,7 +787,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                 id="btn-join-chat-lounge"
                 type="button"
                 onClick={() => void joinRoom()}
-                className="px-6 py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.98] text-white text-sm font-semibold flex items-center justify-center gap-2.5 whitespace-nowrap shrink-0 transition-all cursor-pointer shadow-sm"
+                className="px-6 py-3 rounded-xl bg-[#1D5297] hover:bg-[#1B75BC] active:scale-[0.98] text-white text-sm font-semibold flex items-center justify-center gap-2.5 whitespace-nowrap shrink-0 transition-all cursor-pointer shadow-sm border border-white/15"
               >
                 <Play className="w-4 h-4 fill-current" />
                 <span>เข้าร่วมห้องและเปิดเสียง</span>
@@ -871,8 +871,8 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   // =========================================================================
   return (
     <div className="flex flex-col flex-1 min-h-0 h-full w-full lg:max-h-[960px] bg-white border border-slate-200 rounded-xl sm:rounded-2xl overflow-hidden">
-      {/* TOP: Music Stage Header (Midnight Navy #0F172A — Ultra-compact collapsible on mobile) */}
-      <div className="bg-[#0F172A] text-white border-b border-slate-800 shrink-0">
+      {/* TOP: Music Stage Header (Heritage Navy #12376A — Ultra-compact collapsible on mobile) */}
+      <div className="bg-[#12376A] text-white border-b border-[#1D5297]/60 shrink-0">
         {/* Compact Single-Row Mobile Bar (Visible < lg when collapsed) */}
         {!isMobileMusicExpanded && (
           <div className="lg:hidden">
@@ -968,9 +968,9 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
               </div>
             </div>
             {/* Slim progress hairline */}
-            <div className="h-[2px] w-full bg-slate-800">
+            <div className="h-[2px] w-full bg-[#0A254A]">
               <div
-                className="h-full bg-[#3B82F6] transition-[width] duration-300"
+                className="h-full bg-[#E6B86A] transition-[width] duration-300"
                 style={{ width: `${progressPercent}%` }}
               />
             </div>

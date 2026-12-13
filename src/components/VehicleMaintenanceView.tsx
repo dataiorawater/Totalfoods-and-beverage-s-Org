@@ -1106,7 +1106,7 @@ export const VehicleMaintenanceView: React.FC<VehicleMaintenanceViewProps> = ({
         {/* Top Row: Title, Description, Details & Action Buttons */}
         <div className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-xl page-header-icon flex items-center justify-center shrink-0">
               <Wrench className="w-5 h-5" />
             </div>
             <div className="min-w-0">

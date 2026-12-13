@@ -28,6 +28,7 @@ import {
   Check,
   Copy,
   Edit2,
+  Layers,
   Loader2,
   Plus,
   Printer,
@@ -763,11 +764,15 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
       {/* 1. Header Bar */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 lg:p-5">
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight truncate">
-              รับซื้อกระดาษรองน้ำ
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
+              <Layers className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight truncate">
+                รับซื้อกระดาษรองน้ำ
+              </h1>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>ทั้งหมด {overallSummary.count.toLocaleString('th-TH')} รายการ</span>
               <span aria-hidden="true">·</span>
               <span>รวม {overallSummary.totalSheets.toLocaleString('th-TH')} แผ่น</span>
@@ -779,7 +784,8 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
               <span className="text-blue-700 font-semibold">
                 ราคามาตรฐาน ฿{formatMoney(defaultPricePerSheet)}/แผ่น
               </span>
-            </p>
+              </p>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">

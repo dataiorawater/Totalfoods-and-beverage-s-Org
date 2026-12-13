@@ -260,6 +260,7 @@ import {
   Store,
   Loader2,
   RefreshCw,
+  Truck,
 } from 'lucide-react';
 
 // Re-export shared date utilities for backwards compatibility with any child modules
@@ -506,6 +507,27 @@ export default function App() {
     }
     return INITIAL_ORDERS;
   });
+
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('iora_theme_mode') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      document.documentElement.classList.toggle('theme-dark', isDarkMode);
+      localStorage.setItem('iora_theme_mode', isDarkMode ? 'dark' : 'light');
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute('content', isDarkMode ? '#0A1A32' : '#12376A');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [isDarkMode]);
 
   const [staffList, setStaffList] = useState<StaffUser[]>(() => {
     let initialStaff: StaffUser[] = INITIAL_STAFF_USERS;
@@ -5087,7 +5109,7 @@ export default function App() {
         isFullViewportMapTab || isFullViewportChatTab
           ? 'h-[100dvh] overflow-hidden pb-0'
           : 'min-h-[100dvh] pb-0 overflow-x-clip'
-      } w-full max-w-full bg-[#F1F5F9] text-[#0F172A] font-sans flex flex-col lg:flex-row selection:bg-[#1D4ED8] selection:text-white`}
+      } w-full max-w-full bg-[#F7F6F2] text-[#0F2747] font-sans flex flex-col lg:flex-row selection:bg-[#1D5297] selection:text-white`}
     >
       {/* Toast Notification Alert */}
       {toast && (
@@ -5151,6 +5173,8 @@ export default function App() {
         onRefreshDatabase={handleRefreshDatabaseFromNav}
         isMobileMenuOpen={isMobileMenuOpen}
         onSetMobileMenuOpen={setIsMobileMenuOpen}
+        isDarkMode={isDarkMode}
+        onToggleDarkMode={() => setIsDarkMode((prev) => !prev)}
       />
 
       {/* Main Content Area */}
@@ -5199,11 +5223,20 @@ export default function App() {
           const headerTitle = tabTitleMap[activeTab] || 'Total solution';
 
           return (
-            <header className="flex sticky top-0 z-30 bg-[#0F172A] border-b border-slate-800 px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2 w-full max-w-full shrink-0">
+            <header
+              className={`flex sticky top-0 z-30 ${
+                isDarkMode
+                  ? 'bg-[#0A1A32] border-[#1B3152]'
+                  : 'bg-[#12376A] border-[#0C2952]'
+              } border-b px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2 w-full max-w-full shrink-0 transition-colors duration-200`}
+            >
               <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                 {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
                 <div className="flex lg:hidden items-center shrink-0">
-                  <div className="w-7 h-7 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs">
+                  <div
+                    data-keep-light="true"
+                    className="w-7 h-7 rounded-lg bg-white flex items-center justify-center overflow-hidden p-0.5 shrink-0 shadow-xs ring-1 ring-[#C98A2E]/35"
+                  >
                     <TotalEmblem className="w-full h-full" />
                   </div>
                 </div>
@@ -5459,13 +5492,18 @@ export default function App() {
             />
           ) : activeTab === 'partner_trip_fees' ? (
             <div className="space-y-4">
-              <div>
-                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
-                  ค่าเที่ยวรถร่วม
-                </h2>
-                <p className="text-xs sm:text-[13px] text-slate-500 mt-0.5">
-                  เมนูการเงิน-ค่าใช้จ่าย
-                </p>
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
+                  <Truck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                    ค่าเที่ยวรถร่วม
+                  </h2>
+                  <p className="text-xs sm:text-[13px] text-slate-500 mt-0.5">
+                    เมนูการเงิน-ค่าใช้จ่าย
+                  </p>
+                </div>
               </div>
               <div className="bg-white rounded-2xl border border-slate-200 min-h-[320px] flex flex-col items-center justify-center px-6 py-16 text-center">
                 <p className="text-sm font-semibold text-slate-700">ค่าเที่ยวรถร่วม</p>
@@ -5474,13 +5512,18 @@ export default function App() {
             </div>
           ) : activeTab === 'company_trip_fees' ? (
             <div className="space-y-4">
-              <div>
-                <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
-                  ค่าเที่ยวรถบริษัท
-                </h2>
-                <p className="text-xs sm:text-[13px] text-slate-500 mt-0.5">
-                  เมนูการเงิน-ค่าใช้จ่าย
-                </p>
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
+                  <Truck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                    ค่าเที่ยวรถบริษัท
+                  </h2>
+                  <p className="text-xs sm:text-[13px] text-slate-500 mt-0.5">
+                    เมนูการเงิน-ค่าใช้จ่าย
+                  </p>
+                </div>
               </div>
               <div className="bg-white rounded-2xl border border-slate-200 min-h-[320px] flex flex-col items-center justify-center px-6 py-16 text-center">
                 <p className="text-sm font-semibold text-slate-700">ค่าเที่ยวรถบริษัท</p>

@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { TotalEmblem } from './TotalLogo';
 import { Order, OrderItem, Product, StaffUser, Customer, FreebieItem, TaxInvoiceDetails, Route, SalesDivision } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
 import { compareProductDisplayOrder } from '../utils/productSortUtils';
@@ -1008,8 +1007,8 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
         {/* Top Standalone Header Card */}
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs px-4 py-3.5 sm:px-5 sm:py-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 flex items-center justify-center shrink-0">
-              <TotalEmblem className="w-10 h-10" />
+            <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
+              <Plus className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-bold text-[#0F172A] tracking-tight truncate">

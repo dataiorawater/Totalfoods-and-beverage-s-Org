@@ -306,13 +306,18 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
     <div className="space-y-6 pb-8 min-w-0 max-w-full">
       {/* Top Bar: Clean Greeting & Floating Nordic Segmented Period Filter */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="min-w-0">
-          <h2 className="text-xl sm:text-2xl font-semibold text-[#0F172A] tracking-tight">
-            ภาพรวมงานจัดส่งและกองรถ
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            ติดตามสถานะการจัดส่ง เงินประกันรถร่วม และงบประมาณบำรุงรักษา
-          </p>
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0 mt-0.5">
+            <BarChart3 className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-xl sm:text-2xl font-semibold text-[#0F172A] tracking-tight">
+              ภาพรวมงานจัดส่งและกองรถ
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+              ติดตามสถานะการจัดส่ง เงินประกันรถร่วม และงบประมาณบำรุงรักษา
+            </p>
+          </div>
         </div>
 
         <div className="grid grid-cols-4 sm:inline-flex nordic-segmented text-[11px] sm:text-xs w-full sm:w-auto max-w-full">

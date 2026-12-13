@@ -25,6 +25,7 @@ import {
   AlertCircle,
   ArrowRightCircle,
   Check,
+  ClipboardList,
   Copy,
   Download,
   Edit2,
@@ -974,11 +975,15 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       {/* 1. Header Bar (Single-Elevation Card, Unboxed Metadata) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 lg:p-5">
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight truncate">
-              บันทึกเคสลูกค้า
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
+              <ClipboardList className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight truncate">
+                บันทึกเคสลูกค้า
+              </h1>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span>ปัญหารายวัน {tabCounts.daily.toLocaleString('th-TH')}</span>
               <span aria-hidden="true">·</span>
               <span>ปัญหาที่ต้องแก้ {tabCounts.pendingFix.toLocaleString('th-TH')}</span>
@@ -992,7 +997,8 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               <span className="text-emerald-700 font-medium">
                 แก้ไขสำเร็จ {tabCounts.resolvedCount.toLocaleString('th-TH')}
               </span>
-            </p>
+              </p>
+            </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
