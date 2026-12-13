@@ -207,10 +207,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return sendJson(res, 400, { success: false, error: 'Invalid push notification payload' });
   }
 
-  // Enforce server-side policy: chat_message only sends background push for @mentions or pinned announcements
+  // Enforce server-side policy: chat_message sends background push for 1-on-1 DMs, @mentions, or pinned announcements
   if (eventType === 'chat_message') {
     const isQualifyingChat = Boolean(
-      metadata.isMention || metadata.isMentionAll || metadata.isPinned || targetUserIds.length > 0
+      metadata.isDirectMessage ||
+        metadata.isMention ||
+        metadata.isMentionAll ||
+        metadata.isPinned ||
+        targetUserIds.length > 0
     );
     if (!isQualifyingChat) {
       return sendJson(res, 200, { success: true, skipped: 'chat_regular_message', sent: 0 });

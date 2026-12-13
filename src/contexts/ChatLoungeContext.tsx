@@ -60,6 +60,7 @@ import { VoiceMeetingEngine, VoiceParticipant } from '../services/voiceMeetingEn
 import { uploadChatImageToDrive } from '../services/googleDrive';
 import { fetchAuthoritativeServerTime } from '../utils/dailySession';
 import { publishNotificationToSupabase } from '../services/notificationService';
+import { triggerWebPushDelivery } from '../services/webPushService';
 import { buildChatNotificationPayload } from '../utils/realtimeNotifications';
 import { GripHorizontal, Maximize2, Minimize2, X, Tv, Volume2, VolumeX } from 'lucide-react';
 
@@ -1826,6 +1827,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       }
 
       const previewText = cleanText || (uploadedImageUrl ? '[รูปภาพ]' : '');
+      const currentRoomObj = roomsRef.current.find((r) => r.id === roomId);
       setRooms((prev) =>
         prev.map((r) =>
           r.id === roomId
@@ -1838,8 +1840,39 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         )
       );
       void touchChatRoomLastMessage(roomId, previewText);
+
+      // Deliver lock-screen / background Web Push directly to recipient without cluttering the top notification bell
+      let partnerId = currentRoomObj ? getDmPartnerId(currentRoomObj, currentUser.id) : null;
+      if (!partnerId && isDmRoomId(roomId)) {
+        const myToken = sanitizeParticipantToken(currentUser.id);
+        const otherToken = roomId
+          .slice(3)
+          .split('__')
+          .find((token) => token && token !== myToken);
+        if (otherToken) {
+          const matchedStaff = staffList.find(
+            (s) => s?.id && s.id !== currentUser.id && sanitizeParticipantToken(s.id) === otherToken
+          );
+          if (matchedStaff?.id) partnerId = matchedStaff.id;
+        }
+      }
+      if (partnerId) {
+        void triggerWebPushDelivery(
+          buildChatNotificationPayload({
+            messageId: inserted.id,
+            senderId: currentUser.id,
+            senderName: currentUser.name,
+            content: cleanText,
+            hasImage: Boolean(uploadedImageUrl),
+            isDirectMessage: true,
+            dmTargetUserId: partnerId,
+            roomId,
+            roomName: currentRoomObj?.name,
+          })
+        );
+      }
     },
-    [currentUser, canViewLounge, currentUserRoleMeta]
+    [currentUser, canViewLounge, currentUserRoleMeta, staffList]
   );
 
   const toggleDmSound = useCallback(() => {
@@ -2109,13 +2142,43 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       const previewText = cleanText || (uploadedImageUrl ? '[รูปภาพ]' : '');
       void touchChatRoomLastMessage(targetRoomId, previewText);
 
-      // Private 1-on-1 DMs are delivered exclusively via Floating Messenger Chat Heads (never top bell)
+      // Private 1-on-1 DMs are delivered via Floating Messenger Chat Heads in-app (never top bell),
+      // while still firing direct Web Push so locked screens / background devices are notified immediately.
       if (currentRoomObj.room_type === 'dm') {
         if (dmMessagesByRoomRef.current[targetRoomId]) {
           setDmMessagesByRoom((prev) => ({
             ...prev,
             [targetRoomId]: mergeUniqueMessages(prev[targetRoomId] || [], inserted),
           }));
+        }
+        let partnerId = getDmPartnerId(currentRoomObj, currentUser.id);
+        if (!partnerId && isDmRoomId(targetRoomId)) {
+          const myToken = sanitizeParticipantToken(currentUser.id);
+          const otherToken = targetRoomId
+            .slice(3)
+            .split('__')
+            .find((token) => token && token !== myToken);
+          if (otherToken) {
+            const matchedStaff = staffList.find(
+              (s) => s?.id && s.id !== currentUser.id && sanitizeParticipantToken(s.id) === otherToken
+            );
+            if (matchedStaff?.id) partnerId = matchedStaff.id;
+          }
+        }
+        if (partnerId) {
+          void triggerWebPushDelivery(
+            buildChatNotificationPayload({
+              messageId: inserted.id,
+              senderId: currentUser.id,
+              senderName: currentUser.name,
+              content: cleanText,
+              hasImage: Boolean(uploadedImageUrl),
+              isDirectMessage: true,
+              dmTargetUserId: partnerId,
+              roomId: targetRoomId,
+              roomName: currentRoomObj.name,
+            })
+          );
         }
         return;
       }

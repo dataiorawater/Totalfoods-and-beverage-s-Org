@@ -271,14 +271,16 @@ export async function unsubscribeCurrentDeviceFromWebPush(): Promise<boolean> {
 /**
  * Determine whether a notification event qualifies for background Web Push delivery:
  * - All operational categories (orders, deliveries, check-ins, tax invoices, transfer slips) -> YES
- * - Chat messages -> ONLY @mentions (@ชื่อ / @ทุกคน) or pinned announcements
+ * - Chat messages -> ONLY 1-on-1 direct messages, @mentions (@ชื่อ / @ทุกคน), or pinned announcements
  */
 export function shouldDeliverWebPushForEvent(input: PublishNotificationInput): boolean {
   if (input.type === 'chat_message') {
     const meta = input.metadata || {};
     const hasTargets =
       Array.isArray(input.targetUserIds) && input.targetUserIds.length > 0;
-    return Boolean(meta.isMention || meta.isMentionAll || meta.isPinned || hasTargets);
+    return Boolean(
+      meta.isDirectMessage || meta.isMention || meta.isMentionAll || meta.isPinned || hasTargets
+    );
   }
   return true;
 }
