@@ -452,6 +452,21 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   >(async () => false);
 
   // Audio Ad Spots state & dedicated HTML5 Audio Engine refs
+  const SILENT_WAV_DATA_URI =
+    'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+  const buildSpotKey = useCallback(
+    (spotId?: string | null, startedAt?: string | null): string | null => {
+      if (!spotId || !startedAt) return null;
+      const ms = new Date(startedAt).getTime();
+      if (Number.isFinite(ms)) {
+        return `${spotId}|${Math.floor(ms / 1000)}`;
+      }
+      return `${spotId}|${startedAt}`;
+    },
+    []
+  );
+
   const [adSpots, setAdSpots] = useState<ChatAdSpot[]>([]);
   const [adSpotSettings, setAdSpotSettings] = useState<ChatAdSpotSettings>({
     ...DEFAULT_AD_SPOT_SETTINGS,
@@ -465,6 +480,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   const adSpotSettingsRef = useRef<ChatAdSpotSettings>({ ...DEFAULT_AD_SPOT_SETTINGS });
   const adSpotsSchemaMissingRef = useRef<boolean>(false);
   const spotAudioRef = useRef<HTMLAudioElement | null>(null);
+  const spotAudioUnlockedRef = useRef<boolean>(false);
+  const liveSpotAnchorRef = useRef<{ spotKey: string; localStartMs: number } | null>(null);
+  const spotRetryCountRef = useRef<Record<string, number>>({});
+  const spotBlockedNoticeKeyRef = useRef<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const loadedSpotKeyRef = useRef<string | null>(null);
   const finishingSpotKeyRef = useRef<string | null>(null);
@@ -1142,6 +1161,16 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
                               resume_was_playing: false,
                               updated_by: currentUser?.name || 'ระบบสปอตอัตโนมัติ',
                             });
+                            const nextBetweenKey = buildSpotKey(
+                              nextSpotSettings.active_spot_id,
+                              nextSpotSettings.active_spot_started_at
+                            );
+                            if (nextBetweenKey) {
+                              liveSpotAnchorRef.current = {
+                                spotKey: nextBetweenKey,
+                                localStartMs: Date.now(),
+                              };
+                            }
                             setAdSpotSettings(nextSpotSettings);
                             if (channelRef.current) {
                               void channelRef.current.send({
@@ -1251,22 +1280,113 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     }
   }, [volume, isMuted, isPlayerReady, voiceRoomId]);
 
+  const volumeRef = useRef<number>(volume);
+  const isMutedRef = useRef<boolean>(isMuted);
+
+  useEffect(() => {
+    volumeRef.current = volume;
+  }, [volume]);
+
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  const unlockSpotAudioElement = useCallback(() => {
+    const audio = spotAudioRef.current;
+    if (!audio) return;
+
+    const active = adSpotSettingsRef.current;
+    const isCurrentlyOnAir = Boolean(
+      active.active_spot_id && active.active_spot_audio_url && active.active_spot_started_at
+    );
+
+    if (isCurrentlyOnAir) {
+      if (audio.paused && active.active_spot_audio_url) {
+        const shouldSilence = isMutedRef.current || Boolean(voiceRoomIdRef.current);
+        audio.muted = shouldSilence;
+        audio.volume = shouldSilence ? 0 : Math.max(0, Math.min(1, volumeRef.current / 100));
+        if (audio.src !== active.active_spot_audio_url) {
+          audio.src = active.active_spot_audio_url;
+        }
+        void audio
+          .play()
+          .then(() => {
+            spotAudioUnlockedRef.current = true;
+            setPlayerBlockedAutoplay(false);
+          })
+          .catch(() => {
+            // ignore
+          });
+      }
+      return;
+    }
+
+    if (spotAudioUnlockedRef.current) return;
+
+    try {
+      audio.muted = true;
+      audio.volume = 0;
+      audio.src = SILENT_WAV_DATA_URI;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            audio.pause();
+            try {
+              audio.currentTime = 0;
+            } catch {
+              // ignore
+            }
+            spotAudioUnlockedRef.current = true;
+          })
+          .catch(() => {
+            // Will retry on next user gesture
+          });
+      }
+    } catch {
+      // ignore
+    }
+  }, [SILENT_WAV_DATA_URI]);
+
+  // Keep spotAudioRef unlocked on any user gesture while joined, and auto-resume if autoplay was blocked
+  useEffect(() => {
+    if (!isJoined) return;
+    const handleUserGesture = () => {
+      unlockSpotAudioElement();
+    };
+    window.addEventListener('pointerdown', handleUserGesture, { passive: true });
+    window.addEventListener('keydown', handleUserGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUserGesture);
+      window.removeEventListener('keydown', handleUserGesture);
+    };
+  }, [isJoined, unlockSpotAudioElement]);
+
   // Dedicated HTML5 Audio Engine for Synchronized Ad Spots
   useEffect(() => {
     const activeSpotId = adSpotSettings.active_spot_id;
     const activeAudioUrl = adSpotSettings.active_spot_audio_url;
     const activeStartedAt = adSpotSettings.active_spot_started_at;
 
-    if (!isJoined || !activeSpotId || !activeAudioUrl || !activeStartedAt) {
+    const spotKey = buildSpotKey(activeSpotId, activeStartedAt);
+
+    if (!isJoined || !spotKey || !activeAudioUrl) {
       if (spotAudioRef.current) {
         try {
+          spotAudioRef.current.onloadedmetadata = null;
+          spotAudioRef.current.oncanplay = null;
+          spotAudioRef.current.ontimeupdate = null;
+          spotAudioRef.current.onended = null;
+          spotAudioRef.current.onerror = null;
           spotAudioRef.current.pause();
-          spotAudioRef.current.src = '';
+          spotAudioRef.current.currentTime = 0;
         } catch {
           // ignore
         }
       }
       loadedSpotKeyRef.current = null;
+      liveSpotAnchorRef.current = null;
+      spotBlockedNoticeKeyRef.current = null;
       setActiveSpotTimeSec(0);
       setActiveSpotDurationSec(0);
       if (isJoined && isPlayerReady) {
@@ -1282,15 +1402,20 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       // ignore
     }
 
-    const spotKey = `${activeSpotId}|${activeStartedAt}`;
-    const startedMs = new Date(activeStartedAt).getTime();
-    const expectedSec = Number.isFinite(startedMs)
-      ? Math.max(0, (getServerNowMs() - startedMs) / 1000)
-      : 0;
+    const computeSpotElapsedSec = (): number => {
+      if (liveSpotAnchorRef.current?.spotKey === spotKey) {
+        return Math.max(0, (Date.now() - liveSpotAnchorRef.current.localStartMs) / 1000);
+      }
+      const startedMs = new Date(activeStartedAt!).getTime();
+      return Number.isFinite(startedMs) ? Math.max(0, (getServerNowMs() - startedMs) / 1000) : 0;
+    };
 
-    // If this spot already exceeded its duration by > 2.5s (e.g. stale state), finish cleanly
+    const expectedSec = computeSpotElapsedSec();
     const knownDuration = Number(adSpotSettings.active_spot_duration || 0);
-    if (knownDuration > 0 && expectedSec > knownDuration + 2.5) {
+    const isLocallyAnchoredLive = liveSpotAnchorRef.current?.spotKey === spotKey;
+
+    // Only clear stale DB spots when NOT freshly received via live Realtime (avoids clock-skew false kills)
+    if (!isLocallyAnchoredLive && knownDuration > 0 && expectedSec > knownDuration + 6) {
       void finishActiveAdSpotRef.current(spotKey, false);
       return;
     }
@@ -1308,22 +1433,64 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     spotAudioRef.current = audio;
     audio.preload = 'auto';
 
-    const shouldSilence = isMuted || Boolean(voiceRoomId);
+    const shouldSilence = isMutedRef.current || Boolean(voiceRoomIdRef.current);
     audio.muted = shouldSilence;
-    audio.volume = shouldSilence ? 0 : Math.max(0, Math.min(1, volume / 100));
+    audio.volume = shouldSilence ? 0 : Math.max(0, Math.min(1, volumeRef.current / 100));
+
+    let didSeekInitial = false;
+
+    const tryStartSpotPlayback = () => {
+      if (loadedSpotKeyRef.current !== spotKey) return;
+      const silenceNow = isMutedRef.current || Boolean(voiceRoomIdRef.current);
+      audio.muted = silenceNow;
+      audio.volume = silenceNow ? 0 : Math.max(0, Math.min(1, volumeRef.current / 100));
+
+      void audio
+        .play()
+        .then(() => {
+          if (loadedSpotKeyRef.current !== spotKey) return;
+          spotAudioUnlockedRef.current = true;
+          setPlayerBlockedAutoplay(false);
+        })
+        .catch((err: unknown) => {
+          if (loadedSpotKeyRef.current !== spotKey) return;
+          const errName = (err as { name?: string })?.name || '';
+          if (errName === 'AbortError') {
+            return; // Ignore transient abort while buffering; oncanplay will resume
+          }
+          setPlayerBlockedAutoplay(true);
+          if (spotBlockedNoticeKeyRef.current !== spotKey) {
+            spotBlockedNoticeKeyRef.current = spotKey;
+            onShowToast?.(
+              'info',
+              'แตะหน้าจอเพื่อเปิดเสียงสปอตโฆษณา',
+              'เบราว์เซอร์บล็อกการเล่นเสียงอัตโนมัติ กดปุ่ม "เปิดเสียงสปอต" หรือแตะที่หน้าจอเพื่อฟังทันที'
+            );
+          }
+        });
+    };
 
     audio.onloadedmetadata = () => {
       if (loadedSpotKeyRef.current !== spotKey) return;
       const dur = Number(audio.duration || 0);
       if (Number.isFinite(dur) && dur > 0) {
         setActiveSpotDurationSec(dur);
-        if (expectedSec > 0.4 && expectedSec < dur - 0.5) {
+        const currentExpected = computeSpotElapsedSec();
+        if (!didSeekInitial && currentExpected > 0.6 && currentExpected < dur - 0.5) {
+          didSeekInitial = true;
           try {
-            audio.currentTime = expectedSec;
+            audio.currentTime = currentExpected;
           } catch {
             // ignore seek failure
           }
         }
+      }
+    };
+
+    audio.oncanplay = () => {
+      if (loadedSpotKeyRef.current !== spotKey) return;
+      if (audio.paused && spotBlockedNoticeKeyRef.current !== spotKey) {
+        tryStartSpotPlayback();
       }
     };
 
@@ -1343,22 +1510,21 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
 
     audio.onerror = () => {
       if (loadedSpotKeyRef.current !== spotKey) return;
-      window.setTimeout(() => {
-        if (loadedSpotKeyRef.current !== spotKey) return;
-        void finishActiveAdSpotRef.current(spotKey, false);
-      }, 1000);
+      // Never cancel the whole room's active spot on a single listener load error; retry loading once
+      const retries = spotRetryCountRef.current[spotKey] || 0;
+      if (retries < 2) {
+        spotRetryCountRef.current[spotKey] = retries + 1;
+        window.setTimeout(() => {
+          if (loadedSpotKeyRef.current !== spotKey) return;
+          const sep = activeAudioUrl.includes('?') ? '&' : '?';
+          audio.src = `${activeAudioUrl}${sep}r=${Date.now()}`;
+          tryStartSpotPlayback();
+        }, 700);
+      }
     };
 
     audio.src = activeAudioUrl;
-    audio.load();
-    void audio
-      .play()
-      .then(() => {
-        setPlayerBlockedAutoplay(false);
-      })
-      .catch(() => {
-        setPlayerBlockedAutoplay(true);
-      });
+    tryStartSpotPlayback();
   }, [
     isJoined,
     isPlayerReady,
@@ -1366,8 +1532,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     adSpotSettings.active_spot_audio_url,
     adSpotSettings.active_spot_started_at,
     adSpotSettings.active_spot_duration,
+    buildSpotKey,
     getServerNowMs,
     syncPlayerToRoomState,
+    onShowToast,
   ]);
 
   useEffect(() => {
@@ -1377,22 +1545,30 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     const interval = window.setInterval(() => {
       tickCount += 1;
       const activeSpot = adSpotSettingsRef.current;
-      if (activeSpot.active_spot_id && activeSpot.active_spot_started_at) {
+      const activeSpotKey = buildSpotKey(
+        activeSpot.active_spot_id,
+        activeSpot.active_spot_started_at
+      );
+      if (activeSpotKey && activeSpot.active_spot_started_at) {
         const audio = spotAudioRef.current;
         if (audio && !audio.paused && Number.isFinite(audio.currentTime)) {
           setActiveSpotTimeSec(audio.currentTime);
         } else {
-          const startedMs = new Date(activeSpot.active_spot_started_at).getTime();
-          if (Number.isFinite(startedMs)) {
-            const elapsed = Math.max(0, (getServerNowMs() - startedMs) / 1000);
-            setActiveSpotTimeSec(elapsed);
-            if (
-              activeSpot.active_spot_duration > 0 &&
-              elapsed > activeSpot.active_spot_duration + 3
-            ) {
-              const spotKey = `${activeSpot.active_spot_id}|${activeSpot.active_spot_started_at}`;
-              void finishActiveAdSpotRef.current(spotKey, false);
+          let elapsed = 0;
+          if (liveSpotAnchorRef.current?.spotKey === activeSpotKey) {
+            elapsed = Math.max(0, (Date.now() - liveSpotAnchorRef.current.localStartMs) / 1000);
+          } else {
+            const startedMs = new Date(activeSpot.active_spot_started_at).getTime();
+            if (Number.isFinite(startedMs)) {
+              elapsed = Math.max(0, (getServerNowMs() - startedMs) / 1000);
             }
+          }
+          setActiveSpotTimeSec(elapsed);
+          if (
+            activeSpot.active_spot_duration > 0 &&
+            elapsed > activeSpot.active_spot_duration + 6
+          ) {
+            void finishActiveAdSpotRef.current(activeSpotKey, false);
           }
         }
         return;
@@ -1727,6 +1903,30 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             const nextState = payload.new as ChatRoomPlayerState;
             if (nextState?.room_id === CHAT_LOUNGE_ROOM_ID) {
               setRoomState(nextState);
+              // Fallback check: if music paused and we don't have an active spot yet, pull spot settings in case spot:sync was missed
+              if (!nextState.is_playing && !adSpotSettingsRef.current.active_spot_id) {
+                window.setTimeout(() => {
+                  if (adSpotSettingsRef.current.active_spot_id) return;
+                  void fetchChatAdSpotSettings()
+                    .then((liveSpot) => {
+                      const incomingKey = buildSpotKey(
+                        liveSpot.active_spot_id,
+                        liveSpot.active_spot_started_at
+                      );
+                      if (incomingKey && liveSpot.active_spot_audio_url) {
+                        if (liveSpotAnchorRef.current?.spotKey !== incomingKey) {
+                          liveSpotAnchorRef.current = {
+                            spotKey: incomingKey,
+                            localStartMs: Date.now(),
+                          };
+                        }
+                        setAdSpotsSchemaMissing(false);
+                        setAdSpotSettings(liveSpot);
+                      }
+                    })
+                    .catch(() => {});
+                }, 400);
+              }
             }
           }
         }
@@ -1772,6 +1972,15 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
             const nextSettings = payload.new as ChatAdSpotSettings;
             if (nextSettings?.room_id === CHAT_LOUNGE_ROOM_ID) {
+              const incomingKey = buildSpotKey(
+                nextSettings.active_spot_id,
+                nextSettings.active_spot_started_at
+              );
+              if (incomingKey && liveSpotAnchorRef.current?.spotKey !== incomingKey) {
+                liveSpotAnchorRef.current = { spotKey: incomingKey, localStartMs: Date.now() };
+              } else if (!incomingKey) {
+                liveSpotAnchorRef.current = null;
+              }
               setAdSpotsSchemaMissing(false);
               setAdSpotSettings({ ...DEFAULT_AD_SPOT_SETTINGS, ...nextSettings });
             }
@@ -1792,17 +2001,48 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       })
       .on('broadcast', { event: 'player:sync' }, ({ payload }) => {
         if (payload?.state) {
-          setRoomState(payload.state as ChatRoomPlayerState);
-          syncPlayerToRoomState(payload.state as ChatRoomPlayerState, true);
+          const nextState = payload.state as ChatRoomPlayerState;
+          setRoomState(nextState);
+          syncPlayerToRoomState(nextState, true);
+          if (!nextState.is_playing && !adSpotSettingsRef.current.active_spot_id) {
+            window.setTimeout(() => {
+              if (adSpotSettingsRef.current.active_spot_id) return;
+              void fetchChatAdSpotSettings()
+                .then((liveSpot) => {
+                  const incomingKey = buildSpotKey(
+                    liveSpot.active_spot_id,
+                    liveSpot.active_spot_started_at
+                  );
+                  if (incomingKey && liveSpot.active_spot_audio_url) {
+                    if (liveSpotAnchorRef.current?.spotKey !== incomingKey) {
+                      liveSpotAnchorRef.current = {
+                        spotKey: incomingKey,
+                        localStartMs: Date.now(),
+                      };
+                    }
+                    setAdSpotsSchemaMissing(false);
+                    setAdSpotSettings(liveSpot);
+                  }
+                })
+                .catch(() => {});
+            }, 400);
+          }
         }
       })
       .on('broadcast', { event: 'spot:sync' }, ({ payload }) => {
         if (payload?.settings) {
-          setAdSpotsSchemaMissing(false);
-          setAdSpotSettings({
+          const merged: ChatAdSpotSettings = {
             ...DEFAULT_AD_SPOT_SETTINGS,
             ...(payload.settings as Partial<ChatAdSpotSettings>),
-          });
+          };
+          const incomingKey = buildSpotKey(merged.active_spot_id, merged.active_spot_started_at);
+          if (incomingKey && liveSpotAnchorRef.current?.spotKey !== incomingKey) {
+            liveSpotAnchorRef.current = { spotKey: incomingKey, localStartMs: Date.now() };
+          } else if (!incomingKey) {
+            liveSpotAnchorRef.current = null;
+          }
+          setAdSpotsSchemaMissing(false);
+          setAdSpotSettings(merged);
         }
       })
       .on('broadcast', { event: 'player:shuffle' }, ({ payload }) => {
@@ -2255,6 +2495,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
 
   const joinRoom = useCallback(async () => {
     if (!currentUser || !canViewLounge) return;
+    // Unlock persistent HTML5 <audio> element synchronously inside the user's click gesture
+    unlockSpotAudioElement();
     if (!isSupabaseConfigured) {
       setConnectionStatus('unconfigured');
       return;
@@ -2268,7 +2510,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       return next;
     });
     await refreshRoomData();
-  }, [currentUser, canViewLounge, refreshRoomData]);
+  }, [currentUser, canViewLounge, unlockSpotAudioElement, refreshRoomData]);
 
   const leaveVoiceRoom = useCallback(async () => {
     if (voiceEngineRef.current) {
@@ -2290,12 +2532,18 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     }
     if (spotAudioRef.current) {
       try {
+        spotAudioRef.current.onloadedmetadata = null;
+        spotAudioRef.current.oncanplay = null;
+        spotAudioRef.current.ontimeupdate = null;
+        spotAudioRef.current.onended = null;
+        spotAudioRef.current.onerror = null;
         spotAudioRef.current.pause();
-        spotAudioRef.current.src = '';
+        spotAudioRef.current.currentTime = 0;
       } catch {
         // ignore
       }
       loadedSpotKeyRef.current = null;
+      liveSpotAnchorRef.current = null;
     }
     if (previewAudioRef.current) {
       try {
@@ -3440,10 +3688,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           ? currentSettings
           : await fetchChatAdSpotSettings().catch(() => currentSettings);
 
-        const liveKey =
-          liveSettings.active_spot_id && liveSettings.active_spot_started_at
-            ? `${liveSettings.active_spot_id}|${liveSettings.active_spot_started_at}`
-            : null;
+        const liveKey = buildSpotKey(
+          liveSettings.active_spot_id,
+          liveSettings.active_spot_started_at
+        );
 
         if (!liveKey) return;
         if (!forcedByUser && liveKey !== expectedSpotKey) return;
@@ -3464,13 +3712,18 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           updated_by: actorName,
         });
 
-        // Stop local HTML5 spot audio immediately
+        // Stop local HTML5 spot audio cleanly without losing Safari/Chrome unlock state
         loadedSpotKeyRef.current = null;
+        liveSpotAnchorRef.current = null;
         if (spotAudioRef.current) {
           try {
+            spotAudioRef.current.onloadedmetadata = null;
+            spotAudioRef.current.oncanplay = null;
+            spotAudioRef.current.ontimeupdate = null;
+            spotAudioRef.current.onended = null;
+            spotAudioRef.current.onerror = null;
             spotAudioRef.current.pause();
-            spotAudioRef.current.removeAttribute('src');
-            spotAudioRef.current.load();
+            spotAudioRef.current.currentTime = 0;
           } catch {
             // ignore
           }
@@ -3677,11 +3930,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       return;
     }
     const latestSpot = adSpotSettingsRef.current;
-    if (!latestSpot.active_spot_id || !latestSpot.active_spot_started_at) return;
-    const spotKey = `${latestSpot.active_spot_id}|${latestSpot.active_spot_started_at}`;
+    const spotKey = buildSpotKey(latestSpot.active_spot_id, latestSpot.active_spot_started_at);
+    if (!spotKey) return;
     await finishActiveAdSpot(spotKey, true);
     onShowToast?.('info', 'ข้ามสปอตโฆษณาแล้ว', 'กลับเข้าสู่ระบบเล่นเพลงตามปกติ');
-  }, [currentUser, canControlMusic, finishActiveAdSpot, onShowToast]);
+  }, [currentUser, canControlMusic, buildSpotKey, finishActiveAdSpot, onShowToast]);
 
   const removeAdSpot = useCallback(
     async (spot: ChatAdSpot) => {
@@ -3754,6 +4007,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       }
 
       stopLocalPreviewAudio();
+      unlockSpotAudioElement();
 
       try {
         const serverNowMs = getServerNowMs();
@@ -3810,6 +4064,14 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           updated_by: currentUser.name,
         });
 
+        const nextKey = buildSpotKey(
+          nextSpotSettings.active_spot_id,
+          nextSpotSettings.active_spot_started_at
+        );
+        if (nextKey) {
+          liveSpotAnchorRef.current = { spotKey: nextKey, localStartMs: Date.now() };
+        }
+
         setAdSpotSettings(nextSpotSettings);
         broadcastSpotSync(nextSpotSettings);
         onShowToast?.(
@@ -3830,6 +4092,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       currentUser,
       canControlMusic,
       stopLocalPreviewAudio,
+      unlockSpotAudioElement,
+      buildSpotKey,
       getServerNowMs,
       broadcastPlayerSync,
       broadcastSpotSync,
@@ -3962,11 +4226,23 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   const resumeBlockedAudio = useCallback(() => {
     if (isAdSpotOnAir && spotAudioRef.current) {
       try {
-        spotAudioRef.current.muted = false;
-        spotAudioRef.current.volume = Math.max(0, Math.min(1, volume / 100));
-        void spotAudioRef.current.play();
-        setIsMuted(false);
-        setPlayerBlockedAutoplay(false);
+        const audio = spotAudioRef.current;
+        const active = adSpotSettingsRef.current;
+        if (active.active_spot_audio_url && audio.src !== active.active_spot_audio_url) {
+          audio.src = active.active_spot_audio_url;
+        }
+        audio.muted = false;
+        audio.volume = Math.max(0, Math.min(1, volume / 100));
+        void audio
+          .play()
+          .then(() => {
+            spotAudioUnlockedRef.current = true;
+            setIsMuted(false);
+            setPlayerBlockedAutoplay(false);
+          })
+          .catch(() => {
+            // ignore
+          });
       } catch {
         // ignore
       }
@@ -4224,6 +4500,9 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   return (
     <ChatLoungeContext.Provider value={contextValue}>
       {children}
+
+      {/* Persistent mounted HTML5 Audio element for Ad Spots — unlocked synchronously on joinRoom / user gesture */}
+      <audio ref={spotAudioRef} playsInline preload="auto" className="hidden" aria-hidden="true" />
 
       {/* Persistent non-reparented YouTube IFrame container — freely draggable & never reloads when switching tabs */}
       {isJoined && (
