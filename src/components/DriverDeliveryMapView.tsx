@@ -1907,8 +1907,8 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
 
       {/* Zero-Scroll Responsive Stage: Fills 100% of remaining viewport height */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-2.5 items-stretch overflow-hidden">
-        {/* Map Container */}
-        <div className="relative h-full min-h-0 rounded-2xl overflow-hidden border border-slate-200/80 shadow-xs bg-slate-100">
+        {/* Map Container (isolated stacking context so Leaflet & z-[450] HUD stay strictly below Sidebar & Notifications) */}
+        <div className="relative isolate z-0 h-full min-h-0 rounded-2xl overflow-hidden border border-slate-200/80 shadow-xs bg-slate-100">
           <div ref={mapContainerRef} className="w-full h-full z-0" />
 
           {/* Floating Top-Left Status Strip (Geocoding progress / Route summary / Legend) */}

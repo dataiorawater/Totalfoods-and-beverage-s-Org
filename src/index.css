@@ -251,3 +251,9 @@
     max-height: calc(100dvh - 1.5rem);
   }
 }
+
+/* Trap Leaflet internal z-index panes (400-1000) inside their map container */
+.leaflet-container {
+  isolation: isolate;
+  z-index: 0;
+}

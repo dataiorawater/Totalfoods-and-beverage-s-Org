@@ -682,7 +682,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       <aside
         className={`hidden lg:flex ${
           isSidebarCollapsed ? 'w-[76px]' : 'w-60 xl:w-[252px]'
-        } h-screen sticky top-0 bg-[#0F172A] text-slate-200 border-r border-slate-800/80 flex-col shrink-0 z-[90] select-none transition-[width] duration-200 ease-in-out`}
+        } h-screen sticky top-0 bg-[#0F172A] text-slate-200 border-r border-slate-800/80 flex-col shrink-0 z-[5000] select-none transition-[width] duration-200 ease-in-out`}
       >
         {/* Collapse / Expand Toggle */}
         <button
@@ -692,7 +692,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           title={isSidebarCollapsed ? 'แสดงแถบเมนูเต็ม' : 'ย่อแถบเมนู'}
           aria-label={isSidebarCollapsed ? 'แสดงแถบเมนูเต็ม' : 'ย่อแถบเมนู'}
           aria-expanded={!isSidebarCollapsed}
-          className="absolute -right-3 top-7 z-[91] w-6 h-6 rounded-full bg-[#1E293B] border border-slate-700 shadow-sm text-slate-300 hover:text-white hover:bg-[#2563EB] hover:border-[#2563EB] active:scale-95 flex items-center justify-center transition-all cursor-pointer"
+          className="absolute -right-3 top-7 z-[5001] w-6 h-6 rounded-full bg-[#1E293B] border border-slate-700 shadow-sm text-slate-300 hover:text-white hover:bg-[#2563EB] hover:border-[#2563EB] active:scale-95 flex items-center justify-center transition-all cursor-pointer"
         >
           {isSidebarCollapsed ? (
             <ChevronRight className="w-3.5 h-3.5" />
@@ -810,7 +810,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       <div
         aria-hidden={!isMobileMenuOpen}
         onClick={() => setIsMobileMenuOpen(false)}
-        className={`lg:hidden fixed inset-0 z-[90] bg-slate-950/60 backdrop-blur-[1px] transition-opacity duration-300 ${
+        className={`lg:hidden fixed inset-0 z-[5000] bg-slate-950/60 backdrop-blur-[1px] transition-opacity duration-300 ${
           isMobileMenuOpen
             ? 'opacity-100 pointer-events-auto'
             : 'opacity-0 pointer-events-none'
@@ -824,7 +824,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         onTouchStart={handleDrawerTouchStart}
         onTouchEnd={handleDrawerTouchEnd}
         className={`lg:hidden fixed inset-y-0 left-0 w-[82vw] max-w-[320px] transition-transform duration-300 ease-out will-change-transform ${
-          isMobileMenuOpen ? 'z-[95] translate-x-0' : 'z-[85] -translate-x-full'
+          isMobileMenuOpen ? 'z-[5010] translate-x-0' : 'z-[4990] -translate-x-full'
         }`}
       >
         {/* Protruding Left-Edge Pull Tab ("ติ่งขอบจอ") */}

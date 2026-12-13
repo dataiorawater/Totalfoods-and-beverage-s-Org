@@ -401,13 +401,13 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
         )}
       </button>
 
-      {/* Portaled Backdrop & Notification Center Sheet (Layer 2: below Sidebar z-[90]/[95], above all page content & modals) */}
+      {/* Portaled Backdrop & Notification Center Sheet (Layer 2: below Sidebar z-[5000]/[5010], above all map sheets & modals) */}
       {isOpen &&
         typeof document !== 'undefined' &&
         createPortal(
           <>
             <div
-              className="fixed inset-0 bg-slate-950/35 z-[75] lg:hidden"
+              className="fixed inset-0 bg-slate-950/35 z-[4000] lg:hidden"
               onClick={() => setIsOpen(false)}
               aria-hidden="true"
             />
@@ -416,7 +416,7 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
               id="notification-center-panel"
               role="dialog"
               aria-label="ศูนย์แจ้งเตือน"
-              className="fixed inset-x-3 top-16 z-[80] lg:inset-x-auto lg:right-8 lg:top-[68px] lg:w-[420px] bg-white rounded-2xl border border-slate-200/90 shadow-xl shadow-slate-900/15 overflow-hidden flex flex-col max-h-[78dvh] lg:max-h-[580px]"
+              className="fixed inset-x-3 top-16 z-[4010] lg:inset-x-auto lg:right-8 lg:top-[68px] lg:w-[420px] bg-white rounded-2xl border border-slate-200/90 shadow-xl shadow-slate-900/15 overflow-hidden flex flex-col max-h-[78dvh] lg:max-h-[580px]"
             >
           {/* Panel Header */}
           <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-slate-100">

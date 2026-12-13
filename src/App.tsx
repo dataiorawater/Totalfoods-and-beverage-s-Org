@@ -5006,7 +5006,7 @@ export default function App() {
         {toast && (
           <div
             id="app-toast-banner-login"
-            className="fixed top-4 right-4 z-[82] max-w-sm w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
+            className="fixed top-4 right-4 z-[4020] max-w-sm w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
           >
             <div
               className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
@@ -5084,7 +5084,7 @@ export default function App() {
       {toast && (
         <div
           id="app-toast-banner"
-          className="fixed top-3 inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-[82] sm:max-w-sm sm:w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-3.5 sm:p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
+          className="fixed top-3 inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-[4020] sm:max-w-sm sm:w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-3.5 sm:p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
         >
           <div
             className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
