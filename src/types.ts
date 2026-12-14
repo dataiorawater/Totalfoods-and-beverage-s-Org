@@ -88,6 +88,31 @@ export interface Customer {
   syncedToSheets?: boolean;
 }
 
+export type MultiDropPaymentMode = 'split' | 'lump_sum';
+
+export interface OrderDeliveryStop {
+  id: string;
+  stopNumber: number; // ลำดับจุดส่ง 1, 2, 3...
+  stopOrderNumber?: string; // รหัสจุดส่งในแผนจัดส่ง เช่น ORD-20261214-001-D1
+  recipientName: string;
+  recipientPhone: string;
+  address: string;
+  latitude?: number;
+  longitude?: number;
+  mapsUrl?: string;
+  requestedDeliveryDate: string; // นัดส่งคนละวันได้ เช่น "2026-12-16" หรือ "2026-12-16 ช่วงเช้า (ก่อนเที่ยง)"
+  items: OrderItem[];
+  freebies?: FreebieItem[];
+  collectAmount?: number; // ยอดเก็บเงิน ณ จุดนี้ (บาท)
+  isPaymentCollector?: boolean; // true หากเป็นจุดเก็บเงิน
+  note?: string;
+  status?: OrderStatus;
+  deliveryDriverName?: string;
+  deliveryVehicle?: string;
+  deliveryPlanDate?: string;
+  isAssignedToTruck?: boolean;
+}
+
 export interface Order {
   id: string;
   orderNumber: string;
@@ -123,6 +148,10 @@ export interface Order {
   billNumber?: string; // หมายเลขบิลสำหรับงานเซลล์และงานพ่วง
   deliveryPlanDate?: string; // วันที่ในแผนจัดส่ง (YYYY-MM-DD) จาก Total_DB_Online
   isAssignedToTruck?: boolean; // true เมื่อจัดลงรถในแผนจัดส่งแล้ว (ไม่ใช่ รอจัดแผน / งานพ่วงรอรับ)
+  deliveryMode?: 'single' | 'multi_drop'; // ส่งจุดเดียว หรือ ส่งหลายจุด
+  paymentCollectionMode?: MultiDropPaymentMode; // 'split' (แยกเก็บ) | 'lump_sum' (เก็บรวมจุดเดียว)
+  lumpSumStopNumber?: number; // หมายเลขจุดส่งที่เก็บเงินรวมทั้งบิล (เมื่อเลือก lump_sum)
+  deliveryStops?: OrderDeliveryStop[]; // รายการจุดส่งย่อยทั้งหมด (เมื่อ deliveryMode === 'multi_drop')
 }
 
 export interface TaxInvoiceDetails {
@@ -311,6 +340,7 @@ export interface StaffUser {
   createdAt?: string;
   lastLogin?: string;
   password?: string;
+  hasPassword?: boolean; // แสดงสถานะว่าตั้งรหัสผ่านใน Supabase แล้วโดยไม่ส่งค่าแฮชกลับมาที่เบราว์เซอร์
   permissionOverrides?: UserPermissionOverrides;
   teamGroup?: TeamGroup;
   secondaryRoles?: StaffRole[]; // บทบาทรอง / ตำแหน่งควบ เช่น หัวหน้างาน (Motocycle) ควบ พนักงานขาย (Pre-Order)

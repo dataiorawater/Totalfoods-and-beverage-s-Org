@@ -1,5 +1,14 @@
 // Online order CSV & Excel parsing, SKU pack multiplier, Mon-Sat SLA, and Auto-Routing utilities
-import { FleetVehicle, FreebieItem, Order, OrderItem, Product, StaffUser } from '../types';
+import {
+  FleetVehicle,
+  FreebieItem,
+  MultiDropPaymentMode,
+  Order,
+  OrderDeliveryStop,
+  OrderItem,
+  Product,
+  StaffUser,
+} from '../types';
 import { normalizeThaiPhone } from './phoneUtils';
 import { CarryoverMeta, parseCarryoverMeta } from './carryoverUtils';
 import { parseUrgentCancelMeta } from './urgentCancelUtils';
@@ -3638,9 +3647,244 @@ function resolveCatalogSkuForSalesItem(
   return '';
 }
 
+export interface MultiDropTagMeta {
+  parentOrderNumber: string;
+  stopNumber: number;
+  totalStops: number;
+  paymentCollectionMode: MultiDropPaymentMode;
+  lumpSumStopNumber?: number;
+  parentCustomerName?: string;
+}
+
+export interface MultiDropStopPinPayload {
+  addressQuery: string;
+  lat: number;
+  lng: number;
+  formattedAddress: string;
+}
+
+export function buildMultiDropStopOrderNumber(parentOrderNumber: string, stopNumber: number): string {
+  return `${String(parentOrderNumber || '').trim()}-D${Math.max(1, Math.floor(stopNumber || 1))}`;
+}
+
 /**
- * Converts a Sales Motocycle order (including paid items AND freebies) into OnlineDeliveryPlan rows
- * with distinct freebie SKU keys so dedup never collides while pack totals stay 100% accurate.
+ * Returns true if `rowOrderNumber` is either the exact parent order number
+ * OR one of its multi-drop stop order numbers (`PARENT-D1`, `PARENT-D2`, or truck-split `PARENT-D1-1`).
+ */
+export function isOrderRowBelongingToSalesOrder(
+  rowOrderNumber: string,
+  parentOrderNumber: string
+): boolean {
+  const rowNorm = String(rowOrderNumber || '').trim().toUpperCase();
+  const parentNorm = String(parentOrderNumber || '').trim().toUpperCase();
+  if (!rowNorm || !parentNorm) return false;
+  if (rowNorm === parentNorm) return true;
+  if (!rowNorm.startsWith(`${parentNorm}-D`)) return false;
+  const suffix = rowNorm.slice(parentNorm.length);
+  return /^-D\d+(?:-\d+)?$/i.test(suffix);
+}
+
+export function extractParentOrderNumberFromStop(orderNumber?: string): string {
+  const clean = String(orderNumber || '').trim();
+  const match = clean.match(/^(.+?)-D\d+(?:-\d+)?$/i);
+  return match ? match[1].trim() : clean;
+}
+
+export function buildMultiDropTag(meta: MultiDropTagMeta): string {
+  const safeParent = String(meta.parentOrderNumber || '').replace(/[\|\[\]]/g, '').trim();
+  const safeCust = String(meta.parentCustomerName || '').replace(/[\|\[\]]/g, '').trim().slice(0, 80);
+  const payPart =
+    meta.paymentCollectionMode === 'lump_sum'
+      ? `lump_sum@${Math.max(1, Math.floor(meta.lumpSumStopNumber || 1))}`
+      : 'split';
+  const parts = [
+    `หลายจุด:${safeParent}`,
+    `จุด:${Math.max(1, meta.stopNumber)}/${Math.max(1, meta.totalStops)}`,
+    `เก็บ:${payPart}`,
+  ];
+  if (safeCust) {
+    parts.push(`ลูกค้าแม่:${safeCust}`);
+  }
+  return `[${parts.join('|')}]`;
+}
+
+export function parseMultiDropMeta(sellerNote?: string): MultiDropTagMeta | null {
+  const text = String(sellerNote || '');
+  const match = text.match(/\[หลายจุด:([^\]]+)\]/);
+  if (!match || !match[1]) return null;
+  const tokens = match[1].split('|');
+  const parentOrderNumber = String(tokens[0] || '').trim();
+  if (!parentOrderNumber) return null;
+
+  let stopNumber = 1;
+  let totalStops = 2;
+  let paymentCollectionMode: MultiDropPaymentMode = 'split';
+  let lumpSumStopNumber: number | undefined;
+  let parentCustomerName: string | undefined;
+
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = tokens[i].trim();
+    if (t.startsWith('จุด:')) {
+      const m = t.slice(4).match(/^(\d+)\/(\d+)$/);
+      if (m) {
+        stopNumber = Math.max(1, parseInt(m[1], 10));
+        totalStops = Math.max(stopNumber, parseInt(m[2], 10));
+      }
+    } else if (t.startsWith('เก็บ:')) {
+      const val = t.slice(5).trim();
+      if (val.startsWith('lump_sum')) {
+        paymentCollectionMode = 'lump_sum';
+        const atMatch = val.match(/@(\d+)/);
+        lumpSumStopNumber = atMatch ? Math.max(1, parseInt(atMatch[1], 10)) : 1;
+      } else {
+        paymentCollectionMode = 'split';
+      }
+    } else if (t.startsWith('ลูกค้าแม่:')) {
+      parentCustomerName = t.slice(10).trim() || undefined;
+    }
+  }
+
+  return {
+    parentOrderNumber,
+    stopNumber,
+    totalStops,
+    paymentCollectionMode,
+    lumpSumStopNumber,
+    parentCustomerName,
+  };
+}
+
+export function stripMultiDropTagsFromSellerNote(sellerNote?: string): string {
+  return String(sellerNote || '')
+    .replace(/\[หลายจุด:[^\]]+\]/g, '')
+    .replace(/\[พิกัดจุด:[^\]]+\]/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+export function parseStopCoordsFromSellerNote(
+  sellerNote?: string
+): { latitude?: number; longitude?: number } {
+  const m = String(sellerNote || '').match(/\[พิกัดจุด:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\]/);
+  if (!m) return {};
+  const lat = Number(m[1]);
+  const lng = Number(m[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return {};
+  return { latitude: lat, longitude: lng };
+}
+
+/**
+ * Computes exact per-stop discount and payment collection amounts for a Multi-Drop order,
+ * supporting both 'split' (proportional per stop) and 'lump_sum' (100% at one chosen stop).
+ */
+export function computeMultiDropStopCollections(
+  stops: Pick<OrderDeliveryStop, 'stopNumber' | 'items'>[],
+  orderDiscount: number,
+  paymentCollectionMode: MultiDropPaymentMode = 'split',
+  lumpSumStopNumber = 1
+): Array<{
+  stopNumber: number;
+  grossAmount: number;
+  allocatedDiscount: number;
+  collectAmount: number;
+  isPaymentCollector: boolean;
+}> {
+  const safeDiscount = Math.max(0, Number(orderDiscount) || 0);
+  const grossList = stops.map((s) =>
+    Math.round(
+      (s.items || []).reduce(
+        (sum, it) =>
+          sum + Math.max(0, Number(it.quantity) || 0) * Math.max(0, Number(it.unitPrice) || 0),
+        0
+      ) * 100
+    ) / 100
+  );
+  const totalGross = Math.round(grossList.reduce((a, b) => a + b, 0) * 100) / 100;
+  const totalNet = Math.max(0, Math.round((totalGross - safeDiscount) * 100) / 100);
+
+  if (paymentCollectionMode === 'lump_sum') {
+    const validStopNums = new Set(stops.map((s) => s.stopNumber));
+    const targetCollector = validStopNums.has(lumpSumStopNumber)
+      ? lumpSumStopNumber
+      : stops[0]?.stopNumber || 1;
+    return stops.map((s, idx) => {
+      const isCollector = s.stopNumber === targetCollector;
+      return {
+        stopNumber: s.stopNumber,
+        grossAmount: grossList[idx],
+        allocatedDiscount: isCollector ? safeDiscount : 0,
+        collectAmount: isCollector ? totalNet : 0,
+        isPaymentCollector: isCollector,
+      };
+    });
+  }
+
+  // Split payment mode: distribute discount proportionally across stops so sum === orderNet
+  let remainingDiscount = safeDiscount;
+  return stops.map((s, idx) => {
+    const gross = grossList[idx];
+    let allocDisc = 0;
+    if (safeDiscount > 0 && totalGross > 0) {
+      if (idx === stops.length - 1) {
+        allocDisc = Math.max(0, Math.round(remainingDiscount * 100) / 100);
+      } else {
+        allocDisc = Math.min(
+          remainingDiscount,
+          Math.round(((safeDiscount * gross) / totalGross) * 100) / 100
+        );
+        remainingDiscount = Math.max(0, Math.round((remainingDiscount - allocDisc) * 100) / 100);
+      }
+    }
+    const collect = Math.max(0, Math.round((gross - allocDisc) * 100) / 100);
+    return {
+      stopNumber: s.stopNumber,
+      grossAmount: gross,
+      allocatedDiscount: allocDisc,
+      collectAmount: collect,
+      isPaymentCollector: true,
+    };
+  });
+}
+
+function parseDeliveryDateAndSlot(
+  rawDeliveryDate: string,
+  fallbackCreatedAt?: string
+): { planDate: string; timeSlotPart: string } {
+  const clean = String(rawDeliveryDate || '').trim();
+  let parsedPlanDate = '';
+  let timeSlotPart = '';
+  const isoMatch = clean.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+  const dmyMatch = clean.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\b/);
+  if (isoMatch) {
+    let y = parseInt(isoMatch[1], 10);
+    if (y > 2400) y -= 543;
+    const m = String(parseInt(isoMatch[2], 10)).padStart(2, '0');
+    const d = String(parseInt(isoMatch[3], 10)).padStart(2, '0');
+    parsedPlanDate = `${y}-${m}-${d}`;
+    timeSlotPart = clean.replace(isoMatch[0], '').trim();
+  } else if (dmyMatch) {
+    const d = String(parseInt(dmyMatch[1], 10)).padStart(2, '0');
+    const m = String(parseInt(dmyMatch[2], 10)).padStart(2, '0');
+    let y = parseInt(dmyMatch[3], 10);
+    if (y > 2400) y -= 543;
+    parsedPlanDate = `${y}-${m}-${d}`;
+    timeSlotPart = clean.replace(dmyMatch[0], '').trim();
+  } else {
+    const createdIsoMatch = String(fallbackCreatedAt || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
+    parsedPlanDate = createdIsoMatch ? createdIsoMatch[1] : getLocalIsoDateToday();
+    timeSlotPart = clean;
+  }
+  return {
+    planDate: parsedPlanDate || getLocalIsoDateToday(),
+    timeSlotPart,
+  };
+}
+
+/**
+ * Converts a Sales order (single-drop OR multi-drop, including paid items AND freebies)
+ * into `OnlineDeliveryPlan` / `SalesDeliveryPlan` rows with distinct freebie SKU keys.
+ * For multi-drop orders, emits independent delivery stop jobs (`ORD-xxx-D1`, `-D2`, ...)
+ * each with its own delivery date, recipient, address, items, GPS pin, and payment collection tag.
  */
 export function buildOnlineDeliveryPlanRowsFromSalesOrder(
   order: Order,
@@ -3652,68 +3896,11 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
   postalCode: string;
   city: string;
   addressQuery: string;
+  stopPins?: MultiDropStopPinPayload[];
 } {
   const effectivePlatform = options?.platformOverride || SALES_MOTOCYCLE_PLATFORM;
   const fallbackSkuPrefix =
     effectivePlatform === SALES_PREORDER_PLATFORM ? 'PO' : 'MC';
-  const rawDeliveryDate = String(order.requestedDeliveryDate || '').trim();
-  let parsedPlanDate = '';
-  let timeSlotPart = '';
-  const isoMatch = rawDeliveryDate.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
-  const dmyMatch = rawDeliveryDate.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\b/);
-  if (isoMatch) {
-    let y = parseInt(isoMatch[1], 10);
-    if (y > 2400) y -= 543;
-    const m = String(parseInt(isoMatch[2], 10)).padStart(2, '0');
-    const d = String(parseInt(isoMatch[3], 10)).padStart(2, '0');
-    parsedPlanDate = `${y}-${m}-${d}`;
-    timeSlotPart = rawDeliveryDate.replace(isoMatch[0], '').trim();
-  } else if (dmyMatch) {
-    const d = String(parseInt(dmyMatch[1], 10)).padStart(2, '0');
-    const m = String(parseInt(dmyMatch[2], 10)).padStart(2, '0');
-    let y = parseInt(dmyMatch[3], 10);
-    if (y > 2400) y -= 543;
-    parsedPlanDate = `${y}-${m}-${d}`;
-    timeSlotPart = rawDeliveryDate.replace(dmyMatch[0], '').trim();
-  } else {
-    const createdIsoMatch = String(order.createdAt || '').match(/\b(\d{4}-\d{2}-\d{2})\b/);
-    parsedPlanDate = createdIsoMatch ? createdIsoMatch[1] : getLocalIsoDateToday();
-    timeSlotPart = rawDeliveryDate;
-  }
-  const planDate = parsedPlanDate || getLocalIsoDateToday();
-
-  const rawAddress = String(order.location?.address || '').trim();
-  const postalCode =
-    String(options?.postalCodeOverride || '').replace(/\D/g, '').slice(0, 5) ||
-    extractThaiPostalCodeFromText(rawAddress);
-  const city =
-    String(options?.cityOverride || '').trim() ||
-    extractThaiDistrictFromText(rawAddress);
-  const fullAddress =
-    postalCode && rawAddress && !rawAddress.includes(postalCode)
-      ? `${rawAddress} ${postalCode}`
-      : rawAddress || (postalCode ? `รหัสไปรษณีย์ ${postalCode}` : '');
-
-  const cleanPhone = normalizeThaiPhone(order.customerPhone || '');
-  const netAmt = Number(order.netAmount) || 0;
-  const paymentTag =
-    order.paymentMethod === 'cash'
-      ? `[เงินสด ฿${netAmt.toLocaleString()}]`
-      : order.paymentMethod === 'credit'
-        ? `[เครดิต ฿${netAmt.toLocaleString()}]`
-        : `[โอนเงินเข้าบัญชี ฿${netAmt.toLocaleString()}]`;
-
-  const cleanOrderNoteWithoutPaymentPrefix = String(order.note || '')
-    .trim()
-    .replace(/^(?:โอนเงินเข้าบัญชี|โอนเงินแล้ว|เก็บเงินสดหน้างาน|เงินสด)(?:\s*[·\-:|]\s*|\s+|$)/, '')
-    .trim();
-
-  const buyerNoteParts = [
-    paymentTag,
-    timeSlotPart,
-    cleanOrderNoteWithoutPaymentPrefix,
-  ].filter(Boolean);
-  const buyerNote = buyerNoteParts.join(' ');
 
   const taxInvoiceNoteTag = order.requireTaxInvoice
     ? order.taxInvoiceDetails?.companyName || order.taxInvoiceDetails?.taxId
@@ -3732,8 +3919,311 @@ export function buildOnlineDeliveryPlanRowsFromSalesOrder(
   ].filter(Boolean);
   const baseSellerNote = baseSellerNoteParts.join(' · ');
   const discountVal = Math.max(0, Number(order.discount) || 0);
-
   const orderTime = formatThaiOrderTimeShort(order.createdAt);
+
+  const cleanOrderNoteWithoutPaymentPrefix = String(order.note || '')
+    .trim()
+    .replace(/^(?:โอนเงินเข้าบัญชี|โอนเงินแล้ว|เก็บเงินสดหน้างาน|เงินสด|เครดิต)(?:\s*[·\-:|]\s*|\s+|$)/, '')
+    .trim();
+
+  const paymentMethodWord =
+    order.paymentMethod === 'cash'
+      ? 'เงินสด'
+      : order.paymentMethod === 'credit'
+        ? 'เครดิต'
+        : 'โอนเงินเข้าบัญชี';
+
+  // === MULTI-DROP ORDER PATH ===
+  const hasMultiDropStops =
+    order.deliveryMode === 'multi_drop' &&
+    Array.isArray(order.deliveryStops) &&
+    order.deliveryStops.length >= 2;
+
+  if (hasMultiDropStops) {
+    const sortedStops = [...(order.deliveryStops || [])].sort(
+      (a, b) => (a.stopNumber || 0) - (b.stopNumber || 0)
+    );
+    const totalStops = sortedStops.length;
+    const collectionMode: MultiDropPaymentMode = order.paymentCollectionMode || 'split';
+    const lumpSumStop = Math.max(1, Math.floor(order.lumpSumStopNumber || 1));
+    const allocations = computeMultiDropStopCollections(
+      sortedStops,
+      discountVal,
+      collectionMode,
+      lumpSumStop
+    );
+
+    const allRows: OnlineOrderRawRow[] = [];
+    const stopPins: MultiDropStopPinPayload[] = [];
+    let earliestPlanDate = '';
+    let firstPostalCode = '';
+    let firstCity = '';
+    let firstAddressQuery = '';
+
+    sortedStops.forEach((stop, stopIdx) => {
+      const stopNumber = stop.stopNumber || stopIdx + 1;
+      const stopOrderNumber = buildMultiDropStopOrderNumber(order.orderNumber, stopNumber);
+      const alloc = allocations[stopIdx] || {
+        stopNumber,
+        grossAmount: 0,
+        allocatedDiscount: 0,
+        collectAmount: 0,
+        isPaymentCollector: true,
+      };
+
+      const { planDate: stopPlanDate, timeSlotPart: stopTimeSlot } = parseDeliveryDateAndSlot(
+        stop.requestedDeliveryDate || order.requestedDeliveryDate || '',
+        order.createdAt
+      );
+      if (!earliestPlanDate || stopPlanDate < earliestPlanDate) {
+        earliestPlanDate = stopPlanDate;
+      }
+
+      const rawStopAddr = String(stop.address || order.location?.address || '').trim();
+      const stopPostal = extractThaiPostalCodeFromText(rawStopAddr);
+      const stopCity = extractThaiDistrictFromText(rawStopAddr);
+      const stopFullAddress =
+        stopPostal && rawStopAddr && !rawStopAddr.includes(stopPostal)
+          ? `${rawStopAddr} ${stopPostal}`
+          : rawStopAddr || (stopPostal ? `รหัสไปรษณีย์ ${stopPostal}` : '');
+      const stopIsMasked = !stopPostal || stopPostal.length !== 5;
+      const stopPhone = normalizeThaiPhone(stop.recipientPhone || order.customerPhone || '');
+
+      const cleanAddrForPin = stopFullAddress.replace(/\*+/g, '').replace(/\s+/g, ' ').trim();
+      const pinParts: string[] = [];
+      if (cleanAddrForPin.length >= 6) {
+        pinParts.push(cleanAddrForPin);
+        if (stopCity && !cleanAddrForPin.includes(stopCity)) pinParts.push(stopCity);
+        if (stopPostal && !cleanAddrForPin.includes(stopPostal)) pinParts.push(stopPostal);
+      } else {
+        if (stopCity) pinParts.push(stopCity);
+        if (stopPostal) pinParts.push(stopPostal);
+      }
+      const stopAddressQuery = pinParts.join(' ');
+      if (stopIdx === 0) {
+        firstPostalCode = stopPostal;
+        firstCity = stopCity;
+        firstAddressQuery = stopAddressQuery;
+      }
+
+      if (
+        stopAddressQuery &&
+        typeof stop.latitude === 'number' &&
+        typeof stop.longitude === 'number' &&
+        Number.isFinite(stop.latitude) &&
+        Number.isFinite(stop.longitude) &&
+        (Math.abs(stop.latitude) > 0.001 || Math.abs(stop.longitude) > 0.001)
+      ) {
+        stopPins.push({
+          addressQuery: stopAddressQuery,
+          lat: stop.latitude,
+          lng: stop.longitude,
+          formattedAddress: stop.address || stopAddressQuery,
+        });
+      }
+
+      // Build stop-specific payment tag (split vs lump-sum)
+      let stopPaymentTag = '';
+      if (collectionMode === 'lump_sum') {
+        if (alloc.isPaymentCollector) {
+          stopPaymentTag = `[${paymentMethodWord} ฿${alloc.collectAmount.toLocaleString()}] [เก็บรวมทั้งบิลที่จุดนี้ · จุด ${stopNumber}/${totalStops}]`;
+        } else {
+          stopPaymentTag = `[${paymentMethodWord} ฿0] [เก็บเงินรวมที่จุด ${lumpSumStop} แล้ว · จุด ${stopNumber}/${totalStops}]`;
+        }
+      } else {
+        stopPaymentTag = `[${paymentMethodWord} ฿${alloc.collectAmount.toLocaleString()}] [แยกเก็บ · จุด ${stopNumber}/${totalStops}]`;
+      }
+
+      const stopNoteClean = String(stop.note || '').trim();
+      const stopBuyerNote = [
+        stopPaymentTag,
+        stopTimeSlot,
+        stopNoteClean || cleanOrderNoteWithoutPaymentPrefix,
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const multiDropTag = buildMultiDropTag({
+        parentOrderNumber: order.orderNumber,
+        stopNumber,
+        totalStops,
+        paymentCollectionMode: collectionMode,
+        lumpSumStopNumber: collectionMode === 'lump_sum' ? lumpSumStop : undefined,
+        parentCustomerName: order.customerName,
+      });
+      const coordTag =
+        typeof stop.latitude === 'number' &&
+        typeof stop.longitude === 'number' &&
+        Number.isFinite(stop.latitude) &&
+        Number.isFinite(stop.longitude)
+          ? `[พิกัดจุด:${stop.latitude.toFixed(6)},${stop.longitude.toFixed(6)}]`
+          : '';
+      const stopBaseSellerNote = [baseSellerNote, multiDropTag, coordTag].filter(Boolean).join(' ');
+
+      const stopDeliveryStatus = mapSalesStatusToOnlineStatus(stop.status || order.status);
+      const usedSkuCounter = new Map<string, number>();
+      const makeUniqueSku = (rawSku: string, fallbackPrefix: string, isFreebie: boolean): string => {
+        const base = (rawSku || fallbackPrefix).trim().toUpperCase();
+        const tagged = isFreebie ? (base.endsWith('-FREE') ? base : `${base}-FREE`) : base;
+        const count = (usedSkuCounter.get(tagged) || 0) + 1;
+        usedSkuCounter.set(tagged, count);
+        return count > 1 ? `${tagged}-${count}` : tagged;
+      };
+
+      const stopItems = (stop.items || []).filter((it) => Number(it.quantity) > 0);
+      const stopFreebies = (stop.freebies || []).filter((fb) => Number(fb.quantity) > 0);
+      let stampedDiscountForStop = false;
+
+      stopItems.forEach((item, idx) => {
+        const qty = Math.max(1, Number(item.quantity) || 1);
+        const unitPrice = Math.max(0, Number(item.unitPrice) || 0);
+        const catalogSku = resolveCatalogSkuForSalesItem(products, item.productId, item.name);
+        const sku = makeUniqueSku(catalogSku, `${fallbackSkuPrefix}-ITEM-${idx + 1}`, false);
+        const itemSellerTags: string[] = [stopBaseSellerNote];
+        if (unitPrice > 0) itemSellerTags.push(`[ราคา@${unitPrice}]`);
+        if (!stampedDiscountForStop && alloc.allocatedDiscount > 0) {
+          itemSellerTags.push(`[ส่วนลด@${alloc.allocatedDiscount}]`);
+          stampedDiscountForStop = true;
+        }
+        allRows.push(
+          enrichOnlineOrderRow({
+            rowIndex: allRows.length + 1,
+            planDate: stopPlanDate,
+            orderNumber: stopOrderNumber,
+            platform: effectivePlatform,
+            recipientName: stop.recipientName || order.customerName || 'ลูกค้า',
+            phone: stopPhone,
+            rawPhone: stop.recipientPhone || order.customerPhone || '',
+            address: stopFullAddress,
+            city: stopCity,
+            postalCode: stopIsMasked ? 'UNKNOWN' : stopPostal,
+            rawPostalCode: stopPostal,
+            isMasked: stopIsMasked,
+            productName: item.name || 'สินค้า',
+            sku,
+            quantity: qty,
+            buyerNote: stopBuyerNote,
+            sellerNote: itemSellerTags.filter(Boolean).join(' '),
+            orderTime,
+            assignedRoute: stop.deliveryVehicle || '',
+            assignedDriver: stop.deliveryDriverName || '',
+            deliveryStatus: stopDeliveryStatus,
+            updatedAt: order.updatedAt || new Date().toISOString(),
+            source: 'sheets',
+            billNumber: String(order.billNumber || '').trim(),
+          })
+        );
+      });
+
+      stopFreebies.forEach((freebie, idx) => {
+        const qty = Math.max(1, Number(freebie.quantity) || 1);
+        const catalogSku = resolveCatalogSkuForSalesItem(products, freebie.productId, freebie.name);
+        const sku = makeUniqueSku(catalogSku, `${fallbackSkuPrefix}-FREE-${idx + 1}`, true);
+        const cleanFreebieName = String(freebie.name || 'ของแถม')
+          .replace(/^\[(?:แถมฟรี|ของแถม)\]\s*/i, '')
+          .trim();
+        allRows.push(
+          enrichOnlineOrderRow({
+            rowIndex: allRows.length + 1,
+            planDate: stopPlanDate,
+            orderNumber: stopOrderNumber,
+            platform: effectivePlatform,
+            recipientName: stop.recipientName || order.customerName || 'ลูกค้า',
+            phone: stopPhone,
+            rawPhone: stop.recipientPhone || order.customerPhone || '',
+            address: stopFullAddress,
+            city: stopCity,
+            postalCode: stopIsMasked ? 'UNKNOWN' : stopPostal,
+            rawPostalCode: stopPostal,
+            isMasked: stopIsMasked,
+            productName: `[ของแถม] ${cleanFreebieName}`,
+            sku,
+            quantity: qty,
+            buyerNote: stopBuyerNote,
+            sellerNote: stopBaseSellerNote,
+            orderTime,
+            assignedRoute: stop.deliveryVehicle || '',
+            assignedDriver: stop.deliveryDriverName || '',
+            deliveryStatus: stopDeliveryStatus,
+            updatedAt: order.updatedAt || new Date().toISOString(),
+            source: 'sheets',
+            billNumber: String(order.billNumber || '').trim(),
+          })
+        );
+      });
+
+      if (stopItems.length === 0 && stopFreebies.length === 0) {
+        const fallbackSku = makeUniqueSku('', `${fallbackSkuPrefix}-ITEM-1`, false);
+        allRows.push(
+          enrichOnlineOrderRow({
+            rowIndex: allRows.length + 1,
+            planDate: stopPlanDate,
+            orderNumber: stopOrderNumber,
+            platform: effectivePlatform,
+            recipientName: stop.recipientName || order.customerName || 'ลูกค้า',
+            phone: stopPhone,
+            rawPhone: stop.recipientPhone || order.customerPhone || '',
+            address: stopFullAddress,
+            city: stopCity,
+            postalCode: stopIsMasked ? 'UNKNOWN' : stopPostal,
+            rawPostalCode: stopPostal,
+            isMasked: stopIsMasked,
+            productName: 'รายการสินค้า (ตรวจสอบในบิล)',
+            sku: fallbackSku,
+            quantity: 1,
+            buyerNote: stopBuyerNote,
+            sellerNote: stopBaseSellerNote,
+            orderTime,
+            assignedRoute: stop.deliveryVehicle || '',
+            assignedDriver: stop.deliveryDriverName || '',
+            deliveryStatus: stopDeliveryStatus,
+            updatedAt: order.updatedAt || new Date().toISOString(),
+            source: 'sheets',
+            billNumber: String(order.billNumber || '').trim(),
+          })
+        );
+      }
+    });
+
+    return {
+      planDate: earliestPlanDate || getLocalIsoDateToday(),
+      rows: allRows,
+      postalCode: firstPostalCode,
+      city: firstCity,
+      addressQuery: firstAddressQuery,
+      stopPins,
+    };
+  }
+
+  // === SINGLE-DROP ORDER PATH (100% unchanged) ===
+  const { planDate, timeSlotPart } = parseDeliveryDateAndSlot(
+    order.requestedDeliveryDate || '',
+    order.createdAt
+  );
+
+  const rawAddress = String(order.location?.address || '').trim();
+  const postalCode =
+    String(options?.postalCodeOverride || '').replace(/\D/g, '').slice(0, 5) ||
+    extractThaiPostalCodeFromText(rawAddress);
+  const city =
+    String(options?.cityOverride || '').trim() ||
+    extractThaiDistrictFromText(rawAddress);
+  const fullAddress =
+    postalCode && rawAddress && !rawAddress.includes(postalCode)
+      ? `${rawAddress} ${postalCode}`
+      : rawAddress || (postalCode ? `รหัสไปรษณีย์ ${postalCode}` : '');
+
+  const cleanPhone = normalizeThaiPhone(order.customerPhone || '');
+  const netAmt = Number(order.netAmount) || 0;
+  const paymentTag = `[${paymentMethodWord} ฿${netAmt.toLocaleString()}]`;
+
+  const buyerNoteParts = [
+    paymentTag,
+    timeSlotPart,
+    cleanOrderNoteWithoutPaymentPrefix,
+  ].filter(Boolean);
+  const buyerNote = buyerNoteParts.join(' ');
+
   const deliveryStatus = mapSalesStatusToOnlineStatus(order.status);
   const isMasked = !postalCode || postalCode.length !== 5;
 
@@ -4048,6 +4538,12 @@ function parsePaymentAndNoteFromBuyerNote(buyerNote?: string): {
     }
   }
 
+  // Strip multi-drop collection indicator tags from buyerNote so cleanNote stays clean on edit
+  text = text
+    .replace(/\[(?:แยกเก็บ|เก็บรวมทั้งบิลที่จุดนี้|เก็บเงินรวมที่จุด\s*\d+\s*แล้ว)[^\]]*\]/g, '')
+    .replace(/\[จุด\s*\d+\/\d+\]/g, '')
+    .trim();
+
   return {
     paymentMethod,
     taggedNetAmount,
@@ -4104,19 +4600,397 @@ export function buildSalesOrdersFromOnlineDeliveryPlanRows(
   );
   if (salesRows.length === 0) return [];
 
-  // Group by normalized orderNumber
-  const byOrderKey = new Map<string, OnlineOrderRawRow[]>();
+  // Group by normalized parent order number (grouping multi-drop stops together under their parent bill)
+  const byParentOrderKey = new Map<string, { rows: OnlineOrderRawRow[]; isMultiDrop: boolean }>();
   for (const row of salesRows) {
-    const key = String(row.orderNumber || '').trim().toUpperCase();
+    const multiMeta = parseMultiDropMeta(row.sellerNote);
+    const rawOrderNo = String(row.orderNumber || '').trim();
+    const key = multiMeta
+      ? multiMeta.parentOrderNumber.trim().toUpperCase()
+      : rawOrderNo.toUpperCase();
     if (!key) continue;
-    const list = byOrderKey.get(key) || [];
-    list.push(row);
-    byOrderKey.set(key, list);
+    const existing = byParentOrderKey.get(key) || { rows: [], isMultiDrop: false };
+    existing.rows.push(row);
+    if (multiMeta) existing.isMultiDrop = true;
+    byParentOrderKey.set(key, existing);
   }
 
   const reconstructed: Order[] = [];
 
-  for (const [orderKey, allRowsForOrder] of byOrderKey.entries()) {
+  for (const [orderKey, groupEntry] of byParentOrderKey.entries()) {
+    const allRowsForOrder = groupEntry.rows;
+
+    // === MULTI-DROP PARENT RECONSTRUCTION ===
+    if (groupEntry.isMultiDrop) {
+      // Sub-group by individual stop orderNumber / stopNumber
+      const stopBuckets = new Map<
+        number,
+        { stopNumber: number; rows: OnlineOrderRawRow[]; meta: MultiDropTagMeta | null }
+      >();
+
+      let detectedPaymentMode: MultiDropPaymentMode = 'split';
+      let detectedLumpSumStop: number | undefined;
+      let detectedParentCustomerName = '';
+      let detectedParentOrderNumber = orderKey;
+
+      for (const row of allRowsForOrder) {
+        const meta = parseMultiDropMeta(row.sellerNote);
+        if (meta) {
+          detectedParentOrderNumber = meta.parentOrderNumber;
+          detectedPaymentMode = meta.paymentCollectionMode;
+          if (meta.lumpSumStopNumber) detectedLumpSumStop = meta.lumpSumStopNumber;
+          if (meta.parentCustomerName && !detectedParentCustomerName) {
+            detectedParentCustomerName = meta.parentCustomerName;
+          }
+        }
+        const stopNum = meta?.stopNumber || 1;
+        const bucket = stopBuckets.get(stopNum) || { stopNumber: stopNum, rows: [], meta };
+        bucket.rows.push(row);
+        if (meta && !bucket.meta) bucket.meta = meta;
+        stopBuckets.set(stopNum, bucket);
+      }
+
+      const sortedBuckets = Array.from(stopBuckets.values()).sort(
+        (a, b) => a.stopNumber - b.stopNumber
+      );
+
+      const deliveryStops: OrderDeliveryStop[] = [];
+      const mergedItemsMap = new Map<string, OrderItem>();
+      const mergedFreebiesMap = new Map<string, FreebieItem>();
+      let totalDiscountAcrossStops = 0;
+      let earliestPlanDate = '';
+      let latestUpdatedAt = '';
+      let parentPrimaryRow: OnlineOrderRawRow | null = null;
+      const allActiveStopRows: OnlineOrderRawRow[] = [];
+
+      for (const bucket of sortedBuckets) {
+        // Keep only latest planDate for this specific stop (avoids rollover double counting)
+        let stopLatestPlanDate = '';
+        for (const r of bucket.rows) {
+          const pd = String(r.planDate || '').trim();
+          if (pd > stopLatestPlanDate) stopLatestPlanDate = pd;
+        }
+        const stopRows = stopLatestPlanDate
+          ? bucket.rows.filter((r) => String(r.planDate || '').trim() === stopLatestPlanDate)
+          : bucket.rows;
+        const stopPrimary = stopRows[0];
+        if (!stopPrimary) continue;
+        if (!parentPrimaryRow) parentPrimaryRow = stopPrimary;
+        allActiveStopRows.push(...stopRows);
+
+        if (stopLatestPlanDate && (!earliestPlanDate || stopLatestPlanDate < earliestPlanDate)) {
+          earliestPlanDate = stopLatestPlanDate;
+        }
+        if (stopPrimary.updatedAt && stopPrimary.updatedAt > latestUpdatedAt) {
+          latestUpdatedAt = stopPrimary.updatedAt;
+        }
+
+        let stopOnlineStatus: OnlineDeliveryStatus = stopPrimary.deliveryStatus || 'pending';
+        if (stopRows.some((r) => r.deliveryStatus === 'completed')) {
+          stopOnlineStatus = 'completed';
+        } else if (stopRows.every((r) => r.deliveryStatus === 'cancelled')) {
+          stopOnlineStatus = 'cancelled';
+        } else if (stopRows.some((r) => r.deliveryStatus === 'delivering')) {
+          stopOnlineStatus = 'delivering';
+        } else if (stopRows.some((r) => r.deliveryStatus === 'deferred')) {
+          stopOnlineStatus = 'deferred';
+        } else if (stopRows.some((r) => r.deliveryStatus === 'carryover')) {
+          stopOnlineStatus = 'carryover';
+        }
+        const stopStatus = mapOnlineStatusToSalesStatus(stopOnlineStatus);
+
+        const stopParsedBuyer = parsePaymentAndNoteFromBuyerNote(stopPrimary.buyerNote);
+        const stopSellerCombined = stopRows.map((r) => String(r.sellerNote || '')).join(' ');
+        const stopDiscMatch = stopSellerCombined.match(/\[ส่วนลด@([\d.,]+)\]/);
+        const stopDiscount =
+          stopDiscMatch && stopDiscMatch[1]
+            ? Number(stopDiscMatch[1].replace(/,/g, '')) || 0
+            : 0;
+        totalDiscountAcrossStops =
+          Math.round((totalDiscountAcrossStops + stopDiscount) * 100) / 100;
+
+        const stopItems: OrderItem[] = [];
+        const stopFreebies: FreebieItem[] = [];
+
+        stopRows.forEach((row, idx) => {
+          const rawName = String(row.productName || '').trim();
+          const rawSku = String(row.sku || '').trim();
+          const qty = Math.max(1, Number(row.quantity) || 1);
+          const isFreebieRow =
+            /^\[(?:ของแถม|แถมฟรี)\]/i.test(rawName) || /-FREE(?:-\d+)?$/i.test(rawSku);
+          const catalogProd = resolveCatalogProductForOnlineRow(products, rawSku, rawName);
+
+          if (isFreebieRow) {
+            const cleanFreeName =
+              rawName.replace(/^\[(?:ของแถม|แถมฟรี)\]\s*/i, '').trim() || 'ของแถม';
+            const fb: FreebieItem = {
+              id: `free-${orderKey}-d${bucket.stopNumber}-${idx}`,
+              productId: catalogProd?.id,
+              name: cleanFreeName,
+              quantity: qty,
+              unit: catalogProd?.unit || 'แพค',
+            };
+            stopFreebies.push(fb);
+            const mKey = cleanFreeName.toLowerCase();
+            const existingFb = mergedFreebiesMap.get(mKey);
+            if (existingFb) {
+              existingFb.quantity += qty;
+            } else {
+              mergedFreebiesMap.set(mKey, { ...fb, id: `free-${orderKey}-${mergedFreebiesMap.size}` });
+            }
+            return;
+          }
+
+          const rowPriceMatch = String(row.sellerNote || '').match(/\[ราคา@([\d.,]+)\]/);
+          let unitPrice = 0;
+          if (rowPriceMatch && rowPriceMatch[1]) {
+            const parsedPrice = Number(rowPriceMatch[1].replace(/,/g, ''));
+            if (Number.isFinite(parsedPrice) && parsedPrice >= 0) {
+              unitPrice = parsedPrice;
+            }
+          }
+          if (unitPrice === 0 && catalogProd && Number(catalogProd.price) > 0) {
+            unitPrice = Number(catalogProd.price);
+          }
+
+          const itemObj: OrderItem = {
+            id: `item-${orderKey}-d${bucket.stopNumber}-${idx}`,
+            productId: catalogProd?.id,
+            name: rawName || catalogProd?.name || 'สินค้า',
+            quantity: qty,
+            unitPrice,
+            subtotal: Math.round(qty * unitPrice * 100) / 100,
+            unit: catalogProd?.unit || 'แพค',
+          };
+          stopItems.push(itemObj);
+
+          const mKey = `${itemObj.name.toLowerCase()}::${unitPrice}`;
+          const existingIt = mergedItemsMap.get(mKey);
+          if (existingIt) {
+            existingIt.quantity += qty;
+            existingIt.subtotal = Math.round(existingIt.quantity * existingIt.unitPrice * 100) / 100;
+          } else {
+            mergedItemsMap.set(mKey, {
+              ...itemObj,
+              id: `item-${orderKey}-${mergedItemsMap.size}`,
+            });
+          }
+        });
+
+        const stopAssignedRoute =
+          stopRows.find((r) => String(r.assignedRoute || '').trim())?.assignedRoute || '';
+        const stopAssignedDriver =
+          stopRows.find((r) => String(r.assignedDriver || '').trim())?.assignedDriver || '';
+        const stopAllUnassigned = stopRows.every((r) => isUnassignedStagingRow(r));
+        const stopAllMcInbox = stopRows.every((r) => isPendingMcInboxRow(r));
+        const stopIsAssigned =
+          !stopAllUnassigned &&
+          !stopAllMcInbox &&
+          stopOnlineStatus !== 'cancelled' &&
+          (Boolean(stopAssignedDriver.trim()) ||
+            Boolean(stopAssignedRoute.trim()) ||
+            stopOnlineStatus === 'delivering' ||
+            stopOnlineStatus === 'completed');
+
+        const coords = parseStopCoordsFromSellerNote(stopSellerCombined);
+        const stopReqDate = stopLatestPlanDate
+          ? stopParsedBuyer.timeSlot
+            ? `${stopLatestPlanDate} ${stopParsedBuyer.timeSlot}`
+            : stopLatestPlanDate
+          : '';
+
+        const stopGross =
+          Math.round(stopItems.reduce((s, it) => s + (it.subtotal || 0), 0) * 100) / 100;
+        const isCollector =
+          detectedPaymentMode === 'lump_sum'
+            ? bucket.stopNumber === (detectedLumpSumStop || 1)
+            : true;
+        const stopCollectAmt =
+          detectedPaymentMode === 'lump_sum'
+            ? isCollector
+              ? stopParsedBuyer.taggedNetAmount || Math.max(0, stopGross - stopDiscount)
+              : 0
+            : Math.max(0, Math.round((stopGross - stopDiscount) * 100) / 100);
+
+        deliveryStops.push({
+          id: `stop-${orderKey}-${bucket.stopNumber}`,
+          stopNumber: bucket.stopNumber,
+          stopOrderNumber: stopPrimary.orderNumber.trim(),
+          recipientName: stopPrimary.recipientName || detectedParentCustomerName || 'ลูกค้า',
+          recipientPhone: stopPrimary.phone || stopPrimary.rawPhone || '',
+          address: stopPrimary.address || '',
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          mapsUrl:
+            coords.latitude !== undefined && coords.longitude !== undefined
+              ? `https://maps.google.com/?q=${coords.latitude},${coords.longitude}`
+              : undefined,
+          requestedDeliveryDate: stopReqDate,
+          items: stopItems,
+          freebies: stopFreebies.length > 0 ? stopFreebies : undefined,
+          collectAmount: stopCollectAmt,
+          isPaymentCollector: isCollector,
+          note: stopParsedBuyer.cleanNote || undefined,
+          status: stopStatus,
+          deliveryDriverName: stopAssignedDriver || undefined,
+          deliveryVehicle: stopAssignedRoute || undefined,
+          deliveryPlanDate: stopLatestPlanDate || undefined,
+          isAssignedToTruck: stopIsAssigned,
+        });
+      }
+
+      if (!parentPrimaryRow || deliveryStops.length === 0) continue;
+
+      const items = Array.from(mergedItemsMap.values());
+      const freebies = Array.from(mergedFreebiesMap.values());
+      const totalAmount =
+        Math.round(items.reduce((sum, it) => sum + (it.subtotal || 0), 0) * 100) / 100;
+      const discount = totalDiscountAcrossStops;
+      const netAmount = Math.max(0, Math.round((totalAmount - discount) * 100) / 100);
+
+      // Keep lump-sum collector stop's collectAmount synced to exact parent netAmount
+      if (detectedPaymentMode === 'lump_sum') {
+        const targetCol = detectedLumpSumStop || deliveryStops[0].stopNumber;
+        deliveryStops.forEach((st) => {
+          st.isPaymentCollector = st.stopNumber === targetCol;
+          st.collectAmount = st.isPaymentCollector ? netAmount : 0;
+        });
+      }
+
+      // Aggregate parent status across all stops
+      let parentStatus: Order['status'] = 'pending';
+      if (deliveryStops.every((s) => s.status === 'completed')) {
+        parentStatus = 'completed';
+      } else if (deliveryStops.every((s) => s.status === 'cancelled')) {
+        parentStatus = 'cancelled';
+      } else if (
+        deliveryStops.some((s) => s.status === 'delivering' || s.status === 'completed')
+      ) {
+        parentStatus = 'delivering';
+      }
+
+      const combinedSellerNote = allActiveStopRows.map((r) => String(r.sellerNote || '')).join(' ');
+      const requireTaxInvoice = combinedSellerNote.includes('ขอใบกำกับภาษี');
+      let taxInvoiceDetails: Order['taxInvoiceDetails'];
+      const taxMatch = combinedSellerNote.match(/\[ขอใบกำกับภาษี:\s*([^\]]+)\]/);
+      if (taxMatch && taxMatch[1]) {
+        const inner = taxMatch[1].trim();
+        const taxIdMatch = inner.match(/TaxID:\s*([^\s\]]+)/i);
+        const branchMatch = inner.match(/สาขา:\s*([^\s\]]+)/);
+        const companyName = inner
+          .replace(/TaxID:\s*[^\s\]]+/i, '')
+          .replace(/สาขา:\s*[^\s\]]+/, '')
+          .trim();
+        taxInvoiceDetails = {
+          companyName: companyName || detectedParentCustomerName || parentPrimaryRow.recipientName || '',
+          taxId: taxIdMatch ? taxIdMatch[1].trim() : '',
+          branchType: branchMatch ? 'branch' : 'headquarters',
+          branchNumber: branchMatch ? branchMatch[1].trim() : undefined,
+          address: parentPrimaryRow.address || '',
+        };
+      }
+
+      const isMcOrder = allActiveStopRows.some((r) => isSalesMotocycleRow(r));
+      let salespersonName = '';
+      const salesMatch = combinedSellerNote.match(/เซลล์:\s*([^·\[\n]+)/);
+      if (salesMatch && salesMatch[1]) {
+        salespersonName = salesMatch[1].trim();
+      }
+      let matchedStaff: StaffUser | undefined;
+      if (salespersonName && staffList.length > 0) {
+        const normSales = salespersonName.toLowerCase();
+        matchedStaff =
+          staffList.find((u) => String(u.name || '').trim().toLowerCase() === normSales) ||
+          staffList.find(
+            (u) =>
+              String(u.name || '').trim().toLowerCase().includes(normSales) ||
+              normSales.includes(String(u.name || '').trim().toLowerCase())
+          );
+      }
+      const salesPrefix = isMcOrder ? 'mc' : 'po';
+      const salespersonId =
+        matchedStaff?.id ||
+        (salespersonName
+          ? `${salesPrefix}-sales-${salespersonName.toLowerCase().replace(/\s+/g, '-')}`
+          : `${salesPrefix}-sales-unknown`);
+      const salespersonEmail = matchedStaff?.email || '';
+      const resolvedSalespersonName =
+        matchedStaff?.name || salespersonName || (isMcOrder ? 'Sales Motocycle' : 'Sales Preorder');
+
+      const { paymentMethod, cleanNote } = parsePaymentAndNoteFromBuyerNote(
+        parentPrimaryRow.buyerNote
+      );
+      const createdAt = parseThaiOrderTimeToIso(
+        parentPrimaryRow.orderTime,
+        earliestPlanDate,
+        parentPrimaryRow.updatedAt
+      );
+      const billNumber =
+        allActiveStopRows.find((r) => String(r.billNumber || '').trim())?.billNumber?.trim() ||
+        undefined;
+      const nonCancelledStops = deliveryStops.filter((s) => s.status !== 'cancelled');
+      const allStopsAssigned =
+        nonCancelledStops.length > 0 && nonCancelledStops.every((s) => Boolean(s.isAssignedToTruck));
+
+      const payWord =
+        paymentMethod === 'cash'
+          ? 'เงินสด'
+          : paymentMethod === 'credit'
+            ? 'เครดิต'
+            : 'โอนเงินเข้าบัญชี';
+      const trimmedClean = cleanNote
+        .replace(/^(?:โอนเงินเข้าบัญชี|โอนเงินแล้ว|เก็บเงินสดหน้างาน|เงินสด|เครดิต)(?:\s*[·\-:|]\s*|\s+|$)/, '')
+        .trim();
+
+      reconstructed.push({
+        id: isMcOrder
+          ? `online-${orderKey.toLowerCase()}`
+          : `${SALES_PREORDER_ONLINE_ID_PREFIX}${orderKey.toLowerCase()}`,
+        orderNumber: detectedParentOrderNumber,
+        customerName: detectedParentCustomerName || parentPrimaryRow.recipientName || 'ลูกค้า',
+        customerPhone: parentPrimaryRow.phone || parentPrimaryRow.rawPhone || '',
+        salespersonId,
+        salespersonName: resolvedSalespersonName,
+        salespersonEmail,
+        items,
+        freebies: freebies.length > 0 ? freebies : undefined,
+        totalAmount,
+        discount,
+        netAmount,
+        paymentMethod,
+        requireTaxInvoice,
+        taxInvoiceDetails,
+        requestedDeliveryDate: earliestPlanDate || deliveryStops[0].requestedDeliveryDate,
+        note: trimmedClean ? `${payWord} · ${trimmedClean}` : payWord,
+        status: parentStatus,
+        deliveryVehicle:
+          deliveryStops.map((s) => s.deliveryVehicle).filter(Boolean).join(', ') || undefined,
+        deliveryDriverName:
+          Array.from(new Set(deliveryStops.map((s) => s.deliveryDriverName).filter(Boolean))).join(
+            ', '
+          ) || undefined,
+        billNumber,
+        deliveryPlanDate: earliestPlanDate || undefined,
+        isAssignedToTruck: allStopsAssigned,
+        salesChannel: isMcOrder ? 'motorcycle' : 'preorder',
+        location: {
+          address: deliveryStops[0].address || parentPrimaryRow.address || '',
+          latitude: deliveryStops[0].latitude,
+          longitude: deliveryStops[0].longitude,
+          mapsUrl: deliveryStops[0].mapsUrl,
+        },
+        deliveryMode: 'multi_drop',
+        paymentCollectionMode: detectedPaymentMode,
+        lumpSumStopNumber: detectedPaymentMode === 'lump_sum' ? detectedLumpSumStop || 1 : undefined,
+        deliveryStops,
+        createdAt,
+        updatedAt: latestUpdatedAt || parentPrimaryRow.updatedAt || createdAt,
+        syncedToSheets: true,
+      });
+      continue;
+    }
+
+    // === SINGLE-DROP ORDER RECONSTRUCTION (unchanged) ===
     // If historical rows exist across multiple planDates, keep only the latest planDate to avoid double-counting items
     let latestPlanDate = '';
     for (const r of allRowsForOrder) {

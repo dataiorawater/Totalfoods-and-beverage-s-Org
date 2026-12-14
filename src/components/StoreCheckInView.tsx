@@ -204,17 +204,13 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
   type CallPlanFilterMode = 'date' | 'all';
   const [callPlanMode, setCallPlanMode] = useState<CallPlanFilterMode>('date');
   const [selectedSales, setSelectedSales] = useState<string>(
-    canViewAllRoutes ? 'all' : currentUser.name
+    currentUser.name || 'all'
   );
   const [visitStatusFilter, setVisitStatusFilter] = useState<'all' | 'unvisited' | 'visited'>('unvisited');
 
-  // Keep selectedSales strictly synchronized when switching user/role
+  // Keep selectedSales locked to current user's own name by default when switching user/role
   useEffect(() => {
-    if (!canViewAllRoutes) {
-      setSelectedSales(currentUser.name);
-    } else {
-      setSelectedSales('all');
-    }
+    setSelectedSales(currentUser.name || 'all');
   }, [canViewAllRoutes, currentUser.id, currentUser.name]);
 
   const effectiveSelectedSales = canViewAllRoutes ? selectedSales : currentUser.name;
@@ -311,16 +307,12 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
   const [historyDateFilter, setHistoryDateFilter] = useState<'today' | 'week' | 'month' | 'date' | 'all'>('today');
   const [historySelectedDate, setHistorySelectedDate] = useState<string>(() => getTodayThailandDateIso());
   const [historySelectedSales, setHistorySelectedSales] = useState<string>(() =>
-    getDataScope(currentUser, 'sales') === 'own' ? currentUser.name : 'all'
+    currentUser.name || 'all'
   );
 
-  // Lock history salesperson filter to self for 'sales' role; reset to 'all' when switching away
+  // Lock history salesperson filter to self by default when switching user/role
   useEffect(() => {
-    if (isSalesRole) {
-      setHistorySelectedSales(currentUser.name);
-    } else {
-      setHistorySelectedSales('all');
-    }
+    setHistorySelectedSales(currentUser.name || 'all');
   }, [isSalesRole, currentUser.id, currentUser.name]);
 
   // Keyboard navigation for storefront photo gallery modal
@@ -645,8 +637,9 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
 
   // Sales rep filter options (scoped to team when sales scope is 'team')
   const salesOptions = useMemo(() => {
+    const salesSet = new Set<string>();
+    if (currentUser?.name) salesSet.add(currentUser.name);
     if (isTeamScope) {
-      const salesSet = new Set<string>();
       scopedTeamMembers.forEach((s) => {
         if (s.name) salesSet.add(s.name);
       });
@@ -656,19 +649,21 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
       return Array.from(salesSet).sort((a, b) => a.localeCompare(b, 'th'));
     }
     if (staffList && staffList.length > 0) {
-      return staffList
+      staffList
         .filter((s) => isUserInTeam(s, 'sales') || isUserInTeam(s, 'management'))
-        .map((s) => s.name);
+        .forEach((s) => {
+          if (s.name) salesSet.add(s.name);
+        });
+      return Array.from(salesSet).sort((a, b) => a.localeCompare(b, 'th'));
     }
-    const salesSet = new Set<string>();
     routes.forEach((r) => {
       if (r.salesrepName) salesSet.add(r.salesrepName);
     });
     customers.forEach((c) => {
       if (c.salespersonName) salesSet.add(c.salespersonName);
     });
-    return Array.from(salesSet);
-  }, [isTeamScope, scopedTeamMembers, scopedRoutes, staffList, routes, customers]);
+    return Array.from(salesSet).sort((a, b) => a.localeCompare(b, 'th'));
+  }, [isTeamScope, scopedTeamMembers, scopedRoutes, staffList, routes, customers, currentUser?.name]);
 
   // Track check-ins performed strictly on the SELECTED DATE (Thailand UTC+7, scoped to user role)
   const selectedDateCheckInStatus = useMemo(() => {
@@ -781,13 +776,19 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
         if (!inPlan) return false;
       } else if (callPlanMode === 'all') {
         if (canViewAllRoutes && effectiveSelectedSales !== 'all') {
-          const matchedRoute = scopedRoutes.find(
-            (r) => r.id === customer.routeId || r.name === customer.routeName || isCustomerInRoute(customer, r)
-          );
-          const belongs =
-            customer.salespersonName === effectiveSelectedSales ||
-            (matchedRoute && doesRouteBelongToSales(matchedRoute, effectiveSelectedSales));
-          if (!belongs) return false;
+          if (effectiveSelectedSales === currentUser.name) {
+            if (!isCustomerBelongingToUser(customer, currentUser, scopedRoutes, routes)) {
+              return false;
+            }
+          } else {
+            const matchedRoute = scopedRoutes.find(
+              (r) => r.id === customer.routeId || r.name === customer.routeName || isCustomerInRoute(customer, r)
+            );
+            const belongs =
+              customer.salespersonName === effectiveSelectedSales ||
+              (matchedRoute && doesRouteBelongToSales(matchedRoute, effectiveSelectedSales));
+            if (!belongs) return false;
+          }
         }
       }
 
@@ -821,6 +822,8 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
     canViewAllRoutes,
     effectiveSelectedSales,
     scopedRoutes,
+    routes,
+    currentUser,
     visitStatusFilter,
     distanceFilter,
     selectedDateCheckInStatus,
@@ -994,8 +997,10 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
         const trimmed = String(ci.salespersonName || '').trim();
         if (trimmed) nameSet.add(trimmed);
       });
+      if (currentUser?.name) nameSet.add(currentUser.name);
       return Array.from(nameSet).sort((a, b) => a.localeCompare(b, 'th'));
     }
+    if (currentUser?.name) nameSet.add(currentUser.name);
     staffList.forEach((s) => {
       if (isUserInTeam(s, 'sales') || isUserInTeam(s, 'management')) {
         const trimmed = String(s.name || '').trim();
@@ -1011,7 +1016,7 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
       if (trimmed) nameSet.add(trimmed);
     });
     return Array.from(nameSet).sort((a, b) => a.localeCompare(b, 'th'));
-  }, [isTeamScope, scopedTeamMembers, scopedRoutes, staffList, routes, scopedCheckIns]);
+  }, [isTeamScope, scopedTeamMembers, scopedRoutes, staffList, routes, scopedCheckIns, currentUser?.name]);
 
   // History check-ins filtered by selected salesperson (sales role is already locked in scopedCheckIns)
   const historySalesFilteredCheckIns = useMemo(() => {
@@ -1019,16 +1024,19 @@ export const StoreCheckInView: React.FC<StoreCheckInViewProps> = ({
       return scopedCheckIns;
     }
     const target = historySelectedSales.trim().toLowerCase();
+    const isSelfTarget =
+      Boolean(currentUser?.name) && target === String(currentUser.name).trim().toLowerCase();
     const matchedStaff = staffList.find(
       (s) => String(s.name || '').trim().toLowerCase() === target
     );
     return scopedCheckIns.filter((ci) => {
+      if (isSelfTarget && doesCheckInBelongToUser(ci, currentUser)) return true;
       const ciName = String(ci.salespersonName || '').trim().toLowerCase();
       if (ciName === target) return true;
       if (matchedStaff?.id && ci.salespersonId && ci.salespersonId === matchedStaff.id) return true;
       return false;
     });
-  }, [scopedCheckIns, canFilterHistoryBySales, historySelectedSales, staffList]);
+  }, [scopedCheckIns, canFilterHistoryBySales, historySelectedSales, staffList, currentUser]);
 
   const todayCheckIns = useMemo(() => {
     const todayIso = getTodayThailandDateIso();

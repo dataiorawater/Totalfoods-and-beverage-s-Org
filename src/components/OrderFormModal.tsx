@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Order, OrderItem, Product, StaffUser, Customer, FreebieItem, TaxInvoiceDetails, Route, SalesDivision } from '../types';
+import { Order, OrderItem, Product, StaffUser, Customer, FreebieItem, TaxInvoiceDetails, Route, SalesDivision, MultiDropPaymentMode } from '../types';
 import { toTelHref } from '../utils/phoneUtils';
 import { compareProductDisplayOrder } from '../utils/productSortUtils';
 import {
@@ -51,6 +51,13 @@ import {
   Truck,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import {
+  MultiDropStopDraft,
+  MultiDropStopsEditor,
+  buildOrderDeliveryStopsFromDrafts,
+  hydrateMultiDropDraftsFromOrder,
+  validateMultiDropDrafts,
+} from './MultiDropStopsEditor';
 
 interface OrderFormModalProps {
   isOpen: boolean;
@@ -319,6 +326,12 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
     return `${requestedDeliveryDate}${slotText}`;
   };
 
+  // 5b. Multi-Drop Delivery Configuration (ส่งมากกว่า 1 จุด)
+  const [deliveryMode, setDeliveryMode] = useState<'single' | 'multi_drop'>('single');
+  const [paymentCollectionMode, setPaymentCollectionMode] = useState<MultiDropPaymentMode>('split');
+  const [lumpSumStopNumber, setLumpSumStopNumber] = useState<number>(1);
+  const [multiDropStops, setMultiDropStops] = useState<MultiDropStopDraft[]>([]);
+
   // 6. Notes, Bill Number & Payment
   const [note, setNote] = useState('');
   const [billNumber, setBillNumber] = useState('');
@@ -431,6 +444,30 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       setLongitude(editingOrder.location?.longitude);
       setMapsUrl(editingOrder.location?.mapsUrl || '');
 
+      // Multi-Drop prefill
+      if (
+        editingOrder.deliveryMode === 'multi_drop' &&
+        Array.isArray(editingOrder.deliveryStops) &&
+        editingOrder.deliveryStops.length >= 2
+      ) {
+        setDeliveryMode('multi_drop');
+        setPaymentCollectionMode(editingOrder.paymentCollectionMode || 'split');
+        setLumpSumStopNumber(editingOrder.lumpSumStopNumber || 1);
+        setMultiDropStops(
+          hydrateMultiDropDraftsFromOrder(
+            editingOrder,
+            hydratedItems,
+            hydratedFreebies,
+            getTomorrowDate()
+          )
+        );
+      } else {
+        setDeliveryMode('single');
+        setPaymentCollectionMode('split');
+        setLumpSumStopNumber(1);
+        setMultiDropStops([]);
+      }
+
       // Tax Invoice prefill
       setRequireTaxInvoice(!!editingOrder.requireTaxInvoice);
       setTaxCompanyName(editingOrder.taxInvoiceDetails?.companyName || editingOrder.customerName || '');
@@ -464,6 +501,10 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       setRequestedDeliveryDate(getTomorrowDate());
       setDeliveryTimeSlot('anytime');
       setCustomDeliveryTime('');
+      setDeliveryMode('single');
+      setPaymentCollectionMode('split');
+      setLumpSumStopNumber(1);
+      setMultiDropStops([]);
 
       // Tax Invoice reset
       setRequireTaxInvoice(false);
@@ -479,6 +520,10 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       // Opened from a preselected customer: still refresh current timestamp and default delivery date
       setOrderDateTime(getNowFormatted());
       setRequestedDeliveryDate(getTomorrowDate());
+      setDeliveryMode('single');
+      setPaymentCollectionMode('split');
+      setLumpSumStopNumber(1);
+      setMultiDropStops([]);
     }
   }, [editingOrder, isOpen, initialCustomer]);
 
@@ -846,7 +891,18 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       setErrorMessage('กรุณาระบุจำนวนสินค้าแถมให้มากกว่า 0');
       return;
     }
-    if (isSalesMotocycleOrder) {
+    if (deliveryMode === 'multi_drop') {
+      const multiDropValidation = validateMultiDropDrafts(
+        multiDropStops,
+        selectedItems,
+        freebieItems,
+        isSalesMotocycleOrder
+      );
+      if (!multiDropValidation.valid) {
+        setErrorMessage(multiDropValidation.error || 'กรุณาตรวจสอบข้อมูลจุดจัดส่งให้ครบถ้วน');
+        return;
+      }
+    } else if (isSalesMotocycleOrder) {
       const cleanZip = String(deliveryPostalCode || '').replace(/\D/g, '');
       if (!/^[1-9]\d{4}$/.test(cleanZip)) {
         setErrorMessage('กรุณาระบุรหัสไปรษณีย์จัดส่ง 5 หลักให้ถูกต้อง เพื่อให้ระบบจัดแผนออนไลน์จับสายรถให้อัตโนมัติ');
@@ -928,13 +984,45 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
         note: taxNote.trim(),
       } : undefined;
 
+      const isMultiDrop = deliveryMode === 'multi_drop' && multiDropStops.length >= 2;
+      const finalDeliveryStops = isMultiDrop
+        ? buildOrderDeliveryStopsFromDrafts(
+            multiDropStops,
+            editingOrder?.orderNumber || '',
+            cleanedItems,
+            cleanedFreebies,
+            Number(discount) || 0,
+            paymentCollectionMode,
+            lumpSumStopNumber
+          )
+        : undefined;
+
+      // For multi-drop orders, use the earliest stop delivery date as parent requestedDeliveryDate
+      let resolvedRequestedDeliveryDate = getFormattedDeliveryDate();
+      if (isMultiDrop && finalDeliveryStops && finalDeliveryStops.length > 0) {
+        const sortedStops = [...finalDeliveryStops].sort((a, b) =>
+          String(a.deliveryPlanDate || a.requestedDeliveryDate || '').localeCompare(
+            String(b.deliveryPlanDate || b.requestedDeliveryDate || '')
+          )
+        );
+        resolvedRequestedDeliveryDate =
+          sortedStops[0]?.requestedDeliveryDate || getFormattedDeliveryDate();
+      }
+
+      const effectiveAddress =
+        cleanAddress || (isMultiDrop && finalDeliveryStops?.[0]?.address ? finalDeliveryStops[0].address : '');
+      const effectiveLat = latitude ?? (isMultiDrop ? finalDeliveryStops?.[0]?.latitude : undefined);
+      const effectiveLng = longitude ?? (isMultiDrop ? finalDeliveryStops?.[0]?.longitude : undefined);
+      const effectiveMapsUrl =
+        finalMapsUrl || (isMultiDrop && finalDeliveryStops?.[0]?.mapsUrl ? finalDeliveryStops[0].mapsUrl : '');
+
       if (editingOrder && onUpdateOrder) {
         const updatedFullOrder: Order = {
           ...editingOrder,
           customerName: cleanCustName,
           customerPhone: cleanCustPhone,
           salespersonName: cleanSalesperson,
-          requestedDeliveryDate: getFormattedDeliveryDate(),
+          requestedDeliveryDate: resolvedRequestedDeliveryDate,
           items: cleanedItems,
           freebies: cleanedFreebies,
           totalAmount: finalTotalAmount,
@@ -946,11 +1034,16 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
           requireTaxInvoice,
           taxInvoiceDetails: taxInvoiceDetailsObj,
           location: {
-            address: cleanAddress,
-            latitude,
-            longitude,
-            mapsUrl: finalMapsUrl,
+            address: effectiveAddress,
+            latitude: effectiveLat,
+            longitude: effectiveLng,
+            mapsUrl: effectiveMapsUrl,
           },
+          deliveryMode: isMultiDrop ? 'multi_drop' : 'single',
+          paymentCollectionMode: isMultiDrop ? paymentCollectionMode : undefined,
+          lumpSumStopNumber:
+            isMultiDrop && paymentCollectionMode === 'lump_sum' ? lumpSumStopNumber : undefined,
+          deliveryStops: finalDeliveryStops,
           updatedAt: new Date().toISOString(),
         };
 
@@ -965,7 +1058,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
 
       await onSubmitOrder({
         createdAt: formatNowUtcPlus7Iso(new Date()),
-        requestedDeliveryDate: getFormattedDeliveryDate(),
+        requestedDeliveryDate: resolvedRequestedDeliveryDate,
         salespersonId: currentUser.id,
         salespersonEmail: currentUser.email,
         salespersonName: cleanSalesperson,
@@ -982,11 +1075,16 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
         requireTaxInvoice,
         taxInvoiceDetails: taxInvoiceDetailsObj,
         location: {
-          address: cleanAddress,
-          latitude,
-          longitude,
-          mapsUrl: finalMapsUrl,
+          address: effectiveAddress,
+          latitude: effectiveLat,
+          longitude: effectiveLng,
+          mapsUrl: effectiveMapsUrl,
         },
+        deliveryMode: isMultiDrop ? 'multi_drop' : 'single',
+        paymentCollectionMode: isMultiDrop ? paymentCollectionMode : undefined,
+        lumpSumStopNumber:
+          isMultiDrop && paymentCollectionMode === 'lump_sum' ? lumpSumStopNumber : undefined,
+        deliveryStops: finalDeliveryStops,
         status: 'pending',
         salesChannel: isSalesMotocycleOrder ? 'motorcycle' : 'preorder',
       });
@@ -1904,6 +2002,39 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
             </span>
           </div>
 
+          <MultiDropStopsEditor
+            deliveryMode={deliveryMode}
+            onDeliveryModeChange={setDeliveryMode}
+            paymentCollectionMode={paymentCollectionMode}
+            onPaymentCollectionModeChange={setPaymentCollectionMode}
+            lumpSumStopNumber={lumpSumStopNumber}
+            onLumpSumStopNumberChange={setLumpSumStopNumber}
+            stops={multiDropStops}
+            onStopsChange={setMultiDropStops}
+            parentItems={selectedItems}
+            parentFreebies={freebieItems}
+            parentDiscount={Number(discount) || 0}
+            paymentMethod={paymentMethod}
+            primaryCustomer={{
+              name: customerName,
+              phone: customerPhone,
+              address: [
+                String(address || '').trim(),
+                deliveryCity && !String(address || '').includes(deliveryCity) ? deliveryCity : '',
+                deliveryPostalCode && !String(address || '').includes(deliveryPostalCode) ? deliveryPostalCode : '',
+              ]
+                .filter(Boolean)
+                .join(' '),
+              latitude,
+              longitude,
+              mapsUrl,
+            }}
+            defaultDeliveryDate={requestedDeliveryDate}
+            customers={customers}
+            requirePostalCode={isSalesMotocycleOrder}
+          />
+
+          {deliveryMode === 'single' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -2019,6 +2150,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
               )}
             </div>
           </div>
+          )}
 
           {/* Bill Number (หมายเลขบิลสำหรับงานเซลล์และงานพ่วง) & Additional Notes */}
           <div className="pt-3.5 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -2398,21 +2530,77 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
                 <span className="text-xl font-black text-blue-700">฿{(netAmount ?? 0).toLocaleString()}</span>
               </div>
               
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <span className="text-xs font-semibold text-slate-500">วันที่จัดส่ง</span>
-                  <p className="text-sm font-semibold text-slate-800 flex items-center gap-1">
-                    <CalendarDays className="w-3.5 h-3.5 text-blue-600" />
-                    {requestedDeliveryDate ? new Date(requestedDeliveryDate).toLocaleDateString('th-TH') : '-'}
-                  </p>
+              {deliveryMode === 'multi_drop' && multiDropStops.length >= 2 ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>ส่งหลายจุด ({multiDropStops.length} จุด)</span>
+                    </span>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      {paymentCollectionMode === 'split'
+                        ? 'แยกเก็บเงินแต่ละจุด'
+                        : `เก็บเงินรวมที่จุด ${lumpSumStopNumber}`}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+                    {buildOrderDeliveryStopsFromDrafts(
+                      multiDropStops,
+                      editingOrder?.orderNumber || '',
+                      selectedItems,
+                      validFreebiesForSummary,
+                      Number(discount) || 0,
+                      paymentCollectionMode,
+                      lumpSumStopNumber
+                    ).map((st) => (
+                      <div
+                        key={st.id}
+                        className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-800">
+                            จุดที่ {st.stopNumber}: {st.recipientName || customerName}
+                          </span>
+                          <span className="text-[11px] font-semibold text-blue-700 tabular-nums">
+                            {st.deliveryPlanDate
+                              ? new Date(st.deliveryPlanDate).toLocaleDateString('th-TH')
+                              : '-'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 line-clamp-1">{st.address}</p>
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-slate-600">
+                            {st.items.reduce((s, it) => s + it.quantity, 0) +
+                              (st.freebies || []).reduce((s, fb) => s + fb.quantity, 0)}{' '}
+                            หน่วย
+                          </span>
+                          <span className="font-bold text-emerald-700 tabular-nums">
+                            {paymentCollectionMode === 'lump_sum' && !st.isPaymentCollector
+                              ? `฿0 (เก็บรวมที่จุด ${lumpSumStopNumber})`
+                              : `เก็บ ฿${st.collectAmount.toLocaleString()}`}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <span className="text-xs font-semibold text-slate-500">รอบการจัดส่ง / หมายเหตุ</span>
-                  <p className="text-sm text-slate-800 line-clamp-2">
-                    {buildNoteWithPaymentLabel(note, paymentMethod)}
-                  </p>
+              ) : (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <span className="text-xs font-semibold text-slate-500">วันที่จัดส่ง</span>
+                    <p className="text-sm font-semibold text-slate-800 flex items-center gap-1">
+                      <CalendarDays className="w-3.5 h-3.5 text-blue-600" />
+                      {requestedDeliveryDate ? new Date(requestedDeliveryDate).toLocaleDateString('th-TH') : '-'}
+                    </p>
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-xs font-semibold text-slate-500">รอบการจัดส่ง / หมายเหตุ</span>
+                    <p className="text-sm text-slate-800 line-clamp-2">
+                      {buildNoteWithPaymentLabel(note, paymentMethod)}
+                    </p>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Bill Number Info in Confirmation */}
               <div className="p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 bg-slate-50 border-slate-200">

@@ -9,6 +9,8 @@ import {
   appendAuditLogsBatchToSheet,
   getBangkokMonthKey,
 } from './googleSheets';
+import { isSupabaseConfigured } from './supabaseClient';
+import { upsertAuditLogsBatchToSupabase } from './auditLogSupabaseService';
 
 const AUDIT_QUEUE_STORAGE_KEY = 'iora_audit_log_pending_queue_v1';
 const AUDIT_RECENT_STORAGE_KEY = 'iora_audit_log_recent_cache_v1';
@@ -216,7 +218,7 @@ export function configureAuditLogger(params: {
     }
   }
 
-  if (runtimeContext.spreadsheetId && getPendingAuditLogCount() > 0) {
+  if ((isSupabaseConfigured || runtimeContext.spreadsheetId) && getPendingAuditLogCount() > 0) {
     scheduleFlush();
   }
 }
@@ -277,8 +279,8 @@ export function logAuditEvent(input: LogAuditEventInput): AuditLogEntry {
     MAX_PENDING_QUEUE
   );
 
-  // 3. Schedule background batch flush
-  if (runtimeContext.spreadsheetId) {
+  // 3. Schedule background batch flush (Supabase primary, Google Sheets fallback)
+  if (isSupabaseConfigured || runtimeContext.spreadsheetId) {
     scheduleFlush();
   }
 
@@ -286,48 +288,78 @@ export function logAuditEvent(input: LogAuditEventInput): AuditLogEntry {
 }
 
 /**
- * Flushes all queued audit log entries grouped by monthly tab (`AuditLog_YYYY_MM`).
- * Safe to call repeatedly; never throws unhandled rejections.
+ * Flushes all queued audit log entries to Supabase (`public.audit_logs`) as primary storage,
+ * falling back to Google Sheets monthly tabs only when Supabase is unconfigured or the table
+ * has not been created yet. Safe to call repeatedly; never throws unhandled rejections.
  */
 export async function flushAuditLogQueue(
   spreadsheetIdOverride?: string
-): Promise<{ flushed: number; remaining: number }> {
+): Promise<{
+  flushed: number;
+  remaining: number;
+  destination: 'supabase' | 'sheets' | 'none';
+  missingTable?: boolean;
+}> {
   const targetSheetId = String(spreadsheetIdOverride || runtimeContext.spreadsheetId || '').trim();
-  if (!targetSheetId) {
-    return { flushed: 0, remaining: getPendingAuditLogCount() };
+  if (!isSupabaseConfigured && !targetSheetId) {
+    return { flushed: 0, remaining: getPendingAuditLogCount(), destination: 'none' };
   }
   if (isFlushing) {
-    return { flushed: 0, remaining: getPendingAuditLogCount() };
+    return { flushed: 0, remaining: getPendingAuditLogCount(), destination: 'none' };
   }
 
   const queue = readStoredList(AUDIT_QUEUE_STORAGE_KEY);
   if (queue.length === 0) {
-    return { flushed: 0, remaining: 0 };
+    return { flushed: 0, remaining: 0, destination: isSupabaseConfigured ? 'supabase' : 'sheets' };
   }
 
   isFlushing = true;
   let flushedCount = 0;
+  let destination: 'supabase' | 'sheets' | 'none' = 'none';
+  let missingTable = false;
 
   try {
-    // Group queued events by monthKey while preserving order
-    const groups = new Map<string, AuditLogEntry[]>();
-    for (const item of queue) {
-      const mk = item.monthKey || getBangkokMonthKey(item.timestamp);
-      const list = groups.get(mk) || [];
-      list.push(item);
-      groups.set(mk, list);
+    const flushedIds = new Set<string>();
+
+    // 1. Primary destination: Supabase (`public.audit_logs`)
+    if (isSupabaseConfigured) {
+      try {
+        const sbRes = await upsertAuditLogsBatchToSupabase(queue);
+        if (sbRes.missingTable) {
+          missingTable = true;
+        } else if (sbRes.processed > 0) {
+          for (const item of queue) {
+            flushedIds.add(item.logId);
+          }
+          flushedCount = queue.length;
+          destination = 'supabase';
+        }
+      } catch (err) {
+        console.warn('[AuditLogger] Supabase flush failed:', err);
+      }
     }
 
-    const flushedIds = new Set<string>();
-    for (const [monthKey, entries] of groups.entries()) {
-      try {
-        await appendAuditLogsBatchToSheet(targetSheetId, monthKey, entries);
-        for (const e of entries) {
-          flushedIds.add(e.logId);
+    // 2. Fallback destination: Google Sheets ONLY if Supabase is not configured or table not yet created
+    if (flushedIds.size === 0 && (!isSupabaseConfigured || missingTable) && targetSheetId) {
+      const groups = new Map<string, AuditLogEntry[]>();
+      for (const item of queue) {
+        const mk = item.monthKey || getBangkokMonthKey(item.timestamp);
+        const list = groups.get(mk) || [];
+        list.push(item);
+        groups.set(mk, list);
+      }
+
+      for (const [monthKey, entries] of groups.entries()) {
+        try {
+          await appendAuditLogsBatchToSheet(targetSheetId, monthKey, entries);
+          for (const e of entries) {
+            flushedIds.add(e.logId);
+          }
+          flushedCount += entries.length;
+          destination = 'sheets';
+        } catch (err) {
+          console.warn(`[AuditLogger] Failed to flush month ${monthKey} to Sheets:`, err);
         }
-        flushedCount += entries.length;
-      } catch (err) {
-        console.warn(`[AuditLogger] Failed to flush month ${monthKey}:`, err);
       }
     }
 
@@ -341,5 +373,10 @@ export async function flushAuditLogQueue(
     isFlushing = false;
   }
 
-  return { flushed: flushedCount, remaining: getPendingAuditLogCount() };
+  return {
+    flushed: flushedCount,
+    remaining: getPendingAuditLogCount(),
+    destination,
+    missingTable: missingTable || undefined,
+  };
 }

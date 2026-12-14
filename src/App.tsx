@@ -61,7 +61,9 @@ import {
   SALES_MOTOCYCLE_ORDER_PREFIX,
   SALES_PREORDER_ONLINE_ID_PREFIX,
   SALES_PREORDER_PLATFORM,
+  buildMultiDropStopOrderNumber,
   buildSalesOrdersFromOnlineDeliveryPlanRows,
+  extractParentOrderNumberFromStop,
   getOrderDeliveryDateIso,
   isOrderAssignedToTruck,
   isSalesMotocycleOrderNumber,
@@ -156,6 +158,15 @@ import {
   logAuditEvent,
   flushAuditLogQueue,
 } from './services/auditLogger';
+import {
+  changeStaffPasswordViaSupabase,
+  fetchProductsFromSupabase,
+  fetchRolesFromSupabase,
+  fetchRoutesFromSupabase,
+  fetchUsersFromSupabase,
+  isSupabaseCorePrimaryActive,
+  verifyStaffLoginViaSupabase,
+} from './services/coreSupabaseService';
 import { sendLineNotification } from './services/lineNotify';
 import { playNotificationChime } from './utils/audio';
 import { extractCustomerCoords } from './utils/geoUtils';
@@ -1781,18 +1792,37 @@ export default function App() {
       let sheetPartnerDepositWithdrawals: PartnerDepositWithdrawal[] | null = null;
 
       try {
+        const useSupabaseCore = await isSupabaseCorePrimaryActive();
+        const shouldFetchCoreBulkFromSheets =
+          !useSupabaseCore ||
+          (canAccessSalesTables && salesId === coreId) ||
+          (canAccessLogisticsTables && logisticsId === coreId);
         const shouldFetchSalesBulk = canAccessSalesTables && salesId !== coreId;
         const shouldFetchLogisticsBulk =
           canAccessLogisticsTables && logisticsId !== coreId && logisticsId !== salesId;
 
-        const [coreBulkRes, salesBulkRes, logisticsBulkRes] = await Promise.allSettled([
-          fetchAllDataBulk(coreId, sheetsConfig.sheetName),
+        const [
+          coreBulkRes,
+          salesBulkRes,
+          logisticsBulkRes,
+          sbUsersRes,
+          sbRolesRes,
+          sbProductsRes,
+          sbRoutesRes,
+        ] = await Promise.allSettled([
+          shouldFetchCoreBulkFromSheets
+            ? fetchAllDataBulk(coreId, sheetsConfig.sheetName)
+            : Promise.resolve(null),
           shouldFetchSalesBulk
             ? fetchAllDataBulk(salesId, sheetsConfig.sheetName)
             : Promise.resolve(null),
           shouldFetchLogisticsBulk
             ? fetchAllDataBulk(logisticsId)
             : Promise.resolve(null),
+          useSupabaseCore ? fetchUsersFromSupabase() : Promise.resolve(null),
+          useSupabaseCore ? fetchRolesFromSupabase() : Promise.resolve(null),
+          useSupabaseCore ? fetchProductsFromSupabase() : Promise.resolve(null),
+          useSupabaseCore ? fetchRoutesFromSupabase() : Promise.resolve(null),
         ]);
 
         const coreBulk = coreBulkRes.status === 'fulfilled' ? coreBulkRes.value : null;
@@ -1811,8 +1841,21 @@ export default function App() {
                 ? logisticsBulkRes.value
                 : null;
 
-        // Core Master tables
-        if (coreBulk) {
+        // Core Master tables (Supabase primary when migrated; Google Sheets fallback otherwise)
+        if (useSupabaseCore) {
+          if (sbUsersRes.status === 'fulfilled' && Array.isArray(sbUsersRes.value)) {
+            sheetUsers = sbUsersRes.value;
+          }
+          if (sbRolesRes.status === 'fulfilled' && Array.isArray(sbRolesRes.value)) {
+            sheetRoles = sbRolesRes.value;
+          }
+          if (sbProductsRes.status === 'fulfilled' && Array.isArray(sbProductsRes.value)) {
+            sheetProducts = sbProductsRes.value;
+          }
+          if (sbRoutesRes.status === 'fulfilled' && Array.isArray(sbRoutesRes.value)) {
+            sheetRoutes = sbRoutesRes.value;
+          }
+        } else if (coreBulk) {
           if (coreBulk.hasUsers) sheetUsers = coreBulk.users;
           if (Array.isArray(coreBulk.roles)) sheetRoles = coreBulk.roles;
           if (coreBulk.hasProducts) sheetProducts = coreBulk.products;
@@ -2092,11 +2135,32 @@ export default function App() {
   // Set / Update user password
   const handleUpdateUserPassword = async (email: string, newPass: string): Promise<boolean> => {
     const cleanEmail = email.trim().toLowerCase();
+    const useSupabaseCore = await isSupabaseCorePrimaryActive();
+
+    if (useSupabaseCore) {
+      try {
+        const success = await setUserPasswordInSheet(sheetsConfig?.spreadsheetId || '', cleanEmail, newPass);
+        if (success) {
+          setStaffList((prev) =>
+            prev.map((u) => (u.email.toLowerCase() === cleanEmail ? { ...u, hasPassword: true, password: undefined } : u))
+          );
+          if (currentUser.email.toLowerCase() === cleanEmail) {
+            setCurrentUser((prev) => ({ ...prev, hasPassword: true, password: undefined }));
+          }
+          showToast('success', 'บันทึกรหัสผ่านแล้ว', `อัปเดตรหัสผ่านของ ${cleanEmail} ลง Supabase (เข้ารหัสแล้ว) เรียบร้อย`);
+        }
+        return success;
+      } catch (err) {
+        console.warn('Failed to set user password in Supabase:', err);
+        return false;
+      }
+    }
+
     setStaffList((prev) =>
-      prev.map((u) => (u.email.toLowerCase() === cleanEmail ? { ...u, password: newPass } : u))
+      prev.map((u) => (u.email.toLowerCase() === cleanEmail ? { ...u, password: newPass, hasPassword: true } : u))
     );
     if (currentUser.email.toLowerCase() === cleanEmail) {
-      setCurrentUser((prev) => ({ ...prev, password: newPass }));
+      setCurrentUser((prev) => ({ ...prev, password: newPass, hasPassword: true }));
     }
 
     if (sheetsConfig?.spreadsheetId) {
@@ -2206,6 +2270,42 @@ export default function App() {
     }
 
     const cleanEmail = currentUser.email.trim().toLowerCase();
+
+    // Server-side bcrypt verification & update when Supabase Core is active
+    if (await isSupabaseCorePrimaryActive()) {
+      try {
+        const res = await changeStaffPasswordViaSupabase(cleanEmail, currentPasswordInput, cleanNew);
+        if (!res.ok) {
+          if (res.reason === 'invalid_current_password') {
+            return { success: false, error: 'รหัสผ่านปัจจุบันไม่ถูกต้อง' };
+          }
+          if (res.reason === 'password_too_short') {
+            return { success: false, error: 'รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร' };
+          }
+          return { success: false, error: 'ไม่สามารถเปลี่ยนรหัสผ่านบน Supabase ได้' };
+        }
+        setStaffList((prev) =>
+          prev.map((u) =>
+            u.email.toLowerCase() === cleanEmail ? { ...u, hasPassword: true, password: undefined } : u
+          )
+        );
+        setCurrentUser((prev) => ({ ...prev, hasPassword: true, password: undefined }));
+        logAuditEvent({
+          module: 'auth',
+          action: 'UPDATE',
+          entityType: 'password',
+          entityId: currentUser.id,
+          entityLabel: currentUser.name,
+          summary: `ผู้ใช้งานเปลี่ยนรหัสผ่านด้วยตนเอง (${cleanEmail})`,
+          source: 'ProfileModal',
+        });
+        showToast('success', 'เปลี่ยนรหัสผ่านสำเร็จ', 'อัปเดตรหัสผ่านใหม่ (เข้ารหัสบน Supabase) เรียบร้อยแล้ว');
+        return { success: true };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'ไม่สามารถบันทึกรหัสผ่านใหม่ลง Supabase ได้' };
+      }
+    }
+
     let authoritativeUser = staffList.find(
       (u) =>
         u.email.trim().toLowerCase() === cleanEmail ||
@@ -2251,60 +2351,113 @@ export default function App() {
   // Login Handler
   const handleLoginAttempt = async (email: string, pass: string): Promise<{success: boolean, message?: string}> => {
     try {
-      let currentStaffList = staffList;
       const cleanEmail = email.trim().toLowerCase();
-      let matchedUser = currentStaffList.find(u => String(u?.email || '').trim().toLowerCase() === cleanEmail);
+      let matchedUser: StaffUser | undefined;
+      const useSupabaseCore = await isSupabaseCorePrimaryActive();
 
-      // Pre-check with database if user not found in local cache
-      if (!matchedUser && sheetsConfig?.spreadsheetId) {
-        try {
-          const freshUsers = await fetchUsersFromSheets(sheetsConfig.spreadsheetId);
-          if (Array.isArray(freshUsers) && freshUsers.length > 0) {
-            setStaffList(freshUsers);
-            currentStaffList = freshUsers;
-            matchedUser = freshUsers.find(u => String(u?.email || '').trim().toLowerCase() === cleanEmail);
+      if (useSupabaseCore) {
+        const verifyRes = await verifyStaffLoginViaSupabase(cleanEmail, pass);
+        if (verifyRes.reason === 'not_found') {
+          return { success: false, message: `ไม่พบอีเมล "${email}" ในระบบ` };
+        }
+        if (verifyRes.reason === 'no_password') {
+          return {
+            success: false,
+            message: 'บัญชีนี้ยังไม่ได้ตั้งรหัสผ่าน กรุณาติดต่อผู้ดูแลระบบหรือผู้จัดการเพื่อกำหนดรหัสผ่านเริ่มต้น',
+          };
+        }
+        if (verifyRes.reason === 'invalid_password') {
+          logAuditEvent({
+            module: 'auth',
+            action: 'LOGIN',
+            entityType: 'session',
+            entityId: verifyRes.user?.id || cleanEmail,
+            entityLabel: verifyRes.user?.name || cleanEmail,
+            summary: `พยายามเข้าสู่ระบบแต่รหัสผ่านไม่ถูกต้อง (${cleanEmail})`,
+            status: 'failed',
+            actorOverride: verifyRes.user,
+            source: 'LoginScreen',
+          });
+          return { success: false, message: 'รหัสผ่านไม่ถูกต้อง' };
+        }
+        if (verifyRes.reason === 'inactive') {
+          logAuditEvent({
+            module: 'auth',
+            action: 'LOGIN',
+            entityType: 'session',
+            entityId: verifyRes.user?.id || cleanEmail,
+            entityLabel: verifyRes.user?.name || cleanEmail,
+            summary: `พยายามเข้าสู่ระบบด้วยบัญชีที่ถูกระงับ (${cleanEmail})`,
+            status: 'failed',
+            actorOverride: verifyRes.user,
+            source: 'LoginScreen',
+          });
+          return { success: false, message: 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ' };
+        }
+        if (verifyRes.ok && verifyRes.user) {
+          matchedUser = verifyRes.user;
+        }
+      }
+
+      // Fallback: Google Sheets verification when Supabase Core has not been migrated yet
+      if (!matchedUser && !useSupabaseCore) {
+        let currentStaffList = staffList;
+        matchedUser = currentStaffList.find(u => String(u?.email || '').trim().toLowerCase() === cleanEmail);
+
+        if (!matchedUser && sheetsConfig?.spreadsheetId) {
+          try {
+            const freshUsers = await fetchUsersFromSheets(sheetsConfig.spreadsheetId);
+            if (Array.isArray(freshUsers) && freshUsers.length > 0) {
+              setStaffList(freshUsers);
+              currentStaffList = freshUsers;
+              matchedUser = freshUsers.find(u => String(u?.email || '').trim().toLowerCase() === cleanEmail);
+            }
+          } catch (e) {
+            console.warn('Pre-login staff check failed, using local cache:', e);
           }
-        } catch (e) {
-          console.warn('Pre-login staff check failed, using local cache:', e);
+        }
+
+        if (!matchedUser) {
+          return { success: false, message: `ไม่พบอีเมล "${email}" ในระบบ` };
+        }
+        if (!matchedUser.password) {
+          return {
+            success: false,
+            message: 'บัญชีนี้ยังไม่ได้ตั้งรหัสผ่าน กรุณาติดต่อผู้ดูแลระบบหรือผู้จัดการเพื่อกำหนดรหัสผ่านเริ่มต้น',
+          };
+        }
+        if (String(matchedUser.password).trim() !== String(pass).trim()) {
+          logAuditEvent({
+            module: 'auth',
+            action: 'LOGIN',
+            entityType: 'session',
+            entityId: matchedUser.id || cleanEmail,
+            entityLabel: matchedUser.name || cleanEmail,
+            summary: `พยายามเข้าสู่ระบบแต่รหัสผ่านไม่ถูกต้อง (${cleanEmail})`,
+            status: 'failed',
+            actorOverride: matchedUser,
+            source: 'LoginScreen',
+          });
+          return { success: false, message: 'รหัสผ่านไม่ถูกต้อง' };
+        }
+        if (matchedUser.status === 'inactive') {
+          logAuditEvent({
+            module: 'auth',
+            action: 'LOGIN',
+            entityType: 'session',
+            entityId: matchedUser.id || cleanEmail,
+            entityLabel: matchedUser.name || cleanEmail,
+            summary: `พยายามเข้าสู่ระบบด้วยบัญชีที่ถูกระงับ (${cleanEmail})`,
+            status: 'failed',
+            actorOverride: matchedUser,
+            source: 'LoginScreen',
+          });
+          return { success: false, message: 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ' };
         }
       }
 
       if (!matchedUser) {
-        return { success: false, message: `ไม่พบอีเมล "${email}" ในระบบ` };
-      }
-      if (!matchedUser.password) {
-        return {
-          success: false,
-          message: 'บัญชีนี้ยังไม่ได้ตั้งรหัสผ่าน กรุณาติดต่อผู้ดูแลระบบหรือผู้จัดการเพื่อกำหนดรหัสผ่านเริ่มต้น',
-        };
-      }
-      if (String(matchedUser.password).trim() !== String(pass).trim()) {
-        logAuditEvent({
-          module: 'auth',
-          action: 'LOGIN',
-          entityType: 'session',
-          entityId: matchedUser.id || cleanEmail,
-          entityLabel: matchedUser.name || cleanEmail,
-          summary: `พยายามเข้าสู่ระบบแต่รหัสผ่านไม่ถูกต้อง (${cleanEmail})`,
-          status: 'failed',
-          actorOverride: matchedUser,
-          source: 'LoginScreen',
-        });
-        return { success: false, message: 'รหัสผ่านไม่ถูกต้อง' };
-      }
-      if (matchedUser.status === 'inactive') {
-        logAuditEvent({
-          module: 'auth',
-          action: 'LOGIN',
-          entityType: 'session',
-          entityId: matchedUser.id || cleanEmail,
-          entityLabel: matchedUser.name || cleanEmail,
-          summary: `พยายามเข้าสู่ระบบด้วยบัญชีที่ถูกระงับ (${cleanEmail})`,
-          status: 'failed',
-          actorOverride: matchedUser,
-          source: 'LoginScreen',
-        });
-        return { success: false, message: 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ' };
+        return { success: false, message: 'ไม่สามารถยืนยันตัวตนได้ กรุณาลองใหม่อีกครั้ง' };
       }
 
       const serverTime = await fetchAuthoritativeServerTime(2000);
@@ -2341,9 +2494,9 @@ export default function App() {
         source: 'LoginScreen',
       });
 
-      // Persist login timestamp & monotonic activeSessionToken in Google Sheets for offline/sleeping devices
-      if (sheetsConfig?.spreadsheetId) {
-        recordUserLoginInSheet(sheetsConfig.spreadsheetId, finalUser.email, {
+      // Persist login timestamp & monotonic activeSessionToken (Supabase primary / Sheets fallback)
+      if (useSupabaseCore || sheetsConfig?.spreadsheetId) {
+        recordUserLoginInSheet(sheetsConfig?.spreadsheetId || '', finalUser.email, {
           sessionId: freshSession.sessionId,
           loggedInAt: freshSession.loggedInAt,
           deviceLabel: freshSession.deviceLabel,
@@ -2614,6 +2767,14 @@ export default function App() {
       ...orderData,
       id: newId,
       orderNumber,
+      deliveryStops:
+        orderData.deliveryMode === 'multi_drop' && Array.isArray(orderData.deliveryStops)
+          ? orderData.deliveryStops.map((stop, idx) => ({
+              ...stop,
+              stopNumber: stop.stopNumber || idx + 1,
+              stopOrderNumber: buildMultiDropStopOrderNumber(orderNumber, stop.stopNumber || idx + 1),
+            }))
+          : orderData.deliveryStops,
       syncedToSheets: false,
     };
 
@@ -2856,7 +3017,7 @@ export default function App() {
   // Sync local orders state when bill number is edited directly inside DeliveryPlanOrderDetailModal
   const handleSalesOrderBillNumberSyncedFromPlan = useCallback(
     (orderNumber: string, billNumber: string) => {
-      const targetNorm = String(orderNumber || '').trim().toUpperCase();
+      const targetNorm = extractParentOrderNumberFromStop(String(orderNumber || '').trim()).toUpperCase();
       if (!targetNorm) return;
       const cleanBill = String(billNumber || '').trim() || undefined;
       setOrders((prev) =>
@@ -3649,12 +3810,27 @@ export default function App() {
       let fetchedPartnerWithdrawals: PartnerDepositWithdrawal[] | null = null;
 
       try {
+        const useSupabaseCore = await isSupabaseCorePrimaryActive();
+        const shouldFetchCoreBulkFromSheets =
+          !useSupabaseCore ||
+          (canAccessSalesTables && salesId === coreId) ||
+          (canAccessLogisticsTables && logisticsId === coreId);
         const shouldFetchSalesBulk = canAccessSalesTables && salesId !== coreId;
         const shouldFetchLogisticsBulk =
           canAccessLogisticsTables && logisticsId !== coreId && logisticsId !== salesId;
 
-        const [coreBulk, salesBulkRaw, logisticsBulkRaw] = await Promise.all([
-          fetchAllDataBulk(coreId, sheetsConfig.sheetName),
+        const [
+          coreBulk,
+          salesBulkRaw,
+          logisticsBulkRaw,
+          sbUsers,
+          sbRoles,
+          sbProducts,
+          sbRoutes,
+        ] = await Promise.all([
+          shouldFetchCoreBulkFromSheets
+            ? fetchAllDataBulk(coreId, sheetsConfig.sheetName)
+            : Promise.resolve(null),
           shouldFetchSalesBulk
             ? fetchAllDataBulk(salesId, sheetsConfig.sheetName).catch((err) => {
                 console.warn('[Refresh] Sales DB bulk fetch warning:', err);
@@ -3667,6 +3843,10 @@ export default function App() {
                 return null;
               })
             : Promise.resolve(null),
+          useSupabaseCore ? fetchUsersFromSupabase().catch(() => null) : Promise.resolve(null),
+          useSupabaseCore ? fetchRolesFromSupabase().catch(() => null) : Promise.resolve(null),
+          useSupabaseCore ? fetchProductsFromSupabase().catch(() => null) : Promise.resolve(null),
+          useSupabaseCore ? fetchRoutesFromSupabase().catch(() => null) : Promise.resolve(null),
         ]);
 
         const salesBulk = salesId === coreId ? coreBulk : salesBulkRaw;
@@ -3677,11 +3857,16 @@ export default function App() {
               ? salesBulk
               : logisticsBulkRaw;
 
-        if (!coreBulk && !salesBulk && !logisticsBulk) {
+        if (!useSupabaseCore && !coreBulk && !salesBulk && !logisticsBulk) {
           throw new Error('Bulk fetch failed or unsupported');
         }
 
-        if (coreBulk) {
+        if (useSupabaseCore) {
+          if (Array.isArray(sbUsers)) fetchedUsers = sbUsers;
+          if (Array.isArray(sbRoles)) fetchedRoles = sbRoles;
+          if (Array.isArray(sbProducts)) fetchedProducts = sbProducts;
+          if (Array.isArray(sbRoutes)) fetchedRoutes = sbRoutes;
+        } else if (coreBulk) {
           if (coreBulk.hasUsers) fetchedUsers = coreBulk.users;
           if (Array.isArray(coreBulk.roles)) fetchedRoles = coreBulk.roles;
           if (coreBulk.hasProducts) fetchedProducts = coreBulk.products;
@@ -5767,6 +5952,7 @@ export default function App() {
                 });
               }}
               onRefreshFromSheets={handleRefreshFromSheets}
+              onShowToast={showToast}
             />
           ) : activeTab === 'new_order' ? (
             <OrderFormModal
@@ -5946,14 +6132,18 @@ export default function App() {
           onUpdateProfile={handleUpdateOwnProfile}
           onChangePassword={handleChangeOwnPassword}
           hasExistingPassword={Boolean(
-            (
-              staffList.find(
+            (() => {
+              const matched = staffList.find(
                 (u) =>
                   u.email.trim().toLowerCase() === (currentUser.email || '').trim().toLowerCase()
-              )?.password ||
-              currentUser.password ||
-              ''
-            ).trim()
+              );
+              return (
+                matched?.hasPassword ||
+                Boolean((matched?.password || '').trim()) ||
+                currentUser.hasPassword ||
+                Boolean((currentUser.password || '').trim())
+              );
+            })()
           )}
         />
       )}

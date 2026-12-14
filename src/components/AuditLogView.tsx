@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   History,
   RefreshCw,
   Search,
   Filter,
-  Download,
   Eye,
   X,
   CheckCircle2,
@@ -21,6 +20,11 @@ import {
   RotateCcw,
   Loader2,
   Database,
+  Radio,
+  PauseCircle,
+  FolderSync,
+  Clock,
+  Terminal,
 } from 'lucide-react';
 import type {
   AuditLogAction,
@@ -44,7 +48,31 @@ import {
   getPendingAuditLogCount,
   logAuditEvent,
 } from '../services/auditLogger';
+import { isSupabaseConfigured } from '../services/supabaseClient';
+import {
+  checkSupabaseAuditLogsReady,
+  fetchAuditLogsFromSupabase,
+  getSixMonthRetentionSummaryFromSupabase,
+  listAuditLogMonthsFromSupabase,
+  SixMonthRetentionSummary,
+  subscribeAuditLogsRealtime,
+  SupabaseAuditReadyState,
+} from '../services/auditLogSupabaseService';
 import { getRoleShortDisplayName } from '../services/permissions';
+import {
+  ACTION_META,
+  AUDIT_EXCEL_COL_WIDTHS,
+  AuditLogRetentionModal,
+  AuditLogSheetsMigrationModal,
+  AuditLogSqlSetupModal,
+  buildAuditLogExcelRows,
+  FIELD_LABEL_TH,
+  formatAuditFieldValue,
+  formatBangkokTimestamp,
+  formatMonthKeyThai,
+  formatThaiDateFromIsoDate,
+  MODULE_META,
+} from './AuditLogMigrationModals';
 
 interface AuditLogViewProps {
   sheetsConfig: SheetsConfig;
@@ -52,135 +80,6 @@ interface AuditLogViewProps {
   roleList: RoleDefinition[];
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
   onOpenSettings?: () => void;
-}
-
-const THAI_MONTH_NAMES = [
-  'มกราคม',
-  'กุมภาพันธ์',
-  'มีนาคม',
-  'เมษายน',
-  'พฤษภาคม',
-  'มิถุนายน',
-  'กรกฎาคม',
-  'สิงหาคม',
-  'กันยายน',
-  'ตุลาคม',
-  'พฤศจิกายน',
-  'ธันวาคม',
-];
-
-const MODULE_META: Record<AuditLogModule, { label: string; badgeClass: string }> = {
-  auth: { label: 'เข้าสู่ระบบ/บัญชี', badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
-  sales: { label: 'งานขาย', badgeClass: 'bg-blue-50 text-blue-700 border-blue-200' },
-  logistics: { label: 'โลจิสติกส์', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' },
-  online: { label: 'แอดมินออนไลน์', badgeClass: 'bg-violet-50 text-violet-700 border-violet-200' },
-  driver: { label: 'พนักงานขับรถ', badgeClass: 'bg-cyan-50 text-cyan-800 border-cyan-200' },
-  store: { label: 'เมนูสโตร์', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  system: { label: 'ตั้งค่าระบบ', badgeClass: 'bg-slate-100 text-slate-700 border-slate-300' },
-};
-
-const ACTION_META: Record<AuditLogAction, { label: string; badgeClass: string }> = {
-  LOGIN: { label: 'เข้าสู่ระบบ', badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
-  LOGOUT: { label: 'ออกจากระบบ', badgeClass: 'bg-slate-100 text-slate-600 border-slate-200' },
-  CREATE: { label: 'สร้างรายการ', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  UPDATE: { label: 'แก้ไขข้อมูล', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' },
-  DELETE: { label: 'ลบข้อมูล', badgeClass: 'bg-rose-50 text-rose-700 border-rose-200' },
-  STATUS_CHANGE: { label: 'เปลี่ยนสถานะ', badgeClass: 'bg-sky-50 text-sky-700 border-sky-200' },
-  TRANSFER: { label: 'ส่งต่อรายการ', badgeClass: 'bg-purple-50 text-purple-700 border-purple-200' },
-  PRINT: { label: 'พิมพ์เอกสาร', badgeClass: 'bg-teal-50 text-teal-700 border-teal-200' },
-  EXPORT: { label: 'ส่งออกไฟล์', badgeClass: 'bg-blue-50 text-blue-700 border-blue-200' },
-  SETTING: { label: 'ตั้งค่าระบบ', badgeClass: 'bg-slate-100 text-slate-700 border-slate-300' },
-};
-
-const FIELD_LABEL_TH: Record<string, string> = {
-  status: 'สถานะ',
-  netAmount: 'ยอดสุทธิ',
-  totalAmount: 'ยอดรวม',
-  discount: 'ส่วนลด',
-  customerName: 'ชื่อลูกค้า',
-  phone: 'เบอร์โทรศัพท์',
-  address: 'ที่อยู่',
-  routeName: 'สายการเข้าเยี่ยม',
-  deliveryDate: 'วันที่จัดส่ง',
-  paymentMethod: 'วิธีชำระเงิน',
-  paymentStatus: 'สถานะชำระเงิน',
-  notes: 'หมายเหตุ',
-  note: 'โน๊ต/รายละเอียด',
-  tabType: 'หมวดหมู่/แถบ',
-  caseDate: 'วันที่เคส',
-  platform: 'แพลตฟอร์ม',
-  orderNumber: 'เลขที่ออเดอร์',
-  sellerName: 'ชื่อผู้ขาย',
-  bankName: 'บัญชีธนาคาร',
-  bankAccountNumber: 'เลขที่บัญชี',
-  sheetCount: 'จำนวนแผ่น',
-  pricePerSheet: 'ราคา/แผ่น',
-  purchaseDate: 'วันที่รับซื้อ',
-  plateNumber: 'ทะเบียนรถ',
-  vehiclePlate: 'ทะเบียนรถ',
-  driverName: 'ชื่อคนขับ',
-  amount: 'จำนวนเงิน',
-  expenseType: 'ประเภทค่าใช้จ่าย',
-  role: 'บทบาท',
-  name: 'ชื่อ-นามสกุล',
-  email: 'อีเมล',
-  position: 'ตำแหน่ง',
-  depositStatus: 'สถานะเงินประกัน',
-  depositTargetAmount: 'ยอดเป้าหมายประกัน',
-  depositMonthlyDeduction: 'ยอดหักสะสม/เดือน',
-  payoutStatus: 'สถานะจ่ายเงิน',
-  totalCost: 'ค่าใช้จ่ายรวม',
-  currentMileage: 'เลขไมล์ปัจจุบัน',
-  auditLogSpreadsheetId: 'ฐานข้อมูล Audit Log',
-  salesSpreadsheetId: 'ฐานข้อมูลงานขาย',
-  logisticsSpreadsheetId: 'ฐานข้อมูลโลจิสติกส์',
-  onlineOpsSpreadsheetId: 'ฐานข้อมูลออนไลน์',
-  spreadsheetId: 'ฐานข้อมูลหลัก (Core)',
-};
-
-function formatMonthKeyThai(monthKey: string): string {
-  const m = String(monthKey || '').match(/^(\d{4})_(\d{2})$/);
-  if (!m) return monthKey;
-  const yearBE = Number(m[1]) + 543;
-  const monthIdx = Number(m[2]) - 1;
-  const monthName = THAI_MONTH_NAMES[monthIdx] || m[2];
-  return `${monthName} ${yearBE}`;
-}
-
-function formatBangkokTimestamp(iso: string): { dateStr: string; timeStr: string; dateIso: string } {
-  if (!iso) return { dateStr: '-', timeStr: '', dateIso: '' };
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) {
-    return { dateStr: iso, timeStr: '', dateIso: '' };
-  }
-  // Convert to Asia/Bangkok (+07:00)
-  const bkk = new Date(parsed.getTime() + 7 * 60 * 60 * 1000);
-  const y = bkk.getUTCFullYear();
-  const mo = String(bkk.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(bkk.getUTCDate()).padStart(2, '0');
-  const hh = String(bkk.getUTCHours()).padStart(2, '0');
-  const mm = String(bkk.getUTCMinutes()).padStart(2, '0');
-  const ss = String(bkk.getUTCSeconds()).padStart(2, '0');
-  return {
-    dateStr: `${d}/${mo}/${y + 543}`,
-    timeStr: `${hh}:${mm}:${ss}`,
-    dateIso: `${y}-${mo}-${d}`,
-  };
-}
-
-function formatAuditFieldValue(val: unknown): string {
-  if (val === undefined || val === null || val === '') return '—';
-  if (typeof val === 'boolean') return val ? 'เปิดใช้งาน (true)' : 'ปิดใช้งาน (false)';
-  if (typeof val === 'number') return val.toLocaleString('th-TH');
-  if (Array.isArray(val)) return val.map((v) => formatAuditFieldValue(v)).join(', ');
-  if (typeof val === 'object') {
-    try {
-      return JSON.stringify(val);
-    } catch {
-      return String(val);
-    }
-  }
-  return String(val);
 }
 
 export const AuditLogView: React.FC<AuditLogViewProps> = ({
@@ -201,9 +100,31 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
       sheetsConfig.auditLogSpreadsheetId.trim() !== (sheetsConfig.spreadsheetId || '').trim()
   );
 
+  // Supabase storage readiness, Live Realtime, and 6-month retention state
+  const [sbReady, setSbReady] = useState<SupabaseAuditReadyState>({
+    configured: isSupabaseConfigured,
+    ready: false,
+    missingTable: false,
+  });
+  const [hasCheckedSupabase, setHasCheckedSupabase] = useState<boolean>(!isSupabaseConfigured);
+  const [isCheckingSupabase, setIsCheckingSupabase] = useState<boolean>(false);
+  const [isLiveEnabled, setIsLiveEnabled] = useState<boolean>(true);
+  const [liveStatus, setLiveStatus] = useState<'connected' | 'disconnected'>('disconnected');
+  const [recentLiveIds, setRecentLiveIds] = useState<Set<string>>(new Set());
+  const [hasMoreServerRows, setHasMoreServerRows] = useState<boolean>(false);
+
+  const [retentionSummary, setRetentionSummary] = useState<SixMonthRetentionSummary | null>(null);
+  const [isLoadingRetention, setIsLoadingRetention] = useState<boolean>(false);
+
+  // Modals
+  const [isSqlModalOpen, setIsSqlModalOpen] = useState<boolean>(false);
+  const [isMigrationModalOpen, setIsMigrationModalOpen] = useState<boolean>(false);
+  const [isRetentionModalOpen, setIsRetentionModalOpen] = useState<boolean>(false);
+
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthKey);
   const [availableMonths, setAvailableMonths] = useState<string[]>([currentMonthKey]);
   const [logs, setLogs] = useState<AuditLogEntry[]>(() => getLocalRecentAuditLogs(currentMonthKey));
+  const [knownActors, setKnownActors] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isFlushing, setIsFlushing] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
@@ -212,6 +133,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
 
   // Filters
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [moduleFilter, setModuleFilter] = useState<string>('all');
   const [actionFilter, setActionFilter] = useState<string>('all');
   const [actorFilter, setActorFilter] = useState<string>('all');
@@ -221,9 +143,77 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
 
   // Detail / Diff Modal
   const [selectedEntry, setSelectedEntry] = useState<AuditLogEntry | null>(null);
+  const liveHighlightTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    return () => {
+      for (const t of liveHighlightTimersRef.current) {
+        window.clearTimeout(t);
+      }
+      liveHighlightTimersRef.current = [];
+    };
+  }, []);
+
+  const refreshRetentionSummary = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    setIsLoadingRetention(true);
+    try {
+      const summary = await getSixMonthRetentionSummaryFromSupabase();
+      setRetentionSummary(summary);
+    } catch (err) {
+      console.warn('[AuditLogView] Retention check failed:', err);
+    } finally {
+      setIsLoadingRetention(false);
+    }
+  }, []);
+
+  const checkSupabaseStatus = useCallback(async (showFeedback = false) => {
+    if (!isSupabaseConfigured) {
+      setSbReady({ configured: false, ready: false, missingTable: false });
+      setHasCheckedSupabase(true);
+      return false;
+    }
+    setIsCheckingSupabase(true);
+    try {
+      const state = await checkSupabaseAuditLogsReady();
+      setSbReady(state);
+      setHasCheckedSupabase(true);
+      if (state.ready) {
+        void refreshRetentionSummary();
+        if (showFeedback) {
+          setIsSqlModalOpen(false);
+          onShowToast?.(
+            'success',
+            'เชื่อมต่อ Supabase Audit Log สำเร็จ',
+            'ตาราง public.audit_logs พร้อมใช้งานแล้ว ระบบจะบันทึกและค้นหาข้ามเดือนผ่าน Supabase อัตโนมัติ'
+          );
+        }
+      } else if (showFeedback) {
+        onShowToast?.(
+          'info',
+          'ยังไม่พบตาราง public.audit_logs',
+          state.error || 'กรุณารันสคริปต์ SQL ใน Supabase SQL Editor แล้วกดตรวจสอบอีกครั้ง'
+        );
+      }
+      return state.ready;
+    } finally {
+      setIsCheckingSupabase(false);
+    }
+  }, [onShowToast, refreshRetentionSummary]);
+
+  useEffect(() => {
+    void checkSupabaseStatus(false);
+  }, [checkSupabaseStatus]);
 
   const mergeWithLocalRecent = useCallback((remote: AuditLogEntry[], monthKey: string): AuditLogEntry[] => {
-    const local = getLocalRecentAuditLogs(monthKey);
+    const local = monthKey === 'all' ? getLocalRecentAuditLogs() : getLocalRecentAuditLogs(monthKey);
     const byId = new Map<string, AuditLogEntry>();
     for (const item of remote) {
       if (item?.logId) byId.set(item.logId, item);
@@ -238,19 +228,80 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
     );
   }, []);
 
+  const mergeKnownActors = useCallback((entries: AuditLogEntry[]) => {
+    setKnownActors((prev) => {
+      const set = new Set<string>(prev);
+      let changed = false;
+      for (const e of entries) {
+        if (e.actorName && !set.has(e.actorName)) {
+          set.add(e.actorName);
+          changed = true;
+        }
+      }
+      return changed ? Array.from(set).sort((a, b) => a.localeCompare(b, 'th')) : prev;
+    });
+  }, []);
+
   const loadMonthListAndLogs = useCallback(
-    async (monthKeyToLoad: string, options?: { flushFirst?: boolean; silent?: boolean }) => {
+    async (
+      monthKeyToLoad: string,
+      options?: { flushFirst?: boolean; silent?: boolean }
+    ) => {
+      if (!hasCheckedSupabase) return;
       setIsLoading(true);
       try {
-        if (options?.flushFirst && auditSpreadsheetId) {
+        if (options?.flushFirst && (sbReady.ready || auditSpreadsheetId)) {
           await flushAuditLogQueue(auditSpreadsheetId);
         }
         setPendingCount(getPendingAuditLogCount());
 
+        // 1. Primary path: Supabase (`public.audit_logs`)
+        if (sbReady.ready) {
+          const [monthsFromSb, queryRes] = await Promise.all([
+            listAuditLogMonthsFromSupabase(),
+            fetchAuditLogsFromSupabase({
+              monthKey: monthKeyToLoad,
+              module: moduleFilter,
+              action: actionFilter,
+              actorName: actorFilter,
+              startDate,
+              endDate,
+              searchQuery: debouncedSearch,
+              limit: 1000,
+            }),
+          ]);
+
+          if (queryRes.missingTable) {
+            setSbReady({
+              configured: true,
+              ready: false,
+              missingTable: true,
+              error: 'ไม่พบตาราง public.audit_logs บน Supabase',
+            });
+            return;
+          }
+
+          const monthSet = new Set<string>([currentMonthKey, ...monthsFromSb]);
+          if (monthKeyToLoad !== 'all') monthSet.add(monthKeyToLoad);
+          setAvailableMonths(Array.from(monthSet).sort((a, b) => b.localeCompare(a)));
+
+          const merged = mergeWithLocalRecent(queryRes.entries, monthKeyToLoad);
+          setLogs(merged);
+          setHasMoreServerRows(queryRes.hasMore);
+          mergeKnownActors(merged);
+          setLastSyncedAt(new Date().toISOString());
+          return;
+        }
+
+        // 2. Fallback path: Google Sheets (only when Supabase is not configured or table not created yet)
+        const effectiveSheetMonth = monthKeyToLoad === 'all' ? currentMonthKey : monthKeyToLoad;
+        setHasMoreServerRows(false);
+
         if (!auditSpreadsheetId) {
-          const localOnly = getLocalRecentAuditLogs(monthKeyToLoad);
+          const localOnly = getLocalRecentAuditLogs(effectiveSheetMonth);
           setLogs(localOnly);
-          const localMonths = new Set<string>([currentMonthKey, monthKeyToLoad]);
+          mergeKnownActors(localOnly);
+          const localMonths = new Set<string>([currentMonthKey, effectiveSheetMonth]);
           for (const e of getLocalRecentAuditLogs()) {
             if (e.monthKey) localMonths.add(e.monthKey);
           }
@@ -260,22 +311,23 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
 
         const [monthsFromSheet, entriesFromSheet] = await Promise.all([
           listAuditLogMonthsFromSheet(auditSpreadsheetId),
-          fetchAuditLogsFromSheet(auditSpreadsheetId, monthKeyToLoad),
+          fetchAuditLogsFromSheet(auditSpreadsheetId, effectiveSheetMonth),
         ]);
 
-        const monthSet = new Set<string>([currentMonthKey, monthKeyToLoad, ...monthsFromSheet]);
+        const monthSet = new Set<string>([currentMonthKey, effectiveSheetMonth, ...monthsFromSheet]);
         setAvailableMonths(Array.from(monthSet).sort((a, b) => b.localeCompare(a)));
 
-        const merged = mergeWithLocalRecent(entriesFromSheet, monthKeyToLoad);
+        const merged = mergeWithLocalRecent(entriesFromSheet, effectiveSheetMonth);
         setLogs(merged);
+        mergeKnownActors(merged);
         setLastSyncedAt(new Date().toISOString());
       } catch (err: any) {
         console.warn('[AuditLogView] Load failed:', err);
-        setLogs(getLocalRecentAuditLogs(monthKeyToLoad));
+        setLogs(getLocalRecentAuditLogs(monthKeyToLoad === 'all' ? undefined : monthKeyToLoad));
         if (!options?.silent) {
           onShowToast?.(
             'error',
-            'โหลดประวัติจาก Google Sheets ไม่สำเร็จ',
+            sbReady.ready ? 'โหลดประวัติจาก Supabase ไม่สำเร็จ' : 'โหลดประวัติจาก Google Sheets ไม่สำเร็จ',
             err?.message || 'แสดงข้อมูลล่าสุดจากแคชในเครื่องชั่วคราว'
           );
         }
@@ -284,12 +336,84 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
         setPendingCount(getPendingAuditLogCount());
       }
     },
-    [auditSpreadsheetId, currentMonthKey, mergeWithLocalRecent, onShowToast]
+    [
+      hasCheckedSupabase,
+      sbReady.ready,
+      auditSpreadsheetId,
+      currentMonthKey,
+      moduleFilter,
+      actionFilter,
+      actorFilter,
+      startDate,
+      endDate,
+      debouncedSearch,
+      mergeWithLocalRecent,
+      mergeKnownActors,
+      onShowToast,
+    ]
   );
 
   useEffect(() => {
+    if (!hasCheckedSupabase) return;
     void loadMonthListAndLogs(selectedMonth, { flushFirst: true, silent: true });
-  }, [selectedMonth, loadMonthListAndLogs]);
+  }, [hasCheckedSupabase, selectedMonth, loadMonthListAndLogs]);
+
+  // Live Realtime subscription when Supabase is ready & Live toggle is ON
+  useEffect(() => {
+    if (!sbReady.ready || !isLiveEnabled) {
+      setLiveStatus('disconnected');
+      return;
+    }
+
+    const unsubscribe = subscribeAuditLogsRealtime(
+      (incoming) => {
+        if (incoming.monthKey) {
+          setAvailableMonths((prev) =>
+            prev.includes(incoming.monthKey)
+              ? prev
+              : [...prev, incoming.monthKey].sort((a, b) => b.localeCompare(a))
+          );
+        }
+        if (incoming.actorName) {
+          mergeKnownActors([incoming]);
+        }
+
+        if (selectedMonth !== 'all' && incoming.monthKey !== selectedMonth) {
+          return;
+        }
+
+        setLogs((prev) => {
+          if (prev.some((item) => item.logId === incoming.logId)) {
+            return prev;
+          }
+          return [incoming, ...prev];
+        });
+        setLastSyncedAt(new Date().toISOString());
+
+        setRecentLiveIds((prev) => {
+          const next = new Set(prev);
+          next.add(incoming.logId);
+          return next;
+        });
+        const t = window.setTimeout(() => {
+          setRecentLiveIds((prev) => {
+            if (!prev.has(incoming.logId)) return prev;
+            const next = new Set(prev);
+            next.delete(incoming.logId);
+            return next;
+          });
+        }, 4000);
+        liveHighlightTimersRef.current.push(t);
+      },
+      (status) => {
+        setLiveStatus(status);
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [sbReady.ready, isLiveEnabled, selectedMonth, mergeKnownActors]);
 
   // Refresh pending queue indicator periodically
   useEffect(() => {
@@ -300,8 +424,8 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
   }, []);
 
   const handleManualFlush = async () => {
-    if (!auditSpreadsheetId) {
-      onShowToast?.('info', 'ยังไม่ได้เชื่อมต่อ Google Sheets', 'กรุณาตั้งค่าฐานข้อมูลในเมนูตั้งค่าระบบ');
+    if (!sbReady.ready && !auditSpreadsheetId) {
+      onShowToast?.('info', 'ยังไม่ได้เชื่อมต่อฐานข้อมูล', 'กรุณาติดตั้งตาราง Supabase หรือตั้งค่า Google Sheets');
       return;
     }
     setIsFlushing(true);
@@ -309,28 +433,29 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
       const res = await flushAuditLogQueue(auditSpreadsheetId);
       setPendingCount(res.remaining);
       if (res.flushed > 0) {
+        const targetLabel = res.destination === 'supabase' ? 'Supabase' : 'Google Sheets';
         onShowToast?.(
           'success',
-          'ซิงค์ประวัติขึ้น Google Sheets แล้ว',
-          `ส่งประวัติการทำงาน ${res.flushed} รายการลงแท็บรายเดือนเรียบร้อย`
+          `ซิงค์ประวัติขึ้น ${targetLabel} แล้ว`,
+          `ส่งประวัติการทำงาน ${res.flushed} รายการเรียบร้อย`
         );
         await loadMonthListAndLogs(selectedMonth, { flushFirst: false, silent: true });
       } else {
-        onShowToast?.('info', 'ไม่มีรายการค้างส่ง', 'ข้อมูลประวัติทั้งหมดถูกซิงค์ขึ้น Google Sheets เรียบร้อยแล้ว');
+        onShowToast?.('info', 'ไม่มีรายการค้างส่ง', 'ข้อมูลประวัติทั้งหมดถูกซิงค์เรียบร้อยแล้ว');
       }
     } finally {
       setIsFlushing(false);
     }
   };
 
-  // Distinct actors for filter dropdown
+  // Distinct actors for filter dropdown (union of fetched logs and knownActors so options stay selectable)
   const actorOptions = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(knownActors);
     for (const item of logs) {
       if (item.actorName) set.add(item.actorName);
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
-  }, [logs]);
+  }, [logs, knownActors]);
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -418,58 +543,21 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
     setIsExporting(true);
     try {
       const XLSX = await import('xlsx');
-      const rows = filteredLogs.map((e, idx) => {
-        const dt = formatBangkokTimestamp(e.timestamp);
-        const modLabel = MODULE_META[e.module]?.label || e.module;
-        const actLabel = ACTION_META[e.action]?.label || e.action;
-        const diffSummary = e.changes
-          ? (Object.entries(e.changes) as Array<[string, AuditLogFieldChange]>)
-              .map(
-                ([k, v]) =>
-                  `${FIELD_LABEL_TH[k] || k}: ${formatAuditFieldValue(v.before)} → ${formatAuditFieldValue(v.after)}`
-              )
-              .join(' | ')
-          : '';
-        return {
-          'ลำดับ': idx + 1,
-          'รหัส Log': e.logId,
-          'วันที่': dt.dateStr,
-          'เวลา': dt.timeStr,
-          'ผู้ทำรายการ': e.actorName,
-          'บทบาท': getRoleShortDisplayName(e.actorRole, roleList) || e.actorRole || '-',
-          'โมดูล': modLabel,
-          'การกระทำ': actLabel,
-          'ประเภทข้อมูล': e.entityType,
-          'รหัสอ้างอิง': e.entityId || '-',
-          'ชื่อรายการ': e.entityLabel || '-',
-          'รายละเอียด': e.summary,
-          'ข้อมูลที่เปลี่ยนแปลง (Diff)': diffSummary,
-          'สถานะ': e.status === 'failed' ? 'ล้มเหลว' : 'สำเร็จ',
-          'อุปกรณ์': e.device,
-        };
-      });
-
+      const rows = buildAuditLogExcelRows(filteredLogs, roleList);
       const wb = XLSX.utils.book_new();
       const ws = XLSX.utils.json_to_sheet(rows);
-      ws['!cols'] = [
-        { wch: 7 },
-        { wch: 18 },
-        { wch: 13 },
-        { wch: 10 },
-        { wch: 20 },
-        { wch: 16 },
-        { wch: 18 },
-        { wch: 14 },
-        { wch: 16 },
-        { wch: 18 },
-        { wch: 24 },
-        { wch: 42 },
-        { wch: 46 },
-        { wch: 10 },
-        { wch: 10 },
-      ];
-      XLSX.utils.book_append_sheet(wb, ws, getAuditLogTabName(selectedMonth).slice(0, 31));
-      const filename = `AuditLog_${selectedMonth}.xlsx`;
+      ws['!cols'] = AUDIT_EXCEL_COL_WIDTHS;
+
+      const sheetName =
+        selectedMonth === 'all'
+          ? 'AuditLog_AllMonths'
+          : getAuditLogTabName(selectedMonth).slice(0, 31);
+      const filename =
+        selectedMonth === 'all'
+          ? 'AuditLog_AllMonths.xlsx'
+          : `AuditLog_${selectedMonth}.xlsx`;
+
+      XLSX.utils.book_append_sheet(wb, ws, sheetName);
       XLSX.writeFile(wb, filename);
 
       logAuditEvent({
@@ -477,7 +565,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
         action: 'EXPORT',
         entityType: 'audit_log',
         entityId: selectedMonth,
-        entityLabel: getAuditLogTabName(selectedMonth),
+        entityLabel: sheetName,
         summary: `ส่งออกไฟล์ Excel ประวัติการใช้งาน ${formatMonthKeyThai(selectedMonth)} (${filteredLogs.length} รายการ)`,
         source: 'AuditLogView',
       });
@@ -492,6 +580,67 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
 
   return (
     <div className="space-y-5 pb-10">
+      {/* Supabase One-Time SQL Setup Banner (shown only when Supabase is configured but table is missing) */}
+      {sbReady.configured && sbReady.missingTable && (
+        <div className="bg-gradient-to-r from-emerald-50 via-teal-50/70 to-blue-50/70 rounded-2xl border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <Terminal className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs sm:text-sm font-bold text-emerald-950">
+                พร้อมย้ายฐานข้อมูล Audit Log ขึ้น Supabase แล้ว (เหลือขั้นตอนรัน SQL 1 ครั้ง)
+              </p>
+              <p className="text-[11px] sm:text-xs text-emerald-800 mt-0.5">
+                กดคัดลอกสคริปต์ SQL ไปรันใน Supabase SQL Editor เพียงครั้งเดียว เพื่อเปิดใช้งานการค้นหาข้ามเดือน, Live เรียลไทม์ และการย้ายข้อมูลเก่าจาก Google Sheets
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsSqlModalOpen(true)}
+              className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <Database className="w-3.5 h-3.5" />
+              <span>ติดตั้งตาราง Supabase (คัดลอก SQL)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void checkSupabaseStatus(true)}
+              disabled={isCheckingSupabase}
+              className="h-9 px-3 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isCheckingSupabase ? 'animate-spin' : ''}`} />
+              <span>ตรวจสอบอีกครั้ง</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 6-Month Retention Notice Banner */}
+      {sbReady.ready && retentionSummary && retentionSummary.oldCount > 0 && (
+        <div className="bg-amber-50/90 rounded-2xl border border-amber-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 text-amber-950">
+            <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <p className="text-xs leading-relaxed">
+              พบข้อมูล Audit Log เก่ากว่า 6 เดือน (ก่อนวันที่{' '}
+              <strong>{formatThaiDateFromIsoDate(retentionSummary.cutoffDateIso)}</strong>) จำนวน{' '}
+              <strong>{retentionSummary.oldCount.toLocaleString('th-TH')} รายการ</strong>{' '}
+              แนะนำให้ส่งออกไฟล์ Excel สำรองก่อนล้างพื้นที่บน Supabase
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsRetentionModalOpen(true)}
+            className="h-8 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>สำรอง Excel และจัดการพื้นที่</span>
+          </button>
+        </div>
+      )}
+
       {/* Header Banner */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -506,22 +655,65 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
                 </h1>
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
                   <Database className="w-3 h-3 text-slate-500" />
-                  แท็บ {getAuditLogTabName(selectedMonth)}
+                  {sbReady.ready
+                    ? selectedMonth === 'all'
+                      ? 'Supabase · ทุกเดือน'
+                      : `Supabase · ${formatMonthKeyThai(selectedMonth)}`
+                    : `แท็บ ${getAuditLogTabName(selectedMonth === 'all' ? currentMonthKey : selectedMonth)}`}
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                บันทึกทุกขั้นตอนการทำงานอัตโนมัติ แยกแท็บรายเดือนใน Google Sheets พร้อมตรวจสอบค่าเดิม–ค่าใหม่ (Diff)
+                {sbReady.ready
+                  ? 'บันทึกทุกขั้นตอนการทำงานอัตโนมัติลง Supabase ค้นหาข้ามทุกเดือนได้ทันที อัปเดตเรียลไทม์ พร้อมตรวจสอบค่าเดิม–ค่าใหม่ (Diff)'
+                  : 'บันทึกทุกขั้นตอนการทำงานอัตโนมัติ แยกแท็บรายเดือนใน Google Sheets พร้อมตรวจสอบค่าเดิม–ค่าใหม่ (Diff)'}
               </p>
               <div className="flex flex-wrap items-center gap-2 mt-2 text-[11px]">
-                {isUsingDedicatedSheet ? (
+                {sbReady.ready ? (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      เชื่อมต่อ Supabase Audit Log แล้ว
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsLiveEnabled((prev) => !prev)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-medium transition-colors cursor-pointer ${
+                        isLiveEnabled
+                          ? liveStatus === 'connected'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                            : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
+                          : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                      }`}
+                    >
+                      {isLiveEnabled ? (
+                        <>
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              liveStatus === 'connected'
+                                ? 'bg-emerald-500 animate-pulse'
+                                : 'bg-blue-400 animate-pulse'
+                            }`}
+                          />
+                          <Radio className="w-3 h-3" />
+                          <span>{liveStatus === 'connected' ? 'Live เรียลไทม์' : 'กำลังเชื่อม Live...'}</span>
+                        </>
+                      ) : (
+                        <>
+                          <PauseCircle className="w-3.5 h-3.5 text-slate-500" />
+                          <span>พักอัปเดตเรียลไทม์ (กดเพื่อเปิด)</span>
+                        </>
+                      )}
+                    </button>
+                  </>
+                ) : isUsingDedicatedSheet ? (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    เชื่อมต่อไฟล์แยก Audit Log DB แล้ว
+                    เชื่อมต่อไฟล์แยก Audit Log DB (Google Sheets)
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-medium">
                     <AlertTriangle className="w-3.5 h-3.5" />
-                    กำลังใช้ไฟล์ฐานข้อมูลหลัก (Core) สำรอง — แนะนำแยกไฟล์ Audit Log ในตั้งค่า
+                    กำลังใช้ไฟล์ฐานข้อมูลหลัก (Core) สำรอง — แนะนำย้ายขึ้น Supabase หรือแยกไฟล์ในตั้งค่า
                     {onOpenSettings && (
                       <button
                         type="button"
@@ -557,6 +749,37 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
                   <CloudUpload className="w-3.5 h-3.5" />
                 )}
                 <span>รอส่ง {pendingCount} รายการ · ซิงค์เลย</span>
+              </button>
+            )}
+
+            {sbReady.ready && auditSpreadsheetId && (
+              <button
+                type="button"
+                onClick={() => setIsMigrationModalOpen(true)}
+                className="h-9 px-3 rounded-xl border border-blue-200 bg-blue-50/70 hover:bg-blue-100/70 text-blue-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <FolderSync className="w-3.5 h-3.5" />
+                <span>ย้ายข้อมูลจาก Sheets</span>
+              </button>
+            )}
+
+            {sbReady.ready && (
+              <button
+                type="button"
+                onClick={() => setIsRetentionModalOpen(true)}
+                className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  retentionSummary && retentionSummary.oldCount > 0
+                    ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800'
+                    : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>จัดการพื้นที่ (&gt; 6 เดือน)</span>
+                {retentionSummary && retentionSummary.oldCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-md bg-amber-600 text-white text-[10px] font-bold tabular-nums">
+                    {retentionSummary.oldCount.toLocaleString('th-TH')}
+                  </span>
+                )}
               </button>
             )}
 
@@ -625,7 +848,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
           {/* Month Selector */}
           <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 h-9">
             <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-            <span className="text-xs font-medium text-slate-500">เดือน:</span>
+            <span className="text-xs font-medium text-slate-500">ช่วงเวลา:</span>
             <select
               value={selectedMonth}
               onChange={(e) => {
@@ -636,6 +859,9 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
               }}
               className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
             >
+              {sbReady.ready && (
+                <option value="all">ทุกเดือน (ค้นหาข้ามเดือน)</option>
+              )}
               {availableMonths.map((mk) => (
                 <option key={mk} value={mk}>
                   {formatMonthKeyThai(mk)} ({mk})
@@ -752,7 +978,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
         {isLoading && logs.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 gap-3 text-slate-500">
             <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
-            <p className="text-xs font-medium">กำลังโหลดประวัติการใช้งานเดือน {formatMonthKeyThai(selectedMonth)}...</p>
+            <p className="text-xs font-medium">กำลังโหลดประวัติการใช้งาน {formatMonthKeyThai(selectedMonth)}...</p>
           </div>
         ) : filteredLogs.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 px-4 text-center">
@@ -761,8 +987,21 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
             </div>
             <p className="text-sm font-semibold text-slate-700">ยังไม่มีประวัติการใช้งานในช่วงที่เลือก</p>
             <p className="text-xs text-slate-500 mt-1 max-w-md">
-              เมื่อพนักงานมีการเข้าสู่ระบบ สร้าง แก้ไข ลบ หรือพิมพ์เอกสาร ระบบจะบันทึกเหตุการณ์ลงในแท็บ{' '}
-              <span className="font-mono font-semibold text-slate-700">{getAuditLogTabName(selectedMonth)}</span> อัตโนมัติ
+              {sbReady.ready ? (
+                <>
+                  เมื่อพนักงานมีการเข้าสู่ระบบ สร้าง แก้ไข ลบ หรือพิมพ์เอกสาร ระบบจะบันทึกเหตุการณ์ลง{' '}
+                  <span className="font-mono font-semibold text-slate-700">Supabase (audit_logs)</span>{' '}
+                  และแสดงผลแบบเรียลไทม์อัตโนมัติ
+                </>
+              ) : (
+                <>
+                  เมื่อพนักงานมีการเข้าสู่ระบบ สร้าง แก้ไข ลบ หรือพิมพ์เอกสาร ระบบจะบันทึกเหตุการณ์ลงในแท็บ{' '}
+                  <span className="font-mono font-semibold text-slate-700">
+                    {getAuditLogTabName(selectedMonth === 'all' ? currentMonthKey : selectedMonth)}
+                  </span>{' '}
+                  อัตโนมัติ
+                </>
+              )}
             </p>
           </div>
         ) : (
@@ -790,11 +1029,15 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
                     const roleDisplay =
                       getRoleShortDisplayName(entry.actorRole, roleList) || entry.actorRole || '';
 
+                    const isNewLive = recentLiveIds.has(entry.logId);
+
                     return (
                       <tr
                         key={entry.logId}
                         onClick={() => setSelectedEntry(entry)}
-                        className="hover:bg-blue-50/40 transition-colors cursor-pointer group"
+                        className={`transition-colors cursor-pointer group ${
+                          isNewLive ? 'bg-emerald-50/70 hover:bg-emerald-50' : 'hover:bg-blue-50/40'
+                        }`}
                       >
                         <td className="py-3 px-4 whitespace-nowrap align-top">
                           <div className="font-semibold text-slate-800 tabular-nums">{dt.dateStr}</div>
@@ -889,6 +1132,11 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
               <span>
                 แสดง {visibleLogs.length.toLocaleString('th-TH')} จาก{' '}
                 {filteredLogs.length.toLocaleString('th-TH')} รายการ
+                {hasMoreServerRows && (
+                  <span className="ml-2 text-amber-700 font-medium">
+                    (แสดงสูงสุด 1,000 รายการล่าสุด — ระบุตัวกรองหรือช่วงวันที่เพื่อดูข้อมูลเฉพาะเจาะจง)
+                  </span>
+                )}
               </span>
               {filteredLogs.length > visibleLimit && (
                 <button
@@ -1066,6 +1314,55 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* One-Time Supabase SQL Setup Modal */}
+      <AuditLogSqlSetupModal
+        isOpen={isSqlModalOpen}
+        onClose={() => setIsSqlModalOpen(false)}
+        onRecheck={() => checkSupabaseStatus(true)}
+        isChecking={isCheckingSupabase}
+      />
+
+      {/* One-Click Historical Migration Modal (Google Sheets -> Supabase) */}
+      <AuditLogSheetsMigrationModal
+        isOpen={isMigrationModalOpen}
+        onClose={() => setIsMigrationModalOpen(false)}
+        auditSpreadsheetId={auditSpreadsheetId}
+        onMissingTable={() => {
+          setIsMigrationModalOpen(false);
+          setSbReady({
+            configured: true,
+            ready: false,
+            missingTable: true,
+            error: 'ยังไม่ได้สร้างตาราง audit_logs บน Supabase',
+          });
+          setIsSqlModalOpen(true);
+        }}
+        onMigrationComplete={async () => {
+          await Promise.all([
+            loadMonthListAndLogs(selectedMonth, { flushFirst: false, silent: true }),
+            refreshRetentionSummary(),
+          ]);
+        }}
+        onShowToast={onShowToast}
+      />
+
+      {/* 6-Month Retention Manager Modal (Mandatory Export Excel before Purge) */}
+      <AuditLogRetentionModal
+        isOpen={isRetentionModalOpen}
+        onClose={() => setIsRetentionModalOpen(false)}
+        summary={retentionSummary}
+        isLoadingSummary={isLoadingRetention}
+        onRefreshSummary={refreshRetentionSummary}
+        roleList={roleList}
+        onPurgeComplete={async () => {
+          await Promise.all([
+            loadMonthListAndLogs(selectedMonth, { flushFirst: false, silent: true }),
+            refreshRetentionSummary(),
+          ]);
+        }}
+        onShowToast={onShowToast}
+      />
     </div>
   );
 };

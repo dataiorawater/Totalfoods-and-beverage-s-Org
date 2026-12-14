@@ -783,6 +783,163 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
             </div>
           </div>
 
+          {/* Multi-Drop Delivery Stops Breakdown */}
+          {order.deliveryMode === 'multi_drop' &&
+            Array.isArray(order.deliveryStops) &&
+            order.deliveryStops.length >= 2 && (
+              <div className="p-4 rounded-xl border border-violet-200 bg-violet-50/40 space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <h4 className="text-xs font-bold text-violet-950 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-violet-600" />
+                    <span>รายการจุดจัดส่งทั้งหมด ({order.deliveryStops.length} จุด)</span>
+                  </h4>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-white text-violet-800 border border-violet-200">
+                      {order.paymentCollectionMode === 'lump_sum'
+                        ? `เก็บเงินรวมทั้งบิลที่จุดที่ ${order.lumpSumStopNumber || 1}`
+                        : 'แยกเก็บเงินแต่ละจุด'}
+                    </span>
+                    <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
+                      ส่งแล้ว{' '}
+                      {order.deliveryStops.filter((s) => s.status === 'completed').length}/
+                      {order.deliveryStops.length} จุด
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  {order.deliveryStops.map((stop) => {
+                    const stopStatusBadge =
+                      stop.status === 'completed'
+                        ? { label: 'ส่งสำเร็จ', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' }
+                        : stop.status === 'delivering'
+                          ? { label: 'กำลังจัดส่ง', cls: 'bg-blue-100 text-blue-800 border-blue-200' }
+                          : stop.status === 'cancelled'
+                            ? { label: 'ยกเลิก', cls: 'bg-rose-100 text-rose-800 border-rose-200' }
+                            : { label: 'รอดำเนินการ', cls: 'bg-amber-100 text-amber-800 border-amber-200' };
+
+                    const stopMapsHref =
+                      stop.mapsUrl ||
+                      (typeof stop.latitude === 'number' && typeof stop.longitude === 'number'
+                        ? `https://maps.google.com/?q=${stop.latitude},${stop.longitude}`
+                        : stop.address
+                          ? `https://maps.google.com/?q=${encodeURIComponent(stop.address)}`
+                          : '');
+
+                    return (
+                      <div
+                        key={stop.id || stop.stopOrderNumber}
+                        className="p-3 rounded-xl bg-white border border-slate-200/90 space-y-2 text-xs shadow-2xs"
+                      >
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="px-2 py-0.5 rounded-md bg-[#0F172A] text-white font-bold text-[11px]">
+                              จุดที่ {stop.stopNumber}
+                            </span>
+                            <span className="font-mono text-[11px] font-bold text-slate-600">
+                              {stop.stopOrderNumber}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${stopStatusBadge.cls}`}
+                            >
+                              {stopStatusBadge.label}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md tabular-nums">
+                              <Calendar className="w-3 h-3" />
+                              {formatDeliveryDate(stop.requestedDeliveryDate || stop.deliveryPlanDate)}
+                            </span>
+                            {order.paymentCollectionMode === 'lump_sum' && !stop.isPaymentCollector ? (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200">
+                                ฿0 (เก็บรวมจุด {order.lumpSumStopNumber || 1})
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
+                                เก็บ ฿{(stop.collectAmount ?? 0).toLocaleString()}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-700">
+                          <div className="flex items-center gap-1.5">
+                            <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="font-bold text-slate-900">
+                              {stop.recipientName || order.customerName}
+                            </span>
+                            {stop.recipientPhone && (
+                              <a
+                                href={toTelHref(stop.recipientPhone)}
+                                className="text-blue-600 hover:underline font-mono tabular-nums"
+                              >
+                                ({stop.recipientPhone})
+                              </a>
+                            )}
+                          </div>
+
+                          {(stop.deliveryVehicle || stop.deliveryDriverName) && (
+                            <div className="flex items-center gap-1.5 text-slate-600">
+                              <Truck className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                              <span className="font-semibold">
+                                {[stop.deliveryVehicle, stop.deliveryDriverName].filter(Boolean).join(' · ')}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-start justify-between gap-2 text-[11px] text-slate-600 bg-slate-50 rounded-lg p-2 border border-slate-100">
+                          <span className="leading-relaxed">{stop.address || '-'}</span>
+                          {stopMapsHref && (
+                            <a
+                              href={stopMapsHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 font-bold shrink-0"
+                            >
+                              <Compass className="w-3.5 h-3.5" />
+                              <span>แผนที่</span>
+                            </a>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {(stop.items || []).map((it, itemIdx) => (
+                            <span
+                              key={`${stop.id}-it-${itemIdx}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50/70 text-slate-800 border border-blue-100 text-[11px] font-medium"
+                            >
+                              <span>{it.name}</span>
+                              <strong className="text-blue-700 tabular-nums">
+                                x{it.quantity} {it.unit || 'แพค'}
+                              </strong>
+                            </span>
+                          ))}
+                          {(stop.freebies || []).map((fb, fbIdx) => (
+                            <span
+                              key={`${stop.id}-fb-${fbIdx}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold"
+                            >
+                              <Gift className="w-3 h-3" />
+                              <span>{fb.name}</span>
+                              <strong className="tabular-nums">
+                                x{fb.quantity} {fb.unit || 'แพค'}
+                              </strong>
+                            </span>
+                          ))}
+                        </div>
+
+                        {stop.note && (
+                          <p className="text-[11px] text-slate-500 italic">หมายเหตุจุดนี้: {stop.note}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
           {/* Bill Number (หมายเลขบิล) Section with Inline Quick Edit */}
           <div className="p-3.5 rounded-xl border border-teal-200 bg-teal-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
             <div className="flex items-center gap-2 min-w-0">

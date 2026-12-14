@@ -77,6 +77,35 @@ function parseBroadcastPayload(raw: unknown): SessionBroadcastPayload | null {
   };
 }
 
+const activeGuardChannels = new Map<string, { channel: RealtimeChannel; subscribed: boolean }>();
+const pendingFreshClaims = new Map<string, { payload: SessionBroadcastPayload; expiresAt: number }>();
+
+async function sendClaimPulses(
+  channel: RealtimeChannel,
+  payload: SessionBroadcastPayload,
+  shouldStillSend: () => boolean
+): Promise<void> {
+  try {
+    await channel.send({
+      type: 'broadcast',
+      event: 'session_claimed',
+      payload,
+    });
+    window.setTimeout(() => {
+      if (!shouldStillSend()) return;
+      void channel
+        .send({
+          type: 'broadcast',
+          event: 'session_claimed',
+          payload,
+        })
+        .catch(() => {});
+    }, 450);
+  } catch {
+    // ignore transient broadcast errors
+  }
+}
+
 /**
  * Immediately notifies any already-online devices signed into the same account
  * that a brand-new login has claimed the account, forcing them to log out right away.
@@ -117,6 +146,32 @@ export async function broadcastFreshLoginClaim(session: ActiveLoginSession): Pro
 
   try {
     const topic = await deriveAccountTopic(cleanEmail);
+
+    // If an active guard channel for this account is already subscribed, reuse it directly
+    const activeEntry = activeGuardChannels.get(topic);
+    if (activeEntry?.subscribed) {
+      await sendClaimPulses(
+        activeEntry.channel,
+        payload,
+        () => activeGuardChannels.get(topic)?.channel === activeEntry.channel
+      );
+      return;
+    }
+
+    // Queue the fresh login claim so subscribeConcurrentLoginGuard (which mounts immediately after login)
+    // can broadcast on the single shared channel without creating duplicate/colliding channels.
+    pendingFreshClaims.set(topic, { payload, expiresAt: Date.now() + 10_000 });
+
+    // Wait briefly for subscribeConcurrentLoginGuard to mount and claim the topic
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 350));
+
+    // If the guard channel already took over or consumed the claim, we are done
+    if (activeGuardChannels.has(topic) || !pendingFreshClaims.has(topic)) {
+      return;
+    }
+
+    // Fallback one-shot channel (only if no active guard mounted for this topic)
+    pendingFreshClaims.delete(topic);
     const claimChannel = supabase.channel(topic, {
       config: {
         broadcast: { self: false },
@@ -126,44 +181,48 @@ export async function broadcastFreshLoginClaim(session: ActiveLoginSession): Pro
 
     await new Promise<void>((resolve) => {
       let settled = false;
+      let isCleaningUp = false;
+
       const done = () => {
         if (settled) return;
         settled = true;
         resolve();
       };
 
-      const timeoutId = window.setTimeout(done, 2500);
-
-      claimChannel.subscribe(async (status) => {
-        if (status === 'SUBSCRIBED') {
+      const cleanupChannelOnce = () => {
+        if (isCleaningUp) return;
+        isCleaningUp = true;
+        window.clearTimeout(timeoutId);
+        // Defer removeChannel out of the synchronous subscribe callback to prevent re-entrant CLOSED recursion
+        window.setTimeout(() => {
           try {
-            await claimChannel.send({
-              type: 'broadcast',
-              event: 'session_claimed',
-              payload,
-            });
-            // Send a second confirmation pulse 450ms later to cover momentary packet drops
-            window.setTimeout(() => {
-              void claimChannel
-                .send({
-                  type: 'broadcast',
-                  event: 'session_claimed',
-                  payload,
-                })
-                .catch(() => {});
-            }, 450);
+            void supabase.removeChannel(claimChannel).catch(() => {});
           } catch {
-            // ignore transient send errors
-          } finally {
+            // ignore
+          }
+          done();
+        }, 0);
+      };
+
+      const timeoutId = window.setTimeout(() => {
+        cleanupChannelOnce();
+      }, 2500);
+
+      claimChannel.subscribe((status) => {
+        if (isCleaningUp) return;
+        if (status === 'SUBSCRIBED') {
+          void sendClaimPulses(claimChannel, payload, () => !isCleaningUp).finally(() => {
             window.clearTimeout(timeoutId);
             window.setTimeout(() => {
-              void supabase.removeChannel(claimChannel);
-              done();
+              cleanupChannelOnce();
             }, 700);
-          }
-        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          });
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          cleanupChannelOnce();
+        } else if (status === 'CLOSED') {
+          // Channel is already closed/unsubscribing; NEVER call removeChannel here
+          isCleaningUp = true;
           window.clearTimeout(timeoutId);
-          void supabase.removeChannel(claimChannel);
           done();
         }
       });
@@ -190,6 +249,7 @@ export function subscribeConcurrentLoginGuard(params: {
   let isDisposed = false;
   let alreadyTriggered = false;
   let realtimeChannel: RealtimeChannel | null = null;
+  let registeredTopic: string | null = null;
   let localBc: BroadcastChannel | null = null;
 
   const fireDisplacement = (displacement: ConcurrentSessionDisplacement) => {
@@ -237,6 +297,8 @@ export function subscribeConcurrentLoginGuard(params: {
         },
       });
       realtimeChannel = channel;
+      registeredTopic = topic;
+      activeGuardChannels.set(topic, { channel, subscribed: false });
 
       const inspectPresenceState = () => {
         if (isDisposed || alreadyTriggered) return;
@@ -276,6 +338,18 @@ export function subscribeConcurrentLoginGuard(params: {
         .on('presence', { event: 'join' }, inspectPresenceState)
         .subscribe((status) => {
           if (status === 'SUBSCRIBED' && !isDisposed) {
+            const currentEntry = activeGuardChannels.get(topic);
+            if (currentEntry?.channel === channel) {
+              currentEntry.subscribed = true;
+            }
+
+            // Flush any queued fresh login claim immediately on this single shared channel
+            const pending = pendingFreshClaims.get(topic);
+            if (pending && pending.expiresAt > Date.now() && pending.payload.sessionId === session.sessionId) {
+              pendingFreshClaims.delete(topic);
+              void sendClaimPulses(channel, pending.payload, () => !isDisposed);
+            }
+
             void channel
               .track({
                 sessionId: session.sessionId,
@@ -283,6 +357,11 @@ export function subscribeConcurrentLoginGuard(params: {
                 deviceLabel: sanitizeDeviceLabel(session.deviceLabel),
               })
               .catch(() => {});
+          } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            const currentEntry = activeGuardChannels.get(topic);
+            if (currentEntry?.channel === channel) {
+              currentEntry.subscribed = false;
+            }
           }
         });
     })();
@@ -298,10 +377,20 @@ export function subscribeConcurrentLoginGuard(params: {
       }
       localBc = null;
     }
+    if (registeredTopic && realtimeChannel) {
+      const currentEntry = activeGuardChannels.get(registeredTopic);
+      if (currentEntry?.channel === realtimeChannel) {
+        activeGuardChannels.delete(registeredTopic);
+      }
+    }
     if (realtimeChannel && supabase) {
       const ch = realtimeChannel;
       realtimeChannel = null;
-      void supabase.removeChannel(ch);
+      try {
+        void supabase.removeChannel(ch).catch(() => {});
+      } catch {
+        // ignore
+      }
     }
   };
 }

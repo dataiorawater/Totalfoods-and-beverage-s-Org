@@ -17,10 +17,12 @@ import {
   buildOrderGroupKey,
   buildSalesOrdersFromOnlineDeliveryPlanRows,
   calculateRowsPaidMainPacks,
+  extractParentOrderNumberFromStop,
   findDuplicateOnlinePlanRows,
   getOnlineStatusLabelThai,
   hasManualPiggybackTag,
   hasMcPulledTag,
+  isOrderRowBelongingToSalesOrder,
   isPendingMcInboxRow,
   isPiggybackSalesRow,
   isSalesMotocycleOrderNumber,
@@ -57,6 +59,33 @@ import {
   serializePermissionOverrides,
   serializeSecondaryRoles,
 } from './permissions';
+import {
+  deleteRoleFromSupabase,
+  deleteRouteFromSupabase,
+  deleteWarehouseSaleFromSupabase,
+  deleteWaterPaperPurchaseFromSupabase,
+  fetchDailyStockCountsFromSupabase,
+  fetchProductsFromSupabase,
+  fetchRolesFromSupabase,
+  fetchRoutesFromSupabase,
+  fetchSharedSystemConfigFromSupabase,
+  fetchUsersFromSupabase,
+  fetchWarehouseSalesFromSupabase,
+  fetchWaterPaperPricePerSheetFromSupabase,
+  fetchWaterPaperPurchasesFromSupabase,
+  isSupabaseCorePrimaryActive,
+  recordStaffLoginSessionViaSupabase,
+  saveSharedSystemConfigToSupabase,
+  saveWaterPaperPricePerSheetToSupabase,
+  setStaffPasswordViaSupabase,
+  upsertDailyStockCountsBatchToSupabase,
+  upsertRolesBatchToSupabase,
+  upsertRoleToSupabase,
+  upsertRouteToSupabase,
+  upsertUserToSupabase,
+  upsertWarehouseSaleToSupabase,
+  upsertWaterPaperPurchaseToSupabase,
+} from './coreSupabaseService';
 
 export const USERS_TAB_NAME = 'Users';
 export const ROLES_TAB_NAME = 'ระดับสิทธิ์ (Roles)';
@@ -438,10 +467,65 @@ const getCandidateGasUrls = (overrideUrl?: string): string[] => {
   return candidates;
 };
 
-export const fetchSharedSystemConfig = async (
+export const fetchRawSystemConfigEntriesFromSheet = async (
   spreadsheetId: string,
   gasUrlOverride?: string
+): Promise<Array<{ key: string; value: string; updatedAt?: string }>> => {
+  if (!spreadsheetId) return [];
+  const candidates = getCandidateGasUrls(gasUrlOverride);
+
+  for (const url of candidates) {
+    try {
+      const res = await postGasWithUrl(url, {
+        action: 'getData',
+        spreadsheetId,
+        sheet: SYSTEM_CONFIG_TAB_NAME,
+      });
+      const rows = Array.isArray(res?.values) ? res.values : [];
+      if (rows.length === 0) return [];
+
+      const firstCellLower = String(rows[0]?.[0] || '').trim().toLowerCase();
+      const firstRowIsHeader =
+        firstCellLower === 'key' ||
+        firstCellLower === 'setting' ||
+        firstCellLower === 'name' ||
+        firstCellLower === 'ชื่อคีย์' ||
+        firstCellLower === 'รหัส';
+      const dataRows = firstRowIsHeader ? rows.slice(1) : rows;
+      const entries: Array<{ key: string; value: string; updatedAt?: string }> = [];
+      for (const row of dataRows) {
+        const key = String(row?.[0] || '').trim();
+        if (!key) continue;
+        entries.push({
+          key,
+          value: String(row?.[1] ?? '').trim(),
+          updatedAt: String(row?.[2] || '').trim() || undefined,
+        });
+      }
+      return entries;
+    } catch (err: any) {
+      if (String(err?.message || '').includes('Sheet not found')) {
+        return [];
+      }
+    }
+  }
+  return [];
+};
+
+export const fetchSharedSystemConfig = async (
+  spreadsheetId: string,
+  gasUrlOverride?: string,
+  options?: { forceSheets?: boolean }
 ): Promise<SharedSystemConfig | null> => {
+  if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
+    try {
+      const sbConfig = await fetchSharedSystemConfigFromSupabase();
+      if (sbConfig) return sbConfig;
+    } catch (err) {
+      console.warn('[fetchSharedSystemConfig] Supabase read failed, falling back to Sheets:', err);
+    }
+  }
+
   if (!spreadsheetId) return null;
   const candidates = getCandidateGasUrls(gasUrlOverride);
 
@@ -649,6 +733,14 @@ export const saveSharedSystemConfig = async (
   config: SharedSystemConfig,
   gasUrlOverride?: string
 ): Promise<boolean> => {
+  if (await isSupabaseCorePrimaryActive()) {
+    try {
+      return await saveSharedSystemConfigToSupabase(config);
+    } catch (err) {
+      console.warn('[saveSharedSystemConfig] Supabase write failed, falling back to Sheets:', err);
+    }
+  }
+
   if (!spreadsheetId) return false;
   const candidates = getCandidateGasUrls(gasUrlOverride || config.gasUrl);
   const nowIso = new Date().toISOString();
@@ -761,13 +853,20 @@ export const saveSharedSystemConfig = async (
 
 
 // USERS
-export const fetchUsersFromSheets = async (id: string): Promise<StaffUser[]> => {
+export const fetchUsersFromSheets = async (
+  id: string,
+  options?: { forceSheets?: boolean }
+): Promise<StaffUser[]> => {
+  if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
+    return await fetchUsersFromSupabase();
+  }
   const res = await gasRequest(id, 'getData', USERS_TAB_NAME);
   if (!res || !res.values || res.values.length <= 1) return [];
   const rows = res.values.slice(1);
   return rows.map((row: any, idx: number) => {
     const primaryRole = String(row[3] || 'viewer') as StaffUser['role'];
     const secondaryRoles = sanitizeSecondaryRoles(row[13], primaryRole);
+    const pwd = String(row[5] || '');
     return {
       sheetsRowIndex: idx + 2,
       id: row[0] ? String(row[0]) : 'user-' + idx,
@@ -775,7 +874,8 @@ export const fetchUsersFromSheets = async (id: string): Promise<StaffUser[]> => 
       email: String(row[2] || ''),
       role: primaryRole,
       phone: normalizeThaiPhone(row[4]),
-      password: String(row[5] || ''),
+      password: pwd,
+      hasPassword: Boolean(pwd.trim()),
       status: String(row[6] || 'active') as 'active' | 'inactive',
       createdAt: String(row[7] || ''),
       lastLogin: String(row[8] || ''),
@@ -790,7 +890,11 @@ export const fetchUsersFromSheets = async (id: string): Promise<StaffUser[]> => 
 };
 
 export const saveUserToSheet = async (id: string, u: StaffUser) => {
-  const existing = await fetchUsersFromSheets(id);
+  if (await isSupabaseCorePrimaryActive()) {
+    await upsertUserToSupabase(u);
+    return;
+  }
+  const existing = await fetchUsersFromSheets(id, { forceSheets: true });
   const cleanEmail = (u.email || '').trim().toLowerCase();
   const found = existing.find(
     (x) =>
@@ -902,7 +1006,17 @@ export const parseRoles = (values: any[]): RoleDefinition[] => {
   return parsed;
 };
 
-export const fetchRolesFromSheets = async (id: string): Promise<RoleDefinition[]> => {
+export const fetchRolesFromSheets = async (
+  id: string,
+  options?: { forceSheets?: boolean }
+): Promise<RoleDefinition[]> => {
+  if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
+    try {
+      return await fetchRolesFromSupabase();
+    } catch {
+      return [];
+    }
+  }
   try {
     const res = await gasRequest(id, 'getData', ROLES_TAB_NAME);
     if (!res || !res.values || res.values.length === 0) return [];
@@ -917,7 +1031,11 @@ export const saveRoleToSheet = async (
   role: RoleDefinition,
   _allCurrentRoles?: RoleDefinition[]
 ): Promise<void> => {
-  const existing = await fetchRolesFromSheets(id);
+  if (await isSupabaseCorePrimaryActive()) {
+    await upsertRoleToSupabase(role);
+    return;
+  }
+  const existing = await fetchRolesFromSheets(id, { forceSheets: true });
   const found = existing.find((r) => r.id === role.id);
   const rowData = serializeRoleRow({
     ...role,
@@ -935,7 +1053,24 @@ export const syncAllRolesToSheet = async (
   id: string,
   roles: RoleDefinition[]
 ): Promise<{ created: number; updated: number; syncedRoles: RoleDefinition[] }> => {
-  const existing = await fetchRolesFromSheets(id);
+  if (await isSupabaseCorePrimaryActive()) {
+    const existing = await fetchRolesFromSupabase();
+    const existingIds = new Set(existing.map((r) => r.id));
+    let created = 0;
+    let updated = 0;
+    for (const r of roles) {
+      if (existingIds.has(r.id)) updated++;
+      else created++;
+    }
+    await upsertRolesBatchToSupabase(roles);
+    const freshRoles = await fetchRolesFromSupabase();
+    return {
+      created,
+      updated,
+      syncedRoles: freshRoles.length > 0 ? freshRoles : roles,
+    };
+  }
+  const existing = await fetchRolesFromSheets(id, { forceSheets: true });
   const existingById = new Map<string, RoleDefinition>();
   existing.forEach((r) => existingById.set(r.id, r));
 
@@ -958,7 +1093,7 @@ export const syncAllRolesToSheet = async (
     }
   }
 
-  const freshRoles = await fetchRolesFromSheets(id);
+  const freshRoles = await fetchRolesFromSheets(id, { forceSheets: true });
   return {
     created,
     updated,
@@ -968,7 +1103,10 @@ export const syncAllRolesToSheet = async (
 
 export const deleteRoleFromSheet = async (id: string, roleId: string): Promise<boolean> => {
   if (!roleId || roleId === 'admin') return false;
-  const existing = await fetchRolesFromSheets(id);
+  if (await isSupabaseCorePrimaryActive()) {
+    return await deleteRoleFromSupabase(roleId);
+  }
+  const existing = await fetchRolesFromSheets(id, { forceSheets: true });
   const found = existing.find((r) => r.id === roleId);
   if (!found || !found.sheetsRowIndex) return true;
   await gasRequest(id, 'deleteRow', ROLES_TAB_NAME, found.sheetsRowIndex);
@@ -980,8 +1118,11 @@ export const recordUserLoginInSheet = async (
   email: string,
   sessionInfo?: { sessionId: string; loggedInAt: number; deviceLabel: string }
 ): Promise<{ savedToken?: string; loggedInAt?: number }> => {
+  if (await isSupabaseCorePrimaryActive()) {
+    return await recordStaffLoginSessionViaSupabase(email, sessionInfo);
+  }
   const cleanEmail = String(email || '').trim().toLowerCase();
-  const existing = await fetchUsersFromSheets(id);
+  const existing = await fetchUsersFromSheets(id, { forceSheets: true });
   const u = existing.find((x) => String(x.email || '').trim().toLowerCase() === cleanEmail);
   if (!u) return {};
 
@@ -1010,7 +1151,10 @@ export const recordUserLoginInSheet = async (
 };
 
 export const setUserPasswordInSheet = async (id: string, email: string, p: string): Promise<boolean> => {
-  const existing = await fetchUsersFromSheets(id);
+  if (await isSupabaseCorePrimaryActive()) {
+    return await setStaffPasswordViaSupabase(email, p);
+  }
+  const existing = await fetchUsersFromSheets(id, { forceSheets: true });
   const found = existing.find(x => x.email.trim().toLowerCase() === email.trim().toLowerCase());
   if (found) {
     found.password = p;
@@ -1021,7 +1165,13 @@ export const setUserPasswordInSheet = async (id: string, email: string, p: strin
 };
 
 // ROUTES
-export const fetchRoutesFromSheet = async (id: string): Promise<Route[]> => {
+export const fetchRoutesFromSheet = async (
+  id: string,
+  options?: { forceSheets?: boolean }
+): Promise<Route[]> => {
+  if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
+    return await fetchRoutesFromSupabase();
+  }
   const res = await gasRequest(id, 'getData', ROUTES_TAB_NAME);
   if (!res || !res.values || res.values.length <= 1) return [];
   return res.values.slice(1).map((row: any, idx: number) => ({
@@ -1034,8 +1184,12 @@ export const fetchRoutesFromSheet = async (id: string): Promise<Route[]> => {
 };
 
 export const saveRouteToSheet = async (id: string, r: Route) => {
+  if (await isSupabaseCorePrimaryActive()) {
+    await upsertRouteToSupabase(r);
+    return;
+  }
   const rowData = [r.id || Date.now().toString(), r.name || '', r.salesrepName || '', r.notes || '', ''];
-  const existing = await fetchRoutesFromSheet(id);
+  const existing = await fetchRoutesFromSheet(id, { forceSheets: true });
   const found = existing.find(x => x.id === r.id);
   if (found && (found as any).sheetsRowIndex) {
     await gasRequest(id, 'updateRow', ROUTES_TAB_NAME, (found as any).sheetsRowIndex, rowData);
@@ -1045,7 +1199,11 @@ export const saveRouteToSheet = async (id: string, r: Route) => {
 };
 
 export const deleteRouteFromSheet = async (id: string, routeId: string) => {
-  const existing = await fetchRoutesFromSheet(id);
+  if (await isSupabaseCorePrimaryActive()) {
+    await deleteRouteFromSupabase(routeId);
+    return;
+  }
+  const existing = await fetchRoutesFromSheet(id, { forceSheets: true });
   const found = existing.find(x => x.id === routeId);
   if (found && (found as any).sheetsRowIndex) {
     await gasRequest(id, 'deleteRow', ROUTES_TAB_NAME, (found as any).sheetsRowIndex);
@@ -1262,7 +1420,13 @@ export const deleteCustomerFromSheet = async (
 };
 
 // PRODUCTS
-export const fetchProductsFromSheet = async (id: string): Promise<Product[]> => {
+export const fetchProductsFromSheet = async (
+  id: string,
+  options?: { forceSheets?: boolean }
+): Promise<Product[]> => {
+  if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
+    return await fetchProductsFromSupabase();
+  }
   const res = await gasRequest(id, 'getData', PRODUCTS_TAB_NAME);
   if (!res || !res.values || res.values.length <= 1) return [];
   return res.values.slice(1).map((row: any, idx: number) => ({
@@ -2014,7 +2178,7 @@ export const deleteOrderFromSheet = async (
     const onlineDeleteIndices = onlineRows
       .filter(
         (r) =>
-          String(r.orderNumber || '').trim().toUpperCase() === cleanOrderNo &&
+          isOrderRowBelongingToSalesOrder(r.orderNumber, cleanOrderNo) &&
           typeof r.sheetsRowIndex === 'number' &&
           r.sheetsRowIndex >= 2
       )
@@ -2029,7 +2193,7 @@ export const deleteOrderFromSheet = async (
     const salesDeleteIndices = salesPlanRows
       .filter(
         (r) =>
-          String(r.orderNumber || '').trim().toUpperCase() === cleanOrderNo &&
+          isOrderRowBelongingToSalesOrder(r.orderNumber, cleanOrderNo) &&
           typeof r.sheetsRowIndex === 'number' &&
           r.sheetsRowIndex >= 2
       )
@@ -3915,7 +4079,7 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
     };
   }
 
-  const { planDate, rows, postalCode, addressQuery } =
+  const { planDate, rows, postalCode, addressQuery, stopPins } =
     buildOnlineDeliveryPlanRowsFromSalesOrder(order, products, options);
   const paidMainPacks = calculateRowsPaidMainPacks(rows);
   if (rows.length === 0) {
@@ -3940,13 +4104,13 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
   const targetOrderKey = order.orderNumber.trim().toUpperCase();
   const matchingOnline = existingOnlineRows.filter(
     (r) =>
-      String(r.orderNumber || '').trim().toUpperCase() === targetOrderKey &&
+      isOrderRowBelongingToSalesOrder(r.orderNumber, targetOrderKey) &&
       typeof r.sheetsRowIndex === 'number' &&
       r.sheetsRowIndex >= 2
   );
   const matchingSales = existingSalesRows.filter(
     (r) =>
-      String(r.orderNumber || '').trim().toUpperCase() === targetOrderKey &&
+      isOrderRowBelongingToSalesOrder(r.orderNumber, targetOrderKey) &&
       typeof r.sheetsRowIndex === 'number' &&
       r.sheetsRowIndex >= 2
   );
@@ -3994,81 +4158,108 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
       );
       const matchingExisting = freshTargetRows.filter(
         (r) =>
-          String(r.orderNumber || '').trim().toUpperCase() === targetOrderKey &&
+          isOrderRowBelongingToSalesOrder(r.orderNumber, targetOrderKey) &&
           typeof r.sheetsRowIndex === 'number' &&
           r.sheetsRowIndex >= 2
       );
 
-      const isNewInTarget = matchingExisting.length === 0;
+      const existingByOrderKey = new Map<string, OnlineOrderRawRow[]>();
+      for (const r of matchingExisting) {
+        const key = String(r.orderNumber || '').trim().toUpperCase();
+        if (!key) continue;
+        const arr = existingByOrderKey.get(key) || [];
+        arr.push(r);
+        existingByOrderKey.set(key, arr);
+      }
+
+      const isMultiDropOrder =
+        order.deliveryMode === 'multi_drop' &&
+        Array.isArray(order.deliveryStops) &&
+        order.deliveryStops.length >= 2;
       const isSalesPlanTarget = targetSheetTab === SALES_DELIVERY_PLAN_TAB_NAME;
       const hasExplicitDispatchAssignment = Boolean(
         String(order.deliveryVehicle || '').trim() || String(order.deliveryDriverName || '').trim()
       );
-      const existingIsInMcInbox =
-        !isSalesPlanTarget && matchingExisting.length > 0 && isPendingMcInboxRow(matchingExisting[0]);
       const existingWasPulled = matchingExisting.some((r) => hasMcPulledTag(r.sellerNote));
       const existingWasManualPiggyback = matchingExisting.some((r) =>
         hasManualPiggybackTag(r.sellerNote)
       );
-
-      const shouldHoldInMcInbox =
-        !isSalesPlanTarget &&
-        ((isNewInTarget &&
-          !hasExplicitDispatchAssignment &&
-          (order.status === 'pending' || order.status === 'confirmed' || !order.status)) ||
-          (!isNewInTarget && existingIsInMcInbox));
-
-      const shouldStageUnassignedInSales =
-        isSalesPlanTarget &&
-        isNewInTarget &&
-        !hasExplicitDispatchAssignment &&
-        (order.status === 'pending' || order.status === 'confirmed' || !order.status);
-
-      const matchedPostalRule =
-        !shouldHoldInMcInbox &&
-        !shouldStageUnassignedInSales &&
-        postalCode &&
-        postalCode.length === 5
-          ? postalRoutes.find((m) => String(m.postalCode || '').trim() === postalCode)
-          : undefined;
-
-      const preservedRoute =
-        shouldHoldInMcInbox || shouldStageUnassignedInSales
-          ? ''
-          : matchingExisting.find((r) => r.assignedRoute)?.assignedRoute ||
-            order.deliveryVehicle ||
-            matchedPostalRule?.routeName ||
-            '';
-      const preservedDriver =
-        shouldHoldInMcInbox || shouldStageUnassignedInSales
-          ? ''
-          : matchingExisting.find((r) => r.assignedDriver)?.assignedDriver ||
-            order.deliveryDriverName ||
-            matchedPostalRule?.driverName ||
-            '';
-
-      const preservedStatus: OnlineDeliveryStatus = shouldHoldInMcInbox
-        ? 'mc_inbox'
-        : shouldStageUnassignedInSales
-          ? 'unassigned'
-          : matchingExisting.length > 0
-            ? matchingExisting[0].deliveryStatus || mapSalesStatusToOnlineStatus(order.status)
-            : mapSalesStatusToOnlineStatus(order.status);
 
       const nowStr = new Date().toLocaleString('th-TH');
       const existingBillNumber =
         matchingExisting.find((r) => String(r.billNumber || '').trim())?.billNumber?.trim() || '';
       const resolvedBillNumber =
         order.billNumber !== undefined ? String(order.billNumber).trim() : existingBillNumber;
+
       const nextRowValues = rows.map((row) => {
+        const rowOrderKey = String(row.orderNumber || '').trim().toUpperCase();
+        const stopExisting = existingByOrderKey.get(rowOrderKey) || (!isMultiDropOrder ? matchingExisting : []);
+        const stopIsNew = stopExisting.length === 0;
+        const stopExistingInMcInbox =
+          !isSalesPlanTarget && stopExisting.length > 0 && isPendingMcInboxRow(stopExisting[0]);
+        const stopWasPulled =
+          stopExisting.some((r) => hasMcPulledTag(r.sellerNote)) || existingWasPulled;
+        const stopWasManualPiggyback =
+          stopExisting.some((r) => hasManualPiggybackTag(r.sellerNote)) || existingWasManualPiggyback;
+
+        const stopHoldInMcInbox =
+          !isSalesPlanTarget &&
+          ((stopIsNew &&
+            !hasExplicitDispatchAssignment &&
+            (order.status === 'pending' || order.status === 'confirmed' || !order.status)) ||
+            (!stopIsNew && stopExistingInMcInbox));
+
+        const stopStageUnassignedInSales =
+          isSalesPlanTarget &&
+          stopIsNew &&
+          !hasExplicitDispatchAssignment &&
+          (order.status === 'pending' || order.status === 'confirmed' || !order.status);
+
+        const rowPostalCode = String(row.postalCode || postalCode || '').trim();
+        const matchedPostalRule =
+          !stopHoldInMcInbox &&
+          !stopStageUnassignedInSales &&
+          rowPostalCode &&
+          rowPostalCode.length === 5
+            ? postalRoutes.find((m) => String(m.postalCode || '').trim() === rowPostalCode)
+            : undefined;
+
+        const preservedRoute =
+          stopHoldInMcInbox || stopStageUnassignedInSales
+            ? ''
+            : stopExisting.find((r) => r.assignedRoute)?.assignedRoute ||
+              order.deliveryVehicle ||
+              matchedPostalRule?.routeName ||
+              '';
+        const preservedDriver =
+          stopHoldInMcInbox || stopStageUnassignedInSales
+            ? ''
+            : stopExisting.find((r) => r.assignedDriver)?.assignedDriver ||
+              order.deliveryDriverName ||
+              matchedPostalRule?.driverName ||
+              '';
+
+        const preservedStatus: OnlineDeliveryStatus = stopHoldInMcInbox
+          ? 'mc_inbox'
+          : stopStageUnassignedInSales
+            ? 'unassigned'
+            : stopExisting.length > 0
+              ? stopExisting[0].deliveryStatus || mapSalesStatusToOnlineStatus(order.status)
+              : mapSalesStatusToOnlineStatus(order.status);
+
         let nextSellerNote = row.sellerNote;
-        if (existingWasManualPiggyback && !isSalesPlanTarget) {
+        if (stopWasManualPiggyback && !isSalesPlanTarget) {
           nextSellerNote = stampManualPiggybackTag(nextSellerNote);
-        } else if (!shouldHoldInMcInbox && (existingWasPulled || isSalesPlanTarget)) {
+        } else if (!stopHoldInMcInbox && (stopWasPulled || isSalesPlanTarget)) {
           nextSellerNote = stampMcPulledTag(nextSellerNote);
         }
+        if (isSalesPlanTarget && isMultiDropOrder) {
+          nextSellerNote = stampManualSalesPlanTag(nextSellerNote);
+        }
+
+        const rowPlanDate = String(row.planDate || planDate || '').trim() || planDate;
         return buildOnlineDeliveryPlanRowValues(
-          planDate,
+          rowPlanDate,
           {
             ...row,
             deliveryStatus: preservedStatus,
@@ -4137,7 +4328,7 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
           const delIdx = liveOpp
             .filter(
               (r) =>
-                String(r.orderNumber || '').trim().toUpperCase() === targetOrderKey &&
+                isOrderRowBelongingToSalesOrder(r.orderNumber, targetOrderKey) &&
                 typeof r.sheetsRowIndex === 'number' &&
                 r.sheetsRowIndex >= 2
             )
@@ -4151,8 +4342,45 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
     }
   }
 
-  // Upsert GPS pin into OnlineAddressPins when customer/order already has valid coordinates
+  // Upsert GPS pins into OnlineAddressPins (supports both multi-drop stops and single-drop orders)
   let pinSynced = false;
+  const pinsToUpsertMap = new Map<
+    string,
+    {
+      addressKey: string;
+      lat: number;
+      lng: number;
+      formattedAddress: string;
+      approximate: boolean;
+      manualPin: boolean;
+    }
+  >();
+
+  if (Array.isArray(stopPins) && stopPins.length > 0) {
+    for (const sp of stopPins) {
+      if (
+        sp.addressQuery &&
+        typeof sp.lat === 'number' &&
+        typeof sp.lng === 'number' &&
+        Number.isFinite(sp.lat) &&
+        Number.isFinite(sp.lng) &&
+        (Math.abs(sp.lat) > 0.001 || Math.abs(sp.lng) > 0.001)
+      ) {
+        const normalizedKey = sp.addressQuery.trim().toLowerCase().replace(/\s+/g, ' ');
+        if (normalizedKey) {
+          pinsToUpsertMap.set(normalizedKey, {
+            addressKey: normalizedKey,
+            lat: sp.lat,
+            lng: sp.lng,
+            formattedAddress: sp.formattedAddress || sp.addressQuery,
+            approximate: false,
+            manualPin: true,
+          });
+        }
+      }
+    }
+  }
+
   const lat = order.location?.latitude;
   const lng = order.location?.longitude;
   if (
@@ -4163,18 +4391,22 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
     Number.isFinite(lng) &&
     (Math.abs(lat) > 0.001 || Math.abs(lng) > 0.001)
   ) {
+    const normalizedKey = addressQuery.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (normalizedKey && !pinsToUpsertMap.has(normalizedKey)) {
+      pinsToUpsertMap.set(normalizedKey, {
+        addressKey: normalizedKey,
+        lat,
+        lng,
+        formattedAddress: order.location?.address || addressQuery,
+        approximate: false,
+        manualPin: true,
+      });
+    }
+  }
+
+  if (pinsToUpsertMap.size > 0) {
     try {
-      const normalizedKey = addressQuery.trim().toLowerCase().replace(/\s+/g, ' ');
-      await upsertOnlineAddressPinsToSheet(targetId, [
-        {
-          addressKey: normalizedKey,
-          lat,
-          lng,
-          formattedAddress: order.location?.address || addressQuery,
-          approximate: false,
-          manualPin: true,
-        },
-      ]);
+      await upsertOnlineAddressPinsToSheet(targetId, Array.from(pinsToUpsertMap.values()));
       pinSynced = true;
     } catch (pinErr) {
       console.warn('Upsert Sales order GPS pin to OnlineAddressPins failed:', pinErr);
@@ -4412,7 +4644,7 @@ export const syncOnlineDeliveryPlanStatusFromSalesOrder = async (
   const existingPlanRows = await fetchAllDeliveryPlansFromSheet(targetId).catch(() => []);
   const matching = existingPlanRows.filter(
     (r) =>
-      String(r.orderNumber || '').trim().toUpperCase() === cleanOrderNo &&
+      isOrderRowBelongingToSalesOrder(r.orderNumber, cleanOrderNo) &&
       typeof r.sheetsRowIndex === 'number' &&
       r.sheetsRowIndex >= 2
   );
@@ -4478,12 +4710,19 @@ export const batchUpdateSalesOrderBillNumbersInSheet = async (
 
   for (const r of allRows) {
     const key = String(r.orderNumber || '').trim().toUpperCase();
-    if (!key || !billByOrderKey.has(key)) continue;
+    if (!key) continue;
+    const parentKey = extractParentOrderNumberFromStop(key).toUpperCase();
+    const matchedBill = billByOrderKey.has(key)
+      ? billByOrderKey.get(key)
+      : billByOrderKey.has(parentKey)
+        ? billByOrderKey.get(parentKey)
+        : undefined;
+    if (matchedBill === undefined) continue;
     if (typeof r.sheetsRowIndex !== 'number' || r.sheetsRowIndex < 2) continue;
-    matchedOrderKeys.add(key);
+    matchedOrderKeys.add(billByOrderKey.has(key) ? key : parentKey);
     rowsToUpdate.push({
       ...r,
-      billNumber: billByOrderKey.get(key) ?? '',
+      billNumber: matchedBill ?? '',
       updatedAt: nowStr,
     });
   }
@@ -7528,8 +7767,16 @@ async function ensureDailyStockCountsTabReady(spreadsheetId: string): Promise<an
 }
 
 export const fetchDailyStockCountsFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<DailyStockCountRecord[]> => {
+  if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
+    try {
+      return await fetchDailyStockCountsFromSupabase();
+    } catch {
+      return [];
+    }
+  }
   if (!spreadsheetId) return [];
   try {
     const res = await gasRequest(spreadsheetId, 'getData', DAILY_STOCK_COUNTS_TAB_NAME);
@@ -7544,7 +7791,13 @@ export const saveDailyStockCountsBatchToSheet = async (
   spreadsheetId: string,
   records: DailyStockCountRecord[]
 ): Promise<{ updatedCount: number; appendedCount: number }> => {
-  if (!spreadsheetId || records.length === 0) {
+  if (records.length === 0) {
+    return { updatedCount: 0, appendedCount: 0 };
+  }
+  if (await isSupabaseCorePrimaryActive()) {
+    return await upsertDailyStockCountsBatchToSupabase(records);
+  }
+  if (!spreadsheetId) {
     return { updatedCount: 0, appendedCount: 0 };
   }
 
@@ -7838,8 +8091,16 @@ async function ensureWarehouseSalesTabReady(spreadsheetId: string): Promise<any[
 }
 
 export const fetchWarehouseSalesFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<WarehouseSaleRecord[]> => {
+  if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
+    try {
+      return await fetchWarehouseSalesFromSupabase();
+    } catch {
+      return [];
+    }
+  }
   if (!spreadsheetId) return [];
   try {
     const res = await gasRequest(spreadsheetId, 'getData', WAREHOUSE_SALES_TAB_NAME);
@@ -7854,7 +8115,13 @@ export const saveWarehouseSaleToSheet = async (
   spreadsheetId: string,
   record: WarehouseSaleRecord
 ): Promise<{ mode: 'updated' | 'appended' }> => {
-  if (!spreadsheetId || !record?.id) {
+  if (!record?.id) {
+    throw new Error('Missing record');
+  }
+  if (await isSupabaseCorePrimaryActive()) {
+    return await upsertWarehouseSaleToSupabase(record);
+  }
+  if (!spreadsheetId) {
     throw new Error('Missing spreadsheetId or record');
   }
   const existingRows = await ensureWarehouseSalesTabReady(spreadsheetId);
@@ -7891,7 +8158,11 @@ export const deleteWarehouseSaleFromSheet = async (
   spreadsheetId: string,
   idOrBillNumber: string
 ): Promise<number> => {
-  if (!spreadsheetId || !idOrBillNumber) return 0;
+  if (!idOrBillNumber) return 0;
+  if (await isSupabaseCorePrimaryActive()) {
+    return await deleteWarehouseSaleFromSupabase(idOrBillNumber);
+  }
+  if (!spreadsheetId) return 0;
   const existingRows = await ensureWarehouseSalesTabReady(spreadsheetId);
   const target = String(idOrBillNumber).trim().toUpperCase();
   const deleteIndices: number[] = [];
@@ -8284,8 +8555,20 @@ export function saveLocalWaterPaperPricePerSheet(price: number): void {
 }
 
 export const fetchWaterPaperPricePerSheetFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<number | null> => {
+  if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
+    try {
+      const sbPrice = await fetchWaterPaperPricePerSheetFromSupabase();
+      if (sbPrice !== null) {
+        saveLocalWaterPaperPricePerSheet(sbPrice);
+        return sbPrice;
+      }
+    } catch {
+      // fall through
+    }
+  }
   if (!spreadsheetId) return null;
   try {
     const res = await gasRequest(spreadsheetId, 'getData', SYSTEM_CONFIG_TAB_NAME);
@@ -8313,6 +8596,13 @@ export const saveWaterPaperPricePerSheetToSheet = async (
 ): Promise<boolean> => {
   const clean = Number.isFinite(price) && price >= 0 ? Math.round(price * 100) / 100 : DEFAULT_WATER_PAPER_PRICE_PER_SHEET;
   saveLocalWaterPaperPricePerSheet(clean);
+  if (await isSupabaseCorePrimaryActive()) {
+    try {
+      return await saveWaterPaperPricePerSheetToSupabase(clean);
+    } catch {
+      return false;
+    }
+  }
   if (!spreadsheetId) return false;
   try {
     const res = await gasRequest(spreadsheetId, 'getData', SYSTEM_CONFIG_TAB_NAME);
@@ -8488,8 +8778,16 @@ async function ensureWaterPaperPurchasesTabReady(spreadsheetId: string): Promise
 }
 
 export const fetchWaterPaperPurchasesFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<WaterPaperPurchaseRecord[]> => {
+  if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
+    try {
+      return await fetchWaterPaperPurchasesFromSupabase();
+    } catch {
+      return [];
+    }
+  }
   if (!spreadsheetId) return [];
   try {
     const res = await gasRequest(spreadsheetId, 'getData', WATER_PAPER_PURCHASES_TAB_NAME);
@@ -8504,7 +8802,13 @@ export const saveWaterPaperPurchaseToSheet = async (
   spreadsheetId: string,
   record: WaterPaperPurchaseRecord
 ): Promise<{ mode: 'updated' | 'appended' }> => {
-  if (!spreadsheetId || !record?.id) {
+  if (!record?.id) {
+    throw new Error('Missing record');
+  }
+  if (await isSupabaseCorePrimaryActive()) {
+    return await upsertWaterPaperPurchaseToSupabase(record);
+  }
+  if (!spreadsheetId) {
     throw new Error('Missing spreadsheetId or record');
   }
   const existingRows = await ensureWaterPaperPurchasesTabReady(spreadsheetId);
@@ -8539,7 +8843,11 @@ export const deleteWaterPaperPurchaseFromSheet = async (
   spreadsheetId: string,
   recordId: string
 ): Promise<number> => {
-  if (!spreadsheetId || !recordId) return 0;
+  if (!recordId) return 0;
+  if (await isSupabaseCorePrimaryActive()) {
+    return await deleteWaterPaperPurchaseFromSupabase(recordId);
+  }
+  if (!spreadsheetId) return 0;
   const existingRows = await ensureWaterPaperPurchasesTabReady(spreadsheetId);
   const target = String(recordId).trim();
   const deleteIndices: number[] = [];

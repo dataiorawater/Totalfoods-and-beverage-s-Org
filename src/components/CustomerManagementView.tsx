@@ -143,7 +143,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   const [filterMode, setFilterMode] = useState<'today' | 'all' | 'by_route'>('all');
   const [selectedRouteId, setSelectedRouteId] = useState<string>('all');
   const [selectedSales, setSelectedSales] = useState<string>(
-    !canViewAllRoutes && currentUser?.name ? currentUser.name : 'all'
+    currentUser?.name || 'all'
   );
 
   // Search & Pagination State
@@ -214,11 +214,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   }, [selectedRouteId, routesForRouteFilter]);
 
   useEffect(() => {
-    if (!canViewAllRoutes) {
-      setSelectedSales(currentUser?.name || 'all');
-    } else {
-      setSelectedSales('all');
-    }
+    setSelectedSales(currentUser?.name || 'all');
   }, [canViewAllRoutes, currentUser?.id, currentUser?.name]);
 
   // Unique sales reps list for filter dropdown (scoped to team when sales scope is 'team')
@@ -306,11 +302,39 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     return scopedCustomers.filter((c) => matchesCustomerSearch(c, searchQuery)).length;
   }, [scopedCustomers, searchQuery]);
 
+  // Customers narrowed by selected salesperson (defaults to logged-in user's own name)
+  const salesFilteredCustomers = useMemo(() => {
+    if (!scopedCustomers || scopedCustomers.length === 0) return [];
+    if (!canViewAllRoutes || !effectiveSelectedSales || effectiveSelectedSales === 'all') {
+      return scopedCustomers;
+    }
+    const targetNorm = effectiveSelectedSales.trim().toLowerCase();
+    const isSelfTarget =
+      Boolean(currentUser?.name) && targetNorm === String(currentUser.name).trim().toLowerCase();
+    return scopedCustomers.filter((c) => {
+      if (isSelfTarget && isCustomerBelongingToUser(c, currentUser, scopedRoutes, routes)) {
+        return true;
+      }
+      if (String(c.salespersonName || '').trim().toLowerCase() === targetNorm) {
+        return true;
+      }
+      return routesForRouteFilter.some((r) => doesCustomerMatchRouteById(c, r, routes));
+    });
+  }, [
+    scopedCustomers,
+    canViewAllRoutes,
+    effectiveSelectedSales,
+    currentUser,
+    scopedRoutes,
+    routes,
+    routesForRouteFilter,
+  ]);
+
   // Filtered customer list
   const filteredCustomers = useMemo(() => {
-    if (!scopedCustomers || scopedCustomers.length === 0) return [];
+    if (!salesFilteredCustomers || salesFilteredCustomers.length === 0) return [];
 
-    let list = scopedCustomers;
+    let list = salesFilteredCustomers;
 
     // Apply Calendar Schedule / Route Filter
     if (filterMode === 'today') {
@@ -347,7 +371,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
 
     return list;
   }, [
-    scopedCustomers,
+    salesFilteredCustomers,
     filterMode,
     todayIso,
     dailySchedules,
@@ -720,7 +744,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                   <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                     filterMode === 'all' ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-700'
                   }`}>
-                    {scopedCustomers.length}
+                    {salesFilteredCustomers.length}
                   </span>
                 </button>
 
@@ -755,7 +779,7 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
             </div>
 
             {/* Sub-Filters: Salesperson (admin/manager only) & Specific Route selector */}
-            {(canViewAllRoutes ? filterMode !== 'all' : filterMode === 'by_route') && (
+            {(canViewAllRoutes || filterMode === 'by_route') && (
               <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-2.5 min-w-0">
                 
                 {/* Sales Rep Selector (Admin & Manager only) */}

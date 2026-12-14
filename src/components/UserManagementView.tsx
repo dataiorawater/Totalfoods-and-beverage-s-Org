@@ -365,6 +365,9 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       phone: formPhone.trim(),
       position: formPosition.trim(),
       password: formPassword.trim() || (isEdit ? editingUser!.password : undefined),
+      hasPassword: Boolean(
+        formPassword.trim() || (isEdit && (editingUser!.hasPassword || editingUser!.password))
+      ),
       status: formStatus,
       avatar: isEdit ? editingUser!.avatar : undefined,
       createdAt: isEdit ? editingUser!.createdAt : new Date().toISOString(),
@@ -975,7 +978,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                               )}
                               <span className="inline-flex items-center gap-1">
                                 <Lock className="w-3 h-3 text-slate-400" />
-                                {user.password ? 'ตั้งรหัสผ่านแล้ว' : 'ยังไม่ตั้งรหัส'}
+                                {user.password || user.hasPassword ? 'ตั้งรหัสผ่านแล้ว' : 'ยังไม่ตั้งรหัส'}
                               </span>
                               {user.lastLogin && (
                                 <span className="inline-flex items-center gap-1 text-slate-400">

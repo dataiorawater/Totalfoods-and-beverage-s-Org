@@ -66,8 +66,14 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('all');
   const [salespersonFilter, setSalespersonFilter] = useState<string>('all');
-  const [ownerViewMode, setOwnerViewMode] = useState<'team' | 'mine'>('team');
+  const [ownerViewMode, setOwnerViewMode] = useState<'team' | 'mine'>('mine');
   const [visibleCount, setVisibleCount] = useState<number>(25);
+
+  // Lock default order list view to logged-in user's own orders when switching user/role
+  useEffect(() => {
+    setOwnerViewMode('mine');
+    setSalespersonFilter('all');
+  }, [currentUser.id, currentUser.name]);
 
   // Reset pagination when filters change
   useEffect(() => {
@@ -243,7 +249,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
               {isOwnScope || ownerViewMode === 'mine'
-                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการเฉพาะของคุณ${isSalesMotocycleRole ? ' (Total_DB_Online)' : ''}`
+                ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการเฉพาะของคุณ (${currentUser.name})${isSalesMotocycleRole ? ' (Total_DB_Online)' : ''}`
                 : isTeamScope
                   ? `แสดง ${filteredOrders.length.toLocaleString()} จาก ${baseOrders.length.toLocaleString()} รายการทั้งหมดในทีม${divisionLabel ? ` ${divisionLabel}` : ''}${isSalesMotocycleRole ? ' (Total_DB_Online)' : ''}`
                   : isSalesMotocycleRole
@@ -601,6 +607,32 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
                           <Receipt className="w-3 h-3 mr-0.5 text-indigo-600" /> ใบกำกับภาษี
                         </span>
                       )}
+                      {order.deliveryMode === 'multi_drop' &&
+                        Array.isArray(order.deliveryStops) &&
+                        order.deliveryStops.length >= 2 && (
+                          <span
+                            title={`ส่งหลายจุด ${order.deliveryStops.length} จุด (${
+                              order.paymentCollectionMode === 'lump_sum'
+                                ? `เก็บเงินรวมจุดที่ ${order.lumpSumStopNumber || 1}`
+                                : 'แยกเก็บเงินแต่ละจุด'
+                            })`}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-violet-800 bg-violet-50 px-1.5 py-0.5 rounded border border-violet-200 shrink-0 tabular-nums"
+                          >
+                            <MapPin className="w-3 h-3 text-violet-600" />
+                            <span>
+                              ส่ง {order.deliveryStops.length} จุด
+                              {order.deliveryStops.some((s) => s.status === 'completed')
+                                ? ` · ส่งแล้ว ${order.deliveryStops.filter((s) => s.status === 'completed').length}/${order.deliveryStops.length}`
+                                : ''}
+                            </span>
+                            <span className="text-violet-600 font-semibold">
+                              ·{' '}
+                              {order.paymentCollectionMode === 'lump_sum'
+                                ? `เก็บรวมจุด ${order.lumpSumStopNumber || 1}`
+                                : 'แยกเก็บ'}
+                            </span>
+                          </span>
+                        )}
                       {order.billNumber ? (
                         <span
                           title={`หมายเลขบิล: ${order.billNumber}`}

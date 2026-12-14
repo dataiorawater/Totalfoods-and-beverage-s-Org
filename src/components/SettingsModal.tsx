@@ -74,6 +74,7 @@ import {
   Link2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { CoreDbSupabaseSection } from './CoreDbMigrationModals';
 
 interface SettingsModalProps {
   isOpen?: boolean;
@@ -83,6 +84,7 @@ interface SettingsModalProps {
   onUpdateLineSettings: (settings: LineSettings) => void;
   onClose?: () => void;
   onRefreshFromSheets: () => Promise<void>;
+  onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
 const ORDER_SCHEMA_COLS = [
@@ -113,6 +115,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateSheetsConfig,
   onUpdateLineSettings,
   onRefreshFromSheets,
+  onShowToast,
 }) => {
   const [activeTab, setActiveTab] = useState<'sheets' | 'drive' | 'line'>('sheets');
 
@@ -715,6 +718,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>              )}
               
               <div className="space-y-4 pt-2">
+                <CoreDbSupabaseSection
+                  coreSpreadsheetId={extractSheetId(spreadsheetId) || sheetsConfig?.spreadsheetId || ''}
+                  gasUrl={gasUrl.trim() || sheetsConfig?.gasUrl}
+                  onAfterMigration={onRefreshFromSheets}
+                  onShowToast={onShowToast}
+                />
+
                 <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100 flex items-start gap-3">
                   <BrandLogo brand="google-sheets" className="w-5 h-5 text-[#34A853] shrink-0 mt-0.5" />
                   <div>

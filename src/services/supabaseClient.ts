@@ -333,3 +333,663 @@ create policy "chat_ad_spots_storage_delete"
   on storage.objects for delete
   using (bucket_id = 'chat-ad-spots');`;
 
+export const AUDIT_LOGS_SCHEMA_SQL = `-- TOTAL Solution — System Audit Log Database (Supabase Schema)
+create table if not exists public.audit_logs (
+  log_id text primary key check (char_length(trim(log_id)) between 4 and 80),
+  created_at timestamptz not null default now(),
+  month_key text not null check (month_key ~ '^\\d{4}_\\d{2}$'),
+  actor_id text not null default '',
+  actor_name text not null default 'ระบบ',
+  actor_role text not null default '',
+  module text not null check (module in ('auth', 'sales', 'logistics', 'online', 'driver', 'store', 'system')),
+  action text not null check (action in ('LOGIN', 'LOGOUT', 'CREATE', 'UPDATE', 'DELETE', 'STATUS_CHANGE', 'TRANSFER', 'PRINT', 'EXPORT', 'SETTING')),
+  entity_type text not null default '',
+  entity_id text not null default '',
+  entity_label text not null default '',
+  summary text not null check (char_length(trim(summary)) between 1 and 2000),
+  changes jsonb,
+  status text not null default 'success' check (status in ('success', 'failed')),
+  source text not null default '',
+  device text not null default 'Desktop' check (device in ('Mobile', 'Desktop'))
+);
+
+create index if not exists idx_audit_logs_created_at_desc
+  on public.audit_logs (created_at desc);
+
+create index if not exists idx_audit_logs_month_created
+  on public.audit_logs (month_key, created_at desc);
+
+create index if not exists idx_audit_logs_module_action_created
+  on public.audit_logs (module, action, created_at desc);
+
+create index if not exists idx_audit_logs_actor_created
+  on public.audit_logs (actor_name, created_at desc);
+
+alter table public.audit_logs enable row level security;
+
+drop policy if exists "audit_logs_select_all" on public.audit_logs;
+create policy "audit_logs_select_all"
+  on public.audit_logs for select
+  using (true);
+
+drop policy if exists "audit_logs_insert_valid" on public.audit_logs;
+create policy "audit_logs_insert_valid"
+  on public.audit_logs for insert
+  with check (
+    char_length(trim(log_id)) between 4 and 80
+    and char_length(trim(summary)) between 1 and 2000
+  );
+
+-- Append-only: no UPDATE policy so audit history cannot be altered.
+-- DELETE is strictly restricted to retention cleanup (> 6 months old).
+drop policy if exists "audit_logs_delete_older_than_6m" on public.audit_logs;
+create policy "audit_logs_delete_older_than_6m"
+  on public.audit_logs for delete
+  using (created_at < now() - interval '6 months');
+
+alter table public.audit_logs replica identity full;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'audit_logs'
+  ) then
+    alter publication supabase_realtime add table public.audit_logs;
+  end if;
+end $$;`;
+
+export const CORE_DB_SCHEMA_SQL = `-- TOTAL Solution — Core Master Database (Total_DB_Main -> Supabase PostgreSQL)
+-- Covers all 8 Core tabs: Users (with bcrypt), Roles, Products, Routes, SystemConfig,
+-- DailyStockCounts, WarehouseSales, and WaterPaperPurchases.
+create extension if not exists pgcrypto;
+
+-- 1. Staff Roles (ระดับสิทธิ์)
+create table if not exists public.staff_roles (
+  id text primary key check (char_length(trim(id)) between 1 and 80),
+  name text not null check (char_length(trim(name)) between 1 and 160),
+  description text not null default '',
+  color text not null default 'slate',
+  is_system boolean not null default false,
+  base_team text not null default 'general',
+  permissions jsonb not null default '[]'::jsonb,
+  scopes jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+-- 2. Staff Users (บัญชีพนักงาน — เข้ารหัสรหัสผ่านด้วย bcrypt ฝั่งฐานข้อมูล)
+create table if not exists public.staff_users (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  name text not null default '',
+  email text not null check (char_length(trim(email)) between 3 and 200),
+  role text not null default 'viewer',
+  phone text not null default '',
+  password_hash text not null default '',
+  has_password boolean generated always as (char_length(trim(password_hash)) > 0) stored,
+  status text not null default 'active' check (status in ('active', 'inactive')),
+  created_at timestamptz not null default now(),
+  last_login timestamptz,
+  avatar text not null default '',
+  position text not null default '',
+  permission_overrides jsonb,
+  team_group text,
+  secondary_roles jsonb not null default '[]'::jsonb,
+  active_session_token text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create unique index if not exists idx_staff_users_email_lower
+  on public.staff_users (lower(trim(email)));
+
+-- 3. Products (แคตตาล็อกสินค้า)
+create table if not exists public.products (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  name text not null default '',
+  sku text not null default '',
+  category text not null default '',
+  price numeric(12,2) not null default 0,
+  unit text not null default '',
+  stock integer not null default 0,
+  image_url text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_products_category_name
+  on public.products (category, name);
+
+-- 4. Sales Routes (สายการเข้าเยี่ยม / สายส่ง)
+create table if not exists public.sales_routes (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  name text not null default '',
+  salesrep_name text not null default '',
+  salesperson_id text not null default '',
+  notes text not null default '',
+  color text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+-- 5. System Config (ตั้งค่าระบบกลาง Key-Value)
+create table if not exists public.system_config (
+  config_key text primary key check (char_length(trim(config_key)) between 1 and 120),
+  config_value text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+-- 6. Daily Stock Counts (นับสต๊อกประจำวัน — เมนูสโตร์)
+create table if not exists public.daily_stock_counts (
+  id text primary key check (char_length(trim(id)) between 1 and 200),
+  count_date date not null,
+  product_id text not null default '',
+  sku text not null default '',
+  product_name text not null default '',
+  category text not null default '',
+  unit text not null default '',
+  system_stock numeric(12,2) not null default 0,
+  counted_qty numeric(12,2) not null default 0,
+  diff_qty numeric(12,2) not null default 0,
+  breakdown_text text not null default '',
+  note text not null default '',
+  counted_by text not null default '',
+  counted_at timestamptz not null default now()
+);
+
+create index if not exists idx_daily_stock_counts_date
+  on public.daily_stock_counts (count_date desc);
+
+-- 7. Warehouse Sales (ขายสินค้าหน้าโกดัง — เมนูสโตร์)
+create table if not exists public.warehouse_sales (
+  id text primary key check (char_length(trim(id)) between 1 and 160),
+  bill_number text not null default '',
+  sale_date date not null,
+  sold_at timestamptz not null default now(),
+  customer_name text not null default '',
+  customer_phone text not null default '',
+  items jsonb not null default '[]'::jsonb,
+  total_qty numeric(12,2) not null default 0,
+  subtotal numeric(12,2) not null default 0,
+  discount numeric(12,2) not null default 0,
+  net_amount numeric(12,2) not null default 0,
+  payment_method text not null default '',
+  slip_photo_url text not null default '',
+  note text not null default '',
+  recorded_by text not null default '',
+  recorded_by_id text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_warehouse_sales_date
+  on public.warehouse_sales (sale_date desc, sold_at desc);
+
+create index if not exists idx_warehouse_sales_bill
+  on public.warehouse_sales (bill_number);
+
+-- 8. Water Paper Purchases (รับซื้อกระดาษห่อน้ำ — เมนูสโตร์)
+create table if not exists public.water_paper_purchases (
+  id text primary key check (char_length(trim(id)) between 1 and 160),
+  purchase_date date not null,
+  vehicle_id text not null default '',
+  plate_number text not null default '',
+  seller_name text not null default '',
+  bank_name text not null default '',
+  bank_account_number text not null default '',
+  sheet_count numeric(12,2) not null default 0,
+  price_per_sheet numeric(12,2) not null default 3,
+  total_amount numeric(12,2) not null default 0,
+  note text not null default '',
+  recorded_by text not null default '',
+  recorded_by_id text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_water_paper_purchases_date
+  on public.water_paper_purchases (purchase_date desc, created_at desc);
+
+-- Column-level safeguard: prevent direct SELECT of password_hash from browser API clients
+revoke select on public.staff_users from anon, authenticated;
+grant select (
+  id, name, email, role, phone, has_password, status, created_at,
+  last_login, avatar, position, permission_overrides, team_group,
+  secondary_roles, active_session_token, updated_at
+) on public.staff_users to anon, authenticated;
+
+-- Enable Row Level Security across all 8 Core tables
+alter table public.staff_roles enable row level security;
+alter table public.staff_users enable row level security;
+alter table public.products enable row level security;
+alter table public.sales_routes enable row level security;
+alter table public.system_config enable row level security;
+alter table public.daily_stock_counts enable row level security;
+alter table public.warehouse_sales enable row level security;
+alter table public.water_paper_purchases enable row level security;
+
+-- Policies: staff_roles
+drop policy if exists "staff_roles_select_all" on public.staff_roles;
+create policy "staff_roles_select_all" on public.staff_roles for select using (true);
+drop policy if exists "staff_roles_insert_valid" on public.staff_roles;
+create policy "staff_roles_insert_valid" on public.staff_roles for insert with check (char_length(trim(id)) >= 1 and char_length(trim(name)) >= 1);
+drop policy if exists "staff_roles_update_valid" on public.staff_roles;
+create policy "staff_roles_update_valid" on public.staff_roles for update using (true) with check (char_length(trim(name)) >= 1);
+drop policy if exists "staff_roles_delete_non_admin" on public.staff_roles;
+create policy "staff_roles_delete_non_admin" on public.staff_roles for delete using (id <> 'admin');
+
+-- Policies: staff_users (password_hash mutations go through SECURITY DEFINER RPCs below)
+drop policy if exists "staff_users_select_all" on public.staff_users;
+create policy "staff_users_select_all" on public.staff_users for select using (true);
+drop policy if exists "staff_users_insert_valid" on public.staff_users;
+create policy "staff_users_insert_valid" on public.staff_users for insert with check (char_length(trim(id)) >= 1 and char_length(trim(email)) >= 3);
+drop policy if exists "staff_users_update_valid" on public.staff_users;
+create policy "staff_users_update_valid" on public.staff_users for update using (true) with check (char_length(trim(email)) >= 3);
+
+-- Policies: products
+drop policy if exists "products_select_all" on public.products;
+create policy "products_select_all" on public.products for select using (true);
+drop policy if exists "products_insert_valid" on public.products;
+create policy "products_insert_valid" on public.products for insert with check (char_length(trim(id)) >= 1);
+drop policy if exists "products_update_valid" on public.products;
+create policy "products_update_valid" on public.products for update using (true) with check (char_length(trim(id)) >= 1);
+drop policy if exists "products_delete_valid" on public.products;
+create policy "products_delete_valid" on public.products for delete using (true);
+
+-- Policies: sales_routes
+drop policy if exists "sales_routes_select_all" on public.sales_routes;
+create policy "sales_routes_select_all" on public.sales_routes for select using (true);
+drop policy if exists "sales_routes_insert_valid" on public.sales_routes;
+create policy "sales_routes_insert_valid" on public.sales_routes for insert with check (char_length(trim(id)) >= 1);
+drop policy if exists "sales_routes_update_valid" on public.sales_routes;
+create policy "sales_routes_update_valid" on public.sales_routes for update using (true) with check (char_length(trim(id)) >= 1);
+drop policy if exists "sales_routes_delete_valid" on public.sales_routes;
+create policy "sales_routes_delete_valid" on public.sales_routes for delete using (true);
+
+-- Policies: system_config
+drop policy if exists "system_config_select_all" on public.system_config;
+create policy "system_config_select_all" on public.system_config for select using (true);
+drop policy if exists "system_config_insert_valid" on public.system_config;
+create policy "system_config_insert_valid" on public.system_config for insert with check (char_length(trim(config_key)) >= 1);
+drop policy if exists "system_config_update_valid" on public.system_config;
+create policy "system_config_update_valid" on public.system_config for update using (true) with check (char_length(trim(config_key)) >= 1);
+
+-- Policies: daily_stock_counts
+drop policy if exists "daily_stock_counts_select_all" on public.daily_stock_counts;
+create policy "daily_stock_counts_select_all" on public.daily_stock_counts for select using (true);
+drop policy if exists "daily_stock_counts_insert_valid" on public.daily_stock_counts;
+create policy "daily_stock_counts_insert_valid" on public.daily_stock_counts for insert with check (char_length(trim(id)) >= 1);
+drop policy if exists "daily_stock_counts_update_valid" on public.daily_stock_counts;
+create policy "daily_stock_counts_update_valid" on public.daily_stock_counts for update using (true) with check (char_length(trim(id)) >= 1);
+drop policy if exists "daily_stock_counts_delete_valid" on public.daily_stock_counts;
+create policy "daily_stock_counts_delete_valid" on public.daily_stock_counts for delete using (true);
+
+-- Policies: warehouse_sales
+drop policy if exists "warehouse_sales_select_all" on public.warehouse_sales;
+create policy "warehouse_sales_select_all" on public.warehouse_sales for select using (true);
+drop policy if exists "warehouse_sales_insert_valid" on public.warehouse_sales;
+create policy "warehouse_sales_insert_valid" on public.warehouse_sales for insert with check (char_length(trim(id)) >= 1);
+drop policy if exists "warehouse_sales_update_valid" on public.warehouse_sales;
+create policy "warehouse_sales_update_valid" on public.warehouse_sales for update using (true) with check (char_length(trim(id)) >= 1);
+drop policy if exists "warehouse_sales_delete_valid" on public.warehouse_sales;
+create policy "warehouse_sales_delete_valid" on public.warehouse_sales for delete using (true);
+
+-- Policies: water_paper_purchases
+drop policy if exists "water_paper_purchases_select_all" on public.water_paper_purchases;
+create policy "water_paper_purchases_select_all" on public.water_paper_purchases for select using (true);
+drop policy if exists "water_paper_purchases_insert_valid" on public.water_paper_purchases;
+create policy "water_paper_purchases_insert_valid" on public.water_paper_purchases for insert with check (char_length(trim(id)) >= 1);
+drop policy if exists "water_paper_purchases_update_valid" on public.water_paper_purchases;
+create policy "water_paper_purchases_update_valid" on public.water_paper_purchases for update using (true) with check (char_length(trim(id)) >= 1);
+drop policy if exists "water_paper_purchases_delete_valid" on public.water_paper_purchases;
+create policy "water_paper_purchases_delete_valid" on public.water_paper_purchases for delete using (true);
+
+-- ============================================================================
+-- Server-Side Password Security RPCs (pgcrypto bcrypt — never expose password_hash)
+-- ============================================================================
+
+create or replace function public.upsert_staff_user_with_password(
+  p_id text,
+  p_name text,
+  p_email text,
+  p_role text default 'viewer',
+  p_phone text default '',
+  p_plain_password text default null,
+  p_status text default 'active',
+  p_created_at timestamptz default now(),
+  p_last_login timestamptz default null,
+  p_avatar text default '',
+  p_position text default '',
+  p_permission_overrides jsonb default null,
+  p_team_group text default null,
+  p_secondary_roles jsonb default '[]'::jsonb,
+  p_active_session_token text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_clean_email text := lower(trim(coalesce(p_email, '')));
+  v_clean_pass text := trim(coalesce(p_plain_password, ''));
+  v_hashed text := '';
+  v_existing_id text;
+  v_target_id text;
+  v_result public.staff_users%rowtype;
+begin
+  if char_length(v_clean_email) < 3 then
+    raise exception 'Invalid email';
+  end if;
+
+  if char_length(v_clean_pass) > 0 then
+    if v_clean_pass ~ '^\\$2[aby]\\$\\d\\d\\$' then
+      v_hashed := v_clean_pass;
+    else
+      v_hashed := crypt(v_clean_pass, gen_salt('bf', 10));
+    end if;
+  end if;
+
+  select id into v_existing_id
+  from public.staff_users
+  where id = trim(coalesce(p_id, ''))
+     or lower(trim(email)) = v_clean_email
+  limit 1;
+
+  v_target_id := coalesce(v_existing_id, nullif(trim(coalesce(p_id, '')), ''), 'user-' || extract(epoch from now())::bigint::text);
+
+  insert into public.staff_users (
+    id, name, email, role, phone, password_hash, status,
+    created_at, last_login, avatar, position,
+    permission_overrides, team_group, secondary_roles,
+    active_session_token, updated_at
+  )
+  values (
+    v_target_id,
+    coalesce(p_name, ''),
+    v_clean_email,
+    coalesce(nullif(trim(p_role), ''), 'viewer'),
+    coalesce(p_phone, ''),
+    v_hashed,
+    case when p_status = 'inactive' then 'inactive' else 'active' end,
+    coalesce(p_created_at, now()),
+    p_last_login,
+    coalesce(p_avatar, ''),
+    coalesce(p_position, ''),
+    p_permission_overrides,
+    p_team_group,
+    coalesce(p_secondary_roles, '[]'::jsonb),
+    coalesce(p_active_session_token, ''),
+    now()
+  )
+  on conflict (id) do update set
+    name = excluded.name,
+    email = excluded.email,
+    role = excluded.role,
+    phone = excluded.phone,
+    password_hash = case
+      when char_length(v_hashed) > 0 then v_hashed
+      else public.staff_users.password_hash
+    end,
+    status = excluded.status,
+    last_login = coalesce(excluded.last_login, public.staff_users.last_login),
+    avatar = excluded.avatar,
+    position = excluded.position,
+    permission_overrides = excluded.permission_overrides,
+    team_group = excluded.team_group,
+    secondary_roles = excluded.secondary_roles,
+    active_session_token = case
+      when p_active_session_token is not null then p_active_session_token
+      else public.staff_users.active_session_token
+    end,
+    updated_at = now()
+  returning * into v_result;
+
+  return jsonb_build_object(
+    'id', v_result.id,
+    'name', v_result.name,
+    'email', v_result.email,
+    'role', v_result.role,
+    'phone', v_result.phone,
+    'has_password', v_result.has_password,
+    'status', v_result.status,
+    'created_at', v_result.created_at,
+    'last_login', v_result.last_login,
+    'avatar', v_result.avatar,
+    'position', v_result.position,
+    'permission_overrides', v_result.permission_overrides,
+    'team_group', v_result.team_group,
+    'secondary_roles', v_result.secondary_roles,
+    'active_session_token', v_result.active_session_token
+  );
+end;
+$$;
+
+create or replace function public.verify_staff_login(
+  p_email text,
+  p_password text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_clean_email text := lower(trim(coalesce(p_email, '')));
+  v_clean_pass text := trim(coalesce(p_password, ''));
+  v_user public.staff_users%rowtype;
+  v_matched boolean := false;
+begin
+  select * into v_user
+  from public.staff_users
+  where lower(trim(email)) = v_clean_email
+  limit 1;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if char_length(trim(coalesce(v_user.password_hash, ''))) = 0 then
+    return jsonb_build_object('ok', false, 'reason', 'no_password');
+  end if;
+
+  if v_user.password_hash ~ '^\\$2[aby]\\$\\d\\d\\$' then
+    v_matched := (v_user.password_hash = crypt(v_clean_pass, v_user.password_hash));
+  else
+    -- Graceful auto-upgrade if a legacy unhashed value is encountered
+    v_matched := (trim(v_user.password_hash) = v_clean_pass);
+    if v_matched then
+      update public.staff_users
+      set password_hash = crypt(v_clean_pass, gen_salt('bf', 10)),
+          updated_at = now()
+      where id = v_user.id;
+    end if;
+  end if;
+
+  if not v_matched then
+    return jsonb_build_object(
+      'ok', false,
+      'reason', 'invalid_password',
+      'user', jsonb_build_object('id', v_user.id, 'name', v_user.name, 'email', v_user.email, 'role', v_user.role)
+    );
+  end if;
+
+  if v_user.status = 'inactive' then
+    return jsonb_build_object(
+      'ok', false,
+      'reason', 'inactive',
+      'user', jsonb_build_object('id', v_user.id, 'name', v_user.name, 'email', v_user.email, 'role', v_user.role)
+    );
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'reason', 'ok',
+    'user', jsonb_build_object(
+      'id', v_user.id,
+      'name', v_user.name,
+      'email', v_user.email,
+      'role', v_user.role,
+      'phone', v_user.phone,
+      'has_password', true,
+      'status', v_user.status,
+      'created_at', v_user.created_at,
+      'last_login', v_user.last_login,
+      'avatar', v_user.avatar,
+      'position', v_user.position,
+      'permission_overrides', v_user.permission_overrides,
+      'team_group', v_user.team_group,
+      'secondary_roles', v_user.secondary_roles,
+      'active_session_token', v_user.active_session_token
+    )
+  );
+end;
+$$;
+
+create or replace function public.set_staff_password(
+  p_email text,
+  p_new_password text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_clean_email text := lower(trim(coalesce(p_email, '')));
+  v_clean_pass text := trim(coalesce(p_new_password, ''));
+  v_updated integer := 0;
+begin
+  if char_length(v_clean_email) < 3 or char_length(v_clean_pass) < 4 then
+    return false;
+  end if;
+
+  update public.staff_users
+  set password_hash = crypt(v_clean_pass, gen_salt('bf', 10)),
+      updated_at = now()
+  where lower(trim(email)) = v_clean_email;
+
+  get diagnostics v_updated = row_count;
+  return v_updated > 0;
+end;
+$$;
+
+create or replace function public.change_staff_password(
+  p_email text,
+  p_current_password text,
+  p_new_password text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_clean_email text := lower(trim(coalesce(p_email, '')));
+  v_cur text := trim(coalesce(p_current_password, ''));
+  v_new text := trim(coalesce(p_new_password, ''));
+  v_user public.staff_users%rowtype;
+  v_matched boolean := false;
+begin
+  if char_length(v_new) < 6 then
+    return jsonb_build_object('ok', false, 'reason', 'password_too_short');
+  end if;
+
+  select * into v_user
+  from public.staff_users
+  where lower(trim(email)) = v_clean_email
+  limit 1;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'reason', 'not_found');
+  end if;
+
+  if char_length(trim(coalesce(v_user.password_hash, ''))) = 0 then
+    v_matched := true;
+  elsif v_user.password_hash ~ '^\\$2[aby]\\$\\d\\d\\$' then
+    v_matched := (v_user.password_hash = crypt(v_cur, v_user.password_hash));
+  else
+    v_matched := (trim(v_user.password_hash) = v_cur);
+  end if;
+
+  if not v_matched then
+    return jsonb_build_object('ok', false, 'reason', 'invalid_current_password');
+  end if;
+
+  update public.staff_users
+  set password_hash = crypt(v_new, gen_salt('bf', 10)),
+      updated_at = now()
+  where id = v_user.id;
+
+  return jsonb_build_object('ok', true, 'reason', 'ok');
+end;
+$$;
+
+create or replace function public.record_staff_login_session(
+  p_email text,
+  p_session_id text,
+  p_logged_in_at bigint,
+  p_device_label text default 'อุปกรณ์อื่น'
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_clean_email text := lower(trim(coalesce(p_email, '')));
+  v_user public.staff_users%rowtype;
+  v_prev_time bigint := 0;
+  v_final_time bigint := coalesce(p_logged_in_at, (extract(epoch from now()) * 1000)::bigint);
+  v_safe_label text;
+  v_saved_token text := '';
+begin
+  select * into v_user
+  from public.staff_users
+  where lower(trim(email)) = v_clean_email
+  limit 1;
+
+  if not found then
+    return jsonb_build_object('ok', false);
+  end if;
+
+  if char_length(trim(coalesce(p_session_id, ''))) > 0 then
+    begin
+      v_prev_time := nullif(split_part(coalesce(v_user.active_session_token, ''), '|', 2), '')::bigint;
+    exception when others then
+      v_prev_time := 0;
+    end;
+
+    if coalesce(v_prev_time, 0) >= v_final_time then
+      v_final_time := v_prev_time + 1;
+    end if;
+
+    v_safe_label := left(regexp_replace(coalesce(p_device_label, 'อุปกรณ์อื่น'), '[\\r\\n\\t|]+', ' ', 'g'), 60);
+    if char_length(trim(v_safe_label)) = 0 then
+      v_safe_label := 'อุปกรณ์อื่น';
+    end if;
+
+    v_saved_token := trim(p_session_id) || '|' || v_final_time::text || '|' || trim(v_safe_label);
+  else
+    v_saved_token := coalesce(v_user.active_session_token, '');
+  end if;
+
+  update public.staff_users
+  set last_login = to_timestamp(v_final_time / 1000.0),
+      active_session_token = v_saved_token,
+      updated_at = now()
+  where id = v_user.id;
+
+  return jsonb_build_object(
+    'ok', true,
+    'saved_token', v_saved_token,
+    'logged_in_at', v_final_time
+  );
+end;
+$$;
+
+grant execute on function public.upsert_staff_user_with_password(text, text, text, text, text, text, text, timestamptz, timestamptz, text, text, jsonb, text, jsonb, text) to anon, authenticated;
+grant execute on function public.verify_staff_login(text, text) to anon, authenticated;
+grant execute on function public.set_staff_password(text, text) to anon, authenticated;
+grant execute on function public.change_staff_password(text, text, text) to anon, authenticated;
+grant execute on function public.record_staff_login_session(text, text, bigint, text) to anon, authenticated;`;
+
+
+

@@ -137,6 +137,7 @@ import {
   isSalesPreorderRow,
   loadSkuPackRules,
   mergeSavedAndUploadedOnlineRows,
+  parseMultiDropMeta,
   parseOnlineOrdersFromFileBuffer,
   saveSkuPackRules,
   stampMcPulledTag,
@@ -9519,6 +9520,29 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                               {renderOrderTaxInvoiceBadge(ord)}
                                             </div>
                                             <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                                              {(() => {
+                                                const md = parseMultiDropMeta(ord.sellerNote);
+                                                if (!md) return null;
+                                                const isCollector =
+                                                  md.paymentCollectionMode === 'split' ||
+                                                  md.stopNumber === md.lumpSumStopNumber;
+                                                return (
+                                                  <span
+                                                    title={`ออเดอร์ส่งหลายจุด บิลแม่ ${md.parentOrderNumber} (จุด ${md.stopNumber}/${md.totalStops})`}
+                                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-[10px] font-bold text-violet-800 max-w-full truncate"
+                                                  >
+                                                    <MapPin className="w-2.5 h-2.5 text-violet-600 shrink-0" />
+                                                    <span className="truncate">
+                                                      จุด {md.stopNumber}/{md.totalStops} ·{' '}
+                                                      {md.paymentCollectionMode === 'lump_sum'
+                                                        ? isCollector
+                                                          ? 'เก็บรวมจุดนี้'
+                                                          : `฿0 (เก็บจุด ${md.lumpSumStopNumber})`
+                                                        : 'แยกเก็บ'}
+                                                    </span>
+                                                  </span>
+                                                );
+                                              })()}
                                               {ord.billNumber ? (
                                                 <span
                                                   title={`หมายเลขบิล: ${ord.billNumber}`}
