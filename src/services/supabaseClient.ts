@@ -991,5 +991,200 @@ grant execute on function public.set_staff_password(text, text) to anon, authent
 grant execute on function public.change_staff_password(text, text, text) to anon, authenticated;
 grant execute on function public.record_staff_login_session(text, text, bigint, text) to anon, authenticated;`;
 
+export const SALES_DB_SCHEMA_SQL = `-- TOTAL Solution — Sales Database (Total_DB_Sales -> Supabase PostgreSQL)
+-- Covers all 5 Sales tabs: Orders (with Multi-Drop), Customers, CheckIn, Expenses, and Deposits
+-- Includes indexes, RLS policies, and Supabase Realtime publication for live cross-device updates.
+
+-- 1. Sales Orders (Orders)
+create table if not exists public.sales_orders (
+  order_number text primary key check (char_length(trim(order_number)) between 1 and 120),
+  id text not null default '',
+  created_at timestamptz not null default now(),
+  salesperson_id text not null default '',
+  salesperson_email text not null default '',
+  salesperson_name text not null default '',
+  customer_name text not null default '',
+  customer_phone text not null default '',
+  items jsonb not null default '[]'::jsonb,
+  freebies jsonb not null default '[]'::jsonb,
+  total_amount numeric(14, 2) not null default 0,
+  discount numeric(14, 2) not null default 0,
+  net_amount numeric(14, 2) not null default 0,
+  note text not null default '',
+  requested_delivery_date text not null default '',
+  payment_method text not null default 'cash' check (payment_method in ('cash', 'transfer', 'credit')),
+  location jsonb not null default '{}'::jsonb,
+  status text not null default 'pending' check (status in ('pending', 'confirmed', 'delivering', 'completed', 'cancelled')),
+  require_tax_invoice boolean not null default false,
+  tax_invoice_details jsonb,
+  delivery_driver_id text not null default '',
+  delivery_driver_name text not null default '',
+  delivery_vehicle text not null default '',
+  delivery_sequence integer,
+  delivery_proof_photo text not null default '',
+  delivery_proof_note text not null default '',
+  delivered_at timestamptz,
+  sales_channel text not null default '',
+  bill_number text not null default '',
+  delivery_plan_date text not null default '',
+  is_assigned_to_truck boolean not null default false,
+  delivery_mode text not null default 'single' check (delivery_mode in ('single', 'multi_drop')),
+  payment_collection_mode text not null default '',
+  lump_sum_stop_number integer,
+  delivery_stops jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_sales_orders_created_desc on public.sales_orders (created_at desc);
+create index if not exists idx_sales_orders_salesperson_created on public.sales_orders (salesperson_id, created_at desc);
+create index if not exists idx_sales_orders_status_created on public.sales_orders (status, created_at desc);
+create index if not exists idx_sales_orders_req_date on public.sales_orders (requested_delivery_date);
+create index if not exists idx_sales_orders_customer_name on public.sales_orders (customer_name);
+
+-- 2. Sales Customers (Customers)
+create table if not exists public.sales_customers (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  name text not null check (char_length(trim(name)) between 1 and 240),
+  phone text not null default '',
+  address text not null default '',
+  route_name text not null default '',
+  route_id text not null default '',
+  salesperson_name text not null default '',
+  maps_url text not null default '',
+  latitude double precision,
+  longitude double precision,
+  notes text not null default '',
+  photo_urls jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_sales_customers_name on public.sales_customers (name);
+create index if not exists idx_sales_customers_phone on public.sales_customers (phone);
+create index if not exists idx_sales_customers_route on public.sales_customers (route_name);
+create index if not exists idx_sales_customers_salesperson on public.sales_customers (salesperson_name);
+create index if not exists idx_sales_customers_updated_desc on public.sales_customers (updated_at desc);
+
+-- 3. Store Check-Ins (CheckIn)
+create table if not exists public.sales_checkins (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  created_at timestamptz not null default now(),
+  timestamp_str text not null default '',
+  customer_id text not null default '',
+  customer_name text not null default '',
+  store_name text not null default '',
+  customer_phone text not null default '',
+  address text not null default '',
+  salesperson_id text not null default '',
+  salesperson_name text not null default '',
+  latitude double precision not null default 0,
+  longitude double precision not null default 0,
+  accuracy double precision,
+  maps_url text not null default '',
+  photo_url text not null default '',
+  notes text not null default '',
+  distance_meters double precision,
+  is_off_route boolean not null default false,
+  route_status text not null default '',
+  route_name text not null default '',
+  scheduled_route_name text not null default ''
+);
+
+create index if not exists idx_sales_checkins_created_desc on public.sales_checkins (created_at desc);
+create index if not exists idx_sales_checkins_salesperson_created on public.sales_checkins (salesperson_id, created_at desc);
+create index if not exists idx_sales_checkins_customer_created on public.sales_checkins (customer_id, created_at desc);
+create index if not exists idx_sales_checkins_route on public.sales_checkins (route_name);
+
+-- 4. Sales Expenses (Expenses)
+create table if not exists public.sales_expenses (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  created_at timestamptz not null default now(),
+  expense_date date not null,
+  salesperson_id text not null default '',
+  salesperson_name text not null default '',
+  expense_type text not null default '',
+  amount numeric(14, 2) not null default 0,
+  receipt_url text not null default '',
+  note text not null default '',
+  status text not null default 'รออนุมัติ',
+  start_mileage double precision,
+  end_mileage double precision,
+  distance double precision,
+  start_mileage_photo text not null default '',
+  end_mileage_photo text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_sales_expenses_date_desc on public.sales_expenses (expense_date desc, created_at desc);
+create index if not exists idx_sales_expenses_salesperson_date on public.sales_expenses (salesperson_id, expense_date desc);
+create index if not exists idx_sales_expenses_status on public.sales_expenses (status);
+
+-- 5. Container / Equipment Deposits (Deposits)
+create table if not exists public.sales_deposits (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  deposit_number text not null default '',
+  created_at timestamptz not null default now(),
+  customer_id text not null default '',
+  customer_name text not null default '',
+  customer_phone text not null default '',
+  customer_address text not null default '',
+  route_name text not null default '',
+  item_type text not null default '',
+  quantity numeric(14, 2) not null default 0,
+  unit_price numeric(14, 2) not null default 0,
+  total_amount numeric(14, 2) not null default 0,
+  refunded_amount numeric(14, 2) not null default 0,
+  deducted_amount numeric(14, 2) not null default 0,
+  status text not null default 'active' check (status in ('active', 'refunded', 'forfeited', 'partial_refunded')),
+  payment_method text not null default 'cash' check (payment_method in ('cash', 'transfer', 'credit')),
+  slip_photo_url text not null default '',
+  received_by text not null default '',
+  received_by_id text not null default '',
+  refunded_at timestamptz,
+  refunded_by text not null default '',
+  refund_reason text not null default '',
+  notes text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_sales_deposits_created_desc on public.sales_deposits (created_at desc);
+create index if not exists idx_sales_deposits_number on public.sales_deposits (deposit_number);
+create index if not exists idx_sales_deposits_customer on public.sales_deposits (customer_name);
+create index if not exists idx_sales_deposits_status on public.sales_deposits (status);
+
+-- Row Level Security & Realtime Replica Identity for all 5 Sales tables
+do $$
+declare
+  tbl text;
+begin
+  foreach tbl in array array[
+    'sales_orders',
+    'sales_customers',
+    'sales_checkins',
+    'sales_expenses',
+    'sales_deposits'
+  ] loop
+    execute format('alter table public.%I enable row level security;', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_select_all', tbl);
+    execute format('create policy %I on public.%I for select using (true);', tbl || '_select_all', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_insert_all', tbl);
+    execute format('create policy %I on public.%I for insert with check (true);', tbl || '_insert_all', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_update_all', tbl);
+    execute format('create policy %I on public.%I for update using (true) with check (true);', tbl || '_update_all', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_delete_all', tbl);
+    execute format('create policy %I on public.%I for delete using (true);', tbl || '_delete_all', tbl);
+    execute format('alter table public.%I replica identity full;', tbl);
+
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = tbl
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I;', tbl);
+    end if;
+  end loop;
+end $$;`;
+
+
 
 

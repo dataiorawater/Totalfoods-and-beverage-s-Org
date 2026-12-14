@@ -75,6 +75,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { CoreDbSupabaseSection } from './CoreDbMigrationModals';
+import { SalesDbSupabaseSection } from './SalesDbMigrationModals';
 
 interface SettingsModalProps {
   isOpen?: boolean;
@@ -721,6 +722,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <CoreDbSupabaseSection
                   coreSpreadsheetId={extractSheetId(spreadsheetId) || sheetsConfig?.spreadsheetId || ''}
                   gasUrl={gasUrl.trim() || sheetsConfig?.gasUrl}
+                  onAfterMigration={onRefreshFromSheets}
+                  onShowToast={onShowToast}
+                />
+
+                <SalesDbSupabaseSection
+                  salesSpreadsheetId={
+                    extractSheetId(salesSpreadsheetId) ||
+                    extractSheetId(sheetsConfig?.salesSpreadsheetId) ||
+                    extractSheetId(spreadsheetId) ||
+                    sheetsConfig?.spreadsheetId ||
+                    ''
+                  }
+                  orderSheetName={sheetName || sheetsConfig?.sheetName}
                   onAfterMigration={onRefreshFromSheets}
                   onShowToast={onShowToast}
                 />

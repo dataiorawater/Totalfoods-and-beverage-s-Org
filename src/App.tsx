@@ -167,6 +167,15 @@ import {
   isSupabaseCorePrimaryActive,
   verifyStaffLoginViaSupabase,
 } from './services/coreSupabaseService';
+import {
+  fetchCheckInsFromSupabase,
+  fetchCustomersFromSupabase,
+  fetchDepositsFromSupabase,
+  fetchExpensesFromSupabase,
+  fetchOrdersFromSupabase,
+  isSupabaseSalesPrimaryActive,
+  subscribeSalesRealtime,
+} from './services/salesSupabaseService';
 import { sendLineNotification } from './services/lineNotify';
 import { playNotificationChime } from './utils/audio';
 import { extractCustomerCoords } from './utils/geoUtils';
@@ -1792,12 +1801,16 @@ export default function App() {
       let sheetPartnerDepositWithdrawals: PartnerDepositWithdrawal[] | null = null;
 
       try {
-        const useSupabaseCore = await isSupabaseCorePrimaryActive();
+        const [useSupabaseCore, useSupabaseSales] = await Promise.all([
+          isSupabaseCorePrimaryActive(),
+          isSupabaseSalesPrimaryActive(),
+        ]);
+        setSalesRealtimeReady(useSupabaseSales);
         const shouldFetchCoreBulkFromSheets =
           !useSupabaseCore ||
-          (canAccessSalesTables && salesId === coreId) ||
+          (!useSupabaseSales && canAccessSalesTables && salesId === coreId) ||
           (canAccessLogisticsTables && logisticsId === coreId);
-        const shouldFetchSalesBulk = canAccessSalesTables && salesId !== coreId;
+        const shouldFetchSalesBulk = !useSupabaseSales && canAccessSalesTables && salesId !== coreId;
         const shouldFetchLogisticsBulk =
           canAccessLogisticsTables && logisticsId !== coreId && logisticsId !== salesId;
 
@@ -1809,6 +1822,11 @@ export default function App() {
           sbRolesRes,
           sbProductsRes,
           sbRoutesRes,
+          sbOrdersRes,
+          sbCustomersRes,
+          sbCheckInsRes,
+          sbExpensesRes,
+          sbDepositsRes,
         ] = await Promise.allSettled([
           shouldFetchCoreBulkFromSheets
             ? fetchAllDataBulk(coreId, sheetsConfig.sheetName)
@@ -1823,6 +1841,13 @@ export default function App() {
           useSupabaseCore ? fetchRolesFromSupabase() : Promise.resolve(null),
           useSupabaseCore ? fetchProductsFromSupabase() : Promise.resolve(null),
           useSupabaseCore ? fetchRoutesFromSupabase() : Promise.resolve(null),
+          useSupabaseSales && canAccessSalesTables ? fetchOrdersFromSupabase() : Promise.resolve(null),
+          useSupabaseSales && canAccessSalesTables ? fetchCustomersFromSupabase() : Promise.resolve(null),
+          useSupabaseSales && canAccessSalesTables ? fetchCheckInsFromSupabase() : Promise.resolve(null),
+          useSupabaseSales && canAccessSalesTables ? fetchExpensesFromSupabase() : Promise.resolve(null),
+          useSupabaseSales && (canAccessSalesTables || canAccessLogisticsTables)
+            ? fetchDepositsFromSupabase()
+            : Promise.resolve(null),
         ]);
 
         const coreBulk = coreBulkRes.status === 'fulfilled' ? coreBulkRes.value : null;
@@ -1862,8 +1887,24 @@ export default function App() {
           if (coreBulk.hasRoutes) sheetRoutes = coreBulk.routes;
         }
 
-        // Sales DB tables (fallback gracefully to Core if a tab hasn't been migrated yet)
-        if (canAccessSalesTables) {
+        // Sales DB tables (Supabase primary when migrated; Google Sheets fallback otherwise)
+        if (useSupabaseSales) {
+          if (sbOrdersRes.status === 'fulfilled' && Array.isArray(sbOrdersRes.value)) {
+            sheetOrders = sbOrdersRes.value;
+          }
+          if (sbCustomersRes.status === 'fulfilled' && Array.isArray(sbCustomersRes.value)) {
+            sheetCustomers = sbCustomersRes.value;
+          }
+          if (sbCheckInsRes.status === 'fulfilled' && Array.isArray(sbCheckInsRes.value)) {
+            sheetCheckIns = sbCheckInsRes.value;
+          }
+          if (sbExpensesRes.status === 'fulfilled' && Array.isArray(sbExpensesRes.value)) {
+            sheetExpenses = sbExpensesRes.value;
+          }
+          if (sbDepositsRes.status === 'fulfilled' && Array.isArray(sbDepositsRes.value)) {
+            sheetDeposits = sbDepositsRes.value;
+          }
+        } else if (canAccessSalesTables) {
           if (salesBulk?.hasOrders) sheetOrders = salesBulk.orders;
           else if (coreBulk?.hasOrders) sheetOrders = coreBulk.orders;
 
@@ -2122,6 +2163,8 @@ export default function App() {
     }
   }, [sheetsConfig, currentUser]);
 
+  const [salesRealtimeReady, setSalesRealtimeReady] = useState(false);
+
   // Initial mount sync: If user is already logged in or spreadsheet is configured
   useEffect(() => {
     if (publicTrackingState.active && !isLoggedIn) {
@@ -2131,6 +2174,118 @@ export default function App() {
       loadAllDataFromDatabase();
     }
   }, [sheetsConfig?.spreadsheetId, loadAllDataFromDatabase, publicTrackingState.active, isLoggedIn]);
+
+  // Cross-device Supabase Realtime subscription for all 5 Total_DB_Sales tables
+  useEffect(() => {
+    if (!isLoggedIn || publicTrackingState.active || !salesRealtimeReady) {
+      return;
+    }
+
+    const unsubscribe = subscribeSalesRealtime({
+      onOrderEvent: (type, incomingOrder, deletedOrderNumber) => {
+        if (type === 'DELETE' && deletedOrderNumber) {
+          const target = deletedOrderNumber.toUpperCase();
+          setOrders((prev) =>
+            prev.filter((o) => String(o.orderNumber || '').trim().toUpperCase() !== target)
+          );
+          return;
+        }
+        if (!incomingOrder) return;
+        const target = String(incomingOrder.orderNumber || '').trim().toUpperCase();
+        setOrders((prev) => {
+          const idx = prev.findIndex(
+            (o) => String(o.orderNumber || '').trim().toUpperCase() === target
+          );
+          if (idx >= 0) {
+            const existing = prev[idx];
+            const merged: Order = {
+              ...existing,
+              ...incomingOrder,
+              deliveryPlanDate: incomingOrder.deliveryPlanDate || existing.deliveryPlanDate,
+              isAssignedToTruck:
+                incomingOrder.isAssignedToTruck || existing.isAssignedToTruck,
+              deliveryDriverName: incomingOrder.deliveryDriverName || existing.deliveryDriverName,
+              deliveryVehicle: incomingOrder.deliveryVehicle || existing.deliveryVehicle,
+            };
+            const next = [...prev];
+            next[idx] = merged;
+            return next;
+          }
+          return [incomingOrder, ...prev];
+        });
+      },
+      onCustomerEvent: (type, incomingCustomer, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setCustomers((prev) => prev.filter((c) => String(c.id || '') !== deletedId));
+          return;
+        }
+        if (!incomingCustomer) return;
+        setCustomers((prev) => {
+          const idx = prev.findIndex((c) => String(c.id || '') === String(incomingCustomer.id || ''));
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingCustomer;
+            return next;
+          }
+          return [...prev, incomingCustomer].sort((a, b) =>
+            String(a.name || '').localeCompare(String(b.name || ''), 'th')
+          );
+        });
+      },
+      onCheckInEvent: (type, incomingCheckIn, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setCheckIns((prev) => prev.filter((c) => String(c.id || '') !== deletedId));
+          return;
+        }
+        if (!incomingCheckIn) return;
+        setCheckIns((prev) => {
+          const idx = prev.findIndex((c) => String(c.id || '') === String(incomingCheckIn.id || ''));
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingCheckIn;
+            return next;
+          }
+          return [incomingCheckIn, ...prev];
+        });
+      },
+      onExpenseEvent: (type, incomingExpense, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setExpenses((prev) => prev.filter((e) => String(e.id || '') !== deletedId));
+          return;
+        }
+        if (!incomingExpense) return;
+        setExpenses((prev) => {
+          const idx = prev.findIndex((e) => String(e.id || '') === String(incomingExpense.id || ''));
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingExpense;
+            return next;
+          }
+          return [incomingExpense, ...prev];
+        });
+      },
+      onDepositEvent: (type, incomingDeposit, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setDeposits((prev) => prev.filter((d) => String(d.id || '') !== deletedId));
+          return;
+        }
+        if (!incomingDeposit) return;
+        setDeposits((prev) => {
+          const idx = prev.findIndex((d) => String(d.id || '') === String(incomingDeposit.id || ''));
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingDeposit;
+            return next;
+          }
+          return [incomingDeposit, ...prev];
+        });
+      },
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [isLoggedIn, publicTrackingState.active, salesRealtimeReady]);
 
   // Set / Update user password
   const handleUpdateUserPassword = async (email: string, newPass: string): Promise<boolean> => {
@@ -3810,12 +3965,16 @@ export default function App() {
       let fetchedPartnerWithdrawals: PartnerDepositWithdrawal[] | null = null;
 
       try {
-        const useSupabaseCore = await isSupabaseCorePrimaryActive();
+        const [useSupabaseCore, useSupabaseSales] = await Promise.all([
+          isSupabaseCorePrimaryActive(),
+          isSupabaseSalesPrimaryActive(),
+        ]);
+        setSalesRealtimeReady(useSupabaseSales);
         const shouldFetchCoreBulkFromSheets =
           !useSupabaseCore ||
-          (canAccessSalesTables && salesId === coreId) ||
+          (!useSupabaseSales && canAccessSalesTables && salesId === coreId) ||
           (canAccessLogisticsTables && logisticsId === coreId);
-        const shouldFetchSalesBulk = canAccessSalesTables && salesId !== coreId;
+        const shouldFetchSalesBulk = !useSupabaseSales && canAccessSalesTables && salesId !== coreId;
         const shouldFetchLogisticsBulk =
           canAccessLogisticsTables && logisticsId !== coreId && logisticsId !== salesId;
 
@@ -3827,6 +3986,11 @@ export default function App() {
           sbRoles,
           sbProducts,
           sbRoutes,
+          sbOrders,
+          sbCustomers,
+          sbCheckIns,
+          sbExpenses,
+          sbDeposits,
         ] = await Promise.all([
           shouldFetchCoreBulkFromSheets
             ? fetchAllDataBulk(coreId, sheetsConfig.sheetName)
@@ -3847,6 +4011,21 @@ export default function App() {
           useSupabaseCore ? fetchRolesFromSupabase().catch(() => null) : Promise.resolve(null),
           useSupabaseCore ? fetchProductsFromSupabase().catch(() => null) : Promise.resolve(null),
           useSupabaseCore ? fetchRoutesFromSupabase().catch(() => null) : Promise.resolve(null),
+          useSupabaseSales && canAccessSalesTables
+            ? fetchOrdersFromSupabase().catch(() => null)
+            : Promise.resolve(null),
+          useSupabaseSales && canAccessSalesTables
+            ? fetchCustomersFromSupabase().catch(() => null)
+            : Promise.resolve(null),
+          useSupabaseSales && canAccessSalesTables
+            ? fetchCheckInsFromSupabase().catch(() => null)
+            : Promise.resolve(null),
+          useSupabaseSales && canAccessSalesTables
+            ? fetchExpensesFromSupabase().catch(() => null)
+            : Promise.resolve(null),
+          useSupabaseSales && (canAccessSalesTables || canAccessLogisticsTables)
+            ? fetchDepositsFromSupabase().catch(() => null)
+            : Promise.resolve(null),
         ]);
 
         const salesBulk = salesId === coreId ? coreBulk : salesBulkRaw;
@@ -3857,7 +4036,7 @@ export default function App() {
               ? salesBulk
               : logisticsBulkRaw;
 
-        if (!useSupabaseCore && !coreBulk && !salesBulk && !logisticsBulk) {
+        if (!useSupabaseCore && !useSupabaseSales && !coreBulk && !salesBulk && !logisticsBulk) {
           throw new Error('Bulk fetch failed or unsupported');
         }
 
@@ -3872,7 +4051,13 @@ export default function App() {
           if (coreBulk.hasProducts) fetchedProducts = coreBulk.products;
           if (coreBulk.hasRoutes) fetchedRoutes = coreBulk.routes;
         }
-        if (canAccessSalesTables) {
+        if (useSupabaseSales) {
+          if (Array.isArray(sbOrders)) fetchedOrders = sbOrders;
+          if (Array.isArray(sbCustomers)) fetchedCustomers = sbCustomers;
+          if (Array.isArray(sbCheckIns)) fetchedCheckIns = sbCheckIns;
+          if (Array.isArray(sbExpenses)) fetchedExpenses = sbExpenses;
+          if (Array.isArray(sbDeposits)) fetchedDeposits = sbDeposits;
+        } else if (canAccessSalesTables) {
           if (salesBulk?.hasOrders) fetchedOrders = salesBulk.orders;
           else if (coreBulk?.hasOrders) fetchedOrders = coreBulk.orders;
 

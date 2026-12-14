@@ -86,6 +86,24 @@ import {
   upsertWarehouseSaleToSupabase,
   upsertWaterPaperPurchaseToSupabase,
 } from './coreSupabaseService';
+import {
+  deleteCustomerFromSupabase,
+  deleteExpenseFromSupabase,
+  deleteOrderFromSupabase,
+  fetchCheckInsFromSupabase,
+  fetchCustomersFromSupabase,
+  fetchDepositsFromSupabase,
+  fetchExpensesFromSupabase,
+  fetchOrdersFromSupabase,
+  isSupabaseSalesPrimaryActive,
+  updateOrderBillNumbersBatchInSupabase,
+  updateOrderStatusInSupabase,
+  upsertCheckInToSupabase,
+  upsertCustomerToSupabase,
+  upsertDepositToSupabase,
+  upsertExpenseToSupabase,
+  upsertOrderToSupabase,
+} from './salesSupabaseService';
 
 export const USERS_TAB_NAME = 'Users';
 export const ROLES_TAB_NAME = 'ระดับสิทธิ์ (Roles)';
@@ -1235,7 +1253,13 @@ const parsePhotoUrlsCell = (raw: unknown): string[] => {
     .slice(0, 3);
 };
 
-export const fetchCustomersFromSheet = async (id: string): Promise<Customer[]> => {
+export const fetchCustomersFromSheet = async (
+  id: string,
+  options?: { forceSheets?: boolean }
+): Promise<Customer[]> => {
+  if (!options?.forceSheets && (await isSupabaseSalesPrimaryActive())) {
+    return await fetchCustomersFromSupabase();
+  }
   const res = await gasRequest(id, 'getData', CUSTOMERS_TAB_NAME);
   if (!res || !res.values || res.values.length <= 1) return [];
   return res.values.slice(1).map((row: any, idx: number) => ({
@@ -1272,6 +1296,17 @@ export const saveCustomerToSheet = async (
   }
 ): Promise<SaveCustomerSheetResult> => {
   const runTask = async (): Promise<SaveCustomerSheetResult> => {
+    if (await isSupabaseSalesPrimaryActive()) {
+      const res = await upsertCustomerToSupabase(c, {
+        originalName: options?.originalName,
+        originalPhone: options?.originalPhone,
+      });
+      return {
+        id: res.customer.id || String(c.id || ''),
+        action: res.mode,
+      };
+    }
+
     const serializedPhotos =
       Array.isArray(c.photoUrls) && c.photoUrls.length > 0
         ? JSON.stringify(c.photoUrls.slice(0, 3))
@@ -1293,7 +1328,7 @@ export const saveCustomerToSheet = async (
 
     // Always verify against latest Customers rows in Google Sheets before writing
     // (prevents duplicate rows on network retry, multi-device concurrent adds, or shifted legacy rows)
-    const existing = await fetchCustomersFromSheet(id);
+    const existing = await fetchCustomersFromSheet(id, { forceSheets: true });
 
     const targetId = String(c.id || '').trim();
     const targetNameKey = normalizeCustomerNameKey(c.name);
@@ -1395,7 +1430,11 @@ export const deleteCustomerFromSheet = async (
   spreadsheetId: string,
   customer: Pick<Customer, 'id' | 'name' | 'phone'>
 ): Promise<boolean> => {
-  const existing = await fetchCustomersFromSheet(spreadsheetId);
+  if (await isSupabaseSalesPrimaryActive()) {
+    await deleteCustomerFromSupabase(customer);
+    return true;
+  }
+  const existing = await fetchCustomersFromSheet(spreadsheetId, { forceSheets: true });
   const targetId = String(customer.id || '').trim();
   const targetName = String(customer.name || '').trim().toLowerCase();
   const targetPhone = normalizeThaiPhone(customer.phone || '');
@@ -1444,6 +1483,10 @@ export const fetchProductsFromSheet = async (
 
 // CHECKIN
 export const syncCheckInToSheets = async (id: string, c: StoreCheckIn) => {
+  if (await isSupabaseSalesPrimaryActive()) {
+    await upsertCheckInToSupabase(c);
+    return;
+  }
   const routeStatusLabel = c.routeStatus || (c.isOffRoute ? 'เช็คอินไม่ตรงสาย' : 'ตรงสาย');
   const rowData = [
     c.id,
@@ -1887,7 +1930,13 @@ export const parseOrders = (values: any[]): Order[] => {
   return parseOrdersFromValues(values);
 };
 
-export const fetchOrdersFromSheet = async (config: any): Promise<Order[]> => {
+export const fetchOrdersFromSheet = async (
+  config: any,
+  options?: { forceSheets?: boolean }
+): Promise<Order[]> => {
+  if (!options?.forceSheets && (await isSupabaseSalesPrimaryActive())) {
+    return await fetchOrdersFromSupabase();
+  }
   const targetSpreadsheetId = resolveDomainSpreadsheetId(config, 'sales');
   const targetSheet = config?.sheetName || ORDERS_TAB_NAME;
   let res = await gasRequest(targetSpreadsheetId, 'getData', targetSheet);
@@ -1968,6 +2017,10 @@ const buildOrderRowsData = (o: Order) => {
 };
 
 export const appendOrderToSheet = async (config: any, o: Order) => {
+  if (await isSupabaseSalesPrimaryActive()) {
+    await upsertOrderToSupabase(o);
+    return;
+  }
   const targetSpreadsheetId = resolveDomainSpreadsheetId(config, 'sales');
   const targetSheet = config?.sheetName || ORDERS_TAB_NAME;
   const rowsData = buildOrderRowsData(o);
@@ -1984,6 +2037,11 @@ export const appendOrderToSheet = async (config: any, o: Order) => {
 };
 
 export const updateOrderInSheet = async (config: any, o: Order): Promise<boolean> => {
+  if (await isSupabaseSalesPrimaryActive()) {
+    o.updatedAt = new Date().toISOString();
+    await upsertOrderToSupabase(o);
+    return true;
+  }
   const targetSpreadsheetId = resolveDomainSpreadsheetId(config, 'sales');
   const targetSheet = config?.sheetName || ORDERS_TAB_NAME;
   o.updatedAt = new Date().toISOString();
@@ -2064,6 +2122,10 @@ export const syncSalesOrderStatusByOrderNumberInSheet = async (
 ): Promise<{ updated: boolean; appliedStatus?: import('../types').OrderStatus }> => {
   const cleanOrderNo = String(orderNumber || '').trim().toUpperCase();
   if (!cleanOrderNo) return { updated: false };
+
+  if (await isSupabaseSalesPrimaryActive()) {
+    return await updateOrderStatusInSupabase(cleanOrderNo, newStatus, options);
+  }
 
   const targetSpreadsheetId =
     typeof configOrSalesSpreadsheetId === 'string'
@@ -2205,6 +2267,11 @@ export const deleteOrderFromSheet = async (
         salesDeleteIndices
       );
     }
+  }
+
+  if (await isSupabaseSalesPrimaryActive()) {
+    deletedTotal += await deleteOrderFromSupabase(cleanOrderNo);
+    return deletedTotal;
   }
 
   if (isSalesMotocycleOrderNumber(cleanOrderNo)) {
@@ -2494,12 +2561,22 @@ export const parseDeposits = (values: any[]): DepositRecord[] => {
   });
 };
 
-export const fetchDepositsFromSheet = async (spreadsheetId: string): Promise<DepositRecord[]> => {
+export const fetchDepositsFromSheet = async (
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
+): Promise<DepositRecord[]> => {
+  if (!options?.forceSheets && (await isSupabaseSalesPrimaryActive())) {
+    return await fetchDepositsFromSupabase();
+  }
   const res = await gasRequest(spreadsheetId, 'getData', DEPOSITS_TAB_NAME);
   return parseDeposits(res?.values || []);
 };
 
 export const syncDepositToSheets = async (spreadsheetId: string, d: DepositRecord) => {
+  if (await isSupabaseSalesPrimaryActive()) {
+    await upsertDepositToSupabase(d);
+    return;
+  }
   const rowData = [
     d.id,
     d.depositNumber,
@@ -2528,6 +2605,10 @@ export const syncDepositToSheets = async (spreadsheetId: string, d: DepositRecor
 };
 
 export const updateDepositInSheet = async (spreadsheetId: string, d: DepositRecord) => {
+  if (await isSupabaseSalesPrimaryActive()) {
+    await upsertDepositToSupabase(d);
+    return;
+  }
   const rowData = [
     d.id,
     d.depositNumber,
@@ -2556,7 +2637,7 @@ export const updateDepositInSheet = async (spreadsheetId: string, d: DepositReco
     await gasRequest(spreadsheetId, 'updateRow', DEPOSITS_TAB_NAME, d.sheetsRowIndex, rowData);
   } else {
     // Find row by id
-    const existing = await fetchDepositsFromSheet(spreadsheetId);
+    const existing = await fetchDepositsFromSheet(spreadsheetId, { forceSheets: true });
     const found = existing.find((x) => x.id === d.id);
     if (found && found.sheetsRowIndex) {
       await gasRequest(spreadsheetId, 'updateRow', DEPOSITS_TAB_NAME, found.sheetsRowIndex, rowData);
@@ -2566,7 +2647,13 @@ export const updateDepositInSheet = async (spreadsheetId: string, d: DepositReco
   }
 };
 
-export const fetchCheckInsFromSheet = async (spreadsheetId: string): Promise<import('../types').StoreCheckIn[]> => {
+export const fetchCheckInsFromSheet = async (
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
+): Promise<import('../types').StoreCheckIn[]> => {
+  if (!options?.forceSheets && (await isSupabaseSalesPrimaryActive())) {
+    return await fetchCheckInsFromSupabase();
+  }
   const res = await gasRequest(spreadsheetId, 'getData', CHECKIN_TAB_NAME);
   return parseCheckIns(res?.values || []);
 };
@@ -2591,10 +2678,18 @@ const buildExpenseRowData = (e: Expense) => [
 ];
 
 export const syncExpenseToSheets = async (id: string, e: Expense) => {
+  if (await isSupabaseSalesPrimaryActive()) {
+    await upsertExpenseToSupabase(e);
+    return;
+  }
   await gasRequest(id, 'appendRow', EXPENSES_TAB_NAME, undefined, buildExpenseRowData(e));
 };
 
 export const updateExpenseInSheet = async (spreadsheetId: string, e: Expense): Promise<boolean> => {
+  if (await isSupabaseSalesPrimaryActive()) {
+    await upsertExpenseToSupabase(e);
+    return true;
+  }
   const res = await gasRequest(spreadsheetId, 'getData', EXPENSES_TAB_NAME);
   const values: any[][] = Array.isArray(res?.values) ? res.values : [];
   const targetId = String(e.id || '').trim();
@@ -2611,6 +2706,9 @@ export const updateExpenseInSheet = async (spreadsheetId: string, e: Expense): P
 };
 
 export const deleteExpenseFromSheet = async (spreadsheetId: string, expenseId: string): Promise<number> => {
+  if (await isSupabaseSalesPrimaryActive()) {
+    return await deleteExpenseFromSupabase(expenseId);
+  }
   const res = await gasRequest(spreadsheetId, 'getData', EXPENSES_TAB_NAME);
   const values: any[][] = Array.isArray(res?.values) ? res.values : [];
   const targetId = String(expenseId || '').trim();
@@ -2626,7 +2724,13 @@ export const deleteExpenseFromSheet = async (spreadsheetId: string, expenseId: s
   return await deleteRowsDescending(spreadsheetId, EXPENSES_TAB_NAME, rowIndices);
 };
 
-export const fetchExpensesFromSheet = async (spreadsheetId: string): Promise<Expense[]> => {
+export const fetchExpensesFromSheet = async (
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
+): Promise<Expense[]> => {
+  if (!options?.forceSheets && (await isSupabaseSalesPrimaryActive())) {
+    return await fetchExpensesFromSupabase();
+  }
   const res = await gasRequest(spreadsheetId, 'getData', EXPENSES_TAB_NAME);
   return parseExpenses(res?.values || []);
 };
@@ -4727,12 +4831,17 @@ export const batchUpdateSalesOrderBillNumbersInSheet = async (
     });
   }
 
+  let supabaseUpdated = 0;
+  if (await isSupabaseSalesPrimaryActive()) {
+    supabaseUpdated = await updateOrderBillNumbersBatchInSupabase(entries).catch(() => 0);
+  }
+
   if (rowsToUpdate.length === 0) {
-    return { updatedOrders: 0, updatedRows: 0 };
+    return { updatedOrders: supabaseUpdated, updatedRows: supabaseUpdated };
   }
 
   const updatedRows = await updateOnlinePlanRowsInSheet(targetId, rowsToUpdate);
-  return { updatedOrders: matchedOrderKeys.size, updatedRows };
+  return { updatedOrders: Math.max(matchedOrderKeys.size, supabaseUpdated), updatedRows };
 };
 
 export const updateSalesOrderBillNumberInSheet = async (
