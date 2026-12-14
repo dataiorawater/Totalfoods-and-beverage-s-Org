@@ -8,6 +8,7 @@ import {
   PhoneCall,
   Search,
   Send,
+  Smile,
   Volume2,
   VolumeX,
   X,
@@ -21,6 +22,14 @@ import {
   sanitizeSafeHttpsUrl,
 } from '../services/chatLoungeService';
 import { UserAvatar } from './UserAvatar';
+import {
+  ChatEmojiStickerPopover,
+  ChatStickerBubble,
+  ChatStickerItem,
+  encodeStickerMessage,
+  formatChatPreviewText,
+  parseStickerMessage,
+} from './ChatEmojiStickerPicker';
 
 interface FloatingMessengerDockProps {
   currentUser: StaffUser | null;
@@ -88,6 +97,7 @@ const FloatingDmWindow: React.FC<FloatingDmWindowProps> = ({
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [pendingPreviewUrl, setPendingPreviewUrl] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
+  const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -110,6 +120,44 @@ const FloatingDmWindow: React.FC<FloatingDmWindowProps> = ({
     el.scrollTop = el.scrollHeight;
   }, [messages.length, isLoading, roomId]);
 
+  const handleInsertEmoji = (emoji: string) => {
+    const el = textareaRef.current;
+    if (el) {
+      const start = el.selectionStart ?? draft.length;
+      const end = el.selectionEnd ?? draft.length;
+      const next = `${draft.slice(0, start)}${emoji}${draft.slice(end)}`;
+      setDraft(next);
+      window.requestAnimationFrame(() => {
+        el.focus();
+        const caret = start + emoji.length;
+        try {
+          el.setSelectionRange(caret, caret);
+        } catch {
+          // ignore
+        }
+      });
+    } else {
+      setDraft((prev) => `${prev}${emoji}`);
+    }
+  };
+
+  const handleSendSticker = async (sticker: ChatStickerItem) => {
+    if (isSending) return;
+    setIsSending(true);
+    setIsEmojiPickerOpen(false);
+    try {
+      await onSend({ content: encodeStickerMessage(sticker.id) });
+    } catch (err: any) {
+      onShowToast?.(
+        'error',
+        'ส่งสติ๊กเกอร์ไม่สำเร็จ',
+        err?.message || 'ไม่สามารถส่งสติ๊กเกอร์ได้ กรุณาลองใหม่อีกครั้ง'
+      );
+    } finally {
+      setIsSending(false);
+    }
+  };
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (isSending) return;
@@ -117,6 +165,7 @@ const FloatingDmWindow: React.FC<FloatingDmWindowProps> = ({
     if (!clean && !pendingFile) return;
 
     setIsSending(true);
+    setIsEmojiPickerOpen(false);
     try {
       await onSend({ content: clean, imageFile: pendingFile });
       setDraft('');
@@ -254,46 +303,53 @@ const FloatingDmWindow: React.FC<FloatingDmWindowProps> = ({
           messages.map((msg) => {
             const isMine = msg.sender_id === currentUser.id;
             const safeImg = sanitizeSafeHttpsUrl(msg.image_url);
+            const sticker = !msg.is_deleted ? parseStickerMessage(msg.content) : null;
             return (
               <div
                 key={msg.id}
                 className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
               >
-                <div
-                  className={`max-w-[82%] rounded-2xl px-3 py-2 text-xs leading-relaxed break-words ${
-                    msg.is_deleted
-                      ? 'bg-slate-100 text-slate-400 italic border border-slate-200/70'
-                      : isMine
-                        ? 'bg-[#2563EB] text-white rounded-br-sm'
-                        : 'bg-white text-[#0F172A] border border-slate-200/80 rounded-bl-sm shadow-xs'
-                  }`}
-                >
-                  {msg.is_deleted ? (
-                    <span>ข้อความนี้ถูกลบแล้ว</span>
-                  ) : (
-                    <>
-                      {safeImg && (
-                        <a
-                          href={safeImg}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="block mb-1.5 rounded-lg overflow-hidden border border-black/10"
-                        >
-                          <img
-                            src={safeImg}
-                            alt="รูปภาพแนบ"
-                            loading="lazy"
-                            referrerPolicy="no-referrer"
-                            className="max-h-44 w-auto object-cover"
-                          />
-                        </a>
-                      )}
-                      {msg.content && (
-                        <p className="whitespace-pre-wrap">{msg.content}</p>
-                      )}
-                    </>
-                  )}
-                </div>
+                {sticker && !safeImg ? (
+                  <ChatStickerBubble sticker={sticker} size="sm" />
+                ) : (
+                  <div
+                    className={`max-w-[82%] rounded-2xl px-3 py-2 text-xs leading-relaxed break-words ${
+                      msg.is_deleted
+                        ? 'bg-slate-100 text-slate-400 italic border border-slate-200/70'
+                        : isMine
+                          ? 'bg-[#2563EB] text-white rounded-br-sm'
+                          : 'bg-white text-[#0F172A] border border-slate-200/80 rounded-bl-sm shadow-xs'
+                    }`}
+                  >
+                    {msg.is_deleted ? (
+                      <span>ข้อความนี้ถูกลบแล้ว</span>
+                    ) : (
+                      <>
+                        {safeImg && (
+                          <a
+                            href={safeImg}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block mb-1.5 rounded-lg overflow-hidden border border-black/10"
+                          >
+                            <img
+                              src={safeImg}
+                              alt="รูปภาพแนบ"
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              className="max-h-44 w-auto object-cover"
+                            />
+                          </a>
+                        )}
+                        {sticker ? (
+                          <ChatStickerBubble sticker={sticker} size="sm" />
+                        ) : (
+                          msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
                 <span className="text-[10px] text-slate-400 mt-0.5 px-1 tabular-nums">
                   {formatShortTime(msg.created_at)}
                 </span>
@@ -328,26 +384,51 @@ const FloatingDmWindow: React.FC<FloatingDmWindowProps> = ({
       )}
 
       {/* Composer */}
-      <form
-        onSubmit={(e) => void handleSubmit(e)}
-        className="px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-white border-t border-slate-200 flex items-end gap-1.5 shrink-0"
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          onChange={handleFileChange}
-          className="hidden"
+      <div className="relative shrink-0">
+        <ChatEmojiStickerPopover
+          isOpen={isEmojiPickerOpen}
+          onClose={() => setIsEmojiPickerOpen(false)}
+          onSelectEmoji={handleInsertEmoji}
+          onSelectSticker={(sticker) => void handleSendSticker(sticker)}
+          compact
+          align="left"
         />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={isSending}
-          title="แนบรูปภาพ"
-          className="p-2 rounded-xl text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="px-2 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-white border-t border-slate-200 flex items-end gap-1"
         >
-          <ImagePlus className="w-4 h-4" />
-        </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isSending}
+            title="แนบรูปภาพ"
+            className="p-2 rounded-xl text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 transition-colors shrink-0 cursor-pointer disabled:opacity-40"
+          >
+            <ImagePlus className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            data-emoji-picker-trigger="true"
+            onClick={() => setIsEmojiPickerOpen((prev) => !prev)}
+            disabled={isSending}
+            title="อีโมจิและสติ๊กเกอร์"
+            aria-label="อีโมจิและสติ๊กเกอร์"
+            aria-expanded={isEmojiPickerOpen}
+            className={`p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-40 ${
+              isEmojiPickerOpen
+                ? 'bg-[#12376A] text-white'
+                : 'text-slate-500 hover:text-[#2563EB] hover:bg-blue-50'
+            }`}
+          >
+            <Smile className="w-4 h-4" />
+          </button>
 
         <textarea
           ref={textareaRef}
@@ -375,7 +456,8 @@ const FloatingDmWindow: React.FC<FloatingDmWindowProps> = ({
             <Send className="w-4 h-4" />
           )}
         </button>
-      </form>
+        </form>
+      </div>
     </div>
   );
 };
@@ -903,7 +985,11 @@ export const FloatingMessengerDock: React.FC<FloatingMessengerDockProps> = ({
                                   )}
                                 </div>
                                 <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                                  {room.last_message_preview || 'คลิกเพื่อเปิดแชทส่วนตัว'}
+                                  {formatChatPreviewText(
+                                    room.last_message_preview,
+                                    false,
+                                    'คลิกเพื่อเปิดแชทส่วนตัว'
+                                  )}
                                 </p>
                               </div>
                             </button>

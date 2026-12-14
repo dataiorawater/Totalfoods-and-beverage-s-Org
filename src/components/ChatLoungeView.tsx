@@ -38,6 +38,7 @@ import {
   Send,
   Shuffle,
   SkipForward,
+  Smile,
   Square,
   Trash2,
   Tv,
@@ -71,6 +72,14 @@ import {
 import { ChatAdSpot, formatAudioFileSize } from '../services/chatAdSpotService';
 import { getRoleColorStyle } from '../services/permissions';
 import { UserAvatar } from './UserAvatar';
+import {
+  ChatEmojiStickerPopover,
+  ChatStickerBubble,
+  ChatStickerItem,
+  encodeStickerMessage,
+  formatChatPreviewText,
+  parseStickerMessage,
+} from './ChatEmojiStickerPicker';
 
 interface ChatLoungeViewProps {
   currentUser: StaffUser;
@@ -226,6 +235,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   const [attachedPreviewUrl, setAttachedPreviewUrl] = useState<string | null>(null);
   const [replyTarget, setReplyTarget] = useState<ChatLoungeMessage | null>(null);
   const [isSending, setIsSending] = useState(false);
+  const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
 
   // YouTube search/request state
   const [youtubeInput, setYoutubeInput] = useState('');
@@ -533,12 +543,54 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     }
   };
 
+  const handleInsertEmoji = (emoji: string) => {
+    const el = composerTextareaRef.current;
+    if (el) {
+      const start = el.selectionStart ?? draftText.length;
+      const end = el.selectionEnd ?? draftText.length;
+      const next = `${draftText.slice(0, start)}${emoji}${draftText.slice(end)}`;
+      setDraftText(next);
+      notifyTyping();
+      window.requestAnimationFrame(() => {
+        el.focus();
+        const caret = start + emoji.length;
+        try {
+          el.setSelectionRange(caret, caret);
+        } catch {
+          // ignore on unsupported inputs
+        }
+      });
+    } else {
+      setDraftText((prev) => `${prev}${emoji}`);
+      notifyTyping();
+    }
+  };
+
+  const handleSendSticker = async (sticker: ChatStickerItem) => {
+    if (isSending) return;
+    setIsSending(true);
+    setIsEmojiPickerOpen(false);
+    try {
+      await sendMessage({
+        content: encodeStickerMessage(sticker.id),
+        replyTo: replyTarget,
+      });
+      setReplyTarget(null);
+      scrollToBottom();
+    } catch (err: any) {
+      onShowToast?.('error', 'ส่งสติ๊กเกอร์ไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+    } finally {
+      setIsSending(false);
+    }
+  };
+
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (isSending) return;
     if (!draftText.trim() && !attachedFile) return;
 
     setIsSending(true);
+    setIsEmojiPickerOpen(false);
     try {
       await sendMessage({
         content: draftText,
@@ -2304,7 +2356,10 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                     ข้อความปักหมุด · {pinnedMessages[0].sender_name}
                   </div>
                   <p className="text-slate-600 truncate mt-0.5">
-                    {pinnedMessages[0].content || (pinnedMessages[0].image_url ? '[รูปภาพ]' : '')}
+                    {formatChatPreviewText(
+                      pinnedMessages[0].content,
+                      Boolean(pinnedMessages[0].image_url)
+                    )}
                   </p>
                 </div>
               </div>
@@ -2450,14 +2505,21 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                         <p className="text-xs italic text-slate-400 mt-1">ข้อความนี้ถูกลบแล้ว</p>
                       ) : (
                         <>
-                          {msg.content && (
-                            <p
-                              className="text-[14px] text-slate-800 leading-relaxed whitespace-pre-wrap break-words mt-0.5"
-                              style={{ fontFamily: "'Sarabun', 'Prompt', sans-serif" }}
-                            >
-                              {msg.content}
-                            </p>
-                          )}
+                          {(() => {
+                            const sticker = parseStickerMessage(msg.content);
+                            if (sticker) {
+                              return <ChatStickerBubble sticker={sticker} size="md" />;
+                            }
+                            if (!msg.content) return null;
+                            return (
+                              <p
+                                className="text-[14px] text-slate-800 leading-relaxed whitespace-pre-wrap break-words mt-0.5"
+                                style={{ fontFamily: "'Sarabun', 'Prompt', sans-serif" }}
+                              >
+                                {msg.content}
+                              </p>
+                            );
+                          })()}
 
                           {safeImg && (
                             <button
@@ -2558,12 +2620,20 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
           )}
 
           {/* Message Composer */}
-          <div className="px-2.5 sm:px-5 py-2 sm:pb-3.5 sm:pt-2 border-t border-slate-100 bg-white shrink-0 space-y-2">
+          <div className="relative px-2.5 sm:px-5 py-2 sm:pb-3.5 sm:pt-2 border-t border-slate-100 bg-white shrink-0 space-y-2">
+            <ChatEmojiStickerPopover
+              isOpen={isEmojiPickerOpen}
+              onClose={() => setIsEmojiPickerOpen(false)}
+              onSelectEmoji={handleInsertEmoji}
+              onSelectSticker={(sticker) => void handleSendSticker(sticker)}
+              align="left"
+            />
+
             {replyTarget && (
               <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-100 text-xs text-slate-700">
                 <span className="truncate">
                   กำลังตอบกลับ <strong>{replyTarget.sender_name}</strong>:{' '}
-                  {replyTarget.content || (replyTarget.image_url ? '[รูปภาพ]' : '')}
+                  {formatChatPreviewText(replyTarget.content, Boolean(replyTarget.image_url))}
                 </span>
                 <button
                   type="button"
@@ -2620,6 +2690,23 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                 className="w-10 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-[#0F172A] flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40"
               >
                 <ImageIcon className="w-4.5 h-4.5" />
+              </button>
+
+              <button
+                type="button"
+                data-emoji-picker-trigger="true"
+                onClick={() => setIsEmojiPickerOpen((prev) => !prev)}
+                disabled={isSending}
+                title="อีโมจิและสติ๊กเกอร์"
+                aria-label="อีโมจิและสติ๊กเกอร์"
+                aria-expanded={isEmojiPickerOpen}
+                className={`w-10 h-11 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
+                  isEmojiPickerOpen
+                    ? 'bg-[#12376A] text-white'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-[#0F172A]'
+                }`}
+              >
+                <Smile className="w-4.5 h-4.5" />
               </button>
 
               <textarea

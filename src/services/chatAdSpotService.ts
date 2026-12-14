@@ -203,6 +203,38 @@ export async function upsertChatAdSpotSettings(
   };
 }
 
+export async function claimAndClearActiveAdSpot(params: {
+  expectedActiveSpotId: string;
+  updatedBy: string;
+}): Promise<ChatAdSpotSettings | null> {
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+
+  const { data, error } = await supabase
+    .from('chat_ad_spot_settings')
+    .update({
+      active_spot_id: null,
+      active_spot_title: null,
+      active_spot_audio_url: null,
+      active_spot_duration: 0,
+      active_spot_mode: null,
+      active_spot_started_at: null,
+      resume_was_playing: false,
+      updated_by: params.updatedBy,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .eq('active_spot_id', params.expectedActiveSpotId)
+    .select('*');
+
+  if (error) throw error;
+  if (!data || data.length === 0) return null;
+  return {
+    ...DEFAULT_AD_SPOT_SETTINGS,
+    ...(data[0] as Partial<ChatAdSpotSettings>),
+  };
+}
+
 export async function uploadAndCreateAdSpot(params: {
   file: File;
   title?: string;

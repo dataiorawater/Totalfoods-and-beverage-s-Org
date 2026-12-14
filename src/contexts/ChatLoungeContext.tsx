@@ -14,6 +14,7 @@ import {
   hasPermission,
   resolveRoleDefinition,
 } from '../services/permissions';
+import { formatChatPreviewText } from '../components/ChatEmojiStickerPicker';
 import {
   CHAT_LOUNGE_ROOM_ID,
   getSupabaseClient,
@@ -31,6 +32,7 @@ import {
   YouTubeTrackMeta,
   advanceToNextQueuedTrack,
   archivePublicChatRoom,
+  claimPlayingQueueTrack,
   clearWaitingMusicQueue,
   createPublicChatRoom,
   enqueueYouTubeTrack,
@@ -51,6 +53,7 @@ import {
   isSupabaseMissingTableError,
   isUserAllowedInRoom,
   jumpToQueuedTrack,
+  markQueueTrackStatus,
   pickNextAutoPlayTrack,
   removeQueueTrack,
   sanitizeParticipantToken,
@@ -63,6 +66,7 @@ import {
   ChatAdSpot,
   ChatAdSpotSettings,
   DEFAULT_AD_SPOT_SETTINGS,
+  claimAndClearActiveAdSpot,
   deleteChatAdSpot,
   fetchChatAdSpotSettings,
   fetchChatAdSpots,
@@ -1081,7 +1085,25 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             if (event.data === YTState.ENDED) {
               const latest = roomStateRef.current;
               const finishedQueueId = latest?.current_queue_id || null;
+              // Guard against stale YouTube ENDED events emitted by a previous video while switching tracks
+              const endedVideoId = String(event.target?.getVideoData?.()?.video_id || '').trim();
+              const ytDuration = Number(event.target?.getDuration?.() || 0);
+              const ytCurrent = Number(event.target?.getCurrentTime?.() || 0);
+              const startedMs = latest?.started_at ? new Date(latest.started_at).getTime() : 0;
+              const elapsedSinceStartMs =
+                startedMs > 0 ? Math.max(0, getServerNowMs() - startedMs) : 999999;
+
+              const matchesActiveVideo =
+                Boolean(latest?.current_video_id) &&
+                loadedVideoIdRef.current === latest?.current_video_id &&
+                (!endedVideoId || endedVideoId === latest?.current_video_id);
+              const isGenuineEnd =
+                (ytDuration > 0 && ytCurrent >= Math.max(0, ytDuration - 3.5)) ||
+                elapsedSinceStartMs >= 5000;
+
               if (
+                matchesActiveVideo &&
+                isGenuineEnd &&
                 latest?.current_video_id &&
                 latest.is_playing &&
                 finishedQueueId &&
@@ -1107,6 +1129,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
                         enabledSpots.length > 0 &&
                         !spotSettings.active_spot_id;
 
+                      let pendingSpotIncrement: {
+                        liveSpotSettings: ChatAdSpotSettings;
+                        nextSongCount: number;
+                      } | null = null;
+
                       if (shouldConsiderSpots) {
                         const liveRoom = await fetchRoomPlayerState().catch(() => null);
                         if (!liveRoom || liveRoom.current_queue_id !== finishedQueueId) {
@@ -1123,16 +1150,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
                         if (nextSongCount >= intervalN) {
                           const pickedSpot = pickNextEnabledAdSpot(enabledSpots, liveSpotSettings);
                           if (pickedSpot) {
+                            // Atomically claim finished track so only ONE peer can fire the between-songs spot
+                            const claimed = await claimPlayingQueueTrack(finishedQueueId, 'played');
+                            if (!claimed) return;
+
                             const serverNowIso = new Date(getServerNowMs()).toISOString();
-                            // Mark finished track played & pause stage cleanly while spot airs
-                            const supabase = getSupabaseClient();
-                            if (supabase) {
-                              await supabase
-                                .from('chat_music_queue')
-                                .update({ status: 'played' })
-                                .eq('id', finishedQueueId)
-                                .eq('room_id', CHAT_LOUNGE_ROOM_ID);
-                            }
                             const clearedState = await upsertRoomPlayerState({
                               current_queue_id: null,
                               current_video_id: null,
@@ -1182,24 +1204,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
                             return;
                           }
                         } else {
-                          const incremented = await upsertChatAdSpotSettings({
-                            ...liveSpotSettings,
-                            songs_since_last_spot: nextSongCount,
-                            updated_by: currentUser?.name || 'ระบบอัตโนมัติ',
-                          }).catch(() => null);
-                          if (incremented) {
-                            setAdSpotSettings(incremented);
-                            if (channelRef.current) {
-                              void channelRef.current.send({
-                                type: 'broadcast',
-                                event: 'spot:sync',
-                                payload: { settings: incremented },
-                              });
-                            }
-                          }
+                          pendingSpotIncrement = { liveSpotSettings, nextSongCount };
                         }
                       }
 
+                      // Atomically advance to the next queued song (only 1 peer wins the PostgreSQL claim)
                       const nextState = await advanceToNextQueuedTrack({
                         previousQueueId: finishedQueueId,
                         markPreviousAs: 'played',
@@ -1210,6 +1219,27 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
                       });
                       if (!nextState) return;
                       setRoomState(nextState);
+                      broadcastPlayerSync(nextState);
+
+                      // Only the single atomic winner increments the between-songs spot counter
+                      if (pendingSpotIncrement) {
+                        const incremented = await upsertChatAdSpotSettings({
+                          ...pendingSpotIncrement.liveSpotSettings,
+                          songs_since_last_spot: pendingSpotIncrement.nextSongCount,
+                          updated_by: currentUser?.name || 'ระบบอัตโนมัติ',
+                        }).catch(() => null);
+                        if (incremented) {
+                          setAdSpotSettings(incremented);
+                          if (channelRef.current) {
+                            void channelRef.current.send({
+                              type: 'broadcast',
+                              event: 'spot:sync',
+                              payload: { settings: incremented },
+                            });
+                          }
+                        }
+                      }
+
                       // Hybrid Auto-Play: if user queue is empty and Auto-Play is ON, fill automatically
                       if (!nextState.current_video_id && isAutoPlayEnabledRef.current) {
                         await runAutoPlayFallbackRef.current({
@@ -1804,8 +1834,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             }
 
             if (payload.eventType === 'INSERT') {
-              const previewText =
-                record.content?.trim() || (record.image_url ? '[ส่งรูปภาพ]' : '');
+              const previewText = formatChatPreviewText(
+                record.content,
+                Boolean(record.image_url)
+              );
               setRooms((prev) => {
                 const exists = prev.some((r) => r.id === record.room_id);
                 if (!exists) {
@@ -2164,8 +2196,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     (record: ChatLoungeMessage) => {
       const roomId = record.room_id;
       const now = Date.now();
-      const previewText =
-        record.content?.trim() || (record.image_url ? 'ส่งรูปภาพใหม่' : 'ส่งข้อความใหม่');
+      const previewText = formatChatPreviewText(
+        record.content,
+        Boolean(record.image_url),
+        'ส่งข้อความใหม่'
+      );
 
       setFloatingDmHeads((prev) => {
         const without = prev.filter((id) => id !== roomId);
@@ -2360,8 +2395,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             }
 
             if (payload.eventType === 'INSERT') {
-              const previewText =
-                record.content?.trim() || (record.image_url ? '[ส่งรูปภาพ]' : '');
+              const previewText = formatChatPreviewText(
+                record.content,
+                Boolean(record.image_url)
+              );
               setRooms((prev) => {
                 const exists = prev.some((r) => r.id === record.room_id);
                 if (!exists) {
@@ -2711,7 +2748,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         setMessages((prev) => mergeUniqueMessages(prev, inserted));
       }
 
-      const previewText = cleanText || (uploadedImageUrl ? '[รูปภาพ]' : '');
+      const previewText = formatChatPreviewText(cleanText, Boolean(uploadedImageUrl));
       const currentRoomObj = roomsRef.current.find((r) => r.id === roomId);
       setRooms((prev) =>
         prev.map((r) =>
@@ -2993,9 +3030,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       }
 
       const replyPreview = params.replyTo
-        ? `${params.replyTo.sender_name}: ${
-            params.replyTo.content || (params.replyTo.image_url ? '[รูปภาพ]' : '')
-          }`.slice(0, 120)
+        ? `${params.replyTo.sender_name}: ${formatChatPreviewText(
+            params.replyTo.content,
+            Boolean(params.replyTo.image_url)
+          )}`.slice(0, 120)
         : null;
 
       let inserted: ChatLoungeMessage;
@@ -3024,7 +3062,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       }
 
       setMessages((prev) => mergeUniqueMessages(prev, inserted));
-      const previewText = cleanText || (uploadedImageUrl ? '[รูปภาพ]' : '');
+      const previewText = formatChatPreviewText(cleanText, Boolean(uploadedImageUrl));
       void touchChatRoomLastMessage(targetRoomId, previewText);
 
       // Private 1-on-1 DMs are delivered via Floating Messenger Chat Heads in-app (never top bell),
@@ -3210,14 +3248,26 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         };
       }
 
-      const hasCurrentTrack = Boolean(roomStateRef.current?.current_video_id);
+      // Check live room state & active Ad Spot so simultaneous requests or requests during an Ad Spot never overwrite or vanish
+      let hasCurrentTrack = Boolean(roomStateRef.current?.current_video_id);
+      const isSpotCurrentlyAiring = Boolean(
+        adSpotSettingsRef.current.active_spot_id && adSpotSettingsRef.current.active_spot_started_at
+      );
+      if (!hasCurrentTrack && !isSpotCurrentlyAiring) {
+        const liveState = await fetchRoomPlayerState().catch(() => null);
+        if (liveState?.current_video_id) {
+          hasCurrentTrack = true;
+          setRoomState(liveState);
+        }
+      }
+      const shouldStartImmediately = !hasCurrentTrack && !isSpotCurrentlyAiring;
       const serverNowIso = new Date(getServerNowMs()).toISOString();
 
       const { item, nextRoomState } = await enqueueYouTubeTrack({
         meta,
         requestedById: currentUser.id,
         requestedByName: currentUser.name,
-        startImmediately: !hasCurrentTrack,
+        startImmediately: shouldStartImmediately,
         serverNowIso,
       });
 
@@ -3233,7 +3283,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
 
       onShowToast?.(
         'success',
-        hasCurrentTrack ? 'เพิ่มเพลงเข้าคิวแล้ว' : 'เริ่มเปิดเพลงแล้ว',
+        shouldStartImmediately ? 'เริ่มเปิดเพลงแล้ว' : 'เพิ่มเพลงเข้าคิวแล้ว',
         meta.title
       );
     },
@@ -3304,15 +3354,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
           return false;
         }
 
-        // Mark any currently playing track as skipped if user forced immediate Auto-Play jump
+        // Mark ONLY the currently playing track as skipped (never pop/consume waiting user queue!)
         const latestBeforeInsert = roomStateRef.current;
         if (opts?.allowWhenPlaying && latestBeforeInsert?.current_queue_id) {
-          await advanceToNextQueuedTrack({
-            previousQueueId: latestBeforeInsert.current_queue_id,
-            markPreviousAs: 'skipped',
-            updatedBy: currentUser?.name || 'Auto DJ',
-            serverNowIso: new Date(getServerNowMs()).toISOString(),
-          }).catch(() => null);
+          await markQueueTrackStatus(latestBeforeInsert.current_queue_id, 'skipped').catch(() => {});
         }
 
         const serverNowIso = new Date(getServerNowMs()).toISOString();
@@ -3700,17 +3745,18 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         const shouldResumePausedTrack = Boolean(liveSettings.resume_was_playing);
         const actorName = currentUser?.name || 'ระบบสปอตอัตโนมัติ';
 
-        const clearedSpotSettings = await upsertChatAdSpotSettings({
-          ...liveSettings,
-          active_spot_id: null,
-          active_spot_title: null,
-          active_spot_audio_url: null,
-          active_spot_duration: 0,
-          active_spot_mode: null,
-          active_spot_started_at: null,
-          resume_was_playing: false,
-          updated_by: actorName,
-        });
+        // Atomically claim & clear active spot so only ONE peer advances the music queue!
+        const clearedSpotSettings = liveSettings.active_spot_id
+          ? await claimAndClearActiveAdSpot({
+              expectedActiveSpotId: liveSettings.active_spot_id,
+              updatedBy: actorName,
+            })
+          : null;
+
+        if (!clearedSpotSettings) {
+          // Another peer already finished this ad spot and advanced the queue
+          return;
+        }
 
         // Stop local HTML5 spot audio cleanly without losing Safari/Chrome unlock state
         loadedSpotKeyRef.current = null;

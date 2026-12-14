@@ -273,7 +273,7 @@ async function startServer() {
     });
   });
 
-  // Authoritative server clock for daily midnight (00:00 Asia/Bangkok) login reset
+  // Authoritative server clock for cross-device timestamp alignment (concurrent-login ordering & media sync)
   app.get('/api/session/time', (_req, res) => {
     const THAILAND_OFFSET_MS = 7 * 60 * 60 * 1000;
     const DAY_MS = 24 * 60 * 60 * 1000;

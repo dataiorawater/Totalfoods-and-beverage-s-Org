@@ -4896,7 +4896,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   ) => {
     if (orders.length === 0) return;
 
-    // Mandatory guard: in Sales Delivery Plan, any order exceeding 550 packs MUST be split into multiple trucks first
+    // Non-blocking warning: in Sales Delivery Plan, notify when an order exceeds 550 packs (supports 10-wheeler / trailer without forced splitting)
     if (isSalesPlanMode) {
       const over550Orders = orders.filter(
         (ord) => ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS
@@ -4907,17 +4907,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           firstOver.totalPacks / SALES_TRUCK_SPLIT_THRESHOLD_PACKS
         );
         onShowToast?.(
-          'error',
-          `ต้องแตกรถก่อนจัดลงรถ (เกิน ${SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค)`,
+          'info',
+          `แจ้งเตือนยอดเกิน ${SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค (จัดลงรถได้ปกติ)`,
           over550Orders.length === 1
-            ? `ออเดอร์ #${firstOver.orderNumber} มียอด ${firstOver.totalPacks.toLocaleString()} แพค (เกิน ${SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค) กรุณาแตกรถก่อนทุกครั้ง (แนะนำ ${recommendedTrucks} คัน)`
+            ? `ออเดอร์ #${firstOver.orderNumber} มียอด ${firstOver.totalPacks.toLocaleString()} แพค (เกิน ${SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค) — จัดลงรถได้ปกติหากเป็นรถสิบล้อ/เทรลเลอร์ หรือกด "แตกรถ" เพื่อแบ่ง ${recommendedTrucks} คัน`
             : `พบออเดอร์เกิน ${SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค จำนวน ${over550Orders.length} รายการ (${over550Orders
                 .slice(0, 3)
                 .map((o) => `#${o.orderNumber}`)
-                .join(', ')}${over550Orders.length > 3 ? '...' : ''}) กรุณาแตกรถก่อนจัดลงรถทุกครั้ง`
+                .join(', ')}${over550Orders.length > 3 ? '...' : ''}) — จัดลงรถได้ปกติหากเป็นรถใหญ่ (สิบล้อ/เทรลเลอร์)`
         );
-        setSplitTargetOrder(firstOver);
-        return;
       }
     }
 
@@ -9833,7 +9831,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                       {sortedWaitingForRound.map((ord) => {
                                         const pref = extractSalesPreferredTimeSlot(ord);
                                         const isExactRoundMatch = pref.bucket === group.roundName;
-                                        const requiresSplitFirst =
+                                        const isOver550Packs =
                                           ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS;
                                         const recommendedTrucks = Math.ceil(
                                           ord.totalPacks / SALES_TRUCK_SPLIT_THRESHOLD_PACKS
@@ -9842,8 +9840,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                           <div
                                             key={ord.orderGroupKey}
                                             className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums ${
-                                              requiresSplitFirst
-                                                ? 'bg-rose-50/40 hover:bg-rose-50/70'
+                                              isOver550Packs
+                                                ? 'bg-amber-50/50 hover:bg-amber-50/80'
                                                 : 'hover:bg-teal-50/40'
                                             }`}
                                           >
@@ -9864,16 +9862,16 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                                 </span>
                                                 <span
                                                   className={`font-mono font-bold ${
-                                                    requiresSplitFirst
-                                                      ? 'text-rose-700'
+                                                    isOver550Packs
+                                                      ? 'text-amber-700'
                                                       : 'text-[#1D4ED8]'
                                                   }`}
                                                 >
                                                   {ord.totalPacks.toLocaleString()} แพค
                                                 </span>
-                                                {requiresSplitFirst && (
-                                                  <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-extrabold">
-                                                    เกิน {SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค · ต้องแตกรถก่อน
+                                                {isOver550Packs && (
+                                                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                                                    เตือน: เกิน {SALES_TRUCK_SPLIT_THRESHOLD_PACKS} แพค (รถสิบล้อ/เทรลเลอร์จัดได้)
                                                   </span>
                                                 )}
                                                 <span
@@ -9894,20 +9892,22 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                                 </div>
                                               )}
                                             </div>
-                                            {requiresSplitFirst ? (
-                                              <button
-                                                type="button"
-                                                disabled={isMatchingUnassigned || isSavingToSheets}
-                                                onClick={() => {
-                                                  setActiveQuickAssignSlotKey(null);
-                                                  setSplitTargetOrder(ord);
-                                                }}
-                                                className="min-h-[32px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
-                                              >
-                                                <GitBranch className="w-3.5 h-3.5" />
-                                                <span>แตกรถก่อน ({recommendedTrucks} คัน)</span>
-                                              </button>
-                                            ) : (
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                              {isOver550Packs && (
+                                                <button
+                                                  type="button"
+                                                  disabled={isMatchingUnassigned || isSavingToSheets}
+                                                  onClick={() => {
+                                                    setActiveQuickAssignSlotKey(null);
+                                                    setSplitTargetOrder(ord);
+                                                  }}
+                                                  title={`แตกรถออกเป็น ${recommendedTrucks} คัน (ไม่บังคับ)`}
+                                                  className="min-h-[32px] px-2.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                                                >
+                                                  <GitBranch className="w-3.5 h-3.5" />
+                                                  <span>แตกรถ ({recommendedTrucks})</span>
+                                                </button>
+                                              )}
                                               <button
                                                 type="button"
                                                 disabled={isMatchingUnassigned || isSavingToSheets}
@@ -9923,7 +9923,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                               >
                                                 เลือกใส่ช่องนี้
                                               </button>
-                                            )}
+                                            </div>
                                           </div>
                                         );
                                       })}

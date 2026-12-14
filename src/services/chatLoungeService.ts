@@ -1032,6 +1032,39 @@ export async function clearWaitingMusicQueue(): Promise<void> {
   if (error) throw error;
 }
 
+export async function markQueueTrackStatus(
+  queueId: string,
+  status: 'played' | 'skipped'
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !queueId) return;
+
+  await supabase
+    .from('chat_music_queue')
+    .update({ status })
+    .eq('id', queueId)
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID);
+}
+
+export async function claimPlayingQueueTrack(
+  queueId: string,
+  markAs: 'played' | 'skipped'
+): Promise<boolean> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !queueId) return false;
+
+  const { data, error } = await supabase
+    .from('chat_music_queue')
+    .update({ status: markAs })
+    .eq('id', queueId)
+    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+    .eq('status', 'playing')
+    .select('id');
+
+  if (error) throw error;
+  return Boolean(data && data.length > 0);
+}
+
 export async function advanceToNextQueuedTrack(params: {
   previousQueueId?: string | null;
   markPreviousAs: 'played' | 'skipped';
@@ -1044,53 +1077,64 @@ export async function advanceToNextQueuedTrack(params: {
   if (!supabase) throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
 
   if (params.onlyIfCurrentMatches && params.previousQueueId) {
-    const current = await fetchRoomPlayerState();
-    if (!current || current.current_queue_id !== params.previousQueueId) {
+    // Atomic row-level claim in PostgreSQL: only ONE concurrent peer can transition
+    // status 'playing' -> 'played'/'skipped'. All other peers immediately return null!
+    const claimed = await claimPlayingQueueTrack(params.previousQueueId, params.markPreviousAs);
+    if (!claimed) {
       return null;
     }
+  } else if (params.previousQueueId) {
+    await markQueueTrackStatus(params.previousQueueId, params.markPreviousAs);
   }
 
-  if (params.previousQueueId) {
-    await supabase
+  // Try up to 3 times to atomically claim a waiting 'queued' track (in case of simultaneous claims)
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const { data: nextRows, error: nextErr } = await supabase
       .from('chat_music_queue')
-      .update({ status: params.markPreviousAs })
-      .eq('id', params.previousQueueId)
-      .eq('room_id', CHAT_LOUNGE_ROOM_ID);
-  }
+      .select('*')
+      .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+      .eq('status', 'queued')
+      .order('created_at', { ascending: true })
+      .limit(params.shuffle ? 50 : 5);
 
-  const { data: nextRows, error: nextErr } = await supabase
-    .from('chat_music_queue')
-    .select('*')
-    .eq('room_id', CHAT_LOUNGE_ROOM_ID)
-    .eq('status', 'queued')
-    .order('created_at', { ascending: true })
-    .limit(params.shuffle ? 50 : 1);
+    if (nextErr) throw nextErr;
+    const candidates = ((nextRows || []) as ChatMusicQueueItem[]).filter(
+      (item) => item.id !== params.previousQueueId
+    );
+    if (candidates.length === 0) {
+      break;
+    }
 
-  if (nextErr) throw nextErr;
-  const candidates = ((nextRows || []) as ChatMusicQueueItem[]).filter(
-    (item) => item.id !== params.previousQueueId
-  );
-  const nextTrack =
-    candidates.length > 0
-      ? params.shuffle
-        ? candidates[Math.floor(Math.random() * candidates.length)]
-        : candidates[0]
-      : undefined;
+    const pickedTrack = params.shuffle
+      ? candidates[Math.floor(Math.random() * candidates.length)]
+      : candidates[0];
 
-  if (nextTrack) {
-    await supabase
+    // Atomically promote 'queued' -> 'playing' so no two peers can claim the same or consecutive tracks
+    const { data: promotedRows, error: promoteErr } = await supabase
       .from('chat_music_queue')
       .update({ status: 'playing' })
-      .eq('id', nextTrack.id)
-      .eq('room_id', CHAT_LOUNGE_ROOM_ID);
+      .eq('id', pickedTrack.id)
+      .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+      .eq('status', 'queued')
+      .select('*');
+
+    if (promoteErr) throw promoteErr;
+    const promoted = (promotedRows && promotedRows[0]) as ChatMusicQueueItem | undefined;
+    if (!promoted) {
+      // Another peer just claimed this row — check if room already moved on
+      if (params.onlyIfCurrentMatches) {
+        return null;
+      }
+      continue;
+    }
 
     return upsertRoomPlayerState({
-      current_queue_id: nextTrack.id,
-      current_video_id: nextTrack.video_id,
-      current_title: nextTrack.title,
-      current_author: nextTrack.author_name || null,
-      current_thumbnail: nextTrack.thumbnail_url || null,
-      requested_by_name: nextTrack.requested_by_name,
+      current_queue_id: promoted.id,
+      current_video_id: promoted.video_id,
+      current_title: promoted.title,
+      current_author: promoted.author_name || null,
+      current_thumbnail: promoted.thumbnail_url || null,
+      requested_by_name: promoted.requested_by_name,
       is_playing: true,
       started_at: params.serverNowIso,
       paused_at_seconds: 0,

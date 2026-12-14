@@ -68,15 +68,23 @@ import {
   isStoredInOnlinePlanOrder,
 } from './utils/onlineOrderCsv';
 import {
+  ActiveLoginSession,
   DAILY_SESSION_STORAGE_KEY,
   LOGGED_IN_STORAGE_KEY,
-  clearDailySessionStorage,
-  createDailySessionRecord,
+  clearActiveSessionStorage,
+  createActiveSessionRecord,
   fetchAuthoritativeServerTime,
-  readDailySession,
-  saveDailySession,
-  validateDailySession,
+  parseActiveSessionToken,
+  readActiveSession,
+  saveActiveSession,
+  validateActiveSession,
 } from './utils/dailySession';
+import {
+  ConcurrentSessionDisplacement,
+  broadcastFreshLoginClaim,
+  evaluateRemoteSessionToken,
+  subscribeConcurrentLoginGuard,
+} from './services/sessionGuardService';
 
 import {
   appendOrderToSheet,
@@ -623,12 +631,17 @@ export default function App() {
     []
   );
 
-  // Daily Login Session state (strictly expires every midnight 00:00 Asia/Bangkok)
+  // Single-session (concurrent login) state — no midnight auto-logout
   const serverClockOffsetRef = useRef<number>(0);
   const pendingLoginUserRef = useRef<StaffUser | null>(null);
-  const midnightLogoutInProgressRef = useRef<boolean>(false);
+  const pendingLoginSessionRef = useRef<ActiveLoginSession | null>(null);
+  const concurrentLogoutInProgressRef = useRef<boolean>(false);
 
-  const [initialAuthBoot] = useState<{ loggedIn: boolean; notice: string | null }>(() => {
+  const [initialAuthBoot] = useState<{
+    loggedIn: boolean;
+    notice: string | null;
+    session: ActiveLoginSession | null;
+  }>(() => {
     let wasLoggedIn = false;
     let hasSavedUser = false;
     try {
@@ -639,39 +652,32 @@ export default function App() {
       hasSavedUser = false;
     }
 
-    if (!wasLoggedIn) {
-      return { loggedIn: false, notice: null };
+    if (!wasLoggedIn || !hasSavedUser) {
+      return { loggedIn: false, notice: null, session: null };
     }
 
-    const validation = hasSavedUser
-      ? validateDailySession({
-          nowMs: Date.now(),
-          expectedEmail: currentUser?.email,
-        })
-      : { valid: false, reason: 'missing' as const };
-
-    if (validation.valid) {
-      return { loggedIn: true, notice: null };
+    // Seamlessly keep existing logged-in sessions active (including legacy v1 sessions without midnight expiry)
+    const existingSession = readActiveSession();
+    if (existingSession) {
+      saveActiveSession(existingSession);
+      return { loggedIn: true, notice: null, session: existingSession };
     }
 
-    // Session is from a previous day or pre-dates daily midnight enforcement -> force fresh sign-in
-    clearDailySessionStorage();
-    try {
-      localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
+    if (currentUser?.email) {
+      const upgradedSession = createActiveSessionRecord(currentUser, Date.now());
+      saveActiveSession(upgradedSession);
+      return { loggedIn: true, notice: null, session: upgradedSession };
     }
 
-    const notice =
-      validation.reason === 'legacy_session'
-        ? 'ระบบได้ยกระดับความปลอดภัยโดยบังคับเข้าสู่ระบบใหม่ทุกวันเวลา 00:00 น. กรุณาเข้าสู่ระบบใหม่อีกครั้ง'
-        : 'ระบบได้รีเซ็ตการเข้าสู่ระบบประจำวันอัตโนมัติเมื่อเวลา 00:00 น. เพื่อความปลอดภัย กรุณาเข้าสู่ระบบใหม่อีกครั้ง';
-
-    return { loggedIn: false, notice };
+    clearActiveSessionStorage();
+    return { loggedIn: false, notice: null, session: null };
   });
 
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(initialAuthBoot.loggedIn);
+  const [activeSession, setActiveSession] = useState<ActiveLoginSession | null>(
+    initialAuthBoot.session
+  );
   const [sessionNotice, setSessionNotice] = useState<string | null>(initialAuthBoot.notice);
   const [publicTrackingState, setPublicTrackingState] = useState<{
     active: boolean;
@@ -2307,9 +2313,18 @@ export default function App() {
       }
       const authoritativeNowMs = Date.now() + serverClockOffsetRef.current;
 
-      const finalUser = { ...matchedUser, lastLogin: new Date(authoritativeNowMs).toISOString() };
+      const freshSession = createActiveSessionRecord(matchedUser, authoritativeNowMs);
+      const finalUser = {
+        ...matchedUser,
+        lastLogin: new Date(freshSession.loggedInAt).toISOString(),
+        activeSessionToken: `${freshSession.sessionId}|${freshSession.loggedInAt}|${freshSession.deviceLabel}`,
+      };
       pendingLoginUserRef.current = finalUser;
+      pendingLoginSessionRef.current = freshSession;
       setCurrentUser(finalUser);
+
+      // Immediately kick out any previously active device signed into this same account
+      void broadcastFreshLoginClaim(freshSession);
 
       configureAuditLogger({
         spreadsheetId: resolveDomainSpreadsheetId(sheetsConfig, 'auditLog'),
@@ -2321,14 +2336,36 @@ export default function App() {
         entityType: 'session',
         entityId: finalUser.id || finalUser.email,
         entityLabel: finalUser.name,
-        summary: `เข้าสู่ระบบสำเร็จ (${finalUser.email})`,
+        summary: `เข้าสู่ระบบสำเร็จ (${finalUser.email} · ${freshSession.deviceLabel})`,
         actorOverride: finalUser,
         source: 'LoginScreen',
       });
 
-      // Record login in background
+      // Persist login timestamp & monotonic activeSessionToken in Google Sheets for offline/sleeping devices
       if (sheetsConfig?.spreadsheetId) {
-        recordUserLoginInSheet(sheetsConfig.spreadsheetId, finalUser.email).catch(() => {});
+        recordUserLoginInSheet(sheetsConfig.spreadsheetId, finalUser.email, {
+          sessionId: freshSession.sessionId,
+          loggedInAt: freshSession.loggedInAt,
+          deviceLabel: freshSession.deviceLabel,
+        })
+          .then((saved) => {
+            if (
+              saved?.loggedInAt &&
+              saved.loggedInAt > freshSession.loggedInAt &&
+              pendingLoginSessionRef.current?.sessionId === freshSession.sessionId
+            ) {
+              const bumpedSession: ActiveLoginSession = {
+                ...freshSession,
+                loggedInAt: saved.loggedInAt,
+              };
+              pendingLoginSessionRef.current = bumpedSession;
+              saveActiveSession(bumpedSession);
+              setActiveSession((prev) =>
+                prev && prev.sessionId === freshSession.sessionId ? bumpedSession : prev
+              );
+            }
+          })
+          .catch(() => {});
       }
 
       return { success: true };
@@ -2350,151 +2387,158 @@ export default function App() {
     });
     void flushAuditLogQueue();
     pendingLoginUserRef.current = null;
-    clearDailySessionStorage();
+    pendingLoginSessionRef.current = null;
+    clearActiveSessionStorage();
     try {
       localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
     } catch {
       // Ignore storage errors
     }
+    setActiveSession(null);
     setSessionNotice(null);
     setIsLoggedIn(false);
     showToast('info', 'ออกจากระบบเรียบร้อย', 'ท่านสามารถเข้าสู่ระบบด้วยบัญชีอื่นได้');
   }, [showToast, currentUser]);
 
-  // Enforce automatic daily login reset every midnight (00:00:00 Asia/Bangkok)
-  const triggerDailyMidnightReset = useCallback(() => {
-    if (midnightLogoutInProgressRef.current) return;
-    midnightLogoutInProgressRef.current = true;
+  // Enforce single active device per account: automatically log out older device when a concurrent login occurs
+  const triggerConcurrentLoginLogout = useCallback(
+    (displacement: ConcurrentSessionDisplacement) => {
+      if (concurrentLogoutInProgressRef.current) return;
+      concurrentLogoutInProgressRef.current = true;
 
-    logAuditEvent({
-      module: 'auth',
-      action: 'LOGOUT',
-      entityType: 'session',
-      entityId: currentUser?.id || currentUser?.email || '',
-      entityLabel: currentUser?.name || '',
-      summary: `รีเซ็ตการเข้าสู่ระบบอัตโนมัติประจำวันเวลา 00:00 น. (${currentUser?.email || 'ผู้ใช้งาน'})`,
-      actorOverride: currentUser,
-      source: 'DailyMidnightReset',
-    });
-    void flushAuditLogQueue();
+      const deviceText = displacement.deviceLabel || 'อุปกรณ์อื่น';
+      const accountEmail = activeSession?.email || currentUser?.email || 'ผู้ใช้งาน';
 
-    pendingLoginUserRef.current = null;
-    clearDailySessionStorage();
-    try {
-      localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-    setSessionNotice(
-      'ระบบได้รีเซ็ตการเข้าสู่ระบบประจำวันอัตโนมัติเมื่อเวลา 00:00 น. เพื่อความปลอดภัย กรุณาเข้าสู่ระบบใหม่อีกครั้ง'
-    );
-    setIsLoggedIn(false);
-    showToast(
-      'info',
-      'รีเซ็ตการเข้าสู่ระบบประจำวัน (00:00 น.)',
-      'เพื่อความปลอดภัยของข้อมูล กรุณาเข้าสู่ระบบใหม่อีกครั้ง'
-    );
-  }, [currentUser, showToast]);
+      logAuditEvent({
+        module: 'auth',
+        action: 'LOGOUT',
+        entityType: 'session',
+        entityId: currentUser?.id || accountEmail,
+        entityLabel: currentUser?.name || accountEmail,
+        summary: `ออกจากระบบอัตโนมัติเนื่องจากมีการเข้าสู่ระบบซ้อนจาก ${deviceText} (${accountEmail})`,
+        actorOverride: currentUser,
+        source: 'ConcurrentLoginGuard',
+      });
+      void flushAuditLogQueue();
 
+      pendingLoginUserRef.current = null;
+      pendingLoginSessionRef.current = null;
+      const storedNow = readActiveSession();
+      const shouldClearSharedStorage =
+        displacement.source !== 'local_storage' &&
+        (!storedNow || !activeSession?.sessionId || storedNow.sessionId === activeSession.sessionId);
+      if (shouldClearSharedStorage) {
+        clearActiveSessionStorage();
+        try {
+          localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      setActiveSession(null);
+      setSessionNotice(
+        `บัญชีนี้มีการเข้าสู่ระบบซ้อนจากอุปกรณ์อื่น (${deviceText}) ระบบจึงออกจากระบบบนเครื่องนี้โดยอัตโนมัติ กรุณาเข้าสู่ระบบใหม่อีกครั้งหากต้องการใช้งานต่อ`
+      );
+      setIsLoggedIn(false);
+      showToast(
+        'info',
+        'ออกจากระบบอัตโนมัติ (มีการล็อกอินซ้อน)',
+        `บัญชีนี้ถูกเข้าสู่ระบบจาก ${deviceText} แล้ว`
+      );
+    },
+    [activeSession?.email, activeSession?.sessionId, currentUser, showToast]
+  );
+
+  // Instant & persistent concurrent-login enforcement (Realtime Broadcast/Presence + Sheets verification + multi-tab sync)
   useEffect(() => {
-    if (!isLoggedIn) return;
-    midnightLogoutInProgressRef.current = false;
+    if (!isLoggedIn || !activeSession) return;
+    concurrentLogoutInProgressRef.current = false;
 
     let cancelled = false;
-    let midnightTimeoutId: number | null = null;
+    let lastRemoteCheckAt = 0;
 
-    const scheduleExactMidnightTimer = () => {
-      if (midnightTimeoutId !== null) {
-        window.clearTimeout(midnightTimeoutId);
-        midnightTimeoutId = null;
-      }
-      const nowMs = Date.now() + serverClockOffsetRef.current;
-      const storedSession = readDailySession();
-      const targetMs = storedSession?.expiresAt;
-      if (!targetMs || !Number.isFinite(targetMs)) {
-        triggerDailyMidnightReset();
-        return;
-      }
-      const delayMs = Math.max(500, targetMs - nowMs + 350);
-      midnightTimeoutId = window.setTimeout(() => {
+    // 1. Instant cross-device Realtime Broadcast & Presence guard
+    const unsubscribeRealtime = subscribeConcurrentLoginGuard({
+      session: activeSession,
+      onDisplaced: (displacement) => {
         if (!cancelled) {
-          void verifySession(true);
+          triggerConcurrentLoginLogout(displacement);
         }
-      }, delayMs);
-    };
+      },
+    });
 
-    const verifySession = async (syncWithServer: boolean) => {
-      if (cancelled) return;
-      const localAuthoritativeNow = Date.now() + serverClockOffsetRef.current;
-      const localCheck = validateDailySession({
-        nowMs: localAuthoritativeNow,
-        expectedEmail: currentUser?.email,
-      });
+    // 2. Durable cross-device verification via Google Sheets Users activeSessionToken (covers offline/sleeping devices)
+    const verifyRemoteSheetSession = async (force = false) => {
+      if (cancelled || !sheetsConfig?.spreadsheetId) return;
+      const now = Date.now();
+      if (!force && now - lastRemoteCheckAt < 10_000) return;
+      lastRemoteCheckAt = now;
 
-      if (!localCheck.valid) {
-        triggerDailyMidnightReset();
-        return;
-      }
-
-      if (syncWithServer) {
-        const serverTime = await fetchAuthoritativeServerTime(4000);
-        if (cancelled) return;
-        if (serverTime) {
-          serverClockOffsetRef.current = serverTime.clockOffsetMs;
-          const serverCheck = validateDailySession({
-            nowMs: serverTime.serverTimeMs,
-            expectedEmail: currentUser?.email,
-          });
-          if (!serverCheck.valid) {
-            triggerDailyMidnightReset();
-            return;
-          }
-          scheduleExactMidnightTimer();
+      try {
+        const freshUsers = await fetchUsersFromSheets(sheetsConfig.spreadsheetId);
+        if (cancelled || !Array.isArray(freshUsers) || freshUsers.length === 0) return;
+        const cleanEmail = activeSession.email.trim().toLowerCase();
+        const matched = freshUsers.find(
+          (u) => String(u?.email || '').trim().toLowerCase() === cleanEmail
+        );
+        if (!matched?.activeSessionToken) return;
+        const remoteToken = parseActiveSessionToken(matched.activeSessionToken);
+        const displacement = evaluateRemoteSessionToken(remoteToken, activeSession);
+        if (displacement) {
+          triggerConcurrentLoginLogout(displacement);
         }
+      } catch {
+        // Ignore transient network errors; Realtime & next interval will retry
       }
     };
 
-    // Immediate validation + authoritative server clock sync upon mount/sign-in
-    scheduleExactMidnightTimer();
-    void verifySession(true);
+    // Delay initial sheet check briefly so a brand-new login write finishes first
+    const initialCheckTimer = window.setTimeout(() => {
+      void verifyRemoteSheetSession(true);
+    }, 5_000);
 
-    // Fallback check every 30s (handles OS sleep / mobile background suspension)
-    const fallbackIntervalId = window.setInterval(() => {
-      void verifySession(false);
-    }, 30_000);
-
-    // Periodic server-clock verification every 5 minutes (defeats manual clock rollback)
-    const serverSyncIntervalId = window.setInterval(() => {
-      void verifySession(true);
-    }, 5 * 60_000);
+    // Periodic durable check every 60 seconds (handles firewall/WebSocket drops & wake from sleep)
+    const sheetPollIntervalId = window.setInterval(() => {
+      void verifyRemoteSheetSession(false);
+    }, 60_000);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void verifySession(true);
+        void verifyRemoteSheetSession(false);
       }
     };
     const handleWindowFocus = () => {
-      void verifySession(false);
+      void verifyRemoteSheetSession(false);
     };
     const handleOnline = () => {
-      void verifySession(true);
+      void verifyRemoteSheetSession(true);
     };
     const handleStorageSync = (event: StorageEvent) => {
       if (
         event.key === DAILY_SESSION_STORAGE_KEY ||
         event.key === LOGGED_IN_STORAGE_KEY
       ) {
-        const check = validateDailySession({
-          nowMs: Date.now() + serverClockOffsetRef.current,
-          expectedEmail: currentUser?.email,
-        });
-        if (!check.valid) {
+        const check = validateActiveSession();
+        if (!check.valid || !check.session) {
           pendingLoginUserRef.current = null;
+          pendingLoginSessionRef.current = null;
+          setActiveSession(null);
           setIsLoggedIn(false);
-          if (check.reason === 'midnight_expired' || check.reason === 'date_mismatch') {
-            setSessionNotice(
-              'ระบบได้รีเซ็ตการเข้าสู่ระบบประจำวันอัตโนมัติเมื่อเวลา 00:00 น. เพื่อความปลอดภัย กรุณาเข้าสู่ระบบใหม่อีกครั้ง'
-            );
+          return;
+        }
+        if (check.session.sessionId !== activeSession.sessionId) {
+          if (check.session.email === activeSession.email) {
+            triggerConcurrentLoginLogout({
+              sessionId: check.session.sessionId,
+              loggedInAt: check.session.loggedInAt,
+              deviceLabel: check.session.deviceLabel,
+              source: 'local_storage',
+            });
+          } else {
+            pendingLoginUserRef.current = null;
+            pendingLoginSessionRef.current = null;
+            setActiveSession(null);
+            setIsLoggedIn(false);
           }
         }
       }
@@ -2507,29 +2551,34 @@ export default function App() {
 
     return () => {
       cancelled = true;
-      if (midnightTimeoutId !== null) window.clearTimeout(midnightTimeoutId);
-      window.clearInterval(fallbackIntervalId);
-      window.clearInterval(serverSyncIntervalId);
+      unsubscribeRealtime();
+      window.clearTimeout(initialCheckTimer);
+      window.clearInterval(sheetPollIntervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('storage', handleStorageSync);
     };
-  }, [isLoggedIn, currentUser?.email, triggerDailyMidnightReset]);
+  }, [isLoggedIn, activeSession, sheetsConfig?.spreadsheetId, triggerConcurrentLoginLogout]);
 
-  // Handle Switch User / Role
+  // Also check whenever staffList refreshes from Google Sheets (zero extra network calls)
+  useEffect(() => {
+    if (!isLoggedIn || !activeSession || staffList.length === 0) return;
+    const cleanEmail = activeSession.email.trim().toLowerCase();
+    const matched = staffList.find(
+      (u) => String(u?.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (!matched?.activeSessionToken) return;
+    const remoteToken = parseActiveSessionToken(matched.activeSessionToken);
+    const displacement = evaluateRemoteSessionToken(remoteToken, activeSession);
+    if (displacement) {
+      triggerConcurrentLoginLogout(displacement);
+    }
+  }, [isLoggedIn, activeSession, staffList, triggerConcurrentLoginLogout]);
+
+  // Handle Switch User / Role (preview locally without displacing another staff member's live session)
   const handleSwitchUser = (user: StaffUser) => {
     setCurrentUser(user);
-    if (isLoggedIn) {
-      const existingSession = readDailySession();
-      if (existingSession) {
-        saveDailySession({
-          ...existingSession,
-          userId: String(user.id || user.email || 'user'),
-          email: String(user.email || '').trim().toLowerCase(),
-        });
-      }
-    }
     showToast(
       'info',
       'เปลี่ยนผู้ใช้งานแล้ว',
@@ -5080,9 +5129,12 @@ export default function App() {
           onLoginComplete={() => {
             const signedInUser = pendingLoginUserRef.current || currentUser;
             const authoritativeNowMs = Date.now() + serverClockOffsetRef.current;
-            const dailySession = createDailySessionRecord(signedInUser, authoritativeNowMs);
-            saveDailySession(dailySession);
-            midnightLogoutInProgressRef.current = false;
+            const nextSession =
+              pendingLoginSessionRef.current ||
+              createActiveSessionRecord(signedInUser, authoritativeNowMs);
+            saveActiveSession(nextSession);
+            setActiveSession(nextSession);
+            concurrentLogoutInProgressRef.current = false;
             setSessionNotice(null);
             setIsLoggedIn(true);
             setActiveTab(getDefaultLandingTab(signedInUser, roleList));

@@ -2,38 +2,33 @@ export const DAILY_SESSION_STORAGE_KEY = 'iora_login_session';
 export const LOGGED_IN_STORAGE_KEY = 'iora_logged_in';
 export const CURRENT_USER_STORAGE_KEY = 'iora_current_user';
 
-const THAILAND_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-export interface DailyLoginSession {
-  version: 1;
+export interface ActiveLoginSession {
+  version: 2;
   userId: string;
   email: string;
-  /** Calendar date in Asia/Bangkok (UTC+7), formatted as YYYY-MM-DD */
-  loginDateKey: string;
   /** Authoritative epoch ms when the user signed in */
   loggedInAt: number;
-  /** Exact epoch ms of the next 00:00:00.000 Asia/Bangkok (UTC+7) */
-  expiresAt: number;
-  /** Unique identifier for this daily session */
+  /** Cryptographically unique identifier for this active device session */
   sessionId: string;
+  /** Human-readable device label, e.g. "Chrome · Windows" */
+  deviceLabel: string;
 }
 
-export type DailySessionInvalidReason =
+export type ActiveSessionInvalidReason =
   | 'missing'
-  | 'legacy_session'
   | 'invalid_format'
-  | 'user_mismatch'
-  | 'midnight_expired'
-  | 'date_mismatch'
-  | 'tampered_expiry';
+  | 'user_mismatch';
 
-export interface DailySessionValidationResult {
+export interface ActiveSessionValidationResult {
   valid: boolean;
-  reason?: DailySessionInvalidReason;
-  session: DailyLoginSession | null;
-  currentDateKey: string;
-  nextMidnightMs: number;
+  reason?: ActiveSessionInvalidReason;
+  session: ActiveLoginSession | null;
+}
+
+export interface ParsedActiveSessionToken {
+  sessionId: string;
+  loggedInAt: number;
+  deviceLabel: string;
 }
 
 export interface AuthoritativeServerTime {
@@ -43,37 +38,17 @@ export interface AuthoritativeServerTime {
   clockOffsetMs: number;
 }
 
-/**
- * Returns the calendar date key (YYYY-MM-DD) in Thailand timezone (Asia/Bangkok, UTC+7).
- */
-export function getBangkokDateKey(epochMs: number = Date.now()): string {
-  const bkk = new Date(epochMs + THAILAND_UTC_OFFSET_MS);
-  const year = bkk.getUTCFullYear();
-  const month = String(bkk.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(bkk.getUTCDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-/**
- * Returns the UTC epoch ms for 00:00:00.000 Asia/Bangkok (UTC+7) of the given timestamp's day.
- */
-export function getBangkokDayStartMs(epochMs: number = Date.now()): number {
-  const shifted = epochMs + THAILAND_UTC_OFFSET_MS;
-  const startOfShiftedDay = Math.floor(shifted / DAY_MS) * DAY_MS;
-  return startOfShiftedDay - THAILAND_UTC_OFFSET_MS;
-}
-
-/**
- * Returns the UTC epoch ms for the NEXT midnight (00:00:00.000 Asia/Bangkok, UTC+7).
- */
-export function getNextBangkokMidnightMs(epochMs: number = Date.now()): number {
-  return getBangkokDayStartMs(epochMs) + DAY_MS;
-}
+const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{8,96}$/;
 
 function generateSessionId(): string {
   try {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
       return crypto.randomUUID();
+    }
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
     }
   } catch {
     // Fallback below
@@ -81,28 +56,102 @@ function generateSessionId(): string {
   return `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
+export function sanitizeDeviceLabel(raw: unknown): string {
+  const cleaned = String(raw || '')
+    .replace(/[\r\n\t|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 'อุปกรณ์อื่น';
+  return cleaned.slice(0, 60);
+}
+
+export function detectCurrentDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'เว็บเบราว์เซอร์';
+  const ua = String(navigator.userAgent || '');
+
+  let browser = 'เบราว์เซอร์';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = 'Opera';
+  else if (/Line\//i.test(ua)) browser = 'LINE';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+
+  let os = '';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'Mac';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return sanitizeDeviceLabel(os ? `${browser} · ${os}` : browser);
+}
+
 /**
- * Creates a daily login session record anchored to the current Asia/Bangkok calendar day,
- * expiring strictly at the upcoming 00:00:00 Asia/Bangkok.
+ * Creates a fresh active login session for single-device (concurrent login) protection.
+ * Does NOT expire at midnight.
  */
-export function createDailySessionRecord(
+export function createActiveSessionRecord(
   user: { id?: string; email?: string },
-  authoritativeNowMs: number = Date.now()
-): DailyLoginSession {
+  authoritativeNowMs: number = Date.now(),
+  deviceLabel?: string
+): ActiveLoginSession {
   const cleanEmail = String(user.email || '').trim().toLowerCase();
-  const safeNow = Number.isFinite(authoritativeNowMs) ? authoritativeNowMs : Date.now();
+  const safeNow = Number.isFinite(authoritativeNowMs) ? Math.floor(authoritativeNowMs) : Date.now();
   return {
-    version: 1,
+    version: 2,
     userId: String(user.id || cleanEmail || 'user'),
     email: cleanEmail,
-    loginDateKey: getBangkokDateKey(safeNow),
     loggedInAt: safeNow,
-    expiresAt: getNextBangkokMidnightMs(safeNow),
     sessionId: generateSessionId(),
+    deviceLabel: sanitizeDeviceLabel(deviceLabel || detectCurrentDeviceLabel()),
   };
 }
 
-export function saveDailySession(session: DailyLoginSession): void {
+export function encodeActiveSessionToken(
+  session: Pick<ActiveLoginSession, 'sessionId' | 'loggedInAt' | 'deviceLabel'>
+): string {
+  const safeId = String(session.sessionId || '').trim();
+  const safeTime = Number.isFinite(session.loggedInAt) ? Math.floor(session.loggedInAt) : Date.now();
+  const safeLabel = sanitizeDeviceLabel(session.deviceLabel);
+  return `${safeId}|${safeTime}|${safeLabel}`;
+}
+
+export function parseActiveSessionToken(raw: unknown): ParsedActiveSessionToken | null {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  const parts = text.split('|');
+  if (parts.length < 2) return null;
+  const sessionId = parts[0].trim();
+  const loggedInAt = Number(parts[1]);
+  const deviceLabel = sanitizeDeviceLabel(parts.slice(2).join(' '));
+  if (!SESSION_ID_PATTERN.test(sessionId) || !Number.isFinite(loggedInAt) || loggedInAt <= 0) {
+    return null;
+  }
+  return {
+    sessionId,
+    loggedInAt,
+    deviceLabel,
+  };
+}
+
+/**
+ * Returns true if the remote session belongs to a different device/login AND is newer
+ * (or breaks an exact millisecond tie deterministically).
+ */
+export function isRemoteSessionNewer(
+  remote: Pick<ParsedActiveSessionToken, 'sessionId' | 'loggedInAt'>,
+  local: Pick<ActiveLoginSession, 'sessionId' | 'loggedInAt'>
+): boolean {
+  if (!remote.sessionId || !local.sessionId) return false;
+  if (remote.sessionId === local.sessionId) return false;
+  if (remote.loggedInAt > local.loggedInAt) return true;
+  if (remote.loggedInAt === local.loggedInAt && remote.sessionId > local.sessionId) return true;
+  return false;
+}
+
+export function saveActiveSession(session: ActiveLoginSession): void {
   try {
     localStorage.setItem(DAILY_SESSION_STORAGE_KEY, JSON.stringify(session));
     localStorage.setItem(LOGGED_IN_STORAGE_KEY, 'true');
@@ -111,29 +160,39 @@ export function saveDailySession(session: DailyLoginSession): void {
   }
 }
 
-export function readDailySession(): DailyLoginSession | null {
+export function readActiveSession(): ActiveLoginSession | null {
   try {
     const raw = localStorage.getItem(DAILY_SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
+
+    // Seamlessly support both v2 active sessions and v1 legacy sessions (ignoring old midnight expiry)
     if (
-      parsed.version !== 1 ||
+      (parsed.version !== 1 && parsed.version !== 2) ||
       typeof parsed.email !== 'string' ||
-      typeof parsed.loginDateKey !== 'string' ||
       typeof parsed.loggedInAt !== 'number' ||
-      typeof parsed.expiresAt !== 'number' ||
-      typeof parsed.sessionId !== 'string'
+      !Number.isFinite(parsed.loggedInAt) ||
+      typeof parsed.sessionId !== 'string' ||
+      !SESSION_ID_PATTERN.test(parsed.sessionId)
     ) {
       return null;
     }
-    return parsed as DailyLoginSession;
+
+    return {
+      version: 2,
+      userId: String(parsed.userId || parsed.email || 'user'),
+      email: parsed.email.trim().toLowerCase(),
+      loggedInAt: Math.floor(parsed.loggedInAt),
+      sessionId: parsed.sessionId,
+      deviceLabel: sanitizeDeviceLabel(parsed.deviceLabel || detectCurrentDeviceLabel()),
+    };
   } catch {
     return null;
   }
 }
 
-export function clearDailySessionStorage(): void {
+export function clearActiveSessionStorage(): void {
   try {
     localStorage.removeItem(DAILY_SESSION_STORAGE_KEY);
     localStorage.removeItem(CURRENT_USER_STORAGE_KEY);
@@ -144,23 +203,14 @@ export function clearDailySessionStorage(): void {
 }
 
 /**
- * Validates whether a stored daily session is still active for the current Asia/Bangkok day.
- * Rejects legacy sessions without a daily record, tampered expiry timestamps, account mismatches,
- * backward date mismatches, and sessions past 00:00:00 Asia/Bangkok.
+ * Validates whether a stored active session is present and matches the signed-in account.
+ * No midnight time-based expiry is enforced.
  */
-export function validateDailySession(options?: {
-  nowMs?: number;
+export function validateActiveSession(options?: {
   expectedEmail?: string;
-  session?: DailyLoginSession | null;
+  session?: ActiveLoginSession | null;
   requireLoggedInFlag?: boolean;
-}): DailySessionValidationResult {
-  const nowMs =
-    options?.nowMs !== undefined && Number.isFinite(options.nowMs)
-      ? options.nowMs
-      : Date.now();
-  const currentDateKey = getBangkokDateKey(nowMs);
-  const nextMidnightMs = getNextBangkokMidnightMs(nowMs);
-
+}): ActiveSessionValidationResult {
   let loggedInFlag = true;
   if (options?.requireLoggedInFlag !== false) {
     try {
@@ -171,41 +221,22 @@ export function validateDailySession(options?: {
   }
 
   const session =
-    options && 'session' in options ? options.session ?? null : readDailySession();
+    options && 'session' in options ? options.session ?? null : readActiveSession();
 
-  if (!loggedInFlag) {
+  if (!loggedInFlag || !session) {
     return {
       valid: false,
       reason: 'missing',
       session: null,
-      currentDateKey,
-      nextMidnightMs,
-    };
-  }
-
-  if (!session) {
-    return {
-      valid: false,
-      reason: 'legacy_session',
-      session: null,
-      currentDateKey,
-      nextMidnightMs,
     };
   }
 
   const cleanSessionEmail = session.email.trim().toLowerCase();
-  if (
-    !cleanSessionEmail ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(session.loginDateKey) ||
-    !Number.isFinite(session.loggedInAt) ||
-    !Number.isFinite(session.expiresAt)
-  ) {
+  if (!cleanSessionEmail || !Number.isFinite(session.loggedInAt) || !SESSION_ID_PATTERN.test(session.sessionId)) {
     return {
       valid: false,
       reason: 'invalid_format',
       session,
-      currentDateKey,
-      nextMidnightMs,
     };
   }
 
@@ -216,61 +247,19 @@ export function validateDailySession(options?: {
         valid: false,
         reason: 'user_mismatch',
         session,
-        currentDateKey,
-        nextMidnightMs,
       };
     }
-  }
-
-  // Verify expiresAt was not manually extended past the login day's midnight
-  const expectedExpiryForLogin = getNextBangkokMidnightMs(session.loggedInAt);
-  const expectedDateForLogin = getBangkokDateKey(session.loggedInAt);
-  if (
-    session.loginDateKey !== expectedDateForLogin ||
-    Math.abs(session.expiresAt - expectedExpiryForLogin) > 1000
-  ) {
-    return {
-      valid: false,
-      reason: 'tampered_expiry',
-      session,
-      currentDateKey,
-      nextMidnightMs,
-    };
-  }
-
-  // Enforce strict midnight reset (00:00:00 Asia/Bangkok)
-  if (nowMs >= session.expiresAt) {
-    return {
-      valid: false,
-      reason: 'midnight_expired',
-      session,
-      currentDateKey,
-      nextMidnightMs,
-    };
-  }
-
-  // Also reject if the current Bangkok calendar date differs from loginDateKey (e.g. clock rolled back)
-  if (currentDateKey !== session.loginDateKey) {
-    return {
-      valid: false,
-      reason: 'date_mismatch',
-      session,
-      currentDateKey,
-      nextMidnightMs,
-    };
   }
 
   return {
     valid: true,
     session,
-    currentDateKey,
-    nextMidnightMs,
   };
 }
 
 /**
- * Fetches authoritative server time in Asia/Bangkok from the backend to prevent
- * client-side clock manipulation from bypassing the midnight login reset.
+ * Fetches authoritative server time from the backend to keep timestamps aligned
+ * across devices (used for music sync and concurrent-login ordering).
  */
 export async function fetchAuthoritativeServerTime(
   timeoutMs: number = 4000
@@ -302,11 +291,7 @@ export async function fetchAuthoritativeServerTime(
     const bangkokDateKey = typeof data?.bangkokDateKey === 'string' ? data.bangkokDateKey : '';
     const nextMidnightMs = Number(data?.nextMidnightMs);
 
-    if (
-      !Number.isFinite(serverTimeMs) ||
-      !Number.isFinite(nextMidnightMs) ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(bangkokDateKey)
-    ) {
+    if (!Number.isFinite(serverTimeMs)) {
       return null;
     }
 
@@ -317,7 +302,7 @@ export async function fetchAuthoritativeServerTime(
     return {
       serverTimeMs,
       bangkokDateKey,
-      nextMidnightMs,
+      nextMidnightMs: Number.isFinite(nextMidnightMs) ? nextMidnightMs : serverTimeMs,
       clockOffsetMs,
     };
   } catch {

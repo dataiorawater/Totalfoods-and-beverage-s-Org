@@ -314,6 +314,7 @@ export interface StaffUser {
   permissionOverrides?: UserPermissionOverrides;
   teamGroup?: TeamGroup;
   secondaryRoles?: StaffRole[]; // บทบาทรอง / ตำแหน่งควบ เช่น หัวหน้างาน (Motocycle) ควบ พนักงานขาย (Pre-Order)
+  activeSessionToken?: string; // โทเคนเซสชันล่าสุดสำหรับระบบป้องกันการล็อกอินซ้อนข้ามอุปกรณ์
 }
 
 export interface Product {

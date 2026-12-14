@@ -784,6 +784,7 @@ export const fetchUsersFromSheets = async (id: string): Promise<StaffUser[]> => 
       permissionOverrides: parsePermissionOverridesJson(row[11]),
       teamGroup: row[12] ? sanitizeTeamGroup(row[12]) : undefined,
       secondaryRoles: secondaryRoles.length > 0 ? secondaryRoles : undefined,
+      activeSessionToken: String(row[14] || '').trim() || undefined,
     };
   });
 };
@@ -802,6 +803,8 @@ export const saveUserToSheet = async (id: string, u: StaffUser) => {
     u.teamGroup !== undefined ? u.teamGroup : found?.teamGroup;
   const secondaryRolesToSave =
     u.secondaryRoles !== undefined ? u.secondaryRoles : found?.secondaryRoles;
+  const activeSessionTokenToSave =
+    u.activeSessionToken !== undefined ? u.activeSessionToken : found?.activeSessionToken || '';
 
   const rowData = [
     found?.id || u.id || Date.now().toString(),
@@ -818,6 +821,7 @@ export const saveUserToSheet = async (id: string, u: StaffUser) => {
     serializePermissionOverrides(overridesToSave),
     teamGroupToSave || '',
     serializeSecondaryRoles(secondaryRolesToSave, u.role || 'viewer'),
+    activeSessionTokenToSave,
   ];
   if (found && (found as any).sheetsRowIndex) {
     await gasRequest(id, 'updateRow', USERS_TAB_NAME, (found as any).sheetsRowIndex, rowData);
@@ -971,13 +975,38 @@ export const deleteRoleFromSheet = async (id: string, roleId: string): Promise<b
   return true;
 };
 
-export const recordUserLoginInSheet = async (id: string, email: string) => {
+export const recordUserLoginInSheet = async (
+  id: string,
+  email: string,
+  sessionInfo?: { sessionId: string; loggedInAt: number; deviceLabel: string }
+): Promise<{ savedToken?: string; loggedInAt?: number }> => {
+  const cleanEmail = String(email || '').trim().toLowerCase();
   const existing = await fetchUsersFromSheets(id);
-  const u = existing.find(x => x.email === email);
-  if (u) {
-  u.lastLogin = new Date().toISOString();
-  await saveUserToSheet(id, u);
+  const u = existing.find((x) => String(x.email || '').trim().toLowerCase() === cleanEmail);
+  if (!u) return {};
+
+  let finalLoggedInAt = sessionInfo?.loggedInAt || Date.now();
+  let savedToken: string | undefined;
+
+  if (sessionInfo?.sessionId) {
+    // Guarantee strictly monotonic timestamp even if two devices have skewed clocks
+    const prevParts = String(u.activeSessionToken || '').trim().split('|');
+    const prevTime = prevParts.length >= 2 ? Number(prevParts[1]) : 0;
+    if (Number.isFinite(prevTime) && prevTime >= finalLoggedInAt) {
+      finalLoggedInAt = Math.floor(prevTime) + 1;
+    }
+    const safeLabel = String(sessionInfo.deviceLabel || 'อุปกรณ์อื่น')
+      .replace(/[\r\n\t|]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60);
+    savedToken = `${sessionInfo.sessionId}|${Math.floor(finalLoggedInAt)}|${safeLabel || 'อุปกรณ์อื่น'}`;
+    u.activeSessionToken = savedToken;
   }
+
+  u.lastLogin = new Date(finalLoggedInAt).toISOString();
+  await saveUserToSheet(id, u);
+  return { savedToken, loggedInAt: finalLoggedInAt };
 };
 
 export const setUserPasswordInSheet = async (id: string, email: string, p: string): Promise<boolean> => {
