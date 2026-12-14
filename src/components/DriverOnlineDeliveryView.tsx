@@ -54,6 +54,10 @@ import {
   syncDriverPodToCompletedJobsSheet,
 } from '../services/onlineDeliverySheet';
 import {
+  isSupabaseOnlineOpsPrimaryActive,
+  subscribeOnlineOpsRealtime,
+} from '../services/onlineOpsSupabaseService';
+import {
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   getDriveImageDisplayUrl,
   resolveOnlineDeliveryPhotoUrl,
@@ -561,7 +565,8 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   // Load plan + PODs + tax invoices + catalog Products from Total_DB_Main
   const loadData = useCallback(
     async (silent = false) => {
-      if (!onlineOpsSpreadsheetId) {
+      const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+      if (!onlineOpsSpreadsheetId && !useSupabase) {
         setLoadError('ยังไม่ได้เชื่อมต่อฐานข้อมูลจัดส่งออนไลน์ กรุณาติดต่อผู้ดูแลระบบ');
         return;
       }
@@ -696,6 +701,47 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       window.removeEventListener('focus', onWindowFocus);
     };
   }, [onlineOpsSpreadsheetId, loadData]);
+
+  // Realtime cross-device updates from Supabase (plan, POD, tax invoices)
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+    let timerId: number | null = null;
+
+    const scheduleRefresh = () => {
+      if (!active) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        if (active) {
+          lastAutoSyncTsRef.current = Date.now();
+          void loadData(true);
+        }
+      }, 600);
+    };
+
+    void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
+      if (!active || !isPrimary) return;
+      unsubscribe = subscribeOnlineOpsRealtime({
+        onAnyChange: (table) => {
+          if (
+            table === 'online_delivery_plan' ||
+            table === 'sales_delivery_plan' ||
+            table === 'online_delivery_pods' ||
+            table === 'online_tax_invoices'
+          ) {
+            scheduleRefresh();
+          }
+        },
+      });
+    });
+
+    return () => {
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (unsubscribe) unsubscribe();
+    };
+  }, [loadData]);
 
   // Distinct available dates for quick date picker (ONLY rows from saved truck plans)
   const availablePlanDates = useMemo(() => {

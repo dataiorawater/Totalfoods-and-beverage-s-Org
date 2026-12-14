@@ -186,6 +186,7 @@ import {
   isSupabaseLogisticsPrimaryActive,
   subscribeLogisticsRealtime,
 } from './services/logisticsSupabaseService';
+import { isSupabaseOnlineOpsPrimaryActive } from './services/onlineOpsSupabaseService';
 import { sendLineNotification } from './services/lineNotify';
 import { playNotificationChime } from './utils/audio';
 import { extractCustomerCoords } from './utils/geoUtils';
@@ -1810,12 +1811,17 @@ export default function App() {
       let sheetPartnerDepositDeductions: PartnerDepositDeduction[] | null = null;
       let sheetPartnerDepositWithdrawals: PartnerDepositWithdrawal[] | null = null;
 
+      let useSupabaseOnlineOps = false;
+
       try {
-        const [useSupabaseCore, useSupabaseSales, useSupabaseLogistics] = await Promise.all([
-          isSupabaseCorePrimaryActive(),
-          isSupabaseSalesPrimaryActive(),
-          isSupabaseLogisticsPrimaryActive(),
-        ]);
+        const [useSupabaseCore, useSupabaseSales, useSupabaseLogistics, onlineOpsActive] =
+          await Promise.all([
+            isSupabaseCorePrimaryActive(),
+            isSupabaseSalesPrimaryActive(),
+            isSupabaseLogisticsPrimaryActive(),
+            isSupabaseOnlineOpsPrimaryActive(),
+          ]);
+        useSupabaseOnlineOps = onlineOpsActive;
         setSalesRealtimeReady(useSupabaseSales);
         setLogisticsRealtimeReady(useSupabaseLogistics);
         const shouldFetchCoreBulkFromSheets =
@@ -2035,7 +2041,8 @@ export default function App() {
       const isCurrentlySalesMotocycle =
         !options?.isLogin && currentUser?.role === 'sales_motorcycle';
       const needsOrders = canAccessSalesTables && !isCurrentlySalesMotocycle && !sheetOrders;
-      const needsOnlinePlanForSales = canAccessSalesTables && Boolean(onlineOpsId);
+      const needsOnlinePlanForSales =
+        canAccessSalesTables && (Boolean(onlineOpsId) || useSupabaseOnlineOps);
       const needsUsers = !sheetUsers;
       const needsRoles = !sheetRoles;
       const needsProducts = !sheetProducts;
@@ -4166,12 +4173,17 @@ export default function App() {
       let fetchedPartnerDeductions: PartnerDepositDeduction[] | null = null;
       let fetchedPartnerWithdrawals: PartnerDepositWithdrawal[] | null = null;
 
+      let useSupabaseOnlineOpsRefresh = false;
+
       try {
-        const [useSupabaseCore, useSupabaseSales, useSupabaseLogistics] = await Promise.all([
-          isSupabaseCorePrimaryActive(),
-          isSupabaseSalesPrimaryActive(),
-          isSupabaseLogisticsPrimaryActive(),
-        ]);
+        const [useSupabaseCore, useSupabaseSales, useSupabaseLogistics, onlineOpsActive] =
+          await Promise.all([
+            isSupabaseCorePrimaryActive(),
+            isSupabaseSalesPrimaryActive(),
+            isSupabaseLogisticsPrimaryActive(),
+            isSupabaseOnlineOpsPrimaryActive(),
+          ]);
+        useSupabaseOnlineOpsRefresh = onlineOpsActive;
         setSalesRealtimeReady(useSupabaseSales);
         setLogisticsRealtimeReady(useSupabaseLogistics);
         const shouldFetchCoreBulkFromSheets =
@@ -4396,7 +4408,7 @@ export default function App() {
         canAccessSalesTables && !isSalesMotocycleRefresh && !fetchedOrders
           ? fetchOrdersFromSheet(sheetsConfig)
           : Promise.resolve(fetchedOrders),
-        canAccessSalesTables && onlineOpsId
+        canAccessSalesTables && (Boolean(onlineOpsId) || useSupabaseOnlineOpsRefresh)
           ? fetchAllDeliveryPlansFromSheet(onlineOpsId)
           : Promise.resolve(null),
         !fetchedProducts ? fetchProductsFromSheet(coreId) : Promise.resolve(fetchedProducts),

@@ -52,6 +52,10 @@ import {
 } from '../services/googleSheets';
 import { hasPermission } from '../services/permissions';
 import {
+  isSupabaseOnlineOpsPrimaryActive,
+  subscribeOnlineOpsRealtime,
+} from '../services/onlineOpsSupabaseService';
+import {
   OnlineDeliveryStatus,
   OnlineGroupedOrder,
   OnlineOrderRawRow,
@@ -506,7 +510,8 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
   // Load plan, PODs, tax invoices, AND shared OnlineAddressPins (2A)
   const loadAllData = useCallback(
     async (silent = false) => {
-      if (!onlineOpsSpreadsheetId) {
+      const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+      if (!onlineOpsSpreadsheetId && !useSupabase) {
         setLoadError('ยังไม่ได้เชื่อมต่อฐานข้อมูลจัดส่งออนไลน์');
         setSheetsPinsLoaded(true);
         return;
@@ -634,6 +639,48 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       window.removeEventListener('focus', onWindowFocus);
     };
   }, [onlineOpsSpreadsheetId, loadAllData]);
+
+  // Realtime cross-device updates from Supabase (plan, POD, address pins, tax invoices)
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+    let timerId: number | null = null;
+
+    const scheduleRefresh = () => {
+      if (!active) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        if (active) {
+          lastAutoSyncTsRef.current = Date.now();
+          void loadAllData(true);
+        }
+      }, 650);
+    };
+
+    void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
+      if (!active || !isPrimary) return;
+      unsubscribe = subscribeOnlineOpsRealtime({
+        onAnyChange: (table) => {
+          if (
+            table === 'online_delivery_plan' ||
+            table === 'sales_delivery_plan' ||
+            table === 'online_delivery_pods' ||
+            table === 'online_address_pins' ||
+            table === 'online_tax_invoices'
+          ) {
+            scheduleRefresh();
+          }
+        },
+      });
+    });
+
+    return () => {
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (unsubscribe) unsubscribe();
+    };
+  }, [loadAllData]);
 
   // Capture driver live GPS once gently on mount (non-blocking)
   const locateDriverGps = useCallback(

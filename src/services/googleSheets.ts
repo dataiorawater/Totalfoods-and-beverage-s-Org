@@ -136,6 +136,29 @@ import {
   upsertPartnerDepositVehicleToSupabase,
   upsertPartnerDepositWithdrawalToSupabase,
 } from './logisticsSupabaseService';
+import {
+  deleteDeliveryPlanRowsByIdsFromSupabase,
+  deleteDriverDailyExpenseLogFromSupabase,
+  deleteOnlineAddressPinFromSupabase,
+  deleteOnlineCustomerCaseFromSupabase,
+  fetchAllDeliveryPlansFromSupabase,
+  fetchDeliveryPlanFromSupabase,
+  fetchDriverDailyExpenseLogsFromSupabase,
+  fetchOnlineAddressPinsFromSupabase,
+  fetchOnlineCustomerCasesFromSupabase,
+  fetchOnlineDeliveryPodsFromSupabase,
+  fetchOnlinePostalRoutesFromSupabase,
+  fetchOnlineTaxInvoicesFromSupabase,
+  insertDeliveryPlanRowsToSupabase,
+  isSupabaseOnlineOpsPrimaryActive,
+  saveDriverDailyExpenseLogToSupabase,
+  updateDeliveryPlanRowsByIdInSupabase,
+  upsertOnlineAddressPinsToSupabase,
+  upsertOnlineCustomerCaseToSupabase,
+  upsertOnlineDeliveryPodToSupabase,
+  upsertOnlinePostalRoutesBatchToSupabase,
+  upsertOnlineTaxInvoicesBatchToSupabase,
+} from './onlineOpsSupabaseService';
 
 export const USERS_TAB_NAME = 'Users';
 export const ROLES_TAB_NAME = 'ระดับสิทธิ์ (Roles)';
@@ -3382,6 +3405,7 @@ const ensureDeliveryPlanTabReady = async (
   spreadsheetId: string,
   sheetTabName: string
 ): Promise<void> => {
+  if (await isSupabaseOnlineOpsPrimaryActive()) return;
   const cacheKey = `${extractSheetId(spreadsheetId)}::${sheetTabName}`;
   if (ensuredDeliveryPlanTabs.has(cacheKey)) return;
   try {
@@ -3417,8 +3441,12 @@ const ensureDeliveryPlanTabReady = async (
 
 export const fetchOnlineDeliveryPlanFromSheet = async (
   spreadsheetId: string,
-  sheetTabName: string = ONLINE_DELIVERY_PLAN_TAB_NAME
+  sheetTabName: string = ONLINE_DELIVERY_PLAN_TAB_NAME,
+  options?: { forceSheets?: boolean }
 ): Promise<OnlineOrderRawRow[]> => {
+  if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
+    return await fetchDeliveryPlanFromSupabase(sheetTabName);
+  }
   try {
     const res = await gasRequest(spreadsheetId, 'getData', sheetTabName);
     const values: any[][] = res?.values || [];
@@ -3482,13 +3510,61 @@ export const fetchOnlineDeliveryPlanFromSheet = async (
  * so Driver POD, Driver Map, Driver Summary, and Driver Expense views seamlessly cover both plans.
  */
 export const fetchAllDeliveryPlansFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<OnlineOrderRawRow[]> => {
+  if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
+    return await fetchAllDeliveryPlansFromSupabase();
+  }
   const [onlineRows, salesRows] = await Promise.all([
-    fetchOnlineDeliveryPlanFromSheet(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME).catch(() => []),
-    fetchOnlineDeliveryPlanFromSheet(spreadsheetId, SALES_DELIVERY_PLAN_TAB_NAME).catch(() => []),
+    fetchOnlineDeliveryPlanFromSheet(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, options).catch(() => []),
+    fetchOnlineDeliveryPlanFromSheet(spreadsheetId, SALES_DELIVERY_PLAN_TAB_NAME, options).catch(() => []),
   ]);
   return [...onlineRows, ...salesRows];
+};
+
+const isDeliveryPlanSheetTab = (sheetName: string): boolean =>
+  sheetName === ONLINE_DELIVERY_PLAN_TAB_NAME || sheetName === SALES_DELIVERY_PLAN_TAB_NAME;
+
+const parseDeliveryPlanValuesRow = (
+  r: any[],
+  sheetTabName: string,
+  rowIndex = 2
+): OnlineOrderRawRow | null => {
+  const orderNumber = String(r[1] ?? '').replace(/^'+/, '').trim();
+  if (!orderNumber) return null;
+  const planDate = normalizeSheetsPlanDate(r[0]);
+  const rawPhone = String(r[4] ?? '').replace(/^'+/, '').trim();
+  const phone = /^\*+$/.test(rawPhone) ? rawPhone : normalizeThaiPhone(rawPhone);
+  const { postalCode, rawPostalCode, isMasked } = normalizeSheetsPostalCode(r[7]);
+  return {
+    rowIndex: Math.max(1, rowIndex - 1),
+    sheetsRowIndex: rowIndex,
+    planDate,
+    orderNumber,
+    platform: String(r[2] ?? '').trim() || 'ออนไลน์',
+    recipientName: String(r[3] ?? '').trim(),
+    phone,
+    rawPhone,
+    address: String(r[5] ?? '').trim(),
+    city: String(r[6] ?? '').trim(),
+    postalCode,
+    rawPostalCode,
+    isMasked,
+    productName: String(r[8] ?? '').trim(),
+    sku: String(r[9] ?? '').replace(/^'+/, '').trim(),
+    quantity: Math.max(1, parseInt(String(r[10] ?? '1').replace(/[^0-9]/g, ''), 10) || 1),
+    buyerNote: String(r[11] ?? '').trim(),
+    sellerNote: String(r[12] ?? '').trim(),
+    orderTime: String(r[13] ?? '').replace(/^'+/, '').trim(),
+    assignedRoute: String(r[14] ?? '').trim(),
+    assignedDriver: String(r[15] ?? '').trim(),
+    deliveryStatus: parseOnlineStatusFromThai(String(r[16] ?? '')),
+    updatedAt: String(r[17] ?? '').trim(),
+    billNumber: String(r[18] ?? '').replace(/^'+/, '').trim(),
+    source: 'sheets',
+    sourceSheetTab: sheetTabName,
+  };
 };
 
 const buildOnlineDeliveryPlanRowValues = (
@@ -3532,6 +3608,15 @@ const appendRowsChunked = async (
   rowsData: any[][],
   chunkSize = 80
 ) => {
+  if (isDeliveryPlanSheetTab(sheetName) && (await isSupabaseOnlineOpsPrimaryActive())) {
+    const parsed = rowsData
+      .map((r, idx) => parseDeliveryPlanValuesRow(r, sheetName, idx + 2))
+      .filter((r): r is OnlineOrderRawRow => Boolean(r));
+    if (parsed.length > 0) {
+      await insertDeliveryPlanRowsToSupabase(sheetName, parsed);
+    }
+    return;
+  }
   for (let i = 0; i < rowsData.length; i += chunkSize) {
     const chunk = rowsData.slice(i, i + chunkSize);
     try {
@@ -3570,6 +3655,25 @@ const applyRowMutationsDescending = async (
     if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 2) {
       deleteSet.add(idx);
     }
+  }
+
+  if (isDeliveryPlanSheetTab(sheetName) && (await isSupabaseOnlineOpsPrimaryActive())) {
+    const sbUpdates = new Map<number, OnlineOrderRawRow>();
+    for (const [idx, rowData] of updates.entries()) {
+      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 2 && !deleteSet.has(idx)) {
+        const parsed = parseDeliveryPlanValuesRow(rowData, sheetName, idx);
+        if (parsed) sbUpdates.set(idx, parsed);
+      }
+    }
+    const updatedCount =
+      sbUpdates.size > 0
+        ? await updateDeliveryPlanRowsByIdInSupabase(sheetName, sbUpdates)
+        : 0;
+    const deletedCount =
+      deleteSet.size > 0
+        ? await deleteDeliveryPlanRowsByIdsFromSupabase(sheetName, Array.from(deleteSet))
+        : 0;
+    return { updatedCount, deletedCount };
   }
 
   type RowMutation =
@@ -4230,7 +4334,8 @@ export const fetchSalesMotocycleOrdersFromOnlineSheet = async (
   staffList: StaffUser[] = []
 ): Promise<Order[]> => {
   const targetId = extractSheetId(onlineOpsSpreadsheetId);
-  if (!targetId) return [];
+  const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+  if (!targetId && !useSupabase) return [];
   const planRows = await fetchAllDeliveryPlansFromSheet(targetId);
   return buildSalesOrdersFromOnlineDeliveryPlanRows(planRows, products, staffList);
 };
@@ -4259,7 +4364,8 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
   paidMainPacks: number;
 }> => {
   const targetId = extractSheetId(onlineOpsSpreadsheetId);
-  if (!targetId || !order?.orderNumber) {
+  const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+  if ((!targetId && !useSupabase) || !order?.orderNumber) {
     return {
       syncedRows: 0,
       planDate: '',
@@ -4621,7 +4727,8 @@ export const transferOrderBetweenDeliveryPlanSheets = async (
 ): Promise<{ transferredRows: number; deletedSourceRows: number; destinationTab: string }> => {
   const targetId = extractSheetId(spreadsheetId);
   const cleanOrderKey = String(orderNumber || '').trim().toUpperCase();
-  if (!targetId || !cleanOrderKey || !rowsToTransfer || rowsToTransfer.length === 0) {
+  const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+  if ((!targetId && !useSupabase) || !cleanOrderKey || !rowsToTransfer || rowsToTransfer.length === 0) {
     return {
       transferredRows: 0,
       deletedSourceRows: 0,
@@ -4742,7 +4849,8 @@ export const splitSalesOrderInDeliveryPlanSheet = async (
   const targetId = extractSheetId(spreadsheetId);
   const cleanOrderKey = String(originalOrderNumber || '').trim().toUpperCase();
   const targetTab = options?.tabName || SALES_DELIVERY_PLAN_TAB_NAME;
-  if (!targetId || !cleanOrderKey || !splitRows || splitRows.length === 0) {
+  const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+  if ((!targetId && !useSupabase) || !cleanOrderKey || !splitRows || splitRows.length === 0) {
     return { replacedRows: 0, writtenRows: 0 };
   }
 
@@ -4829,7 +4937,8 @@ export const syncOnlineDeliveryPlanStatusFromSalesOrder = async (
 ): Promise<number> => {
   const targetId = extractSheetId(onlineOpsSpreadsheetId);
   const cleanOrderNo = String(order?.orderNumber || '').trim().toUpperCase();
-  if (!targetId || !cleanOrderNo) return 0;
+  const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+  if ((!targetId && !useSupabase) || !cleanOrderNo) return 0;
 
   const existingPlanRows = await fetchAllDeliveryPlansFromSheet(targetId).catch(() => []);
   const matching = existingPlanRows.filter(
@@ -4873,7 +4982,8 @@ export const batchUpdateSalesOrderBillNumbersInSheet = async (
   entries: Array<{ orderNumber: string; billNumber: string }>
 ): Promise<{ updatedOrders: number; updatedRows: number }> => {
   const targetId = extractSheetId(onlineOpsSpreadsheetId);
-  if (!targetId || !entries || entries.length === 0) {
+  const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+  if ((!targetId && !useSupabase) || !entries || entries.length === 0) {
     return { updatedOrders: 0, updatedRows: 0 };
   }
 
@@ -5425,8 +5535,12 @@ export const cleanupDuplicateOnlinePlanRowsInSheet = async (
   }, sheetTabName);
 
 export const fetchOnlinePostalRoutesFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<OnlinePostalRouteMapping[]> => {
+  if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
+    return await fetchOnlinePostalRoutesFromSupabase();
+  }
   try {
     const res = await gasRequest(spreadsheetId, 'getData', ONLINE_POSTAL_ROUTES_TAB_NAME);
     const values: any[][] = res?.values || [];
@@ -5466,6 +5580,10 @@ export const saveOnlinePostalRoutesBatchToSheet = async (
     (m) => m.postalCode && m.postalCode !== 'MASKED' && m.routeName.trim() !== ''
   );
   if (validMappings.length === 0) return 0;
+
+  if (await isSupabaseOnlineOpsPrimaryActive()) {
+    return await upsertOnlinePostalRoutesBatchToSupabase(validMappings);
+  }
 
   const existing = await fetchOnlinePostalRoutesFromSheet(spreadsheetId);
   const existingMap = new Map<string, OnlinePostalRouteMapping>();
@@ -6840,8 +6958,12 @@ const readyOnlineCustomerCasesSpreadsheets = new Set<string>();
  * Never auto-creates the tab on read.
  */
 export const fetchOnlineCustomerCasesFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<OnlineCustomerCase[]> => {
+  if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
+    return await fetchOnlineCustomerCasesFromSupabase();
+  }
   if (!spreadsheetId) return [];
   try {
     const res = await gasRequest(spreadsheetId, 'getData', ONLINE_CUSTOMER_CASES_TAB_NAME);
@@ -6894,6 +7016,10 @@ export const appendOnlineCustomerCaseToSheet = async (
   spreadsheetId: string,
   item: OnlineCustomerCase
 ): Promise<void> => {
+  if (await isSupabaseOnlineOpsPrimaryActive()) {
+    await upsertOnlineCustomerCaseToSupabase(item);
+    return;
+  }
   if (!spreadsheetId) return;
   const serialized = serializeOnlineCustomerCaseRow(item);
 
@@ -6929,6 +7055,10 @@ export const updateOnlineCustomerCaseInSheet = async (
   spreadsheetId: string,
   item: OnlineCustomerCase
 ): Promise<void> => {
+  if (await isSupabaseOnlineOpsPrimaryActive()) {
+    await upsertOnlineCustomerCaseToSupabase(item);
+    return;
+  }
   if (!spreadsheetId) return;
   const existingRows = await ensureOnlineCustomerCasesTabReady(spreadsheetId);
   const rowIndex = existingRows.findIndex(
@@ -6952,7 +7082,12 @@ export const deleteOnlineCustomerCaseFromSheet = async (
   spreadsheetId: string,
   caseId: string
 ): Promise<void> => {
-  if (!spreadsheetId || !caseId) return;
+  if (!caseId) return;
+  if (await isSupabaseOnlineOpsPrimaryActive()) {
+    await deleteOnlineCustomerCaseFromSupabase(caseId);
+    return;
+  }
+  if (!spreadsheetId) return;
   const res = await gasRequest(spreadsheetId, 'getData', ONLINE_CUSTOMER_CASES_TAB_NAME);
   const existingRows: any[] = Array.isArray(res?.values) ? res.values : [];
   const matchingIndices: number[] = [];
@@ -7030,8 +7165,12 @@ async function ensureOnlineAddressPinsTabReady(spreadsheetId: string): Promise<a
 }
 
 export const fetchOnlineAddressPinsFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<OnlineAddressPinRecord[]> => {
+  if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
+    return await fetchOnlineAddressPinsFromSupabase();
+  }
   if (!spreadsheetId) return [];
   try {
     const res = await gasRequest(spreadsheetId, 'getData', ONLINE_ADDRESS_PINS_TAB_NAME);
@@ -7078,7 +7217,11 @@ export const upsertOnlineAddressPinsToSheet = async (
     manualPin?: boolean;
   }>
 ): Promise<number> => {
-  if (!spreadsheetId || pins.length === 0) return 0;
+  if (pins.length === 0) return 0;
+  if (await isSupabaseOnlineOpsPrimaryActive()) {
+    return await upsertOnlineAddressPinsToSupabase(pins);
+  }
+  if (!spreadsheetId) return 0;
 
   const validPins = pins.filter(
     (p) =>
@@ -7172,7 +7315,12 @@ export const deleteOnlineAddressPinFromSheet = async (
   spreadsheetId: string,
   addressKey: string
 ): Promise<void> => {
-  if (!spreadsheetId || !addressKey) return;
+  if (!addressKey) return;
+  if (await isSupabaseOnlineOpsPrimaryActive()) {
+    await deleteOnlineAddressPinFromSupabase(addressKey);
+    return;
+  }
+  if (!spreadsheetId) return;
   try {
     const res = await gasRequest(spreadsheetId, 'getData', ONLINE_ADDRESS_PINS_TAB_NAME);
     const existingRows: any[] = Array.isArray(res?.values) ? res.values : [];
@@ -7399,8 +7547,12 @@ const serializeOnlineTaxInvoiceRow = (rec: ShopeeTaxInvoiceRecord, updatedAt: st
 ];
 
 export const fetchOnlineTaxInvoicesFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<ShopeeTaxInvoiceRecord[]> => {
+  if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
+    return await fetchOnlineTaxInvoicesFromSupabase();
+  }
   if (!spreadsheetId) return [];
   try {
     const res = await gasRequest(spreadsheetId, 'getData', ONLINE_TAX_INVOICES_TAB_NAME);
@@ -7424,7 +7576,14 @@ export const saveOnlineTaxInvoicesBatchToSheet = async (
   spreadsheetId: string,
   records: ShopeeTaxInvoiceRecord[]
 ): Promise<SaveOnlineTaxInvoicesResult> => {
-  if (!spreadsheetId || records.length === 0) {
+  if (records.length === 0) {
+    return { addedCount: 0, updatedCount: 0 };
+  }
+  if (await isSupabaseOnlineOpsPrimaryActive()) {
+    const res = await upsertOnlineTaxInvoicesBatchToSupabase(records);
+    return { addedCount: res.addedCount, updatedCount: res.updatedCount };
+  }
+  if (!spreadsheetId) {
     return { addedCount: 0, updatedCount: 0 };
   }
 
@@ -7758,8 +7917,16 @@ function makePodSessionKey(planDate?: string, orderNumber?: string): string {
 
 export const fetchOnlineDeliveryPodsFromSheet = async (
   spreadsheetId: string,
-  options?: { throwOnError?: boolean }
+  options?: { throwOnError?: boolean; forceSheets?: boolean }
 ): Promise<OnlineDeliveryPodRecord[]> => {
+  if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
+    try {
+      return await fetchOnlineDeliveryPodsFromSupabase();
+    } catch (err) {
+      if (options?.throwOnError) throw err;
+      return [];
+    }
+  }
   if (!spreadsheetId) return [];
   try {
     const res = await gasRequest(spreadsheetId, 'getData', ONLINE_DELIVERY_POD_TAB_NAME);
@@ -7787,6 +7954,9 @@ export const upsertOnlineDeliveryPodToSheet = async (
   pod: OnlineDeliveryPodRecord,
   options?: { fastPath?: boolean }
 ): Promise<OnlineDeliveryPodRecord> => {
+  if (await isSupabaseOnlineOpsPrimaryActive()) {
+    return await upsertOnlineDeliveryPodToSupabase(pod);
+  }
   if (!spreadsheetId) return pod;
   const cleanPlanDate = normalizeSheetsPlanDate(pod.planDate);
   const cleanOrderKey = String(pod.orderNumber || '').replace(/^'+/, '').trim().toUpperCase();
@@ -8730,8 +8900,16 @@ async function ensureDriverDailyExpenseLogTabReady(spreadsheetId: string): Promi
 
 export const fetchDriverDailyExpenseLogsFromSheet = async (
   spreadsheetId: string,
-  options?: { throwOnError?: boolean }
+  options?: { throwOnError?: boolean; forceSheets?: boolean }
 ): Promise<DriverDailyExpenseLogRecord[]> => {
+  if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
+    try {
+      return await fetchDriverDailyExpenseLogsFromSupabase();
+    } catch (err) {
+      if (options?.throwOnError) throw err;
+      return [];
+    }
+  }
   if (!spreadsheetId) return [];
   try {
     const res = await gasRequest(spreadsheetId, 'getData', DRIVER_DAILY_EXPENSE_LOG_TAB_NAME);
@@ -8747,7 +8925,13 @@ export const saveDriverDailyExpenseLogToSheet = async (
   spreadsheetId: string,
   record: DriverDailyExpenseLogRecord
 ): Promise<{ mode: 'updated' | 'appended' }> => {
-  if (!spreadsheetId || !record?.logId) {
+  if (!record?.logId) {
+    throw new Error('Missing logId');
+  }
+  if (await isSupabaseOnlineOpsPrimaryActive()) {
+    return await saveDriverDailyExpenseLogToSupabase(record);
+  }
+  if (!spreadsheetId) {
     throw new Error('Missing spreadsheetId or logId');
   }
   const existingRows = await ensureDriverDailyExpenseLogTabReady(spreadsheetId);
@@ -8782,7 +8966,11 @@ export const deleteDriverDailyExpenseLogFromSheet = async (
   spreadsheetId: string,
   logId: string
 ): Promise<number> => {
-  if (!spreadsheetId || !logId) return 0;
+  if (!logId) return 0;
+  if (await isSupabaseOnlineOpsPrimaryActive()) {
+    return await deleteDriverDailyExpenseLogFromSupabase(logId);
+  }
+  if (!spreadsheetId) return 0;
   const existingRows = await ensureDriverDailyExpenseLogTabReady(spreadsheetId);
   const target = String(logId).trim().toUpperCase();
   const deleteIndices: number[] = [];

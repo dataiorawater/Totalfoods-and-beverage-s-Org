@@ -16,6 +16,10 @@ import {
   updateOnlineCustomerCaseInSheet,
 } from '../services/googleSheets';
 import {
+  isSupabaseOnlineOpsPrimaryActive,
+  subscribeOnlineOpsRealtime,
+} from '../services/onlineOpsSupabaseService';
+import {
   formatThaiWorkDate,
   normalizeWorkDateIso,
 } from '../services/hiredTransferSlipPrint';
@@ -309,10 +313,11 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   // Delete Confirmation Modal state
   const [deletingCase, setDeletingCase] = useState<OnlineCustomerCase | null>(null);
 
-  // Load cases from Google Sheets (preserves any local unsynced/failed rows)
+  // Load cases from Supabase (when active) or Google Sheets (preserves any local unsynced/failed rows)
   const loadCases = useCallback(
     async (forceRefresh = false) => {
-      if (!dbSpreadsheetId) {
+      const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+      if (!dbSpreadsheetId && !useSupabase) {
         setIsLoading(false);
         setIsRefreshing(false);
         return;
@@ -345,12 +350,12 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           );
         }
       } catch (err: any) {
-        setLoadError(err?.message || 'ไม่สามารถโหลดข้อมูลเคสลูกค้าจาก Google Sheets ได้');
+        setLoadError(err?.message || 'ไม่สามารถโหลดข้อมูลเคสลูกค้าได้');
         if (forceRefresh) {
           onShowToast?.(
             'error',
             'โหลดข้อมูลไม่สำเร็จ',
-            err?.message || 'ไม่สามารถเชื่อมต่อฐานข้อมูล Google Sheets ได้'
+            err?.message || 'ไม่สามารถเชื่อมต่อฐานข้อมูลเคสลูกค้าได้'
           );
         }
       } finally {
@@ -364,6 +369,49 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   useEffect(() => {
     void loadCases(false);
   }, [loadCases]);
+
+  // Realtime cross-device updates from Supabase (`online_customer_cases`)
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+
+    void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
+      if (!active || !isPrimary) return;
+      unsubscribe = subscribeOnlineOpsRealtime({
+        onCustomerCaseEvent: (eventType, record, deletedId) => {
+          if (!active) return;
+          const pendingMap = syncStateByIdRef.current;
+          if (eventType === 'DELETE' && deletedId) {
+            if (pendingMap[deletedId]) return;
+            setCases((prev) => {
+              const next = prev.filter((c) => c.id !== deletedId);
+              casesRef.current = next;
+              saveCachedCases(next);
+              return next;
+            });
+            return;
+          }
+          if (record && record.id) {
+            if (pendingMap[record.id]) return;
+            setCases((prev) => {
+              const map = new Map<string, OnlineCustomerCase>();
+              for (const item of prev) map.set(item.id, item);
+              map.set(record.id, record);
+              const next = sortCasesDesc(Array.from(map.values()));
+              casesRef.current = next;
+              saveCachedCases(next);
+              return next;
+            });
+          }
+        },
+      });
+    });
+
+    return () => {
+      active = false;
+      if (unsubscribe) unsubscribe();
+    };
+  }, []);
 
   // Tab counts & status breakdown
   const tabCounts = useMemo(() => {

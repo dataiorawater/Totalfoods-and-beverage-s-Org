@@ -50,6 +50,10 @@ import {
 } from '../services/driverDailyExpensePrint';
 import { hasPermission } from '../services/permissions';
 import {
+  isSupabaseOnlineOpsPrimaryActive,
+  subscribeOnlineOpsRealtime,
+} from '../services/onlineOpsSupabaseService';
+import {
   OnlineGroupedOrder,
   OnlineOrderRawRow,
   groupOnlineOrdersByPostalCode,
@@ -404,7 +408,8 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
   // Fetch OnlineDeliveryPlan + OnlineDeliveryPOD + DriverDailyExpenseLog from Total_DB_Online
   const loadData = useCallback(
     async (silent = false) => {
-      if (!onlineOpsSpreadsheetId) {
+      const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+      if (!onlineOpsSpreadsheetId && !useSupabase) {
         setLoadError('ยังไม่ได้เชื่อมต่อฐานข้อมูลจัดส่งออนไลน์ (Total_DB_Online)');
         return;
       }
@@ -449,6 +454,44 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
   useEffect(() => {
     void loadData(false);
+  }, [loadData]);
+
+  // Realtime cross-device updates from Supabase (expense logs, POD, delivery plans)
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+    let timerId: number | null = null;
+
+    const scheduleRefresh = () => {
+      if (!active) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        if (active) void loadData(true);
+      }, 650);
+    };
+
+    void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
+      if (!active || !isPrimary) return;
+      unsubscribe = subscribeOnlineOpsRealtime({
+        onAnyChange: (table) => {
+          if (
+            table === 'driver_daily_expense_logs' ||
+            table === 'online_delivery_pods' ||
+            table === 'online_delivery_plan' ||
+            table === 'sales_delivery_plan'
+          ) {
+            scheduleRefresh();
+          }
+        },
+      });
+    });
+
+    return () => {
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (unsubscribe) unsubscribe();
+    };
   }, [loadData]);
 
   // Compute auto-populated delivery rows (assigned routes + ACTUAL delivered 350/600/1500 ml packs)

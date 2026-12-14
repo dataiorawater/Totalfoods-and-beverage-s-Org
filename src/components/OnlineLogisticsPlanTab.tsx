@@ -164,6 +164,10 @@ import {
   updateOnlinePlanRowsInSheet,
 } from '../services/googleSheets';
 import {
+  isSupabaseOnlineOpsPrimaryActive,
+  subscribeOnlineOpsRealtime,
+} from '../services/onlineOpsSupabaseService';
+import {
   compactThaiAddress,
   printOnlineDispatchSheetLandscape,
 } from '../services/onlineDispatchPrint';
@@ -1078,7 +1082,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     };
   }, [isToolsMenuOpen]);
 
-  const canUseSheets = Boolean(sheetsConnected && spreadsheetId);
+  const [supabaseOnlineOpsActive, setSupabaseOnlineOpsActive] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
+      if (active) setSupabaseOnlineOpsActive(isPrimary);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const canUseSheets = Boolean((sheetsConnected && spreadsheetId) || supabaseOnlineOpsActive);
 
   const activeFleetVehicles = useMemo(
     () => fleetVehicles.filter((v) => v.status !== 'inactive'),
@@ -1612,7 +1628,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       mode: 'full' | 'plan_only' = 'full',
       options?: { bypassMutationGuard?: boolean }
     ) => {
-      if (!spreadsheetId) return;
+      if (!spreadsheetId && !supabaseOnlineOpsActive) return;
       if (isLoadingSheetsRef.current && silent && !options?.bypassMutationGuard) return;
       const startEpoch = mutationEpochRef.current;
       isLoadingSheetsRef.current = true;
@@ -1748,6 +1764,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       oppositeSheetTabName,
       isSalesPlanMode,
       unavailableVehiclesStorageKey,
+      supabaseOnlineOpsActive,
     ]
   );
 
@@ -1762,6 +1779,53 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       void loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
     }
   }, [refreshSignal, canUseSheets, loadFromGoogleSheets]);
+
+  // Realtime cross-device updates from Supabase (delivery plans, postal routes, PODs, tax invoices)
+  useEffect(() => {
+    if (!supabaseOnlineOpsActive) return;
+    let active = true;
+    let planTimerId: number | null = null;
+    let fullTimerId: number | null = null;
+
+    const schedulePlanRefresh = () => {
+      if (!active) return;
+      if (planTimerId !== null) window.clearTimeout(planTimerId);
+      planTimerId = window.setTimeout(() => {
+        planTimerId = null;
+        if (active) void loadFromGoogleSheets(true, 'plan_only');
+      }, 650);
+    };
+
+    const scheduleFullRefresh = () => {
+      if (!active) return;
+      if (fullTimerId !== null) window.clearTimeout(fullTimerId);
+      fullTimerId = window.setTimeout(() => {
+        fullTimerId = null;
+        if (active) void loadFromGoogleSheets(true, 'full');
+      }, 800);
+    };
+
+    const unsubscribe = subscribeOnlineOpsRealtime({
+      onAnyChange: (table) => {
+        if (
+          table === 'online_delivery_plan' ||
+          table === 'sales_delivery_plan' ||
+          table === 'online_delivery_pods'
+        ) {
+          schedulePlanRefresh();
+        } else if (table === 'online_postal_routes' || table === 'online_tax_invoices') {
+          scheduleFullRefresh();
+        }
+      },
+    });
+
+    return () => {
+      active = false;
+      if (planTimerId !== null) window.clearTimeout(planTimerId);
+      if (fullTimerId !== null) window.clearTimeout(fullTimerId);
+      unsubscribe();
+    };
+  }, [supabaseOnlineOpsActive, loadFromGoogleSheets]);
 
   // Sync base routeAssignments & driverAssignments whenever activeRows or postalMappings change
   // Shallow-equal check prevents cascading auto-planner re-runs on background polls when nothing changed

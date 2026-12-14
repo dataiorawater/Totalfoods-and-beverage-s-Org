@@ -1,0 +1,998 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  X,
+  Copy,
+  Check,
+  RefreshCw,
+  Loader2,
+  CheckCircle2,
+  AlertTriangle,
+  ArrowRightLeft,
+  Code,
+  Sparkles,
+  Server,
+  Radio,
+  Package,
+} from 'lucide-react';
+import { ONLINE_OPS_DB_SCHEMA_SQL } from '../services/supabaseClient';
+import {
+  ONLINE_OPS_TABLE_SPECS,
+  OnlineOpsTableGroup,
+  OnlineOpsTableKey,
+  SupabaseOnlineOpsReadyState,
+  checkSupabaseOnlineOpsReady,
+  markSupabaseOnlineOpsActivated,
+  resetSupabaseOnlineOpsReadyCache,
+  upsertDeliveryPlanRowsBatchToSupabase,
+  upsertDriverDailyExpenseLogsBatchToSupabase,
+  upsertOnlineAddressPinsToSupabase,
+  upsertOnlineCustomerCasesBatchToSupabase,
+  upsertOnlineDeliveryPodsBatchToSupabase,
+  upsertOnlinePostalRoutesBatchToSupabase,
+  upsertOnlineTaxInvoicesBatchToSupabase,
+} from '../services/onlineOpsSupabaseService';
+import {
+  ONLINE_DELIVERY_PLAN_TAB_NAME,
+  SALES_DELIVERY_PLAN_TAB_NAME,
+  fetchDriverDailyExpenseLogsFromSheet,
+  fetchOnlineAddressPinsFromSheet,
+  fetchOnlineCustomerCasesFromSheet,
+  fetchOnlineDeliveryPlanFromSheet,
+  fetchOnlineDeliveryPodsFromSheet,
+  fetchOnlinePostalRoutesFromSheet,
+  fetchOnlineTaxInvoicesFromSheet,
+} from '../services/googleSheets';
+import { logAuditEvent } from '../services/auditLogger';
+
+const GROUP_LABELS: Record<OnlineOpsTableGroup, string> = {
+  plan: 'แผนจัดส่ง & สายไปรษณีย์ (3 ตาราง)',
+  driver: 'หลักฐานจัดส่งคนขับ (POD) & ค่าใช้จ่ายรายวัน (2 ตาราง)',
+  customer: 'หมุดที่อยู่ ใบกำกับภาษี & เคสลูกค้าออนไลน์ (3 ตาราง)',
+};
+
+const GROUP_ORDER: OnlineOpsTableGroup[] = ['plan', 'driver', 'customer'];
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/* ============================================================================
+ * 1. One-Time SQL Setup Modal for Supabase Online Ops DB (8 Tables + Realtime)
+ * ========================================================================== */
+
+interface OnlineOpsDbSqlSetupModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onRecheck: () => Promise<void> | void;
+  isChecking?: boolean;
+  missingTables?: OnlineOpsTableKey[];
+}
+
+export const OnlineOpsDbSqlSetupModal: React.FC<OnlineOpsDbSqlSetupModalProps> = ({
+  isOpen,
+  onClose,
+  onRecheck,
+  isChecking = false,
+  missingTables = [],
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) setCopied(false);
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const handleCopy = async () => {
+    const ok = await copyTextSafe(ONLINE_OPS_DB_SCHEMA_SQL);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-gradient-to-r from-violet-50 to-sky-50/70">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <Package className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-slate-900 truncate">
+                ติดตั้งตารางฐานข้อมูล Total_DB_Online บน Supabase
+              </h3>
+              <p className="text-xs text-slate-600">
+                สร้างครบทั้ง 8 ตารางงานออนไลน์และแผนจัดส่ง + เปิด Supabase Realtime (รันเพียงครั้งเดียว)
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-white/80 hover:text-slate-700 transition-colors cursor-pointer"
+            aria-label="ปิดหน้าต่าง"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-5 space-y-4 overflow-y-auto flex-1">
+          {/* 3-Step Guide */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+              <div className="text-[11px] font-bold text-violet-700 mb-1">ขั้นตอนที่ 1</div>
+              <p className="text-xs text-slate-700 leading-relaxed">
+                กดปุ่ม <strong>คัดลอกสคริปต์ SQL</strong> ด้านล่าง
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+              <div className="text-[11px] font-bold text-violet-700 mb-1">ขั้นตอนที่ 2</div>
+              <p className="text-xs text-slate-700 leading-relaxed">
+                ไปที่ <strong>Supabase Dashboard → SQL Editor</strong> วางสคริปต์แล้วกด <strong>Run</strong>
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+              <div className="text-[11px] font-bold text-violet-700 mb-1">ขั้นตอนที่ 3</div>
+              <p className="text-xs text-slate-700 leading-relaxed">
+                กลับมาที่หน้านี้แล้วกด <strong>ตรวจสอบการเชื่อมต่ออีกครั้ง</strong> เพื่อเริ่มย้ายข้อมูล
+              </p>
+            </div>
+          </div>
+
+          {/* Realtime Highlight */}
+          <div className="p-3.5 rounded-xl bg-violet-50/70 border border-violet-200/80 flex items-start gap-2.5">
+            <Radio className="w-4 h-4 text-violet-700 shrink-0 mt-0.5" />
+            <div className="text-xs text-violet-950 leading-relaxed">
+              <strong>รองรับครบทั้ง 8 ตาราง + อัปเดตเรียลไทม์ทุกเครื่อง:</strong> สคริปต์นี้สร้างตารางแผนส่งออนไลน์ แผนส่งฝ่ายขาย สายไปรษณีย์ หลักฐาน POD หมุดพิกัดที่อยู่ ใบกำกับภาษี เคสลูกค้า และค่าใช้จ่ายคนขับ พร้อมเปิด <strong>Supabase Realtime</strong> โดยรูปถ่าย POD บน Google Drive และชีตสรุป Completed_Jobs ยังคงทำงานตามปกติ
+            </div>
+          </div>
+
+          {missingTables.length > 0 && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">ตารางที่ยังไม่พบ ({missingTables.length} ตาราง): </span>
+                <span className="font-mono text-[11px]">{missingTables.join(', ')}</span>
+              </div>
+            </div>
+          )}
+
+          {/* SQL Code Box */}
+          <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-950">
+            <div className="px-3.5 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-slate-300 font-mono">
+                <Code className="w-3.5 h-3.5 text-violet-400" />
+                <span>total_db_online_schema.sql (8 Tables + Realtime)</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  copied
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-violet-600 hover:bg-violet-500 text-white'
+                }`}
+              >
+                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? 'คัดลอกแล้ว!' : 'คัดลอกสคริปต์ SQL'}
+              </button>
+            </div>
+            <pre className="p-4 text-[11px] leading-relaxed text-slate-200 font-mono overflow-x-auto max-h-80 select-all">
+              {ONLINE_OPS_DB_SCHEMA_SQL}
+            </pre>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors cursor-pointer"
+          >
+            ปิด
+          </button>
+          <button
+            type="button"
+            onClick={() => void onRecheck()}
+            disabled={isChecking}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-60 cursor-pointer"
+          >
+            {isChecking ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            ตรวจสอบการเชื่อมต่ออีกครั้ง
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * 2. One-Click Migration Modal (Google Sheets Total_DB_Online -> Supabase)
+ * ========================================================================== */
+
+export interface OnlineOpsDbMigrationSummary {
+  succeededTables: number;
+  failedTables: number;
+  totalRows: number;
+}
+
+interface OnlineOpsDbSheetsMigrationModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onlineOpsSpreadsheetId: string;
+  onMigrationComplete: (summary: OnlineOpsDbMigrationSummary) => Promise<void> | void;
+}
+
+interface TableMigrationStatus {
+  stage: 'idle' | 'reading' | 'writing' | 'done' | 'empty' | 'error';
+  count: number;
+  message?: string;
+}
+
+const ALL_ONLINE_OPS_KEYS: OnlineOpsTableKey[] = ONLINE_OPS_TABLE_SPECS.map((s) => s.key);
+
+export const OnlineOpsDbSheetsMigrationModal: React.FC<OnlineOpsDbSheetsMigrationModalProps> = ({
+  isOpen,
+  onClose,
+  onlineOpsSpreadsheetId,
+  onMigrationComplete,
+}) => {
+  const [selectedTables, setSelectedTables] = useState<OnlineOpsTableKey[]>(ALL_ONLINE_OPS_KEYS);
+  const [statuses, setStatuses] = useState<Partial<Record<OnlineOpsTableKey, TableMigrationStatus>>>(
+    {}
+  );
+  const [isMigrating, setIsMigrating] = useState(false);
+  const [completedSteps, setCompletedSteps] = useState(0);
+  const [totalSteps, setTotalSteps] = useState(0);
+  const [summary, setSummary] = useState<OnlineOpsDbMigrationSummary | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedTables(ALL_ONLINE_OPS_KEYS);
+      setStatuses({});
+      setIsMigrating(false);
+      setCompletedSteps(0);
+      setTotalSteps(0);
+      setSummary(null);
+    }
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const cleanOnlineOpsId = (onlineOpsSpreadsheetId || '').trim();
+
+  const toggleTable = (key: OnlineOpsTableKey) => {
+    if (isMigrating) return;
+    setSelectedTables((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const selectAll = () => {
+    if (isMigrating) return;
+    setSelectedTables(ALL_ONLINE_OPS_KEYS);
+  };
+
+  const clearAll = () => {
+    if (isMigrating) return;
+    setSelectedTables([]);
+  };
+
+  const updateStatus = (key: OnlineOpsTableKey, st: TableMigrationStatus) => {
+    setStatuses((prev) => ({ ...prev, [key]: st }));
+  };
+
+  const handleStartMigration = async () => {
+    if (isMigrating || selectedTables.length === 0 || !cleanOnlineOpsId) return;
+
+    setIsMigrating(true);
+    setSummary(null);
+    const orderedKeys = ALL_ONLINE_OPS_KEYS.filter((k) => selectedTables.includes(k));
+    setTotalSteps(orderedKeys.length);
+    setCompletedSteps(0);
+
+    const initialStatuses: Partial<Record<OnlineOpsTableKey, TableMigrationStatus>> = {};
+    orderedKeys.forEach((k) => {
+      initialStatuses[k] = { stage: 'idle', count: 0 };
+    });
+    setStatuses(initialStatuses);
+
+    const migrateSingleTable = async (key: OnlineOpsTableKey): Promise<number> => {
+      updateStatus(key, { stage: 'reading', count: 0 });
+
+      switch (key) {
+        case 'online_delivery_plan': {
+          const items = await fetchOnlineDeliveryPlanFromSheet(
+            cleanOnlineOpsId,
+            ONLINE_DELIVERY_PLAN_TAB_NAME,
+            { forceSheets: true }
+          );
+          if (items.length === 0) {
+            updateStatus(key, { stage: 'empty', count: 0 });
+            return 0;
+          }
+          updateStatus(key, { stage: 'writing', count: items.length });
+          const count = await upsertDeliveryPlanRowsBatchToSupabase(
+            ONLINE_DELIVERY_PLAN_TAB_NAME,
+            items
+          );
+          updateStatus(key, { stage: 'done', count });
+          return count;
+        }
+        case 'sales_delivery_plan': {
+          const items = await fetchOnlineDeliveryPlanFromSheet(
+            cleanOnlineOpsId,
+            SALES_DELIVERY_PLAN_TAB_NAME,
+            { forceSheets: true }
+          );
+          if (items.length === 0) {
+            updateStatus(key, { stage: 'empty', count: 0 });
+            return 0;
+          }
+          updateStatus(key, { stage: 'writing', count: items.length });
+          const count = await upsertDeliveryPlanRowsBatchToSupabase(
+            SALES_DELIVERY_PLAN_TAB_NAME,
+            items
+          );
+          updateStatus(key, { stage: 'done', count });
+          return count;
+        }
+        case 'online_postal_routes': {
+          const items = await fetchOnlinePostalRoutesFromSheet(cleanOnlineOpsId, {
+            forceSheets: true,
+          });
+          if (items.length === 0) {
+            updateStatus(key, { stage: 'empty', count: 0 });
+            return 0;
+          }
+          updateStatus(key, { stage: 'writing', count: items.length });
+          const count = await upsertOnlinePostalRoutesBatchToSupabase(items);
+          updateStatus(key, { stage: 'done', count });
+          return count;
+        }
+        case 'online_delivery_pods': {
+          const items = await fetchOnlineDeliveryPodsFromSheet(cleanOnlineOpsId, {
+            forceSheets: true,
+            throwOnError: true,
+          });
+          if (items.length === 0) {
+            updateStatus(key, { stage: 'empty', count: 0 });
+            return 0;
+          }
+          updateStatus(key, { stage: 'writing', count: items.length });
+          const count = await upsertOnlineDeliveryPodsBatchToSupabase(items);
+          updateStatus(key, { stage: 'done', count });
+          return count;
+        }
+        case 'driver_daily_expense_logs': {
+          const items = await fetchDriverDailyExpenseLogsFromSheet(cleanOnlineOpsId, {
+            forceSheets: true,
+            throwOnError: true,
+          });
+          if (items.length === 0) {
+            updateStatus(key, { stage: 'empty', count: 0 });
+            return 0;
+          }
+          updateStatus(key, { stage: 'writing', count: items.length });
+          const count = await upsertDriverDailyExpenseLogsBatchToSupabase(items);
+          updateStatus(key, { stage: 'done', count });
+          return count;
+        }
+        case 'online_address_pins': {
+          const items = await fetchOnlineAddressPinsFromSheet(cleanOnlineOpsId, {
+            forceSheets: true,
+          });
+          if (items.length === 0) {
+            updateStatus(key, { stage: 'empty', count: 0 });
+            return 0;
+          }
+          updateStatus(key, { stage: 'writing', count: items.length });
+          const count = await upsertOnlineAddressPinsToSupabase(items);
+          updateStatus(key, { stage: 'done', count });
+          return count;
+        }
+        case 'online_tax_invoices': {
+          const items = await fetchOnlineTaxInvoicesFromSheet(cleanOnlineOpsId, {
+            forceSheets: true,
+          });
+          if (items.length === 0) {
+            updateStatus(key, { stage: 'empty', count: 0 });
+            return 0;
+          }
+          updateStatus(key, { stage: 'writing', count: items.length });
+          const res = await upsertOnlineTaxInvoicesBatchToSupabase(items);
+          updateStatus(key, { stage: 'done', count: res.totalCount });
+          return res.totalCount;
+        }
+        case 'online_customer_cases': {
+          const items = await fetchOnlineCustomerCasesFromSheet(cleanOnlineOpsId, {
+            forceSheets: true,
+          });
+          if (items.length === 0) {
+            updateStatus(key, { stage: 'empty', count: 0 });
+            return 0;
+          }
+          updateStatus(key, { stage: 'writing', count: items.length });
+          const count = await upsertOnlineCustomerCasesBatchToSupabase(items);
+          updateStatus(key, { stage: 'done', count });
+          return count;
+        }
+      }
+    };
+
+    let succeededTables = 0;
+    let failedTables = 0;
+    let totalRows = 0;
+
+    for (let i = 0; i < orderedKeys.length; i++) {
+      const key = orderedKeys[i];
+      try {
+        const count = await migrateSingleTable(key);
+        succeededTables++;
+        totalRows += count;
+      } catch (err: any) {
+        failedTables++;
+        updateStatus(key, {
+          stage: 'error',
+          count: 0,
+          message: err?.message || 'เกิดข้อผิดพลาดในการย้ายข้อมูล',
+        });
+      }
+      setCompletedSteps(i + 1);
+    }
+
+    if (failedTables === 0 || totalRows > 0) {
+      markSupabaseOnlineOpsActivated();
+    } else {
+      resetSupabaseOnlineOpsReadyCache();
+    }
+
+    const finalSummary: OnlineOpsDbMigrationSummary = {
+      succeededTables,
+      failedTables,
+      totalRows,
+    };
+    setSummary(finalSummary);
+    setIsMigrating(false);
+
+    try {
+      logAuditEvent({
+        module: 'online',
+        action: 'TRANSFER',
+        entityType: 'OnlineOpsDatabase',
+        entityId: 'Total_DB_Online',
+        entityLabel: 'Total_DB_Online → Supabase',
+        summary: `ย้ายข้อมูลงานออนไลน์และแผนจัดส่ง Total_DB_Online เข้า Supabase สำเร็จ ${succeededTables}/${orderedKeys.length} ตาราง (${totalRows.toLocaleString('th-TH')} รายการ)`,
+        status: failedTables > 0 ? 'failed' : 'success',
+      });
+    } catch {
+      // Non-blocking audit log
+    }
+
+    await onMigrationComplete(finalSummary);
+  };
+
+  const renderStatusBadge = (key: OnlineOpsTableKey) => {
+    const st = statuses[key];
+    if (!st || st.stage === 'idle') {
+      return <span className="text-[11px] font-medium text-slate-400">พร้อมย้าย</span>;
+    }
+    if (st.stage === 'reading') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-violet-700 bg-violet-50 border border-violet-200 px-2 py-0.5 rounded-md">
+          <Loader2 className="w-3 h-3 animate-spin" />
+          กำลังอ่านจาก Sheets...
+        </span>
+      );
+    }
+    if (st.stage === 'writing') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-md">
+          <Loader2 className="w-3 h-3 animate-spin" />
+          กำลังบันทึก {st.count.toLocaleString('th-TH')} รายการ...
+        </span>
+      );
+    }
+    if (st.stage === 'done') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+          <CheckCircle2 className="w-3 h-3" />
+          สำเร็จ {st.count.toLocaleString('th-TH')} รายการ
+        </span>
+      );
+    }
+    if (st.stage === 'empty') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
+          ไม่มีข้อมูลใน Sheets
+        </span>
+      );
+    }
+    return (
+      <span
+        className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md max-w-[220px] truncate"
+        title={st.message}
+      >
+        <AlertTriangle className="w-3 h-3 shrink-0" />
+        <span className="truncate">{st.message || 'ล้มเหลว'}</span>
+      </span>
+    );
+  };
+
+  const progressPercent = totalSteps > 0 ? Math.round((completedSteps / totalSteps) * 100) : 0;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-gradient-to-r from-violet-50 to-sky-50/70">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+              <ArrowRightLeft className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-slate-900 truncate">
+                ย้ายข้อมูล Total_DB_Online จาก Google Sheets เข้า Supabase
+              </h3>
+              <p className="text-xs text-slate-600">
+                นำเข้าครบทั้ง 8 แท็บงานออนไลน์และแผนจัดส่งแบบไม่ซ้ำซ้อน (Upsert) พร้อมเปิดเรียลไทม์ทันที
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isMigrating}
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-white/80 hover:text-slate-700 transition-colors disabled:opacity-40 cursor-pointer"
+            aria-label="ปิดหน้าต่าง"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-5 space-y-4 overflow-y-auto flex-1">
+          {!cleanOnlineOpsId && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                กรุณาระบุ <strong>Spreadsheet ID ของงานออนไลน์ (Total_DB_Online)</strong> หรือไฟล์หลักกลางในหน้าตั้งค่าก่อนเริ่มย้ายข้อมูล
+              </span>
+            </div>
+          )}
+
+          {/* Info Note */}
+          <div className="p-3 rounded-xl bg-violet-50/70 border border-violet-200/80 flex items-start gap-2.5 text-xs text-violet-950 leading-relaxed">
+            <Radio className="w-4 h-4 text-violet-700 shrink-0 mt-0.5" />
+            <div>
+              ข้อมูลต้นฉบับใน <strong>Google Sheets (Total_DB_Online)</strong> จะไม่ถูกลบ (เก็บไว้เป็นสำรอง)
+              หลังย้ายเสร็จระบบจะสลับใช้ Supabase เป็นหลักทันทีพร้อมเปิด <strong>อัปเดตเรียลไทม์ทุกเครื่อง</strong>
+              โดยรูปถ่าย POD บน Google Drive และชีตสรุป Completed_Jobs ยังคงใช้งานต่อตามเดิม
+            </div>
+          </div>
+
+          {/* Selection Controls */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-700">
+              เลือกแท็บงานออนไลน์ที่ต้องการย้าย ({selectedTables.length}/{ONLINE_OPS_TABLE_SPECS.length} ตาราง)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={selectAll}
+                disabled={isMigrating}
+                className="text-xs font-semibold text-violet-700 hover:text-violet-800 disabled:opacity-40 cursor-pointer"
+              >
+                เลือกทั้งหมด
+              </button>
+              <span className="text-slate-300">|</span>
+              <button
+                type="button"
+                onClick={clearAll}
+                disabled={isMigrating}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-700 disabled:opacity-40 cursor-pointer"
+              >
+                ล้างการเลือก
+              </button>
+            </div>
+          </div>
+
+          {/* Grouped Table List */}
+          <div className="space-y-3">
+            {GROUP_ORDER.map((group) => {
+              const specs = ONLINE_OPS_TABLE_SPECS.filter((s) => s.group === group);
+              return (
+                <div key={group} className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-slate-500 px-1">
+                    {GROUP_LABELS[group]}
+                  </div>
+                  <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden bg-white">
+                    {specs.map((spec) => {
+                      const checked = selectedTables.includes(spec.key);
+                      return (
+                        <label
+                          key={spec.key}
+                          className={`flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors ${
+                            isMigrating ? 'cursor-default' : 'cursor-pointer hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={isMigrating}
+                              onChange={() => toggleTable(spec.key)}
+                              className="w-4 h-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500 cursor-pointer"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-slate-800 truncate">
+                                {spec.labelTh}
+                              </div>
+                              <div className="text-[11px] text-slate-500 font-mono truncate">
+                                Sheets: {spec.sheetsTabLabel} → Supabase: {spec.key}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="shrink-0">{renderStatusBadge(spec.key)}</div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Progress Bar */}
+          {(isMigrating || totalSteps > 0) && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+                <span>
+                  {isMigrating
+                    ? `กำลังย้ายข้อมูล (${completedSteps}/${totalSteps} ตาราง)...`
+                    : `ดำเนินการครบ ${completedSteps}/${totalSteps} ตาราง`}
+                </span>
+                <span>{progressPercent}%</span>
+              </div>
+              <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-violet-500 to-sky-500 transition-all duration-300"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Summary Banner */}
+          {summary && (
+            <div
+              className={`p-3.5 rounded-xl border flex items-start gap-2.5 text-xs ${
+                summary.failedTables === 0
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
+              {summary.failedTables === 0 ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <div className="font-bold">
+                  {summary.failedTables === 0
+                    ? 'ย้ายข้อมูล Total_DB_Online เข้า Supabase เรียบร้อยแล้ว!'
+                    : `ย้ายข้อมูลสำเร็จ ${summary.succeededTables} ตาราง, ไม่สำเร็จ ${summary.failedTables} ตาราง`}
+                </div>
+                <p className="mt-0.5 leading-relaxed">
+                  นำเข้ารวมทั้งหมด <strong>{summary.totalRows.toLocaleString('th-TH')} รายการ</strong>{' '}
+                  ระบบสลับมาใช้ Supabase เป็นหลักและเปิดอัปเดตเรียลไทม์สำหรับแผนจัดส่ง POD ใบกำกับภาษี และเคสลูกค้าแล้ว
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isMigrating}
+            className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            {summary ? 'เสร็จสิ้น' : 'ยกเลิก'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleStartMigration()}
+            disabled={isMigrating || selectedTables.length === 0 || !cleanOnlineOpsId}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            {isMigrating ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            {isMigrating
+              ? 'กำลังย้ายข้อมูล...'
+              : summary
+                ? 'ซิงค์ซ้ำอีกครั้ง (Upsert)'
+                : `เริ่มย้าย ${selectedTables.length} ตารางเข้า Supabase`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * 3. Embeddable Settings Card for Total_DB_Online -> Supabase Migration
+ * ========================================================================== */
+
+interface OnlineOpsDbSupabaseSectionProps {
+  onlineOpsSpreadsheetId: string;
+  onAfterMigration?: () => Promise<void> | void;
+  onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
+}
+
+export const OnlineOpsDbSupabaseSection: React.FC<OnlineOpsDbSupabaseSectionProps> = ({
+  onlineOpsSpreadsheetId,
+  onAfterMigration,
+  onShowToast,
+}) => {
+  const [readyState, setReadyState] = useState<SupabaseOnlineOpsReadyState | null>(null);
+  const [isChecking, setIsChecking] = useState(true);
+  const [showSqlModal, setShowSqlModal] = useState(false);
+  const [showMigrationModal, setShowMigrationModal] = useState(false);
+
+  const runCheck = useCallback(async (forceRefresh = true) => {
+    setIsChecking(true);
+    try {
+      const st = await checkSupabaseOnlineOpsReady(forceRefresh);
+      setReadyState(st);
+    } finally {
+      setIsChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void runCheck(false);
+  }, [runCheck]);
+
+  const handleRecheckFromSqlModal = async () => {
+    resetSupabaseOnlineOpsReadyCache();
+    const st = await checkSupabaseOnlineOpsReady(true);
+    setReadyState(st);
+    if (st.schemaReady) {
+      setShowSqlModal(false);
+      onShowToast?.(
+        'success',
+        'ตาราง Total_DB_Online พร้อมใช้งานแล้ว',
+        'พบครบทั้ง 8 ตารางบน Supabase พร้อมย้ายข้อมูลจาก Google Sheets'
+      );
+    } else {
+      onShowToast?.(
+        'info',
+        'ยังพบตารางไม่ครบ',
+        st.error || `ยังขาดอีก ${st.missingTables.length} ตาราง กรุณารันสคริปต์ SQL ใน Supabase`
+      );
+    }
+  };
+
+  const handleMigrationComplete = async (summary: OnlineOpsDbMigrationSummary) => {
+    resetSupabaseOnlineOpsReadyCache();
+    await runCheck(true);
+    if (summary.failedTables === 0) {
+      onShowToast?.(
+        'success',
+        'ย้าย Total_DB_Online สำเร็จ',
+        `นำเข้า ${summary.totalRows.toLocaleString('th-TH')} รายการ และเปิดอัปเดตเรียลไทม์บน Supabase แล้ว`
+      );
+    } else {
+      onShowToast?.(
+        'info',
+        'ย้ายข้อมูลเสร็จบางส่วน',
+        `สำเร็จ ${summary.succeededTables} ตาราง, ไม่สำเร็จ ${summary.failedTables} ตาราง`
+      );
+    }
+    if (onAfterMigration) {
+      try {
+        await onAfterMigration();
+      } catch {
+        // Non-fatal refresh error
+      }
+    }
+  };
+
+  const totalRows: number = readyState
+    ? (Object.values(readyState.tableCounts) as number[]).reduce<number>(
+        (sum, v) => sum + (v > 0 ? v : 0),
+        0
+      )
+    : 0;
+
+  const isPrimaryActive = Boolean(readyState?.activePrimary);
+  const isTablesReady = Boolean(readyState?.schemaReady);
+  const isConfigured = readyState ? readyState.configured : true;
+
+  return (
+    <>
+      <div
+        className={`rounded-xl border p-4 transition-all ${
+          isPrimaryActive
+            ? 'bg-emerald-50/70 border-emerald-200'
+            : isTablesReady
+              ? 'bg-violet-50/70 border-violet-200'
+              : 'bg-amber-50/60 border-amber-200'
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-xs ${
+                isPrimaryActive
+                  ? 'bg-emerald-600 text-white'
+                  : isTablesReady
+                    ? 'bg-violet-600 text-white'
+                    : 'bg-amber-500 text-white'
+              }`}
+            >
+              <Server className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="text-sm font-bold text-slate-900">
+                  Supabase Online Ops DB (Total_DB_Online · 8 ตาราง)
+                </h4>
+                {isChecking ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-white/80 text-slate-600 border border-slate-200">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    กำลังตรวจสอบ...
+                  </span>
+                ) : isPrimaryActive ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    <Radio className="w-3 h-3" />
+                    ใช้งานเป็นฐานข้อมูลหลัก + เรียลไทม์ ({totalRows.toLocaleString('th-TH')} รายการ)
+                  </span>
+                ) : isTablesReady ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-violet-100 text-violet-800 border border-violet-200">
+                    <CheckCircle2 className="w-3 h-3" />
+                    พร้อมย้ายข้อมูลจาก Sheets (8/8 ตาราง)
+                  </span>
+                ) : !isConfigured ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200">
+                    <AlertTriangle className="w-3 h-3" />
+                    ยังไม่ตั้งค่า Supabase Env
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300">
+                    <AlertTriangle className="w-3 h-3" />
+                    รอติดตั้งตาราง SQL ({8 - (readyState?.missingTables.length ?? 8)}/8 ตาราง)
+                  </span>
+                )}
+              </div>
+
+              <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                {isPrimaryActive
+                  ? 'ระบบบันทึกและดึงข้อมูลแผนส่งออนไลน์ แผนส่งฝ่ายขาย สายไปรษณีย์ POD หมุดที่อยู่ ใบกำกับภาษี เคสลูกค้า และค่าใช้จ่ายคนขับจาก Supabase โดยตรง พร้อมอัปเดตเรียลไทม์ทุกเครื่อง โดยเก็บ Google Sheets ไว้สำรอง'
+                  : isTablesReady
+                    ? 'ตารางบน Supabase พร้อมครบทั้ง 8 ตารางแล้ว กดปุ่ม "ย้ายข้อมูลจาก Google Sheets" เพื่อนำเข้าข้อมูลและเปิดใช้งานแบบเรียลไทม์ทันที'
+                    : 'ย้ายงานออนไลน์และแผนจัดส่งครบทั้ง 8 แท็บจาก Google Sheets เข้า Supabase PostgreSQL เพื่อความเร็วสูงและอัปเดตสดทุกเครื่อง (ระหว่างยังไม่ติดตั้ง ระบบยังใช้ Sheets ตามปกติ)'}
+              </p>
+
+              {/* Compact 8-table live count grid when tables are ready */}
+              {isTablesReady && readyState && (
+                <div className="mt-2.5 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {ONLINE_OPS_TABLE_SPECS.map((spec) => {
+                    const cnt = readyState.tableCounts[spec.key];
+                    return (
+                      <div
+                        key={spec.key}
+                        className="px-2.5 py-1.5 rounded-lg bg-white/85 border border-slate-200/80 flex items-center justify-between gap-1.5"
+                      >
+                        <span className="text-[11px] text-slate-600 truncate">
+                          {spec.sheetsTabLabel}
+                        </span>
+                        <span className="text-[11px] font-bold text-slate-900 tabular-nums shrink-0">
+                          {cnt >= 0 ? cnt.toLocaleString('th-TH') : '—'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void runCheck(true)}
+              disabled={isChecking}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors disabled:opacity-50 cursor-pointer"
+              title="ตรวจสอบสถานะตารางบน Supabase"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin' : ''}`} />
+              รีเฟรช
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSqlModal(true)}
+              disabled={!isConfigured}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer ${
+                !isTablesReady
+                  ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-xs'
+                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Code className="w-3.5 h-3.5" />
+              {!isTablesReady ? 'ติดตั้งตาราง SQL (8 ตาราง)' : 'ดูสคริปต์ SQL'}
+            </button>
+
+            {isTablesReady && (
+              <button
+                type="button"
+                onClick={() => setShowMigrationModal(true)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold shadow-xs transition-colors cursor-pointer ${
+                  isPrimaryActive
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-violet-600 hover:bg-violet-700 text-white'
+                }`}
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                {isPrimaryActive ? 'ซิงค์จาก Sheets อีกครั้ง' : 'ย้ายข้อมูลจาก Google Sheets'}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <OnlineOpsDbSqlSetupModal
+        isOpen={showSqlModal}
+        onClose={() => setShowSqlModal(false)}
+        onRecheck={handleRecheckFromSqlModal}
+        isChecking={isChecking}
+        missingTables={readyState?.missingTables || []}
+      />
+
+      <OnlineOpsDbSheetsMigrationModal
+        isOpen={showMigrationModal}
+        onClose={() => setShowMigrationModal(false)}
+        onlineOpsSpreadsheetId={onlineOpsSpreadsheetId}
+        onMigrationComplete={handleMigrationComplete}
+      />
+    </>
+  );
+};
