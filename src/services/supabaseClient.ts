@@ -1185,6 +1185,278 @@ begin
   end loop;
 end $$;`;
 
+export const LOGISTICS_DB_SCHEMA_SQL = `-- TOTAL Solution — Logistics Database (Total_DB_Logistics -> Supabase PostgreSQL)
+-- Covers all 10 Logistics tabs: FleetVehicles, VehicleMaintenance, HiredVehicles,
+-- HiredRateConfig, HiredTransferSlips, PartnerDepositVehicles/Deductions/Withdrawals,
+-- DailyRouteSchedules, and RouteScheduleHistory.
+-- Includes indexes, RLS policies, and Supabase Realtime publication for live updates.
+
+-- 1. Fleet Vehicles (FleetVehicles)
+create table if not exists public.fleet_vehicles (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  plate_number text not null default '',
+  province text not null default '',
+  ownership_type text not null default 'company' check (ownership_type in ('company', 'hired', 'cash')),
+  vehicle_type text not null default '',
+  brand text not null default '',
+  model text not null default '',
+  model_year text not null default '',
+  color text not null default '',
+  fuel_type text not null default '',
+  status text not null default 'active' check (status in ('active', 'maintenance', 'inactive')),
+  driver_name text not null default '',
+  driver_phone text not null default '',
+  bank_name text not null default '',
+  bank_account_number text not null default '',
+  current_mileage double precision,
+  tax_expiry_date text not null default '',
+  tax_cost numeric(14, 2),
+  prb_company text not null default '',
+  prb_policy_number text not null default '',
+  prb_expiry_date text not null default '',
+  prb_cost numeric(14, 2),
+  insurance_company text not null default '',
+  insurance_type text not null default '',
+  insurance_policy_number text not null default '',
+  insurance_expiry_date text not null default '',
+  insurance_cost numeric(14, 2),
+  photo_urls jsonb not null default '[]'::jsonb,
+  notes text not null default '',
+  deposit_enabled boolean not null default false,
+  deposit_code text not null default '',
+  deposit_start_date text not null default '',
+  deposit_monthly_deduction numeric(14, 2),
+  deposit_target_amount numeric(14, 2),
+  deposit_status text not null default '',
+  deposit_notes text not null default '',
+  max_stops_per_day integer,
+  max_packs_per_day integer,
+  assigned_routes jsonb not null default '[]'::jsonb,
+  assigned_postal_codes jsonb not null default '[]'::jsonb,
+  route_role text not null default 'primary' check (route_role in ('primary', 'backup')),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_fleet_vehicles_plate on public.fleet_vehicles (plate_number);
+create index if not exists idx_fleet_vehicles_ownership on public.fleet_vehicles (ownership_type, status);
+create index if not exists idx_fleet_vehicles_deposit_code on public.fleet_vehicles (deposit_code);
+
+-- 2. Vehicle Maintenance (VehicleMaintenance)
+create table if not exists public.vehicle_maintenance (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  service_date date not null,
+  vehicle_plate text not null default '',
+  vehicle_type text not null default '',
+  driver_name text not null default '',
+  current_mileage double precision not null default 0,
+  service_category text not null default 'other',
+  title text not null default '',
+  description text not null default '',
+  service_center text not null default '',
+  invoice_number text not null default '',
+  cost_parts numeric(14, 2) not null default 0,
+  cost_labor numeric(14, 2) not null default 0,
+  cost_other numeric(14, 2) not null default 0,
+  total_cost numeric(14, 2) not null default 0,
+  status text not null default 'completed' check (status in ('completed', 'in_progress', 'scheduled')),
+  next_service_mileage double precision,
+  next_service_date text not null default '',
+  parts_list jsonb not null default '[]'::jsonb,
+  receipt_photo_url text not null default '',
+  recorded_by text not null default '',
+  recorded_by_id text not null default '',
+  notes text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_vehicle_maintenance_date_desc on public.vehicle_maintenance (service_date desc);
+create index if not exists idx_vehicle_maintenance_plate on public.vehicle_maintenance (vehicle_plate, service_date desc);
+create index if not exists idx_vehicle_maintenance_status on public.vehicle_maintenance (status);
+
+-- 3. Hired Vehicle Trips (HiredVehicles)
+create table if not exists public.hired_vehicle_trips (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  trip_date date not null,
+  vehicle_plate text not null default '',
+  vehicle_type text not null default '',
+  driver_name text not null default '',
+  driver_phone text not null default '',
+  route_name text not null default '',
+  trip_number integer not null default 1,
+  order_ids jsonb not null default '[]'::jsonb,
+  order_numbers jsonb not null default '[]'::jsonb,
+  customer_names jsonb not null default '[]'::jsonb,
+  drop_count integer not null default 0,
+  total_units_delivered numeric(14, 2) not null default 0,
+  base_trip_rate numeric(14, 2) not null default 0,
+  drop_rate numeric(14, 2) not null default 0,
+  total_drop_fee numeric(14, 2) not null default 0,
+  unit_rate numeric(14, 2) not null default 0,
+  total_unit_fee numeric(14, 2) not null default 0,
+  fuel_allowance numeric(14, 2) not null default 0,
+  overtime_or_special_fee numeric(14, 2) not null default 0,
+  deductions numeric(14, 2) not null default 0,
+  deduction_reason text not null default '',
+  gross_amount numeric(14, 2) not null default 0,
+  tax_withholding_percent numeric(6, 2) not null default 0,
+  tax_withholding_amount numeric(14, 2) not null default 0,
+  net_payout numeric(14, 2) not null default 0,
+  payout_status text not null default 'pending' check (payout_status in ('pending', 'paid')),
+  paid_at text not null default '',
+  paid_by text not null default '',
+  payment_method text not null default 'transfer' check (payment_method in ('transfer', 'cash')),
+  payment_ref text not null default '',
+  notes text not null default '',
+  is_custom_manual boolean not null default false,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_hired_trips_date_desc on public.hired_vehicle_trips (trip_date desc);
+create index if not exists idx_hired_trips_plate on public.hired_vehicle_trips (vehicle_plate, trip_date desc);
+create index if not exists idx_hired_trips_driver on public.hired_vehicle_trips (driver_name);
+create index if not exists idx_hired_trips_status on public.hired_vehicle_trips (payout_status);
+
+-- 4. Hired Rate Config (HiredRateConfig)
+create table if not exists public.hired_rate_config (
+  config_key text primary key check (char_length(trim(config_key)) between 1 and 80),
+  config_payload jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+-- 5. Hired Transfer Slips (HiredTransferSlips)
+create table if not exists public.hired_transfer_slips (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  work_date date not null,
+  category text not null default 'cash_online' check (category in ('cash_online', 'cash_sales', 'paper_fee', 'other')),
+  driver_name text not null default '',
+  note text not null default '',
+  file_id text not null default '',
+  image_url text not null default '',
+  web_view_link text not null default '',
+  uploaded_at timestamptz not null default now(),
+  uploaded_by text not null default ''
+);
+
+create index if not exists idx_hired_slips_work_date_desc on public.hired_transfer_slips (work_date desc, uploaded_at desc);
+create index if not exists idx_hired_slips_category on public.hired_transfer_slips (category);
+create index if not exists idx_hired_slips_driver on public.hired_transfer_slips (driver_name);
+
+-- 6. Partner Deposit Vehicles (PartnerDepositVehicles)
+create table if not exists public.partner_deposit_vehicles (
+  vehicle_id text primary key check (char_length(trim(vehicle_id)) between 1 and 120),
+  license_plate text not null default '',
+  driver_name text not null default '',
+  phone text not null default '',
+  start_date text not null default '',
+  monthly_deduction numeric(14, 2) not null default 2500,
+  target_amount numeric(14, 2) not null default 30000,
+  status text not null default 'กำลังหักเงิน',
+  notes text not null default '',
+  fleet_vehicle_id text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_partner_dep_vehicles_plate on public.partner_deposit_vehicles (license_plate);
+create index if not exists idx_partner_dep_vehicles_fleet on public.partner_deposit_vehicles (fleet_vehicle_id);
+
+-- 7. Partner Deposit Deductions (PartnerDepositDeductions)
+create table if not exists public.partner_deposit_deductions (
+  deduction_id text primary key check (char_length(trim(deduction_id)) between 1 and 120),
+  vehicle_id text not null default '',
+  month_year text not null default '',
+  deduction_date date not null,
+  amount numeric(14, 2) not null default 0,
+  notes text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_partner_dep_deductions_vehicle on public.partner_deposit_deductions (vehicle_id, deduction_date desc);
+create index if not exists idx_partner_dep_deductions_month on public.partner_deposit_deductions (month_year);
+
+-- 8. Partner Deposit Withdrawals (PartnerDepositWithdrawals)
+create table if not exists public.partner_deposit_withdrawals (
+  withdrawal_id text primary key check (char_length(trim(withdrawal_id)) between 1 and 120),
+  vehicle_id text not null default '',
+  withdrawal_date date not null,
+  amount numeric(14, 2) not null default 0,
+  reason text not null default '',
+  notes text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_partner_dep_withdrawals_vehicle on public.partner_deposit_withdrawals (vehicle_id, withdrawal_date desc);
+
+-- 9. Daily Route Schedules (DailyRouteSchedules)
+create table if not exists public.daily_route_schedules (
+  schedule_date text primary key check (schedule_date ~ '^\\d{4}-\\d{2}-\\d{2}$'),
+  route_ids jsonb not null default '[]'::jsonb,
+  notes text not null default '',
+  assigned_sales text not null default '',
+  additional_customer_ids jsonb not null default '[]'::jsonb,
+  self_switched_route_ids jsonb not null default '[]'::jsonb,
+  planned_route_ids_before_switch jsonb not null default '[]'::jsonb,
+  updated_by text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+-- 10. Route Schedule History (RouteScheduleHistory)
+create table if not exists public.route_schedule_history (
+  id text primary key check (char_length(trim(id)) between 1 and 120),
+  changed_at timestamptz not null default now(),
+  target_date text not null default '',
+  action_type text not null default 'update_daily',
+  changed_by text not null default '',
+  changed_by_role text not null default '',
+  previous_route_ids jsonb not null default '[]'::jsonb,
+  previous_route_names text not null default '',
+  new_route_ids jsonb not null default '[]'::jsonb,
+  new_route_names text not null default '',
+  notes text not null default ''
+);
+
+create index if not exists idx_route_schedule_history_changed_desc on public.route_schedule_history (changed_at desc);
+create index if not exists idx_route_schedule_history_target_date on public.route_schedule_history (target_date);
+
+-- Row Level Security & Realtime Replica Identity for all 10 Logistics tables
+do $$
+declare
+  tbl text;
+begin
+  foreach tbl in array array[
+    'fleet_vehicles',
+    'vehicle_maintenance',
+    'hired_vehicle_trips',
+    'hired_rate_config',
+    'hired_transfer_slips',
+    'partner_deposit_vehicles',
+    'partner_deposit_deductions',
+    'partner_deposit_withdrawals',
+    'daily_route_schedules',
+    'route_schedule_history'
+  ] loop
+    execute format('alter table public.%I enable row level security;', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_select_all', tbl);
+    execute format('create policy %I on public.%I for select using (true);', tbl || '_select_all', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_insert_all', tbl);
+    execute format('create policy %I on public.%I for insert with check (true);', tbl || '_insert_all', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_update_all', tbl);
+    execute format('create policy %I on public.%I for update using (true) with check (true);', tbl || '_update_all', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_delete_all', tbl);
+    execute format('create policy %I on public.%I for delete using (true);', tbl || '_delete_all', tbl);
+    execute format('alter table public.%I replica identity full;', tbl);
+
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = tbl
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I;', tbl);
+    end if;
+  end loop;
+end $$;`;
+
+
 
 
 

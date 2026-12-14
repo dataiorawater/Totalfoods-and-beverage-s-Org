@@ -76,6 +76,7 @@ import {
 import { BrandLogo } from './BrandLogo';
 import { CoreDbSupabaseSection } from './CoreDbMigrationModals';
 import { SalesDbSupabaseSection } from './SalesDbMigrationModals';
+import { LogisticsDbSupabaseSection } from './LogisticsDbMigrationModals';
 
 interface SettingsModalProps {
   isOpen?: boolean;
@@ -735,6 +736,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     ''
                   }
                   orderSheetName={sheetName || sheetsConfig?.sheetName}
+                  onAfterMigration={onRefreshFromSheets}
+                  onShowToast={onShowToast}
+                />
+
+                <LogisticsDbSupabaseSection
+                  logisticsSpreadsheetId={
+                    extractSheetId(logisticsSpreadsheetId) ||
+                    extractSheetId(sheetsConfig?.logisticsSpreadsheetId) ||
+                    extractSheetId(spreadsheetId) ||
+                    sheetsConfig?.spreadsheetId ||
+                    ''
+                  }
                   onAfterMigration={onRefreshFromSheets}
                   onShowToast={onShowToast}
                 />

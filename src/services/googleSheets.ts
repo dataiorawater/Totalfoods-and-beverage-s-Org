@@ -104,6 +104,38 @@ import {
   upsertExpenseToSupabase,
   upsertOrderToSupabase,
 } from './salesSupabaseService';
+import {
+  appendRouteScheduleHistoryToSupabase,
+  deleteDailyRouteScheduleFromSupabase,
+  deleteFleetVehicleFromSupabase,
+  deleteHiredTransferSlipFromSupabase,
+  deleteHiredVehicleTripFromSupabase,
+  deleteMaintenanceFromSupabase,
+  deletePartnerDepositDeductionFromSupabase,
+  deletePartnerDepositHistoryForVehicleFromSupabase,
+  deletePartnerDepositVehicleFromSupabase,
+  deletePartnerDepositWithdrawalFromSupabase,
+  fetchDailyRouteSchedulesFromSupabase,
+  fetchFleetVehiclesFromSupabase,
+  fetchHiredRateConfigFromSupabase,
+  fetchHiredTransferSlipsFromSupabase,
+  fetchHiredVehicleTripsFromSupabase,
+  fetchMaintenanceFromSupabase,
+  fetchPartnerDepositDataFromSupabase,
+  fetchRouteScheduleHistoryFromSupabase,
+  isSupabaseLogisticsPrimaryActive,
+  saveHiredRateConfigToSupabase,
+  upsertBatchDailyRouteSchedulesToSupabase,
+  upsertDailyRouteScheduleToSupabase,
+  upsertFleetVehicleToSupabase,
+  upsertHiredTransferSlipToSupabase,
+  upsertHiredTransferSlipsBatchToSupabase,
+  upsertHiredVehicleTripToSupabase,
+  upsertMaintenanceToSupabase,
+  upsertPartnerDepositDeductionToSupabase,
+  upsertPartnerDepositVehicleToSupabase,
+  upsertPartnerDepositWithdrawalToSupabase,
+} from './logisticsSupabaseService';
 
 export const USERS_TAB_NAME = 'Users';
 export const ROLES_TAB_NAME = 'ระดับสิทธิ์ (Roles)';
@@ -2782,12 +2814,22 @@ export const parseHiredVehicleTrips = (values: any[]): HiredVehicleTripRecord[] 
   });
 };
 
-export const fetchHiredVehicleTripsFromSheet = async (spreadsheetId: string): Promise<HiredVehicleTripRecord[]> => {
+export const fetchHiredVehicleTripsFromSheet = async (
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
+): Promise<HiredVehicleTripRecord[]> => {
+  if (!options?.forceSheets && (await isSupabaseLogisticsPrimaryActive())) {
+    return fetchHiredVehicleTripsFromSupabase();
+  }
   const res = await gasRequest(spreadsheetId, 'getData', HIRED_VEHICLES_TAB_NAME);
   return parseHiredVehicleTrips(res?.values || []);
 };
 
 export const syncHiredVehicleTripToSheets = async (spreadsheetId: string, trip: HiredVehicleTripRecord) => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertHiredVehicleTripToSupabase(trip);
+    return;
+  }
   const rowData = [
     trip.id,
     trip.date,
@@ -2823,6 +2865,10 @@ export const syncHiredVehicleTripToSheets = async (spreadsheetId: string, trip: 
 };
 
 export const updateHiredVehicleTripInSheet = async (spreadsheetId: string, trip: HiredVehicleTripRecord) => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertHiredVehicleTripToSupabase(trip);
+    return;
+  }
   const rowData = [
     trip.id,
     trip.date,
@@ -2857,7 +2903,7 @@ export const updateHiredVehicleTripInSheet = async (spreadsheetId: string, trip:
   if (trip.sheetsRowIndex) {
     await gasRequest(spreadsheetId, 'updateRow', HIRED_VEHICLES_TAB_NAME, trip.sheetsRowIndex, rowData);
   } else {
-    const all = await fetchHiredVehicleTripsFromSheet(spreadsheetId);
+    const all = await fetchHiredVehicleTripsFromSheet(spreadsheetId, { forceSheets: true });
     const found = all.find((t) => t.id === trip.id);
     if (found && found.sheetsRowIndex) {
       await gasRequest(spreadsheetId, 'updateRow', HIRED_VEHICLES_TAB_NAME, found.sheetsRowIndex, rowData);
@@ -2868,7 +2914,11 @@ export const updateHiredVehicleTripInSheet = async (spreadsheetId: string, trip:
 };
 
 export const deleteHiredVehicleTripFromSheet = async (spreadsheetId: string, tripId: string) => {
-  const all = await fetchHiredVehicleTripsFromSheet(spreadsheetId);
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await deleteHiredVehicleTripFromSupabase(tripId);
+    return;
+  }
+  const all = await fetchHiredVehicleTripsFromSheet(spreadsheetId, { forceSheets: true });
   const found = all.find((t) => t.id === tripId);
   if (found && found.sheetsRowIndex) {
     const emptyRow = new Array(29).fill('');
@@ -2935,12 +2985,22 @@ export const parseMaintenanceRecords = (values: any[]): VehicleMaintenanceRecord
   });
 };
 
-export const fetchMaintenanceFromSheet = async (spreadsheetId: string): Promise<VehicleMaintenanceRecord[]> => {
+export const fetchMaintenanceFromSheet = async (
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
+): Promise<VehicleMaintenanceRecord[]> => {
+  if (!options?.forceSheets && (await isSupabaseLogisticsPrimaryActive())) {
+    return fetchMaintenanceFromSupabase();
+  }
   const res = await gasRequest(spreadsheetId, 'getData', MAINTENANCE_TAB_NAME);
   return parseMaintenanceRecords(res?.values || []);
 };
 
 export const syncMaintenanceToSheets = async (spreadsheetId: string, mnt: VehicleMaintenanceRecord) => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertMaintenanceToSupabase(mnt);
+    return;
+  }
   const rowData = [
     mnt.id,
     mnt.date,
@@ -2972,6 +3032,10 @@ export const syncMaintenanceToSheets = async (spreadsheetId: string, mnt: Vehicl
 };
 
 export const updateMaintenanceInSheet = async (spreadsheetId: string, mnt: VehicleMaintenanceRecord) => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertMaintenanceToSupabase(mnt);
+    return;
+  }
   const rowData = [
     mnt.id,
     mnt.date,
@@ -2998,7 +3062,7 @@ export const updateMaintenanceInSheet = async (spreadsheetId: string, mnt: Vehic
   if (mnt.sheetsRowIndex) {
     await gasRequest(spreadsheetId, 'updateRow', MAINTENANCE_TAB_NAME, mnt.sheetsRowIndex, rowData);
   } else {
-    const all = await fetchMaintenanceFromSheet(spreadsheetId);
+    const all = await fetchMaintenanceFromSheet(spreadsheetId, { forceSheets: true });
     const found = all.find((m) => m.id === mnt.id);
     if (found && found.sheetsRowIndex) {
       await gasRequest(spreadsheetId, 'updateRow', MAINTENANCE_TAB_NAME, found.sheetsRowIndex, rowData);
@@ -3009,7 +3073,11 @@ export const updateMaintenanceInSheet = async (spreadsheetId: string, mnt: Vehic
 };
 
 export const deleteMaintenanceFromSheet = async (spreadsheetId: string, mntId: string) => {
-  const all = await fetchMaintenanceFromSheet(spreadsheetId);
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await deleteMaintenanceFromSupabase(mntId);
+    return;
+  }
+  const all = await fetchMaintenanceFromSheet(spreadsheetId, { forceSheets: true });
   const found = all.find((m) => m.id === mntId);
   if (found && found.sheetsRowIndex) {
     const emptyRow = new Array(22).fill('');
@@ -3195,12 +3263,22 @@ const serializeFleetVehicleRow = (v: FleetVehicle): any[] => [
   v.routeRole === 'backup' ? 'รถเสริม' : 'รถประจำสาย',
 ];
 
-export const fetchFleetVehiclesFromSheet = async (spreadsheetId: string): Promise<FleetVehicle[]> => {
+export const fetchFleetVehiclesFromSheet = async (
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
+): Promise<FleetVehicle[]> => {
+  if (!options?.forceSheets && (await isSupabaseLogisticsPrimaryActive())) {
+    return fetchFleetVehiclesFromSupabase();
+  }
   const res = await gasRequest(spreadsheetId, 'getData', FLEET_VEHICLES_TAB_NAME);
   return parseFleetVehicles(res?.values || []);
 };
 
 export const syncFleetVehicleToSheets = async (spreadsheetId: string, vehicle: FleetVehicle) => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertFleetVehicleToSupabase(vehicle);
+    return;
+  }
   const rowData = serializeFleetVehicleRow(vehicle);
   if (vehicle.sheetsRowIndex) {
     await gasRequest(spreadsheetId, 'updateRow', FLEET_VEHICLES_TAB_NAME, vehicle.sheetsRowIndex, rowData);
@@ -3210,11 +3288,15 @@ export const syncFleetVehicleToSheets = async (spreadsheetId: string, vehicle: F
 };
 
 export const updateFleetVehicleInSheet = async (spreadsheetId: string, vehicle: FleetVehicle) => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertFleetVehicleToSupabase(vehicle);
+    return;
+  }
   const rowData = serializeFleetVehicleRow(vehicle);
   if (vehicle.sheetsRowIndex) {
     await gasRequest(spreadsheetId, 'updateRow', FLEET_VEHICLES_TAB_NAME, vehicle.sheetsRowIndex, rowData);
   } else {
-    const all = await fetchFleetVehiclesFromSheet(spreadsheetId);
+    const all = await fetchFleetVehiclesFromSheet(spreadsheetId, { forceSheets: true });
     const found = all.find((item) => item.id === vehicle.id || item.plateNumber === vehicle.plateNumber);
     if (found && found.sheetsRowIndex) {
       await gasRequest(spreadsheetId, 'updateRow', FLEET_VEHICLES_TAB_NAME, found.sheetsRowIndex, rowData);
@@ -3225,7 +3307,11 @@ export const updateFleetVehicleInSheet = async (spreadsheetId: string, vehicle: 
 };
 
 export const deleteFleetVehicleFromSheet = async (spreadsheetId: string, vehicleId: string) => {
-  const all = await fetchFleetVehiclesFromSheet(spreadsheetId);
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await deleteFleetVehicleFromSupabase(vehicleId);
+    return;
+  }
+  const all = await fetchFleetVehiclesFromSheet(spreadsheetId, { forceSheets: true });
   const found = all.find((item) => item.id === vehicleId);
   if (found && found.sheetsRowIndex) {
     const emptyRow = new Array(42).fill('');
@@ -5548,8 +5634,12 @@ export const parseRouteScheduleHistory = (values: any[]): RouteScheduleHistoryEn
 };
 
 export const fetchDailyRouteSchedulesFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<Record<string, DailyRouteSchedule>> => {
+  if (!options?.forceSheets && (await isSupabaseLogisticsPrimaryActive())) {
+    return fetchDailyRouteSchedulesFromSupabase();
+  }
   try {
     const res = await gasRequest(spreadsheetId, 'getData', DAILY_ROUTE_SCHEDULES_TAB_NAME);
     return parseDailyRouteSchedules(res?.values || []);
@@ -5561,8 +5651,12 @@ export const fetchDailyRouteSchedulesFromSheet = async (
 };
 
 export const fetchRouteScheduleHistoryFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<RouteScheduleHistoryEntry[]> => {
+  if (!options?.forceSheets && (await isSupabaseLogisticsPrimaryActive())) {
+    return fetchRouteScheduleHistoryFromSupabase();
+  }
   try {
     const res = await gasRequest(spreadsheetId, 'getData', ROUTE_SCHEDULE_HISTORY_TAB_NAME);
     return parseRouteScheduleHistory(res?.values || []);
@@ -5602,6 +5696,10 @@ export const upsertDailyRouteScheduleToSheet = async (
   schedule: DailyRouteSchedule,
   routes: Route[]
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertDailyRouteScheduleToSupabase(schedule);
+    return;
+  }
   const res = await gasRequest(spreadsheetId, 'getData', DAILY_ROUTE_SCHEDULES_TAB_NAME);
   const values: any[][] = res?.values || [];
   let foundRowIndex: number | null = null;
@@ -5626,6 +5724,18 @@ export const upsertBatchDailyRouteSchedulesToSheet = async (
   routes: Route[],
   deletedDateStrings: string[] = []
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    const scheduleList = Object.values(schedules).filter((s) => Boolean(s?.date));
+    if (scheduleList.length > 0) {
+      await upsertBatchDailyRouteSchedulesToSupabase(scheduleList);
+    }
+    for (const delDate of deletedDateStrings) {
+      if (delDate && !schedules[delDate]) {
+        await deleteDailyRouteScheduleFromSupabase(delDate);
+      }
+    }
+    return;
+  }
   const res = await gasRequest(spreadsheetId, 'getData', DAILY_ROUTE_SCHEDULES_TAB_NAME);
   const values: any[][] = res?.values || [];
 
@@ -5672,6 +5782,10 @@ export const deleteDailyRouteScheduleFromSheet = async (
   spreadsheetId: string,
   dateStr: string
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await deleteDailyRouteScheduleFromSupabase(dateStr);
+    return;
+  }
   const res = await gasRequest(spreadsheetId, 'getData', DAILY_ROUTE_SCHEDULES_TAB_NAME);
   const values: any[][] = res?.values || [];
   for (let i = 1; i < values.length; i++) {
@@ -5687,6 +5801,10 @@ export const appendRouteScheduleHistoryToSheet = async (
   spreadsheetId: string,
   entry: RouteScheduleHistoryEntry
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await appendRouteScheduleHistoryToSupabase(entry);
+    return;
+  }
   const rowData = [
     entry.id,
     entry.timestamp,
@@ -5817,12 +5935,16 @@ export const parsePartnerDepositWithdrawals = (values: any[]): PartnerDepositWit
 };
 
 export const fetchPartnerDepositDataFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean; includeVehiclesTab?: boolean }
 ): Promise<{
   vehicles: PartnerDepositVehicle[];
   deductions: PartnerDepositDeduction[];
   withdrawals: PartnerDepositWithdrawal[];
 }> => {
+  if (!options?.forceSheets && (await isSupabaseLogisticsPrimaryActive())) {
+    return fetchPartnerDepositDataFromSupabase();
+  }
   const safeGet = async (tabName: string) => {
     try {
       const res = await gasRequest(spreadsheetId, 'getData', tabName);
@@ -5834,13 +5956,14 @@ export const fetchPartnerDepositDataFromSheet = async (
     }
   };
 
-  const [dRows, wRows] = await Promise.all([
+  const [vRows, dRows, wRows] = await Promise.all([
+    options?.includeVehiclesTab ? safeGet(PARTNER_DEPOSIT_VEHICLES_TAB_NAME) : Promise.resolve([]),
     safeGet(PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME),
     safeGet(PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME),
   ]);
 
   return {
-    vehicles: [],
+    vehicles: options?.includeVehiclesTab ? parsePartnerDepositVehicles(vRows) : [],
     deductions: parsePartnerDepositDeductions(dRows),
     withdrawals: parsePartnerDepositWithdrawals(wRows),
   };
@@ -5863,6 +5986,10 @@ export const appendPartnerDepositVehicleToSheet = async (
   spreadsheetId: string,
   vehicle: PartnerDepositVehicle
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertPartnerDepositVehicleToSupabase(vehicle);
+    return;
+  }
   await gasRequest(
     spreadsheetId,
     'appendRow',
@@ -5876,6 +6003,10 @@ export const updatePartnerDepositVehicleInSheet = async (
   spreadsheetId: string,
   vehicle: PartnerDepositVehicle
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertPartnerDepositVehicleToSupabase(vehicle);
+    return;
+  }
   const rowData = buildPartnerDepositVehicleRow(vehicle);
   const res = await gasRequest(spreadsheetId, 'getData', PARTNER_DEPOSIT_VEHICLES_TAB_NAME);
   const rows: any[][] = res?.values || [];
@@ -5897,6 +6028,10 @@ export const deletePartnerDepositHistoryForVehicleFromSheet = async (
   spreadsheetId: string,
   depositCode: string
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await deletePartnerDepositHistoryForVehicleFromSupabase(depositCode);
+    return;
+  }
   const deleteMatchingRows = async (tabName: string, colIndex: number) => {
     try {
       const res = await gasRequest(spreadsheetId, 'getData', tabName);
@@ -5923,6 +6058,11 @@ export const deletePartnerDepositVehicleFromSheet = async (
   spreadsheetId: string,
   vehicleId: string
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await deletePartnerDepositVehicleFromSupabase(vehicleId);
+    await deletePartnerDepositHistoryForVehicleFromSupabase(vehicleId);
+    return;
+  }
   await deletePartnerDepositHistoryForVehicleFromSheet(spreadsheetId, vehicleId);
 };
 
@@ -5930,6 +6070,10 @@ export const appendPartnerDepositDeductionToSheet = async (
   spreadsheetId: string,
   deduction: PartnerDepositDeduction
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertPartnerDepositDeductionToSupabase(deduction);
+    return;
+  }
   const rowData = [
     deduction.deductionId,
     deduction.vehicleId,
@@ -5945,6 +6089,10 @@ export const deletePartnerDepositDeductionFromSheet = async (
   spreadsheetId: string,
   deductionId: string
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await deletePartnerDepositDeductionFromSupabase(deductionId);
+    return;
+  }
   const res = await gasRequest(spreadsheetId, 'getData', PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME);
   const rows: any[][] = res?.values || [];
   for (let i = rows.length - 1; i >= 1; i--) {
@@ -5959,6 +6107,10 @@ export const appendPartnerDepositWithdrawalToSheet = async (
   spreadsheetId: string,
   withdrawal: PartnerDepositWithdrawal
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertPartnerDepositWithdrawalToSupabase(withdrawal);
+    return;
+  }
   const rowData = [
     withdrawal.withdrawalId,
     withdrawal.vehicleId,
@@ -5974,6 +6126,10 @@ export const deletePartnerDepositWithdrawalFromSheet = async (
   spreadsheetId: string,
   withdrawalId: string
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await deletePartnerDepositWithdrawalFromSupabase(withdrawalId);
+    return;
+  }
   const res = await gasRequest(spreadsheetId, 'getData', PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME);
   const rows: any[][] = res?.values || [];
   for (let i = rows.length - 1; i >= 1; i--) {
@@ -6028,8 +6184,13 @@ const parseValidNonNegativeRate = (raw: unknown): number | null => {
 };
 
 export const fetchHiredRateConfigFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<HiredRateConfigFetchResult> => {
+  if (!options?.forceSheets && (await isSupabaseLogisticsPrimaryActive())) {
+    const config = await fetchHiredRateConfigFromSupabase();
+    return { config, exists: Boolean(config) };
+  }
   if (!spreadsheetId) {
     return { config: null, exists: false };
   }
@@ -6123,12 +6284,18 @@ export const saveHiredRateConfigToSheet = async (
     updatedBy?: string;
   }
 ): Promise<{ updatedAt: string; updatedBy: string; rowCount: number }> => {
+  const nowIso = new Date().toISOString();
+  const updatedBy = (options?.updatedBy || 'เจ้าหน้าที่').trim();
+
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await saveHiredRateConfigToSupabase(config);
+    return { updatedAt: nowIso, updatedBy, rowCount: 1 };
+  }
+
   if (!spreadsheetId) {
     throw new Error('ยังไม่ได้เชื่อมต่อ Google Sheets ฐานข้อมูลหลัก');
   }
 
-  const nowIso = new Date().toISOString();
-  const updatedBy = (options?.updatedBy || 'เจ้าหน้าที่').trim();
   const metaMap = options?.displayMetaMap || {};
 
   // 1. Read existing tab or create it cleanly on first save
@@ -6400,8 +6567,12 @@ export const parseHiredTransferSlips = (values: any[]): HiredTransferSlip[] => {
  * Never auto-creates the tab on read.
  */
 export const fetchHiredTransferSlipsFromSheet = async (
-  spreadsheetId: string
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean }
 ): Promise<HiredTransferSlip[]> => {
+  if (!options?.forceSheets && (await isSupabaseLogisticsPrimaryActive())) {
+    return fetchHiredTransferSlipsFromSupabase();
+  }
   if (!spreadsheetId) return [];
   try {
     const res = await gasRequest(spreadsheetId, 'getData', HIRED_TRANSFER_SLIPS_TAB_NAME);
@@ -6466,7 +6637,12 @@ export const appendHiredTransferSlipsToSheet = async (
   spreadsheetId: string,
   slips: HiredTransferSlip[]
 ): Promise<void> => {
-  if (!spreadsheetId || slips.length === 0) return;
+  if (slips.length === 0) return;
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertHiredTransferSlipsBatchToSupabase(slips);
+    return;
+  }
+  if (!spreadsheetId) return;
   await ensureHiredTransferSlipsTabReady(spreadsheetId);
   const rowsData = slips.map(serializeHiredTransferSlipRow);
   try {
@@ -6484,6 +6660,10 @@ export const updateHiredTransferSlipInSheet = async (
   spreadsheetId: string,
   slip: HiredTransferSlip
 ): Promise<void> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await upsertHiredTransferSlipToSupabase(slip);
+    return;
+  }
   if (!spreadsheetId) return;
   const existingRows = await ensureHiredTransferSlipsTabReady(spreadsheetId);
   const rowIndex = existingRows.findIndex(
@@ -6507,7 +6687,12 @@ export const deleteHiredTransferSlipFromSheet = async (
   spreadsheetId: string,
   slipId: string
 ): Promise<void> => {
-  if (!spreadsheetId || !slipId) return;
+  if (!slipId) return;
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    await deleteHiredTransferSlipFromSupabase(slipId);
+    return;
+  }
+  if (!spreadsheetId) return;
   const res = await gasRequest(spreadsheetId, 'getData', HIRED_TRANSFER_SLIPS_TAB_NAME);
   const existingRows: any[] = Array.isArray(res?.values) ? res.values : [];
   const matchingIndices: number[] = [];

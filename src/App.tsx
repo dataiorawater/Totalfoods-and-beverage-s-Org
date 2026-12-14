@@ -176,6 +176,16 @@ import {
   isSupabaseSalesPrimaryActive,
   subscribeSalesRealtime,
 } from './services/salesSupabaseService';
+import {
+  fetchDailyRouteSchedulesFromSupabase,
+  fetchFleetVehiclesFromSupabase,
+  fetchHiredVehicleTripsFromSupabase,
+  fetchMaintenanceFromSupabase,
+  fetchPartnerDepositDataFromSupabase,
+  fetchRouteScheduleHistoryFromSupabase,
+  isSupabaseLogisticsPrimaryActive,
+  subscribeLogisticsRealtime,
+} from './services/logisticsSupabaseService';
 import { sendLineNotification } from './services/lineNotify';
 import { playNotificationChime } from './utils/audio';
 import { extractCustomerCoords } from './utils/geoUtils';
@@ -1801,18 +1811,25 @@ export default function App() {
       let sheetPartnerDepositWithdrawals: PartnerDepositWithdrawal[] | null = null;
 
       try {
-        const [useSupabaseCore, useSupabaseSales] = await Promise.all([
+        const [useSupabaseCore, useSupabaseSales, useSupabaseLogistics] = await Promise.all([
           isSupabaseCorePrimaryActive(),
           isSupabaseSalesPrimaryActive(),
+          isSupabaseLogisticsPrimaryActive(),
         ]);
         setSalesRealtimeReady(useSupabaseSales);
+        setLogisticsRealtimeReady(useSupabaseLogistics);
         const shouldFetchCoreBulkFromSheets =
           !useSupabaseCore ||
           (!useSupabaseSales && canAccessSalesTables && salesId === coreId) ||
-          (canAccessLogisticsTables && logisticsId === coreId);
+          (!useSupabaseLogistics &&
+            (canAccessLogisticsTables || canAccessCallPlanSchedules) &&
+            logisticsId === coreId);
         const shouldFetchSalesBulk = !useSupabaseSales && canAccessSalesTables && salesId !== coreId;
         const shouldFetchLogisticsBulk =
-          canAccessLogisticsTables && logisticsId !== coreId && logisticsId !== salesId;
+          !useSupabaseLogistics &&
+          (canAccessLogisticsTables || canAccessCallPlanSchedules) &&
+          logisticsId !== coreId &&
+          logisticsId !== salesId;
 
         const [
           coreBulkRes,
@@ -1827,6 +1844,12 @@ export default function App() {
           sbCheckInsRes,
           sbExpensesRes,
           sbDepositsRes,
+          sbHiredRes,
+          sbMaintenanceRes,
+          sbFleetRes,
+          sbPartnerDepositsRes,
+          sbDailySchedulesRes,
+          sbRouteHistoryRes,
         ] = await Promise.allSettled([
           shouldFetchCoreBulkFromSheets
             ? fetchAllDataBulk(coreId, sheetsConfig.sheetName)
@@ -1847,6 +1870,24 @@ export default function App() {
           useSupabaseSales && canAccessSalesTables ? fetchExpensesFromSupabase() : Promise.resolve(null),
           useSupabaseSales && (canAccessSalesTables || canAccessLogisticsTables)
             ? fetchDepositsFromSupabase()
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessLogisticsTables
+            ? fetchHiredVehicleTripsFromSupabase()
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessLogisticsTables
+            ? fetchMaintenanceFromSupabase()
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessLogisticsTables
+            ? fetchFleetVehiclesFromSupabase()
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessLogisticsTables
+            ? fetchPartnerDepositDataFromSupabase()
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessCallPlanSchedules
+            ? fetchDailyRouteSchedulesFromSupabase()
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessCallPlanSchedules
+            ? fetchRouteScheduleHistoryFromSupabase()
             : Promise.resolve(null),
         ]);
 
@@ -1921,41 +1962,67 @@ export default function App() {
           else if (Array.isArray(coreBulk?.deposits)) sheetDeposits = coreBulk.deposits;
         }
 
-        // Logistics DB tables (fallback gracefully to Core if a tab hasn't been migrated yet)
-        if (canAccessLogisticsTables) {
-          if (Array.isArray(logisticsBulk?.hiredVehicles)) sheetHiredVehicles = logisticsBulk.hiredVehicles;
-          else if (Array.isArray(coreBulk?.hiredVehicles)) sheetHiredVehicles = coreBulk.hiredVehicles;
+        // Logistics DB tables (Supabase primary when migrated; Google Sheets fallback otherwise)
+        if (useSupabaseLogistics) {
+          if (sbHiredRes.status === 'fulfilled' && Array.isArray(sbHiredRes.value)) {
+            sheetHiredVehicles = sbHiredRes.value;
+          }
+          if (sbMaintenanceRes.status === 'fulfilled' && Array.isArray(sbMaintenanceRes.value)) {
+            sheetMaintenance = sbMaintenanceRes.value;
+          }
+          if (sbFleetRes.status === 'fulfilled' && Array.isArray(sbFleetRes.value)) {
+            sheetFleetVehicles = sbFleetRes.value;
+          }
+          if (sbPartnerDepositsRes.status === 'fulfilled' && sbPartnerDepositsRes.value) {
+            sheetPartnerDepositDeductions = sbPartnerDepositsRes.value.deductions;
+            sheetPartnerDepositWithdrawals = sbPartnerDepositsRes.value.withdrawals;
+          }
+          if (
+            sbDailySchedulesRes.status === 'fulfilled' &&
+            sbDailySchedulesRes.value &&
+            typeof sbDailySchedulesRes.value === 'object'
+          ) {
+            sheetDailySchedules = sbDailySchedulesRes.value;
+          }
+          if (sbRouteHistoryRes.status === 'fulfilled' && Array.isArray(sbRouteHistoryRes.value)) {
+            sheetRouteHistory = sbRouteHistoryRes.value;
+          }
+        } else {
+          if (canAccessLogisticsTables) {
+            if (Array.isArray(logisticsBulk?.hiredVehicles)) sheetHiredVehicles = logisticsBulk.hiredVehicles;
+            else if (Array.isArray(coreBulk?.hiredVehicles)) sheetHiredVehicles = coreBulk.hiredVehicles;
 
-          if (Array.isArray(logisticsBulk?.maintenanceRecords)) sheetMaintenance = logisticsBulk.maintenanceRecords;
-          else if (Array.isArray(coreBulk?.maintenanceRecords)) sheetMaintenance = coreBulk.maintenanceRecords;
+            if (Array.isArray(logisticsBulk?.maintenanceRecords)) sheetMaintenance = logisticsBulk.maintenanceRecords;
+            else if (Array.isArray(coreBulk?.maintenanceRecords)) sheetMaintenance = coreBulk.maintenanceRecords;
 
-          if (Array.isArray(logisticsBulk?.fleetVehicles)) sheetFleetVehicles = logisticsBulk.fleetVehicles;
-          else if (Array.isArray(coreBulk?.fleetVehicles)) sheetFleetVehicles = coreBulk.fleetVehicles;
+            if (Array.isArray(logisticsBulk?.fleetVehicles)) sheetFleetVehicles = logisticsBulk.fleetVehicles;
+            else if (Array.isArray(coreBulk?.fleetVehicles)) sheetFleetVehicles = coreBulk.fleetVehicles;
 
-          if (Array.isArray(logisticsBulk?.partnerDepositDeductions)) {
-            sheetPartnerDepositDeductions = logisticsBulk.partnerDepositDeductions;
-          } else if (Array.isArray(coreBulk?.partnerDepositDeductions)) {
-            sheetPartnerDepositDeductions = coreBulk.partnerDepositDeductions;
+            if (Array.isArray(logisticsBulk?.partnerDepositDeductions)) {
+              sheetPartnerDepositDeductions = logisticsBulk.partnerDepositDeductions;
+            } else if (Array.isArray(coreBulk?.partnerDepositDeductions)) {
+              sheetPartnerDepositDeductions = coreBulk.partnerDepositDeductions;
+            }
+
+            if (Array.isArray(logisticsBulk?.partnerDepositWithdrawals)) {
+              sheetPartnerDepositWithdrawals = logisticsBulk.partnerDepositWithdrawals;
+            } else if (Array.isArray(coreBulk?.partnerDepositWithdrawals)) {
+              sheetPartnerDepositWithdrawals = coreBulk.partnerDepositWithdrawals;
+            }
           }
 
-          if (Array.isArray(logisticsBulk?.partnerDepositWithdrawals)) {
-            sheetPartnerDepositWithdrawals = logisticsBulk.partnerDepositWithdrawals;
-          } else if (Array.isArray(coreBulk?.partnerDepositWithdrawals)) {
-            sheetPartnerDepositWithdrawals = coreBulk.partnerDepositWithdrawals;
-          }
-        }
+          if (canAccessCallPlanSchedules) {
+            if (logisticsBulk?.dailySchedules && typeof logisticsBulk.dailySchedules === 'object') {
+              sheetDailySchedules = logisticsBulk.dailySchedules;
+            } else if (coreBulk?.dailySchedules && typeof coreBulk.dailySchedules === 'object') {
+              sheetDailySchedules = coreBulk.dailySchedules;
+            }
 
-        if (canAccessCallPlanSchedules) {
-          if (logisticsBulk?.dailySchedules && typeof logisticsBulk.dailySchedules === 'object') {
-            sheetDailySchedules = logisticsBulk.dailySchedules;
-          } else if (coreBulk?.dailySchedules && typeof coreBulk.dailySchedules === 'object') {
-            sheetDailySchedules = coreBulk.dailySchedules;
-          }
-
-          if (Array.isArray(logisticsBulk?.routeScheduleHistory)) {
-            sheetRouteHistory = logisticsBulk.routeScheduleHistory;
-          } else if (Array.isArray(coreBulk?.routeScheduleHistory)) {
-            sheetRouteHistory = coreBulk.routeScheduleHistory;
+            if (Array.isArray(logisticsBulk?.routeScheduleHistory)) {
+              sheetRouteHistory = logisticsBulk.routeScheduleHistory;
+            } else if (Array.isArray(coreBulk?.routeScheduleHistory)) {
+              sheetRouteHistory = coreBulk.routeScheduleHistory;
+            }
           }
         }
       } catch (bulkErr: any) {
@@ -2164,6 +2231,7 @@ export default function App() {
   }, [sheetsConfig, currentUser]);
 
   const [salesRealtimeReady, setSalesRealtimeReady] = useState(false);
+  const [logisticsRealtimeReady, setLogisticsRealtimeReady] = useState(false);
 
   // Initial mount sync: If user is already logged in or spreadsheet is configured
   useEffect(() => {
@@ -2286,6 +2354,140 @@ export default function App() {
       unsubscribe();
     };
   }, [isLoggedIn, publicTrackingState.active, salesRealtimeReady]);
+
+  // Cross-device Supabase Realtime subscription for all Total_DB_Logistics tables
+  useEffect(() => {
+    if (!isLoggedIn || publicTrackingState.active || !logisticsRealtimeReady) {
+      return;
+    }
+
+    const unsubscribe = subscribeLogisticsRealtime({
+      onFleetVehicleEvent: (type, incomingVehicle, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setFleetVehicles((prev) => prev.filter((v) => String(v.id || '') !== deletedId));
+          return;
+        }
+        if (!incomingVehicle) return;
+        setFleetVehicles((prev) => {
+          const idx = prev.findIndex((v) => String(v.id || '') === String(incomingVehicle.id || ''));
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingVehicle;
+            return next;
+          }
+          return [...prev, incomingVehicle];
+        });
+      },
+      onMaintenanceEvent: (type, incomingRecord, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setMaintenanceRecords((prev) => prev.filter((m) => String(m.id || '') !== deletedId));
+          return;
+        }
+        if (!incomingRecord) return;
+        setMaintenanceRecords((prev) => {
+          const idx = prev.findIndex((m) => String(m.id || '') === String(incomingRecord.id || ''));
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingRecord;
+            return next;
+          }
+          return [incomingRecord, ...prev];
+        });
+      },
+      onHiredTripEvent: (type, incomingTrip, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setHiredVehicles((prev) => prev.filter((t) => String(t.id || '') !== deletedId));
+          return;
+        }
+        if (!incomingTrip) return;
+        setHiredVehicles((prev) => {
+          const idx = prev.findIndex((t) => String(t.id || '') === String(incomingTrip.id || ''));
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingTrip;
+            return next;
+          }
+          return [incomingTrip, ...prev];
+        });
+      },
+      onPartnerDeductionEvent: (type, incomingDeduction, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setPartnerDepositDeductions((prev) =>
+            prev.filter((d) => String(d.deductionId || '') !== deletedId)
+          );
+          return;
+        }
+        if (!incomingDeduction) return;
+        setPartnerDepositDeductions((prev) => {
+          const idx = prev.findIndex(
+            (d) => String(d.deductionId || '') === String(incomingDeduction.deductionId || '')
+          );
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingDeduction;
+            return next;
+          }
+          return [incomingDeduction, ...prev];
+        });
+      },
+      onPartnerWithdrawalEvent: (type, incomingWithdrawal, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setPartnerDepositWithdrawals((prev) =>
+            prev.filter((w) => String(w.withdrawalId || '') !== deletedId)
+          );
+          return;
+        }
+        if (!incomingWithdrawal) return;
+        setPartnerDepositWithdrawals((prev) => {
+          const idx = prev.findIndex(
+            (w) => String(w.withdrawalId || '') === String(incomingWithdrawal.withdrawalId || '')
+          );
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingWithdrawal;
+            return next;
+          }
+          return [incomingWithdrawal, ...prev];
+        });
+      },
+      onDailyScheduleEvent: (type, incomingSchedule, deletedDate) => {
+        if (type === 'DELETE' && deletedDate) {
+          setDailySchedules((prev) => {
+            if (!prev[deletedDate]) return prev;
+            const next = { ...prev };
+            delete next[deletedDate];
+            return next;
+          });
+          return;
+        }
+        if (!incomingSchedule?.date) return;
+        setDailySchedules((prev) => ({
+          ...prev,
+          [incomingSchedule.date]: incomingSchedule,
+        }));
+      },
+      onScheduleHistoryEvent: (type, incomingEntry, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setRouteScheduleHistory((prev) => prev.filter((h) => String(h.id || '') !== deletedId));
+          return;
+        }
+        if (!incomingEntry) return;
+        setRouteScheduleHistory((prev) => {
+          const idx = prev.findIndex((h) => String(h.id || '') === String(incomingEntry.id || ''));
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingEntry;
+            return next;
+          }
+          return [incomingEntry, ...prev].slice(0, 500);
+        });
+      },
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [isLoggedIn, publicTrackingState.active, logisticsRealtimeReady]);
 
   // Set / Update user password
   const handleUpdateUserPassword = async (email: string, newPass: string): Promise<boolean> => {
@@ -3965,18 +4167,25 @@ export default function App() {
       let fetchedPartnerWithdrawals: PartnerDepositWithdrawal[] | null = null;
 
       try {
-        const [useSupabaseCore, useSupabaseSales] = await Promise.all([
+        const [useSupabaseCore, useSupabaseSales, useSupabaseLogistics] = await Promise.all([
           isSupabaseCorePrimaryActive(),
           isSupabaseSalesPrimaryActive(),
+          isSupabaseLogisticsPrimaryActive(),
         ]);
         setSalesRealtimeReady(useSupabaseSales);
+        setLogisticsRealtimeReady(useSupabaseLogistics);
         const shouldFetchCoreBulkFromSheets =
           !useSupabaseCore ||
           (!useSupabaseSales && canAccessSalesTables && salesId === coreId) ||
-          (canAccessLogisticsTables && logisticsId === coreId);
+          (!useSupabaseLogistics &&
+            (canAccessLogisticsTables || canAccessCallPlanSchedules) &&
+            logisticsId === coreId);
         const shouldFetchSalesBulk = !useSupabaseSales && canAccessSalesTables && salesId !== coreId;
         const shouldFetchLogisticsBulk =
-          canAccessLogisticsTables && logisticsId !== coreId && logisticsId !== salesId;
+          !useSupabaseLogistics &&
+          (canAccessLogisticsTables || canAccessCallPlanSchedules) &&
+          logisticsId !== coreId &&
+          logisticsId !== salesId;
 
         const [
           coreBulk,
@@ -3991,6 +4200,12 @@ export default function App() {
           sbCheckIns,
           sbExpenses,
           sbDeposits,
+          sbHired,
+          sbMaintenance,
+          sbFleet,
+          sbPartnerDeposits,
+          sbDailySchedules,
+          sbRouteHistory,
         ] = await Promise.all([
           shouldFetchCoreBulkFromSheets
             ? fetchAllDataBulk(coreId, sheetsConfig.sheetName)
@@ -4026,6 +4241,24 @@ export default function App() {
           useSupabaseSales && (canAccessSalesTables || canAccessLogisticsTables)
             ? fetchDepositsFromSupabase().catch(() => null)
             : Promise.resolve(null),
+          useSupabaseLogistics && canAccessLogisticsTables
+            ? fetchHiredVehicleTripsFromSupabase().catch(() => null)
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessLogisticsTables
+            ? fetchMaintenanceFromSupabase().catch(() => null)
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessLogisticsTables
+            ? fetchFleetVehiclesFromSupabase().catch(() => null)
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessLogisticsTables
+            ? fetchPartnerDepositDataFromSupabase().catch(() => null)
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessCallPlanSchedules
+            ? fetchDailyRouteSchedulesFromSupabase().catch(() => null)
+            : Promise.resolve(null),
+          useSupabaseLogistics && canAccessCallPlanSchedules
+            ? fetchRouteScheduleHistoryFromSupabase().catch(() => null)
+            : Promise.resolve(null),
         ]);
 
         const salesBulk = salesId === coreId ? coreBulk : salesBulkRaw;
@@ -4036,7 +4269,14 @@ export default function App() {
               ? salesBulk
               : logisticsBulkRaw;
 
-        if (!useSupabaseCore && !useSupabaseSales && !coreBulk && !salesBulk && !logisticsBulk) {
+        if (
+          !useSupabaseCore &&
+          !useSupabaseSales &&
+          !useSupabaseLogistics &&
+          !coreBulk &&
+          !salesBulk &&
+          !logisticsBulk
+        ) {
           throw new Error('Bulk fetch failed or unsupported');
         }
 
@@ -4073,38 +4313,52 @@ export default function App() {
           if (Array.isArray(salesBulk?.deposits)) fetchedDeposits = salesBulk.deposits;
           else if (Array.isArray(coreBulk?.deposits)) fetchedDeposits = coreBulk.deposits;
         }
-        if (canAccessLogisticsTables) {
-          if (Array.isArray(logisticsBulk?.hiredVehicles)) fetchedHired = logisticsBulk.hiredVehicles;
-          else if (Array.isArray(coreBulk?.hiredVehicles)) fetchedHired = coreBulk.hiredVehicles;
-
-          if (Array.isArray(logisticsBulk?.maintenanceRecords)) fetchedMaintenance = logisticsBulk.maintenanceRecords;
-          else if (Array.isArray(coreBulk?.maintenanceRecords)) fetchedMaintenance = coreBulk.maintenanceRecords;
-
-          if (Array.isArray(logisticsBulk?.fleetVehicles)) fetchedFleet = logisticsBulk.fleetVehicles;
-          else if (Array.isArray(coreBulk?.fleetVehicles)) fetchedFleet = coreBulk.fleetVehicles;
-
-          if (Array.isArray(logisticsBulk?.partnerDepositDeductions)) {
-            fetchedPartnerDeductions = logisticsBulk.partnerDepositDeductions;
-          } else if (Array.isArray(coreBulk?.partnerDepositDeductions)) {
-            fetchedPartnerDeductions = coreBulk.partnerDepositDeductions;
+        if (useSupabaseLogistics) {
+          if (Array.isArray(sbHired)) fetchedHired = sbHired;
+          if (Array.isArray(sbMaintenance)) fetchedMaintenance = sbMaintenance;
+          if (Array.isArray(sbFleet)) fetchedFleet = sbFleet;
+          if (sbPartnerDeposits) {
+            fetchedPartnerDeductions = sbPartnerDeposits.deductions;
+            fetchedPartnerWithdrawals = sbPartnerDeposits.withdrawals;
           }
+          if (sbDailySchedules && typeof sbDailySchedules === 'object') {
+            fetchedDaily = sbDailySchedules;
+          }
+          if (Array.isArray(sbRouteHistory)) fetchedHist = sbRouteHistory;
+        } else {
+          if (canAccessLogisticsTables) {
+            if (Array.isArray(logisticsBulk?.hiredVehicles)) fetchedHired = logisticsBulk.hiredVehicles;
+            else if (Array.isArray(coreBulk?.hiredVehicles)) fetchedHired = coreBulk.hiredVehicles;
 
-          if (Array.isArray(logisticsBulk?.partnerDepositWithdrawals)) {
-            fetchedPartnerWithdrawals = logisticsBulk.partnerDepositWithdrawals;
-          } else if (Array.isArray(coreBulk?.partnerDepositWithdrawals)) {
-            fetchedPartnerWithdrawals = coreBulk.partnerDepositWithdrawals;
+            if (Array.isArray(logisticsBulk?.maintenanceRecords)) fetchedMaintenance = logisticsBulk.maintenanceRecords;
+            else if (Array.isArray(coreBulk?.maintenanceRecords)) fetchedMaintenance = coreBulk.maintenanceRecords;
+
+            if (Array.isArray(logisticsBulk?.fleetVehicles)) fetchedFleet = logisticsBulk.fleetVehicles;
+            else if (Array.isArray(coreBulk?.fleetVehicles)) fetchedFleet = coreBulk.fleetVehicles;
+
+            if (Array.isArray(logisticsBulk?.partnerDepositDeductions)) {
+              fetchedPartnerDeductions = logisticsBulk.partnerDepositDeductions;
+            } else if (Array.isArray(coreBulk?.partnerDepositDeductions)) {
+              fetchedPartnerDeductions = coreBulk.partnerDepositDeductions;
+            }
+
+            if (Array.isArray(logisticsBulk?.partnerDepositWithdrawals)) {
+              fetchedPartnerWithdrawals = logisticsBulk.partnerDepositWithdrawals;
+            } else if (Array.isArray(coreBulk?.partnerDepositWithdrawals)) {
+              fetchedPartnerWithdrawals = coreBulk.partnerDepositWithdrawals;
+            }
           }
-        }
-        if (canAccessCallPlanSchedules) {
-          if (logisticsBulk?.dailySchedules && typeof logisticsBulk.dailySchedules === 'object') {
-            fetchedDaily = logisticsBulk.dailySchedules;
-          } else if (coreBulk?.dailySchedules && typeof coreBulk.dailySchedules === 'object') {
-            fetchedDaily = coreBulk.dailySchedules;
-          }
-          if (Array.isArray(logisticsBulk?.routeScheduleHistory)) {
-            fetchedHist = logisticsBulk.routeScheduleHistory;
-          } else if (Array.isArray(coreBulk?.routeScheduleHistory)) {
-            fetchedHist = coreBulk.routeScheduleHistory;
+          if (canAccessCallPlanSchedules) {
+            if (logisticsBulk?.dailySchedules && typeof logisticsBulk.dailySchedules === 'object') {
+              fetchedDaily = logisticsBulk.dailySchedules;
+            } else if (coreBulk?.dailySchedules && typeof coreBulk.dailySchedules === 'object') {
+              fetchedDaily = coreBulk.dailySchedules;
+            }
+            if (Array.isArray(logisticsBulk?.routeScheduleHistory)) {
+              fetchedHist = logisticsBulk.routeScheduleHistory;
+            } else if (Array.isArray(coreBulk?.routeScheduleHistory)) {
+              fetchedHist = coreBulk.routeScheduleHistory;
+            }
           }
         }
       } catch (bulkErr: any) {
