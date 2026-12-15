@@ -82,12 +82,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setDisplayProgress((prev) => {
         if (isSyncComplete) {
           if (prev >= 100) return 100;
-          const jump = Math.max(2, Math.ceil((100 - prev) * 0.35));
+          const jump = Math.max(8, Math.ceil((100 - prev) * 0.55));
           return Math.min(100, prev + jump);
         }
 
         if (prev < targetProgress) {
-          const step = Math.max(1, Math.ceil((targetProgress - prev) * 0.28));
+          const step = Math.max(2, Math.ceil((targetProgress - prev) * 0.42));
           return Math.min(targetProgress, prev + step);
         }
 
@@ -97,7 +97,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         return prev;
       });
-    }, 90);
+    }, 45);
 
     return () => window.clearInterval(timer);
   }, [showLoadingModal, targetProgress, creepCap, isSyncComplete]);
@@ -119,9 +119,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     // Immediately show the loading progress window as soon as the user clicks Login
     setIsSaving(true);
     setIsSyncComplete(false);
-    setDisplayProgress(4);
-    setTargetProgress(14);
-    setCreepCap(24);
+    setDisplayProgress(12);
+    setTargetProgress(28);
+    setCreepCap(40);
     setSyncStatusText('กำลังตรวจสอบอีเมลและรหัสผ่าน...');
     setShowLoadingModal(true);
 
@@ -144,10 +144,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       return;
     }
 
-    // Credentials verified -> advance smoothly into full database sync
-    setTargetProgress((prev) => Math.max(prev, 30));
-    setCreepCap(46);
-    setSyncStatusText('ยืนยันตัวตนสำเร็จ กำลังเชื่อมต่อฐานข้อมูล...');
+    // Credentials verified -> enter fast post-login workspace bootstrap
+    setTargetProgress((prev) => Math.max(prev, 55));
+    setCreepCap(72);
+    setSyncStatusText('ยืนยันตัวตนสำเร็จ กำลังเตรียมหน้าจอการทำงาน...');
 
     try {
       if (onPerformFullSync) {
@@ -156,10 +156,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           onProgress: (msg, percent) => {
             if (msg) setSyncStatusText(msg);
             if (percent !== undefined && Number.isFinite(percent)) {
-              // Map 0..100 sync progress monotonically into 32..95 so the bar never jumps backward
-              const mapped = Math.min(95, Math.max(32, Math.round(30 + percent * 0.65)));
+              // Map 0..100 sync progress monotonically into 55..96 so the bar never jumps backward
+              const mapped = Math.min(96, Math.max(55, Math.round(50 + percent * 0.46)));
               setTargetProgress((prev) => Math.max(prev, mapped));
-              setCreepCap((prev) => Math.max(prev, Math.min(96, mapped + 8)));
+              setCreepCap((prev) => Math.max(prev, Math.min(98, mapped + 6)));
             }
           },
         });
@@ -172,12 +172,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setCreepCap(100);
     setDisplayProgress(100);
     setIsSyncComplete(true);
-    setSyncStatusText('โหลดข้อมูลเสร็จสมบูรณ์ พร้อมเข้าสู่ระบบแล้ว');
+    setSyncStatusText('เข้าสู่ระบบพร้อมใช้งานแล้ว');
     setIsSaving(false);
 
     completeTimerRef.current = window.setTimeout(() => {
       onLoginComplete();
-    }, 650);
+    }, 120);
   };
 
   const clampedPercent = Math.min(100, Math.max(0, Math.round(displayProgress)));

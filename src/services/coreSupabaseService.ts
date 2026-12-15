@@ -128,7 +128,7 @@ export interface SupabaseCoreReadyState {
   error?: string;
 }
 
-const READY_CACHE_TTL_MS = 30_000;
+const READY_CACHE_TTL_MS = 5 * 60_000;
 let cachedCoreReady: SupabaseCoreReadyState | null = null;
 let inFlightCoreCheck: Promise<SupabaseCoreReadyState> | null = null;
 

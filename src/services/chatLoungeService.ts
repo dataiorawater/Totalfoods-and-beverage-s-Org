@@ -926,12 +926,33 @@ export async function fetchActiveMusicQueue(): Promise<ChatMusicQueueItem[]> {
     .from('chat_music_queue')
     .select('*')
     .eq('room_id', CHAT_LOUNGE_ROOM_ID)
-    .in('status', ['playing', 'queued'])
+    .eq('status', 'queued')
     .order('created_at', { ascending: true })
-    .limit(50);
+    .limit(200);
 
   if (error) throw error;
   return (data || []) as ChatMusicQueueItem[];
+}
+
+async function cleanupOrphanedPlayingRows(keepQueueId?: string | null): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+
+  try {
+    let query = supabase
+      .from('chat_music_queue')
+      .update({ status: 'played' })
+      .eq('room_id', CHAT_LOUNGE_ROOM_ID)
+      .eq('status', 'playing');
+
+    if (keepQueueId) {
+      query = query.neq('id', keepQueueId);
+    }
+
+    await query;
+  } catch {
+    // non-fatal background hygiene
+  }
 }
 
 export async function upsertRoomPlayerState(
@@ -988,6 +1009,7 @@ export async function enqueueYouTubeTrack(params: {
   const item = data as ChatMusicQueueItem;
 
   if (params.startImmediately) {
+    void cleanupOrphanedPlayingRows(item.id);
     const nextRoomState = await upsertRoomPlayerState({
       current_queue_id: item.id,
       current_video_id: item.video_id,
@@ -1128,6 +1150,8 @@ export async function advanceToNextQueuedTrack(params: {
       continue;
     }
 
+    void cleanupOrphanedPlayingRows(promoted.id);
+
     return upsertRoomPlayerState({
       current_queue_id: promoted.id,
       current_video_id: promoted.video_id,
@@ -1141,6 +1165,8 @@ export async function advanceToNextQueuedTrack(params: {
       updated_by: params.updatedBy,
     });
   }
+
+  void cleanupOrphanedPlayingRows(null);
 
   return upsertRoomPlayerState({
     current_queue_id: null,
@@ -1178,6 +1204,8 @@ export async function jumpToQueuedTrack(params: {
     .update({ status: 'playing' })
     .eq('id', params.targetTrack.id)
     .eq('room_id', CHAT_LOUNGE_ROOM_ID);
+
+  void cleanupOrphanedPlayingRows(params.targetTrack.id);
 
   return upsertRoomPlayerState({
     current_queue_id: params.targetTrack.id,

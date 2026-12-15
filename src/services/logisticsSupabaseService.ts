@@ -132,7 +132,7 @@ export interface SupabaseLogisticsReadyState {
 }
 
 const LOGISTICS_ACTIVATED_STORAGE_KEY = 'iora_supabase_logistics_activated';
-const READY_CACHE_TTL_MS = 30_000;
+const READY_CACHE_TTL_MS = 5 * 60_000;
 let cachedLogisticsReady: SupabaseLogisticsReadyState | null = null;
 let inFlightLogisticsCheck: Promise<SupabaseLogisticsReadyState> | null = null;
 

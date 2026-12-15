@@ -664,6 +664,7 @@ export default function App() {
 
   // Single-session (concurrent login) state — no midnight auto-logout
   const serverClockOffsetRef = useRef<number>(0);
+  const serverClockSyncedAtRef = useRef<number>(0);
   const pendingLoginUserRef = useRef<StaffUser | null>(null);
   const pendingLoginSessionRef = useRef<ActiveLoginSession | null>(null);
   const concurrentLogoutInProgressRef = useRef<boolean>(false);
@@ -1733,11 +1734,43 @@ export default function App() {
     }
   }, [showToast]);
 
-  
+  // Live refs so sync callbacks stay stable across user/data updates without triggering duplicate syncs
+  const currentUserRef = useRef<StaffUser | null>(currentUser);
+  const roleListRef = useRef<RoleDefinition[]>(roleList);
+  const staffListRef = useRef<StaffUser[]>(staffList);
+  const productsRef = useRef<Product[]>(products);
+  const inFlightLoadRef = useRef<Promise<{ success: boolean; message: string }> | null>(null);
+  const lastLoginSyncTsRef = useRef<number>(0);
+  currentUserRef.current = currentUser;
+  roleListRef.current = roleList;
+  staffListRef.current = staffList;
+  productsRef.current = products;
 
-  // Master function: Load all data from database (Google Sheets)
+  // Lightweight pre-warm on Login screen: ONLY non-sensitive readiness flags & server clock (zero PII / business data)
+  useEffect(() => {
+    if (isLoggedIn || publicTrackingState.active) {
+      return;
+    }
+    void Promise.allSettled([
+      isSupabaseCorePrimaryActive(),
+      isSupabaseSalesPrimaryActive(),
+      isSupabaseLogisticsPrimaryActive(),
+      isSupabaseOnlineOpsPrimaryActive(),
+      fetchAuthoritativeServerTime(1500).then((serverTime) => {
+        if (serverTime) {
+          serverClockOffsetRef.current = serverTime.clockOffsetMs;
+          serverClockSyncedAtRef.current = Date.now();
+        }
+      }),
+    ]);
+  }, [isLoggedIn, publicTrackingState.active]);
+
+  // Master function: Load all data from database (Supabase primary / Google Sheets fallback)
   const loadAllDataFromDatabase = useCallback(async (options?: {
     isLogin?: boolean;
+    userOverride?: StaffUser | null;
+    rolesOverride?: RoleDefinition[];
+    force?: boolean;
     onProgress?: (message: string, progressPercent?: number) => void;
   }): Promise<{ success: boolean; message: string }> => {
     if (!sheetsConfig?.spreadsheetId) {
@@ -1745,504 +1778,605 @@ export default function App() {
       return { success: true, message: 'Offline mode active' };
     }
 
-    setIsLoadingData(true);
-    options?.onProgress?.('กำลังเชื่อมต่อฐานข้อมูล Google Sheets...', 15);
+    if (options?.isLogin) {
+      lastLoginSyncTsRef.current = Date.now();
+    }
 
-    try {
-      options?.onProgress?.('กำลังดึงข้อมูลตามสิทธิ์การใช้งานจากฐานข้อมูล...', 35);
+    // Deduplicate concurrent sync calls unless explicitly forced
+    if (!options?.force && inFlightLoadRef.current) {
+      options?.onProgress?.('กำลังซิงก์ข้อมูลล่าสุด...', 60);
+      const existingResult = await inFlightLoadRef.current;
+      options?.onProgress?.('ข้อมูลทั้งหมดพร้อมใช้งานเรียบร้อยแล้ว!', 100);
+      return existingResult;
+    }
 
-      const coreId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
-      const salesId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
-      const logisticsId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
-      const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
-
-      const canAccessSalesTables =
-        Boolean(options?.isLogin) ||
-        !currentUser ||
-        hasAnyPermission(
-          currentUser,
-          [
-            'dashboard:view',
-            'orders:view',
-            'logistics:view',
-            'customers:view',
-            'checkin:view',
-            'expenses:view',
-            'hired_vehicles:view',
-          ],
-          roleList
-        );
-      const canAccessLogisticsTables =
-        Boolean(options?.isLogin) ||
-        !currentUser ||
-        hasAnyPermission(
-          currentUser,
-          [
-            'logistics_dashboard:view',
-            'logistics:view',
-            'fleet_vehicles:view',
-            'deposits:view',
-            'hired_vehicles:view',
-            'hired_transfer_slips:view',
-            'maintenance:view',
-            'driver_jobs:view',
-          ],
-          roleList
-        );
-      const canAccessCallPlanSchedules =
-        canAccessLogisticsTables ||
-        hasPermission(currentUser, 'customers:view', roleList);
-
-      // 2. Domain-aware parallel bulk fetch (fetches distinct domain workbooks concurrently, skipping unauthorized domains)
-      let sheetOrders: Order[] | null = null;
-      let sheetUsers: StaffUser[] | null = null;
-      let sheetRoles: RoleDefinition[] | null = null;
-      let sheetProducts: Product[] | null = null;
-      let sheetCustomers: Customer[] | null = null;
-      let sheetRoutes: Route[] | null = null;
-      let sheetCheckIns: StoreCheckIn[] | null = null;
-      let sheetExpenses: Expense[] | null = null;
-      let sheetDeposits: DepositRecord[] | null = null;
-      let sheetHiredVehicles: HiredVehicleTripRecord[] | null = null;
-      let sheetMaintenance: VehicleMaintenanceRecord[] | null = null;
-      let sheetFleetVehicles: FleetVehicle[] | null = null;
-      let sheetDailySchedules: Record<string, DailyRouteSchedule> | null = null;
-      let sheetRouteHistory: RouteScheduleHistoryEntry[] | null = null;
-      let sheetPartnerDepositDeductions: PartnerDepositDeduction[] | null = null;
-      let sheetPartnerDepositWithdrawals: PartnerDepositWithdrawal[] | null = null;
-
-      let useSupabaseOnlineOps = false;
+    const runSync = async (): Promise<{ success: boolean; message: string }> => {
+      setIsLoadingData(true);
+      options?.onProgress?.('กำลังเชื่อมต่อฐานข้อมูล...', 20);
 
       try {
-        const [useSupabaseCore, useSupabaseSales, useSupabaseLogistics, onlineOpsActive] =
-          await Promise.all([
-            isSupabaseCorePrimaryActive(),
-            isSupabaseSalesPrimaryActive(),
-            isSupabaseLogisticsPrimaryActive(),
-            isSupabaseOnlineOpsPrimaryActive(),
-          ]);
-        useSupabaseOnlineOps = onlineOpsActive;
-        setSalesRealtimeReady(useSupabaseSales);
-        setLogisticsRealtimeReady(useSupabaseLogistics);
-        const shouldFetchCoreBulkFromSheets =
-          !useSupabaseCore ||
-          (!useSupabaseSales && canAccessSalesTables && salesId === coreId) ||
-          (!useSupabaseLogistics &&
+        options?.onProgress?.('กำลังดึงข้อมูลตามสิทธิ์การใช้งานจากฐานข้อมูล...', 40);
+
+        const coreId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
+        const salesId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
+        const logisticsId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+        const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+
+        const effectiveUser =
+          options?.userOverride || pendingLoginUserRef.current || currentUserRef.current;
+        const effectiveRoles =
+          options?.rolesOverride && options.rolesOverride.length > 0
+            ? options.rolesOverride
+            : roleListRef.current;
+        const hasKnownRole =
+          !effectiveUser || effectiveRoles.some((r) => r.id === effectiveUser.role);
+
+        const canAccessSalesTables =
+          !effectiveUser ||
+          !hasKnownRole ||
+          hasAnyPermission(
+            effectiveUser,
+            [
+              'dashboard:view',
+              'orders:view',
+              'logistics:view',
+              'customers:view',
+              'checkin:view',
+              'expenses:view',
+              'hired_vehicles:view',
+            ],
+            effectiveRoles
+          );
+        const canAccessLogisticsTables =
+          !effectiveUser ||
+          !hasKnownRole ||
+          hasAnyPermission(
+            effectiveUser,
+            [
+              'logistics_dashboard:view',
+              'logistics:view',
+              'fleet_vehicles:view',
+              'deposits:view',
+              'hired_vehicles:view',
+              'hired_transfer_slips:view',
+              'maintenance:view',
+              'driver_jobs:view',
+            ],
+            effectiveRoles
+          );
+        const canAccessCallPlanSchedules =
+          canAccessLogisticsTables ||
+          hasPermission(effectiveUser, 'customers:view', effectiveRoles);
+
+        // 2. Domain-aware parallel bulk fetch (fetches distinct domains concurrently, strictly scoped to user permissions)
+        let sheetOrders: Order[] | null = null;
+        let sheetUsers: StaffUser[] | null = null;
+        let sheetRoles: RoleDefinition[] | null = null;
+        let sheetProducts: Product[] | null = null;
+        let sheetCustomers: Customer[] | null = null;
+        let sheetRoutes: Route[] | null = null;
+        let sheetCheckIns: StoreCheckIn[] | null = null;
+        let sheetExpenses: Expense[] | null = null;
+        let sheetDeposits: DepositRecord[] | null = null;
+        let sheetHiredVehicles: HiredVehicleTripRecord[] | null = null;
+        let sheetMaintenance: VehicleMaintenanceRecord[] | null = null;
+        let sheetFleetVehicles: FleetVehicle[] | null = null;
+        let sheetDailySchedules: Record<string, DailyRouteSchedule> | null = null;
+        let sheetRouteHistory: RouteScheduleHistoryEntry[] | null = null;
+        let sheetPartnerDepositDeductions: PartnerDepositDeduction[] | null = null;
+        let sheetPartnerDepositWithdrawals: PartnerDepositWithdrawal[] | null = null;
+        let sheetOnlinePlanRows: any[] | null = null;
+
+        let useSupabaseOnlineOps = false;
+        const isCurrentlySalesMotocycle = effectiveUser?.role === 'sales_motorcycle';
+
+        try {
+          const [useSupabaseCore, useSupabaseSales, useSupabaseLogistics, onlineOpsActive] =
+            await Promise.all([
+              isSupabaseCorePrimaryActive(),
+              isSupabaseSalesPrimaryActive(),
+              isSupabaseLogisticsPrimaryActive(),
+              isSupabaseOnlineOpsPrimaryActive(),
+            ]);
+          useSupabaseOnlineOps = onlineOpsActive;
+          setSalesRealtimeReady(useSupabaseSales);
+          setLogisticsRealtimeReady(useSupabaseLogistics);
+          const shouldFetchCoreBulkFromSheets =
+            !useSupabaseCore ||
+            (!useSupabaseSales && canAccessSalesTables && salesId === coreId) ||
+            (!useSupabaseLogistics &&
+              (canAccessLogisticsTables || canAccessCallPlanSchedules) &&
+              logisticsId === coreId);
+          const shouldFetchSalesBulk = !useSupabaseSales && canAccessSalesTables && salesId !== coreId;
+          const shouldFetchLogisticsBulk =
+            !useSupabaseLogistics &&
             (canAccessLogisticsTables || canAccessCallPlanSchedules) &&
-            logisticsId === coreId);
-        const shouldFetchSalesBulk = !useSupabaseSales && canAccessSalesTables && salesId !== coreId;
-        const shouldFetchLogisticsBulk =
-          !useSupabaseLogistics &&
-          (canAccessLogisticsTables || canAccessCallPlanSchedules) &&
-          logisticsId !== coreId &&
-          logisticsId !== salesId;
+            logisticsId !== coreId &&
+            logisticsId !== salesId;
+          const shouldFetchOnlinePlanInStep2 =
+            canAccessSalesTables && (Boolean(onlineOpsId) || useSupabaseOnlineOps);
+
+          const [
+            coreBulkRes,
+            salesBulkRes,
+            logisticsBulkRes,
+            sbUsersRes,
+            sbRolesRes,
+            sbProductsRes,
+            sbRoutesRes,
+            sbOrdersRes,
+            sbCustomersRes,
+            sbCheckInsRes,
+            sbExpensesRes,
+            sbDepositsRes,
+            sbHiredRes,
+            sbMaintenanceRes,
+            sbFleetRes,
+            sbPartnerDepositsRes,
+            sbDailySchedulesRes,
+            sbRouteHistoryRes,
+            onlinePlanStep2Res,
+          ] = await Promise.allSettled([
+            shouldFetchCoreBulkFromSheets
+              ? fetchAllDataBulk(coreId, sheetsConfig.sheetName)
+              : Promise.resolve(null),
+            shouldFetchSalesBulk
+              ? fetchAllDataBulk(salesId, sheetsConfig.sheetName)
+              : Promise.resolve(null),
+            shouldFetchLogisticsBulk
+              ? fetchAllDataBulk(logisticsId)
+              : Promise.resolve(null),
+            useSupabaseCore ? fetchUsersFromSupabase() : Promise.resolve(null),
+            useSupabaseCore ? fetchRolesFromSupabase() : Promise.resolve(null),
+            useSupabaseCore ? fetchProductsFromSupabase() : Promise.resolve(null),
+            useSupabaseCore ? fetchRoutesFromSupabase() : Promise.resolve(null),
+            useSupabaseSales && canAccessSalesTables && !isCurrentlySalesMotocycle
+              ? fetchOrdersFromSupabase()
+              : Promise.resolve(null),
+            useSupabaseSales && canAccessSalesTables ? fetchCustomersFromSupabase() : Promise.resolve(null),
+            useSupabaseSales && canAccessSalesTables ? fetchCheckInsFromSupabase() : Promise.resolve(null),
+            useSupabaseSales && canAccessSalesTables ? fetchExpensesFromSupabase() : Promise.resolve(null),
+            useSupabaseSales && (canAccessSalesTables || canAccessLogisticsTables)
+              ? fetchDepositsFromSupabase()
+              : Promise.resolve(null),
+            useSupabaseLogistics && canAccessLogisticsTables
+              ? fetchHiredVehicleTripsFromSupabase()
+              : Promise.resolve(null),
+            useSupabaseLogistics && canAccessLogisticsTables
+              ? fetchMaintenanceFromSupabase()
+              : Promise.resolve(null),
+            useSupabaseLogistics && canAccessLogisticsTables
+              ? fetchFleetVehiclesFromSupabase()
+              : Promise.resolve(null),
+            useSupabaseLogistics && canAccessLogisticsTables
+              ? fetchPartnerDepositDataFromSupabase()
+              : Promise.resolve(null),
+            useSupabaseLogistics && canAccessCallPlanSchedules
+              ? fetchDailyRouteSchedulesFromSupabase()
+              : Promise.resolve(null),
+            useSupabaseLogistics && canAccessCallPlanSchedules
+              ? fetchRouteScheduleHistoryFromSupabase()
+              : Promise.resolve(null),
+            shouldFetchOnlinePlanInStep2
+              ? fetchAllDeliveryPlansFromSheet(onlineOpsId)
+              : Promise.resolve(null),
+          ]);
+
+          if (onlinePlanStep2Res.status === 'fulfilled' && Array.isArray(onlinePlanStep2Res.value)) {
+            sheetOnlinePlanRows = onlinePlanStep2Res.value;
+          }
+
+          const coreBulk = coreBulkRes.status === 'fulfilled' ? coreBulkRes.value : null;
+          const salesBulk =
+            salesId === coreId
+              ? coreBulk
+              : salesBulkRes.status === 'fulfilled'
+                ? salesBulkRes.value
+                : null;
+          const logisticsBulk =
+            logisticsId === coreId
+              ? coreBulk
+              : logisticsId === salesId
+                ? salesBulk
+                : logisticsBulkRes.status === 'fulfilled'
+                  ? logisticsBulkRes.value
+                  : null;
+
+          // Core Master tables (Supabase primary when migrated; Google Sheets fallback otherwise)
+          if (useSupabaseCore) {
+            if (sbUsersRes.status === 'fulfilled' && Array.isArray(sbUsersRes.value)) {
+              sheetUsers = sbUsersRes.value;
+            }
+            if (sbRolesRes.status === 'fulfilled' && Array.isArray(sbRolesRes.value)) {
+              sheetRoles = sbRolesRes.value;
+            }
+            if (sbProductsRes.status === 'fulfilled' && Array.isArray(sbProductsRes.value)) {
+              sheetProducts = sbProductsRes.value;
+            }
+            if (sbRoutesRes.status === 'fulfilled' && Array.isArray(sbRoutesRes.value)) {
+              sheetRoutes = sbRoutesRes.value;
+            }
+          } else if (coreBulk) {
+            if (coreBulk.hasUsers) sheetUsers = coreBulk.users;
+            if (Array.isArray(coreBulk.roles)) sheetRoles = coreBulk.roles;
+            if (coreBulk.hasProducts) sheetProducts = coreBulk.products;
+            if (coreBulk.hasRoutes) sheetRoutes = coreBulk.routes;
+          }
+
+          // Sales DB tables (Supabase primary when migrated; Google Sheets fallback otherwise)
+          if (useSupabaseSales) {
+            if (sbOrdersRes.status === 'fulfilled' && Array.isArray(sbOrdersRes.value)) {
+              sheetOrders = sbOrdersRes.value;
+            }
+            if (sbCustomersRes.status === 'fulfilled' && Array.isArray(sbCustomersRes.value)) {
+              sheetCustomers = sbCustomersRes.value;
+            }
+            if (sbCheckInsRes.status === 'fulfilled' && Array.isArray(sbCheckInsRes.value)) {
+              sheetCheckIns = sbCheckInsRes.value;
+            }
+            if (sbExpensesRes.status === 'fulfilled' && Array.isArray(sbExpensesRes.value)) {
+              sheetExpenses = sbExpensesRes.value;
+            }
+            if (sbDepositsRes.status === 'fulfilled' && Array.isArray(sbDepositsRes.value)) {
+              sheetDeposits = sbDepositsRes.value;
+            }
+          } else if (canAccessSalesTables) {
+            if (salesBulk?.hasOrders) sheetOrders = salesBulk.orders;
+            else if (coreBulk?.hasOrders) sheetOrders = coreBulk.orders;
+
+            if (salesBulk?.hasCustomers) sheetCustomers = salesBulk.customers;
+            else if (coreBulk?.hasCustomers) sheetCustomers = coreBulk.customers;
+
+            if (Array.isArray(salesBulk?.checkIns)) sheetCheckIns = salesBulk.checkIns;
+            else if (Array.isArray(coreBulk?.checkIns)) sheetCheckIns = coreBulk.checkIns;
+
+            if (Array.isArray(salesBulk?.expenses)) sheetExpenses = salesBulk.expenses;
+            else if (Array.isArray(coreBulk?.expenses)) sheetExpenses = coreBulk.expenses;
+
+            if (Array.isArray(salesBulk?.deposits)) sheetDeposits = salesBulk.deposits;
+            else if (Array.isArray(coreBulk?.deposits)) sheetDeposits = coreBulk.deposits;
+          }
+
+          // Logistics DB tables (Supabase primary when migrated; Google Sheets fallback otherwise)
+          if (useSupabaseLogistics) {
+            if (sbHiredRes.status === 'fulfilled' && Array.isArray(sbHiredRes.value)) {
+              sheetHiredVehicles = sbHiredRes.value;
+            }
+            if (sbMaintenanceRes.status === 'fulfilled' && Array.isArray(sbMaintenanceRes.value)) {
+              sheetMaintenance = sbMaintenanceRes.value;
+            }
+            if (sbFleetRes.status === 'fulfilled' && Array.isArray(sbFleetRes.value)) {
+              sheetFleetVehicles = sbFleetRes.value;
+            }
+            if (sbPartnerDepositsRes.status === 'fulfilled' && sbPartnerDepositsRes.value) {
+              sheetPartnerDepositDeductions = sbPartnerDepositsRes.value.deductions;
+              sheetPartnerDepositWithdrawals = sbPartnerDepositsRes.value.withdrawals;
+            }
+            if (
+              sbDailySchedulesRes.status === 'fulfilled' &&
+              sbDailySchedulesRes.value &&
+              typeof sbDailySchedulesRes.value === 'object'
+            ) {
+              sheetDailySchedules = sbDailySchedulesRes.value;
+            }
+            if (sbRouteHistoryRes.status === 'fulfilled' && Array.isArray(sbRouteHistoryRes.value)) {
+              sheetRouteHistory = sbRouteHistoryRes.value;
+            }
+          } else {
+            if (canAccessLogisticsTables) {
+              if (Array.isArray(logisticsBulk?.hiredVehicles)) sheetHiredVehicles = logisticsBulk.hiredVehicles;
+              else if (Array.isArray(coreBulk?.hiredVehicles)) sheetHiredVehicles = coreBulk.hiredVehicles;
+
+              if (Array.isArray(logisticsBulk?.maintenanceRecords)) sheetMaintenance = logisticsBulk.maintenanceRecords;
+              else if (Array.isArray(coreBulk?.maintenanceRecords)) sheetMaintenance = coreBulk.maintenanceRecords;
+
+              if (Array.isArray(logisticsBulk?.fleetVehicles)) sheetFleetVehicles = logisticsBulk.fleetVehicles;
+              else if (Array.isArray(coreBulk?.fleetVehicles)) sheetFleetVehicles = coreBulk.fleetVehicles;
+
+              if (Array.isArray(logisticsBulk?.partnerDepositDeductions)) {
+                sheetPartnerDepositDeductions = logisticsBulk.partnerDepositDeductions;
+              } else if (Array.isArray(coreBulk?.partnerDepositDeductions)) {
+                sheetPartnerDepositDeductions = coreBulk.partnerDepositDeductions;
+              }
+
+              if (Array.isArray(logisticsBulk?.partnerDepositWithdrawals)) {
+                sheetPartnerDepositWithdrawals = logisticsBulk.partnerDepositWithdrawals;
+              } else if (Array.isArray(coreBulk?.partnerDepositWithdrawals)) {
+                sheetPartnerDepositWithdrawals = coreBulk.partnerDepositWithdrawals;
+              }
+            }
+
+            if (canAccessCallPlanSchedules) {
+              if (logisticsBulk?.dailySchedules && typeof logisticsBulk.dailySchedules === 'object') {
+                sheetDailySchedules = logisticsBulk.dailySchedules;
+              } else if (coreBulk?.dailySchedules && typeof coreBulk.dailySchedules === 'object') {
+                sheetDailySchedules = coreBulk.dailySchedules;
+              }
+
+              if (Array.isArray(logisticsBulk?.routeScheduleHistory)) {
+                sheetRouteHistory = logisticsBulk.routeScheduleHistory;
+              } else if (Array.isArray(coreBulk?.routeScheduleHistory)) {
+                sheetRouteHistory = coreBulk.routeScheduleHistory;
+              }
+            }
+          }
+        } catch (bulkErr: any) {
+          console.warn('Bulk fetch not supported or failed, falling back to parallel fetch:', bulkErr?.message || bulkErr);
+        }
+
+        options?.onProgress?.('กำลังตรวจสอบและอัปเดตข้อมูล...', 70);
+
+        // 3. Fallback: fetch any remaining tables missing from Step 2 in parallel
+        const needsOrders = canAccessSalesTables && !isCurrentlySalesMotocycle && !sheetOrders;
+        const needsOnlinePlanForSales =
+          canAccessSalesTables &&
+          !sheetOnlinePlanRows &&
+          (Boolean(onlineOpsId) || useSupabaseOnlineOps);
+        const needsUsers = !sheetUsers;
+        const needsRoles = !sheetRoles;
+        const needsProducts = !sheetProducts;
+        const needsCustomers = canAccessSalesTables && !sheetCustomers;
+        const needsRoutes = !sheetRoutes;
+        const needsCheckIns = canAccessSalesTables && !sheetCheckIns;
+        const needsExpenses = canAccessSalesTables && !sheetExpenses;
+        const needsDeposits = (canAccessSalesTables || canAccessLogisticsTables) && !sheetDeposits;
+        const needsHiredVehicles = canAccessLogisticsTables && !sheetHiredVehicles;
+        const needsMaintenance = canAccessLogisticsTables && !sheetMaintenance;
+        const needsFleetVehicles = canAccessLogisticsTables && !sheetFleetVehicles;
+        const needsDailySchedules = canAccessCallPlanSchedules && !sheetDailySchedules;
+        const needsRouteHistory = canAccessCallPlanSchedules && !sheetRouteHistory;
+        const needsPartnerDeposits =
+          canAccessLogisticsTables &&
+          (!sheetPartnerDepositDeductions || !sheetPartnerDepositWithdrawals);
 
         const [
-          coreBulkRes,
-          salesBulkRes,
-          logisticsBulkRes,
-          sbUsersRes,
-          sbRolesRes,
-          sbProductsRes,
-          sbRoutesRes,
-          sbOrdersRes,
-          sbCustomersRes,
-          sbCheckInsRes,
-          sbExpensesRes,
-          sbDepositsRes,
-          sbHiredRes,
-          sbMaintenanceRes,
-          sbFleetRes,
-          sbPartnerDepositsRes,
-          sbDailySchedulesRes,
-          sbRouteHistoryRes,
+          ordersRes,
+          onlinePlanRes,
+          usersRes,
+          rolesRes,
+          productsRes,
+          customersRes,
+          routesRes,
+          checkInsRes,
+          expensesRes,
+          depositsRes,
+          hiredRes,
+          mntRes,
+          fleetRes,
+          dailySchedulesRes,
+          routeHistoryRes,
+          partnerDepositsRes,
         ] = await Promise.allSettled([
-          shouldFetchCoreBulkFromSheets
-            ? fetchAllDataBulk(coreId, sheetsConfig.sheetName)
-            : Promise.resolve(null),
-          shouldFetchSalesBulk
-            ? fetchAllDataBulk(salesId, sheetsConfig.sheetName)
-            : Promise.resolve(null),
-          shouldFetchLogisticsBulk
-            ? fetchAllDataBulk(logisticsId)
-            : Promise.resolve(null),
-          useSupabaseCore ? fetchUsersFromSupabase() : Promise.resolve(null),
-          useSupabaseCore ? fetchRolesFromSupabase() : Promise.resolve(null),
-          useSupabaseCore ? fetchProductsFromSupabase() : Promise.resolve(null),
-          useSupabaseCore ? fetchRoutesFromSupabase() : Promise.resolve(null),
-          useSupabaseSales && canAccessSalesTables ? fetchOrdersFromSupabase() : Promise.resolve(null),
-          useSupabaseSales && canAccessSalesTables ? fetchCustomersFromSupabase() : Promise.resolve(null),
-          useSupabaseSales && canAccessSalesTables ? fetchCheckInsFromSupabase() : Promise.resolve(null),
-          useSupabaseSales && canAccessSalesTables ? fetchExpensesFromSupabase() : Promise.resolve(null),
-          useSupabaseSales && (canAccessSalesTables || canAccessLogisticsTables)
-            ? fetchDepositsFromSupabase()
-            : Promise.resolve(null),
-          useSupabaseLogistics && canAccessLogisticsTables
-            ? fetchHiredVehicleTripsFromSupabase()
-            : Promise.resolve(null),
-          useSupabaseLogistics && canAccessLogisticsTables
-            ? fetchMaintenanceFromSupabase()
-            : Promise.resolve(null),
-          useSupabaseLogistics && canAccessLogisticsTables
-            ? fetchFleetVehiclesFromSupabase()
-            : Promise.resolve(null),
-          useSupabaseLogistics && canAccessLogisticsTables
-            ? fetchPartnerDepositDataFromSupabase()
-            : Promise.resolve(null),
-          useSupabaseLogistics && canAccessCallPlanSchedules
-            ? fetchDailyRouteSchedulesFromSupabase()
-            : Promise.resolve(null),
-          useSupabaseLogistics && canAccessCallPlanSchedules
-            ? fetchRouteScheduleHistoryFromSupabase()
-            : Promise.resolve(null),
+          needsOrders ? fetchOrdersFromSheet(sheetsConfig) : Promise.resolve(sheetOrders),
+          needsOnlinePlanForSales
+            ? fetchAllDeliveryPlansFromSheet(onlineOpsId)
+            : Promise.resolve(sheetOnlinePlanRows),
+          needsUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(sheetUsers),
+          needsRoles ? fetchRolesFromSheets(coreId) : Promise.resolve(sheetRoles),
+          needsProducts ? fetchProductsFromSheet(coreId) : Promise.resolve(sheetProducts),
+          needsCustomers ? fetchCustomersFromSheet(salesId) : Promise.resolve(sheetCustomers),
+          needsRoutes ? fetchRoutesFromSheet(coreId) : Promise.resolve(sheetRoutes),
+          needsCheckIns ? fetchCheckInsFromSheet(salesId) : Promise.resolve(sheetCheckIns),
+          needsExpenses ? fetchExpensesFromSheet(salesId) : Promise.resolve(sheetExpenses),
+          needsDeposits ? fetchDepositsFromSheet(salesId) : Promise.resolve(sheetDeposits),
+          needsHiredVehicles ? fetchHiredVehicleTripsFromSheet(logisticsId) : Promise.resolve(sheetHiredVehicles),
+          needsMaintenance ? fetchMaintenanceFromSheet(logisticsId) : Promise.resolve(sheetMaintenance),
+          needsFleetVehicles ? fetchFleetVehiclesFromSheet(logisticsId) : Promise.resolve(sheetFleetVehicles),
+          needsDailySchedules ? fetchDailyRouteSchedulesFromSheet(logisticsId) : Promise.resolve(sheetDailySchedules),
+          needsRouteHistory ? fetchRouteScheduleHistoryFromSheet(logisticsId) : Promise.resolve(sheetRouteHistory),
+          needsPartnerDeposits
+            ? fetchPartnerDepositDataFromSheet(logisticsId)
+            : Promise.resolve({
+                vehicles: [],
+                deductions: sheetPartnerDepositDeductions || [],
+                withdrawals: sheetPartnerDepositWithdrawals || [],
+              }),
         ]);
 
-        const coreBulk = coreBulkRes.status === 'fulfilled' ? coreBulkRes.value : null;
-        const salesBulk =
-          salesId === coreId
-            ? coreBulk
-            : salesBulkRes.status === 'fulfilled'
-              ? salesBulkRes.value
-              : null;
-        const logisticsBulk =
-          logisticsId === coreId
-            ? coreBulk
-            : logisticsId === salesId
-              ? salesBulk
-              : logisticsBulkRes.status === 'fulfilled'
-                ? logisticsBulkRes.value
-                : null;
+        options?.onProgress?.('กำลังประมวลผลข้อมูลและเตรียมระบบ...', 88);
 
-        // Core Master tables (Supabase primary when migrated; Google Sheets fallback otherwise)
-        if (useSupabaseCore) {
-          if (sbUsersRes.status === 'fulfilled' && Array.isArray(sbUsersRes.value)) {
-            sheetUsers = sbUsersRes.value;
-          }
-          if (sbRolesRes.status === 'fulfilled' && Array.isArray(sbRolesRes.value)) {
-            sheetRoles = sbRolesRes.value;
-          }
-          if (sbProductsRes.status === 'fulfilled' && Array.isArray(sbProductsRes.value)) {
-            sheetProducts = sbProductsRes.value;
-          }
-          if (sbRoutesRes.status === 'fulfilled' && Array.isArray(sbRoutesRes.value)) {
-            sheetRoutes = sbRoutesRes.value;
-          }
-        } else if (coreBulk) {
-          if (coreBulk.hasUsers) sheetUsers = coreBulk.users;
-          if (Array.isArray(coreBulk.roles)) sheetRoles = coreBulk.roles;
-          if (coreBulk.hasProducts) sheetProducts = coreBulk.products;
-          if (coreBulk.hasRoutes) sheetRoutes = coreBulk.routes;
+        if (rolesRes.status === 'fulfilled' && Array.isArray(rolesRes.value) && rolesRes.value.length > 0) {
+          const mergedRoles = mergeRolesWithDefaults(rolesRes.value);
+          roleListRef.current = mergedRoles;
+          setActiveRolesRegistry(mergedRoles);
+          setRoleList(mergedRoles);
         }
 
-        // Sales DB tables (Supabase primary when migrated; Google Sheets fallback otherwise)
-        if (useSupabaseSales) {
-          if (sbOrdersRes.status === 'fulfilled' && Array.isArray(sbOrdersRes.value)) {
-            sheetOrders = sbOrdersRes.value;
-          }
-          if (sbCustomersRes.status === 'fulfilled' && Array.isArray(sbCustomersRes.value)) {
-            sheetCustomers = sbCustomersRes.value;
-          }
-          if (sbCheckInsRes.status === 'fulfilled' && Array.isArray(sbCheckInsRes.value)) {
-            sheetCheckIns = sbCheckInsRes.value;
-          }
-          if (sbExpensesRes.status === 'fulfilled' && Array.isArray(sbExpensesRes.value)) {
-            sheetExpenses = sbExpensesRes.value;
-          }
-          if (sbDepositsRes.status === 'fulfilled' && Array.isArray(sbDepositsRes.value)) {
-            sheetDeposits = sbDepositsRes.value;
-          }
-        } else if (canAccessSalesTables) {
-          if (salesBulk?.hasOrders) sheetOrders = salesBulk.orders;
-          else if (coreBulk?.hasOrders) sheetOrders = coreBulk.orders;
+        const resolvedUsersList =
+          usersRes.status === 'fulfilled' && Array.isArray(usersRes.value) && usersRes.value.length > 0
+            ? usersRes.value
+            : staffListRef.current;
+        const resolvedProductsList =
+          productsRes.status === 'fulfilled' && Array.isArray(productsRes.value)
+            ? productsRes.value
+            : productsRef.current;
 
-          if (salesBulk?.hasCustomers) sheetCustomers = salesBulk.customers;
-          else if (coreBulk?.hasCustomers) sheetCustomers = coreBulk.customers;
-
-          if (Array.isArray(salesBulk?.checkIns)) sheetCheckIns = salesBulk.checkIns;
-          else if (Array.isArray(coreBulk?.checkIns)) sheetCheckIns = coreBulk.checkIns;
-
-          if (Array.isArray(salesBulk?.expenses)) sheetExpenses = salesBulk.expenses;
-          else if (Array.isArray(coreBulk?.expenses)) sheetExpenses = coreBulk.expenses;
-
-          if (Array.isArray(salesBulk?.deposits)) sheetDeposits = salesBulk.deposits;
-          else if (Array.isArray(coreBulk?.deposits)) sheetDeposits = coreBulk.deposits;
-        }
-
-        // Logistics DB tables (Supabase primary when migrated; Google Sheets fallback otherwise)
-        if (useSupabaseLogistics) {
-          if (sbHiredRes.status === 'fulfilled' && Array.isArray(sbHiredRes.value)) {
-            sheetHiredVehicles = sbHiredRes.value;
-          }
-          if (sbMaintenanceRes.status === 'fulfilled' && Array.isArray(sbMaintenanceRes.value)) {
-            sheetMaintenance = sbMaintenanceRes.value;
-          }
-          if (sbFleetRes.status === 'fulfilled' && Array.isArray(sbFleetRes.value)) {
-            sheetFleetVehicles = sbFleetRes.value;
-          }
-          if (sbPartnerDepositsRes.status === 'fulfilled' && sbPartnerDepositsRes.value) {
-            sheetPartnerDepositDeductions = sbPartnerDepositsRes.value.deductions;
-            sheetPartnerDepositWithdrawals = sbPartnerDepositsRes.value.withdrawals;
-          }
+        if (usersRes.status === 'fulfilled' && Array.isArray(usersRes.value) && usersRes.value.length > 0) {
+          setStaffList(usersRes.value);
+          const activeEmail = effectiveUser?.email?.toLowerCase();
+          const matched = activeEmail
+            ? usersRes.value.find((u: StaffUser) => u?.email?.toLowerCase() === activeEmail)
+            : undefined;
           if (
-            sbDailySchedulesRes.status === 'fulfilled' &&
-            sbDailySchedulesRes.value &&
-            typeof sbDailySchedulesRes.value === 'object'
+            matched &&
+            effectiveUser &&
+            (matched.role !== effectiveUser.role ||
+              matched.name !== effectiveUser.name ||
+              (matched.avatar || '') !== (effectiveUser.avatar || '') ||
+              (matched.position || '') !== (effectiveUser.position || '') ||
+              (matched.phone || '') !== (effectiveUser.phone || '') ||
+              (matched.teamGroup || '') !== (effectiveUser.teamGroup || '') ||
+              JSON.stringify(matched.permissionOverrides || null) !==
+                JSON.stringify(effectiveUser.permissionOverrides || null))
           ) {
-            sheetDailySchedules = sbDailySchedulesRes.value;
-          }
-          if (sbRouteHistoryRes.status === 'fulfilled' && Array.isArray(sbRouteHistoryRes.value)) {
-            sheetRouteHistory = sbRouteHistoryRes.value;
-          }
-        } else {
-          if (canAccessLogisticsTables) {
-            if (Array.isArray(logisticsBulk?.hiredVehicles)) sheetHiredVehicles = logisticsBulk.hiredVehicles;
-            else if (Array.isArray(coreBulk?.hiredVehicles)) sheetHiredVehicles = coreBulk.hiredVehicles;
-
-            if (Array.isArray(logisticsBulk?.maintenanceRecords)) sheetMaintenance = logisticsBulk.maintenanceRecords;
-            else if (Array.isArray(coreBulk?.maintenanceRecords)) sheetMaintenance = coreBulk.maintenanceRecords;
-
-            if (Array.isArray(logisticsBulk?.fleetVehicles)) sheetFleetVehicles = logisticsBulk.fleetVehicles;
-            else if (Array.isArray(coreBulk?.fleetVehicles)) sheetFleetVehicles = coreBulk.fleetVehicles;
-
-            if (Array.isArray(logisticsBulk?.partnerDepositDeductions)) {
-              sheetPartnerDepositDeductions = logisticsBulk.partnerDepositDeductions;
-            } else if (Array.isArray(coreBulk?.partnerDepositDeductions)) {
-              sheetPartnerDepositDeductions = coreBulk.partnerDepositDeductions;
-            }
-
-            if (Array.isArray(logisticsBulk?.partnerDepositWithdrawals)) {
-              sheetPartnerDepositWithdrawals = logisticsBulk.partnerDepositWithdrawals;
-            } else if (Array.isArray(coreBulk?.partnerDepositWithdrawals)) {
-              sheetPartnerDepositWithdrawals = coreBulk.partnerDepositWithdrawals;
-            }
-          }
-
-          if (canAccessCallPlanSchedules) {
-            if (logisticsBulk?.dailySchedules && typeof logisticsBulk.dailySchedules === 'object') {
-              sheetDailySchedules = logisticsBulk.dailySchedules;
-            } else if (coreBulk?.dailySchedules && typeof coreBulk.dailySchedules === 'object') {
-              sheetDailySchedules = coreBulk.dailySchedules;
-            }
-
-            if (Array.isArray(logisticsBulk?.routeScheduleHistory)) {
-              sheetRouteHistory = logisticsBulk.routeScheduleHistory;
-            } else if (Array.isArray(coreBulk?.routeScheduleHistory)) {
-              sheetRouteHistory = coreBulk.routeScheduleHistory;
-            }
+            setCurrentUser((prev) => ({
+              ...prev,
+              id: matched.id || prev.id,
+              role: matched.role,
+              name: matched.name,
+              avatar: matched.avatar || '',
+              position: matched.position || '',
+              phone: matched.phone || '',
+              teamGroup: matched.teamGroup,
+              permissionOverrides: matched.permissionOverrides,
+            }));
           }
         }
-      } catch (bulkErr: any) {
-        console.warn('Bulk fetch not supported or failed, falling back to parallel fetch:', bulkErr?.message || bulkErr);
-      }
 
-      options?.onProgress?.('กำลังตรวจสอบและอัปเดตข้อมูลแยกแท็บ...', 60);
-
-      // 3. If any required tables are missing from bulk, fetch in parallel from their exact domain workbook
-      const isCurrentlySalesMotocycle =
-        !options?.isLogin && currentUser?.role === 'sales_motorcycle';
-      const needsOrders = canAccessSalesTables && !isCurrentlySalesMotocycle && !sheetOrders;
-      const needsOnlinePlanForSales =
-        canAccessSalesTables && (Boolean(onlineOpsId) || useSupabaseOnlineOps);
-      const needsUsers = !sheetUsers;
-      const needsRoles = !sheetRoles;
-      const needsProducts = !sheetProducts;
-      const needsCustomers = canAccessSalesTables && !sheetCustomers;
-      const needsRoutes = !sheetRoutes;
-      const needsCheckIns = canAccessSalesTables && !sheetCheckIns;
-      const needsExpenses = canAccessSalesTables && !sheetExpenses;
-      const needsDeposits = (canAccessSalesTables || canAccessLogisticsTables) && !sheetDeposits;
-      const needsHiredVehicles = canAccessLogisticsTables && !sheetHiredVehicles;
-      const needsMaintenance = canAccessLogisticsTables && !sheetMaintenance;
-      const needsFleetVehicles = canAccessLogisticsTables && !sheetFleetVehicles;
-      const needsDailySchedules = canAccessCallPlanSchedules && !sheetDailySchedules;
-      const needsRouteHistory = canAccessCallPlanSchedules && !sheetRouteHistory;
-      const needsPartnerDeposits =
-        canAccessLogisticsTables &&
-        (!sheetPartnerDepositDeductions || !sheetPartnerDepositWithdrawals);
-
-      const [
-        ordersRes,
-        onlinePlanRes,
-        usersRes,
-        rolesRes,
-        productsRes,
-        customersRes,
-        routesRes,
-        checkInsRes,
-        expensesRes,
-        depositsRes,
-        hiredRes,
-        mntRes,
-        fleetRes,
-        dailySchedulesRes,
-        routeHistoryRes,
-        partnerDepositsRes,
-      ] = await Promise.allSettled([
-        needsOrders ? fetchOrdersFromSheet(sheetsConfig) : Promise.resolve(sheetOrders),
-        needsOnlinePlanForSales
-          ? fetchAllDeliveryPlansFromSheet(onlineOpsId)
-          : Promise.resolve(null),
-        needsUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(sheetUsers),
-        needsRoles ? fetchRolesFromSheets(coreId) : Promise.resolve(sheetRoles),
-        needsProducts ? fetchProductsFromSheet(coreId) : Promise.resolve(sheetProducts),
-        needsCustomers ? fetchCustomersFromSheet(salesId) : Promise.resolve(sheetCustomers),
-        needsRoutes ? fetchRoutesFromSheet(coreId) : Promise.resolve(sheetRoutes),
-        needsCheckIns ? fetchCheckInsFromSheet(salesId) : Promise.resolve(sheetCheckIns),
-        needsExpenses ? fetchExpensesFromSheet(salesId) : Promise.resolve(sheetExpenses),
-        needsDeposits ? fetchDepositsFromSheet(salesId) : Promise.resolve(sheetDeposits),
-        needsHiredVehicles ? fetchHiredVehicleTripsFromSheet(logisticsId) : Promise.resolve(sheetHiredVehicles),
-        needsMaintenance ? fetchMaintenanceFromSheet(logisticsId) : Promise.resolve(sheetMaintenance),
-        needsFleetVehicles ? fetchFleetVehiclesFromSheet(logisticsId) : Promise.resolve(sheetFleetVehicles),
-        needsDailySchedules ? fetchDailyRouteSchedulesFromSheet(logisticsId) : Promise.resolve(sheetDailySchedules),
-        needsRouteHistory ? fetchRouteScheduleHistoryFromSheet(logisticsId) : Promise.resolve(sheetRouteHistory),
-        needsPartnerDeposits
-          ? fetchPartnerDepositDataFromSheet(logisticsId)
-          : Promise.resolve({
-              vehicles: [],
-              deductions: sheetPartnerDepositDeductions || [],
-              withdrawals: sheetPartnerDepositWithdrawals || [],
-            }),
-      ]);
-
-      options?.onProgress?.('กำลังประมวลผลข้อมูลและเตรียมระบบ...', 85);
-
-      if (rolesRes.status === 'fulfilled' && Array.isArray(rolesRes.value) && rolesRes.value.length > 0) {
-        const mergedRoles = mergeRolesWithDefaults(rolesRes.value);
-        setActiveRolesRegistry(mergedRoles);
-        setRoleList(mergedRoles);
-      }
-
-      const resolvedUsersList =
-        usersRes.status === 'fulfilled' && Array.isArray(usersRes.value) && usersRes.value.length > 0
-          ? usersRes.value
-          : staffList;
-      const resolvedProductsList =
-        productsRes.status === 'fulfilled' && Array.isArray(productsRes.value)
-          ? productsRes.value
-          : products;
-
-      if (usersRes.status === 'fulfilled' && Array.isArray(usersRes.value) && usersRes.value.length > 0) {
-        setStaffList(usersRes.value);
-        const matched = usersRes.value.find(
-          (u: StaffUser) => u?.email?.toLowerCase() === currentUser?.email?.toLowerCase()
-        );
-        if (
-          matched &&
-          currentUser &&
-          (matched.role !== currentUser.role ||
-            matched.name !== currentUser.name ||
-            (matched.avatar || '') !== (currentUser.avatar || '') ||
-            (matched.position || '') !== (currentUser.position || '') ||
-            (matched.phone || '') !== (currentUser.phone || '') ||
-            (matched.teamGroup || '') !== (currentUser.teamGroup || '') ||
-            JSON.stringify(matched.permissionOverrides || null) !==
-              JSON.stringify(currentUser.permissionOverrides || null))
-        ) {
-          setCurrentUser((prev) => ({
-            ...prev,
-            id: matched.id || prev.id,
-            role: matched.role,
-            name: matched.name,
-            avatar: matched.avatar || '',
-            position: matched.position || '',
-            phone: matched.phone || '',
-            teamGroup: matched.teamGroup,
-            permissionOverrides: matched.permissionOverrides,
-          }));
-        }
-      }
-
-      const matchedStaffForRole = resolvedUsersList.find(
-        (u: StaffUser) => u?.email?.toLowerCase() === currentUser?.email?.toLowerCase()
-      );
-      const effectiveRole = matchedStaffForRole?.role || currentUser?.role;
-      const rawSalesOrders =
-        ordersRes.status === 'fulfilled' && Array.isArray(ordersRes.value) ? ordersRes.value : null;
-      const onlineMcOrders =
-        onlinePlanRes.status === 'fulfilled' && Array.isArray(onlinePlanRes.value)
-          ? buildSalesOrdersFromOnlineDeliveryPlanRows(
-              onlinePlanRes.value,
-              resolvedProductsList,
-              resolvedUsersList
+        const matchedStaffForRole = effectiveUser?.email
+          ? resolvedUsersList.find(
+              (u: StaffUser) => u?.email?.toLowerCase() === effectiveUser.email.toLowerCase()
             )
-          : null;
-      const mergedInitialOrders = mergeOrdersWithOnlineMotocycle(
-        rawSalesOrders,
-        onlineMcOrders,
-        effectiveRole
-      );
-      if (mergedInitialOrders !== null) {
-        setOrders(mergedInitialOrders);
-      }
-
-      if (productsRes.status === 'fulfilled' && Array.isArray(productsRes.value)) {
-        setProducts(productsRes.value);
-      }
-      if (customersRes.status === 'fulfilled' && Array.isArray(customersRes.value)) {
-        setCustomers(sanitizeCustomerData(customersRes.value));
-      }
-      if (routesRes.status === 'fulfilled' && Array.isArray(routesRes.value)) {
-        setRoutes(routesRes.value);
-      }
-      if (checkInsRes.status === 'fulfilled' && Array.isArray(checkInsRes.value)) {
-        setCheckIns(checkInsRes.value);
-      }
-      if (expensesRes.status === 'fulfilled' && Array.isArray(expensesRes.value)) {
-        setExpenses(expensesRes.value);
-      }
-      if (depositsRes.status === 'fulfilled' && Array.isArray(depositsRes.value)) {
-        setDeposits(depositsRes.value);
-      }
-      if (hiredRes.status === 'fulfilled' && Array.isArray(hiredRes.value)) {
-        setHiredVehicles(hiredRes.value);
-      }
-      if (mntRes.status === 'fulfilled' && Array.isArray(mntRes.value)) {
-        setMaintenanceRecords(mntRes.value);
-      }
-      if (fleetRes.status === 'fulfilled' && Array.isArray(fleetRes.value)) {
-        setFleetVehicles(fleetRes.value);
-      }
-      if (dailySchedulesRes.status === 'fulfilled' && dailySchedulesRes.value && typeof dailySchedulesRes.value === 'object') {
-        setDailySchedules(dailySchedulesRes.value);
-      }
-      if (routeHistoryRes.status === 'fulfilled' && Array.isArray(routeHistoryRes.value)) {
-        setRouteScheduleHistory(routeHistoryRes.value);
-      }
-      if (partnerDepositsRes.status === 'fulfilled' && partnerDepositsRes.value) {
-        if (Array.isArray(partnerDepositsRes.value.deductions)) {
-          setPartnerDepositDeductions(partnerDepositsRes.value.deductions);
+          : undefined;
+        const effectiveRole = matchedStaffForRole?.role || effectiveUser?.role;
+        const rawSalesOrders =
+          ordersRes.status === 'fulfilled' && Array.isArray(ordersRes.value) ? ordersRes.value : null;
+        const onlineMcOrders =
+          onlinePlanRes.status === 'fulfilled' && Array.isArray(onlinePlanRes.value)
+            ? buildSalesOrdersFromOnlineDeliveryPlanRows(
+                onlinePlanRes.value,
+                resolvedProductsList,
+                resolvedUsersList
+              )
+            : null;
+        const mergedInitialOrders = mergeOrdersWithOnlineMotocycle(
+          rawSalesOrders,
+          onlineMcOrders,
+          effectiveRole
+        );
+        if (mergedInitialOrders !== null) {
+          setOrders(mergedInitialOrders);
         }
-        if (Array.isArray(partnerDepositsRes.value.withdrawals)) {
-          setPartnerDepositWithdrawals(partnerDepositsRes.value.withdrawals);
-        }
-      }
 
-      options?.onProgress?.('ข้อมูลทั้งหมดพร้อมใช้งานเรียบร้อยแล้ว!', 100);
-      return { success: true, message: 'Sync completed' };
-    } catch (err: any) {
-      if (err.message === 'GAS_HTML_LOGIN_REQUIRED' || err.message === 'HTML_RESPONSE') {
-        console.warn('[Auto-sync] GAS returned HTML login page. Set "Who has access" to "Anyone" in Apps Script.');
-      } else if (err.message === 'UNAUTHENTICATED') {
-        console.warn('Session expired. Logging out.');
-        logoutGoogle().then(() => {
-          setCurrentUser(null);
-        });
-      } else {
-        console.warn('[Auto-sync notice]', err?.message || err);
+        if (productsRes.status === 'fulfilled' && Array.isArray(productsRes.value)) {
+          setProducts(productsRes.value);
+        }
+        if (customersRes.status === 'fulfilled' && Array.isArray(customersRes.value)) {
+          setCustomers(sanitizeCustomerData(customersRes.value));
+        }
+        if (routesRes.status === 'fulfilled' && Array.isArray(routesRes.value)) {
+          setRoutes(routesRes.value);
+        }
+        if (checkInsRes.status === 'fulfilled' && Array.isArray(checkInsRes.value)) {
+          setCheckIns(checkInsRes.value);
+        }
+        if (expensesRes.status === 'fulfilled' && Array.isArray(expensesRes.value)) {
+          setExpenses(expensesRes.value);
+        }
+        if (depositsRes.status === 'fulfilled' && Array.isArray(depositsRes.value)) {
+          setDeposits(depositsRes.value);
+        }
+        if (hiredRes.status === 'fulfilled' && Array.isArray(hiredRes.value)) {
+          setHiredVehicles(hiredRes.value);
+        }
+        if (mntRes.status === 'fulfilled' && Array.isArray(mntRes.value)) {
+          setMaintenanceRecords(mntRes.value);
+        }
+        if (fleetRes.status === 'fulfilled' && Array.isArray(fleetRes.value)) {
+          setFleetVehicles(fleetRes.value);
+        }
+        if (dailySchedulesRes.status === 'fulfilled' && dailySchedulesRes.value && typeof dailySchedulesRes.value === 'object') {
+          setDailySchedules(dailySchedulesRes.value);
+        }
+        if (routeHistoryRes.status === 'fulfilled' && Array.isArray(routeHistoryRes.value)) {
+          setRouteScheduleHistory(routeHistoryRes.value);
+        }
+        if (partnerDepositsRes.status === 'fulfilled' && partnerDepositsRes.value) {
+          if (Array.isArray(partnerDepositsRes.value.deductions)) {
+            setPartnerDepositDeductions(partnerDepositsRes.value.deductions);
+          }
+          if (Array.isArray(partnerDepositsRes.value.withdrawals)) {
+            setPartnerDepositWithdrawals(partnerDepositsRes.value.withdrawals);
+          }
+        }
+
+        options?.onProgress?.('ข้อมูลทั้งหมดพร้อมใช้งานเรียบร้อยแล้ว!', 100);
+        return { success: true, message: 'Sync completed' };
+      } catch (err: any) {
+        if (err.message === 'GAS_HTML_LOGIN_REQUIRED' || err.message === 'HTML_RESPONSE') {
+          console.warn('[Auto-sync] GAS returned HTML login page. Set "Who has access" to "Anyone" in Apps Script.');
+        } else if (err.message === 'UNAUTHENTICATED') {
+          console.warn('Session expired. Logging out.');
+          logoutGoogle().then(() => {
+            setCurrentUser(null);
+          });
+        } else {
+          console.warn('[Auto-sync notice]', err?.message || err);
+        }
+        options?.onProgress?.('ใช้ข้อมูลที่บันทึกล่าสุดในเครื่อง', 100);
+        return { success: false, message: err?.message || 'Sync failed' };
+      } finally {
+        setIsLoadingData(false);
       }
-      options?.onProgress?.('ใช้ข้อมูลที่บันทึกล่าสุดในเครื่อง', 100);
-      return { success: false, message: err?.message || 'Sync failed' };
-    } finally {
-      setIsLoadingData(false);
+    };
+
+    const promise = runSync().finally(() => {
+      if (inFlightLoadRef.current === promise) {
+        inFlightLoadRef.current = null;
+      }
+    });
+    inFlightLoadRef.current = promise;
+    return promise;
+  }, [sheetsConfig]);
+
+  // Fast post-login bootstrap: resolves any unknown custom role, starts scoped full sync immediately,
+  // and enters the workspace within <= 550ms while any slower tables finish seamlessly in the background.
+  const preparePostLoginWorkspace = useCallback(async (options?: {
+    isLogin?: boolean;
+    onProgress?: (message: string, progressPercent?: number) => void;
+  }): Promise<{ success: boolean; message: string }> => {
+    const signedInUser = pendingLoginUserRef.current || currentUserRef.current;
+    let effectiveRoles = roleListRef.current;
+
+    // Only wait for roles if the user has a custom role not yet cached locally
+    if (signedInUser && !effectiveRoles.some((r) => r.id === signedInUser.role)) {
+      try {
+        const useSupabaseCore = await isSupabaseCorePrimaryActive();
+        if (useSupabaseCore) {
+          const freshRoles = await fetchRolesFromSupabase();
+          if (Array.isArray(freshRoles) && freshRoles.length > 0) {
+            const merged = mergeRolesWithDefaults(freshRoles);
+            roleListRef.current = merged;
+            setActiveRolesRegistry(merged);
+            setRoleList(merged);
+            effectiveRoles = merged;
+          }
+        }
+      } catch {
+        // Fallback to full sync below
+      }
     }
-  }, [sheetsConfig, currentUser]);
+
+    lastLoginSyncTsRef.current = Date.now();
+    options?.onProgress?.('กำลังเตรียมหน้าจอและข้อมูลล่าสุด...', 55);
+
+    const syncPromise = loadAllDataFromDatabase({
+      isLogin: true,
+      userOverride: signedInUser,
+      rolesOverride: effectiveRoles,
+      onProgress: options?.onProgress,
+    });
+
+    const fastEntryTimeout = new Promise<{ success: boolean; message: string }>((resolve) => {
+      window.setTimeout(() => {
+        resolve({ success: true, message: 'Entering workspace while sync completes in background' });
+      }, 550);
+    });
+
+    const result = await Promise.race([syncPromise, fastEntryTimeout]);
+    options?.onProgress?.('พร้อมเข้าสู่ระบบแล้ว', 100);
+    return result;
+  }, [loadAllDataFromDatabase]);
 
   const [salesRealtimeReady, setSalesRealtimeReady] = useState(false);
   const [logisticsRealtimeReady, setLogisticsRealtimeReady] = useState(false);
 
-  // Initial mount sync: If user is already logged in or spreadsheet is configured
+  // Authenticated mount sync: never pre-fetches business tables before login, and skips redundant sync right after login
   useEffect(() => {
-    if (publicTrackingState.active && !isLoggedIn) {
+    if (!isLoggedIn || publicTrackingState.active) {
+      return;
+    }
+    if (Date.now() - lastLoginSyncTsRef.current < 10_000) {
       return;
     }
     if (sheetsConfig?.spreadsheetId) {
@@ -2824,9 +2958,23 @@ export default function App() {
         return { success: false, message: 'ไม่สามารถยืนยันตัวตนได้ กรุณาลองใหม่อีกครั้ง' };
       }
 
-      const serverTime = await fetchAuthoritativeServerTime(2000);
-      if (serverTime) {
-        serverClockOffsetRef.current = serverTime.clockOffsetMs;
+      const clockIsWarm =
+        serverClockSyncedAtRef.current > 0 &&
+        Date.now() - serverClockSyncedAtRef.current < 5 * 60_000;
+      if (!clockIsWarm) {
+        const serverTime = await fetchAuthoritativeServerTime(450);
+        if (serverTime) {
+          serverClockOffsetRef.current = serverTime.clockOffsetMs;
+          serverClockSyncedAtRef.current = Date.now();
+        } else {
+          // Refresh clock offset asynchronously if the fast 450ms window expired
+          void fetchAuthoritativeServerTime(2000).then((lateServerTime) => {
+            if (lateServerTime) {
+              serverClockOffsetRef.current = lateServerTime.clockOffsetMs;
+              serverClockSyncedAtRef.current = Date.now();
+            }
+          });
+        }
       }
       const authoritativeNowMs = Date.now() + serverClockOffsetRef.current;
 
@@ -5756,14 +5904,14 @@ export default function App() {
 
         <LoginScreen
           onLoginAttempt={handleLoginAttempt}
-          onPerformFullSync={loadAllDataFromDatabase}
+          onPerformFullSync={preparePostLoginWorkspace}
           sheetsConnected={!!sheetsConfig?.spreadsheetId}
           isLoadingData={isLoadingData}
           sessionNotice={sessionNotice}
           onDismissSessionNotice={() => setSessionNotice(null)}
           onOpenTracking={() => handleOpenPublicTracking('')}
           onLoginComplete={() => {
-            const signedInUser = pendingLoginUserRef.current || currentUser;
+            const signedInUser = pendingLoginUserRef.current || currentUserRef.current || currentUser;
             const authoritativeNowMs = Date.now() + serverClockOffsetRef.current;
             const nextSession =
               pendingLoginSessionRef.current ||
@@ -5771,10 +5919,11 @@ export default function App() {
             saveActiveSession(nextSession);
             setActiveSession(nextSession);
             concurrentLogoutInProgressRef.current = false;
+            lastLoginSyncTsRef.current = Date.now();
             setSessionNotice(null);
             setIsLoggedIn(true);
-            setActiveTab(getDefaultLandingTab(signedInUser, roleList));
-            showToast('success', 'เข้าสู่ระบบสำเร็จ', 'โหลดข้อมูลระบบทั้งหมดพร้อมใช้งานเรียบร้อยแล้ว');
+            setActiveTab(getDefaultLandingTab(signedInUser, roleListRef.current));
+            showToast('success', 'เข้าสู่ระบบสำเร็จ', 'พร้อมใช้งานแล้ว ระบบกำลังอัปเดตข้อมูลล่าสุดให้อัตโนมัติ');
           }}
         />
       </div>

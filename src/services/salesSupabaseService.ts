@@ -82,7 +82,7 @@ export interface SupabaseSalesReadyState {
 }
 
 const SALES_ACTIVATED_STORAGE_KEY = 'iora_supabase_sales_activated';
-const READY_CACHE_TTL_MS = 30_000;
+const READY_CACHE_TTL_MS = 5 * 60_000;
 let cachedSalesReady: SupabaseSalesReadyState | null = null;
 let inFlightSalesCheck: Promise<SupabaseSalesReadyState> | null = null;
 

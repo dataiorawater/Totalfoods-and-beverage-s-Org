@@ -124,10 +124,11 @@ export interface SupabaseOnlineOpsReadyState {
 }
 
 const ACTIVATION_FLAG_KEY = 'iora_supabase_online_ops_activated_v1';
-const READY_CACHE_TTL_MS = 60_000;
+const READY_CACHE_TTL_MS = 5 * 60_000;
 
 let cachedReadyState: SupabaseOnlineOpsReadyState | null = null;
 let cachedReadyTs = 0;
+let inFlightOnlineOpsCheck: Promise<SupabaseOnlineOpsReadyState> | null = null;
 
 function makeEmptyCounts(): Record<OnlineOpsTableKey, number> {
   return {
@@ -164,6 +165,7 @@ export function markSupabaseOnlineOpsActivated(): void {
 export function resetSupabaseOnlineOpsReadyCache(): void {
   cachedReadyState = null;
   cachedReadyTs = 0;
+  inFlightOnlineOpsCheck = null;
 }
 
 function toSafeText(value: unknown, maxLen = 1000): string {
@@ -264,84 +266,96 @@ export async function checkSupabaseOnlineOpsReady(
     return cachedReadyState;
   }
 
-  const emptyCounts = makeEmptyCounts();
-  if (!isSupabaseConfigured) {
-    const res: SupabaseOnlineOpsReadyState = {
-      configured: false,
-      schemaReady: false,
-      activePrimary: false,
-      missingTables: ONLINE_OPS_TABLE_SPECS.map((s) => s.key),
-      tableCounts: emptyCounts,
-      error: 'ยังไม่ได้ตั้งค่าการเชื่อมต่อ Supabase',
-    };
-    cachedReadyState = res;
-    cachedReadyTs = Date.now();
-    return res;
+  if (!forceRefresh && inFlightOnlineOpsCheck) {
+    return inFlightOnlineOpsCheck;
   }
 
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    const res: SupabaseOnlineOpsReadyState = {
-      configured: false,
-      schemaReady: false,
-      activePrimary: false,
-      missingTables: ONLINE_OPS_TABLE_SPECS.map((s) => s.key),
-      tableCounts: emptyCounts,
-      error: 'ไม่สามารถเริ่มต้น Supabase Client ได้',
-    };
-    cachedReadyState = res;
-    cachedReadyTs = Date.now();
-    return res;
-  }
+  const run = async (): Promise<SupabaseOnlineOpsReadyState> => {
+    const emptyCounts = makeEmptyCounts();
+    if (!isSupabaseConfigured) {
+      const res: SupabaseOnlineOpsReadyState = {
+        configured: false,
+        schemaReady: false,
+        activePrimary: false,
+        missingTables: ONLINE_OPS_TABLE_SPECS.map((s) => s.key),
+        tableCounts: emptyCounts,
+        error: 'ยังไม่ได้ตั้งค่าการเชื่อมต่อ Supabase',
+      };
+      cachedReadyState = res;
+      cachedReadyTs = Date.now();
+      return res;
+    }
 
-  const missingTables: OnlineOpsTableKey[] = [];
-  const tableCounts: Record<OnlineOpsTableKey, number> = makeEmptyCounts();
-  let firstError: string | undefined;
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      const res: SupabaseOnlineOpsReadyState = {
+        configured: false,
+        schemaReady: false,
+        activePrimary: false,
+        missingTables: ONLINE_OPS_TABLE_SPECS.map((s) => s.key),
+        tableCounts: emptyCounts,
+        error: 'ไม่สามารถเริ่มต้น Supabase Client ได้',
+      };
+      cachedReadyState = res;
+      cachedReadyTs = Date.now();
+      return res;
+    }
 
-  await Promise.all(
-    ONLINE_OPS_TABLE_SPECS.map(async (spec) => {
-      try {
-        const { count, error } = await supabase
-          .from(spec.key)
-          .select('*', { count: 'exact', head: true });
-        if (error) {
-          if (isMissingTableError(error)) {
-            missingTables.push(spec.key);
-            tableCounts[spec.key] = -1;
+    const missingTables: OnlineOpsTableKey[] = [];
+    const tableCounts: Record<OnlineOpsTableKey, number> = makeEmptyCounts();
+    let firstError: string | undefined;
+
+    await Promise.all(
+      ONLINE_OPS_TABLE_SPECS.map(async (spec) => {
+        try {
+          const { count, error } = await supabase
+            .from(spec.key)
+            .select('*', { count: 'exact', head: true })
+            .limit(1);
+          if (error) {
+            if (isMissingTableError(error)) {
+              missingTables.push(spec.key);
+              tableCounts[spec.key] = -1;
+            } else {
+              missingTables.push(spec.key);
+              tableCounts[spec.key] = -1;
+              if (!firstError) firstError = error.message;
+            }
           } else {
-            missingTables.push(spec.key);
-            tableCounts[spec.key] = -1;
-            if (!firstError) firstError = error.message;
+            tableCounts[spec.key] = typeof count === 'number' ? count : 0;
           }
-        } else {
-          tableCounts[spec.key] = typeof count === 'number' ? count : 0;
+        } catch (err: any) {
+          missingTables.push(spec.key);
+          tableCounts[spec.key] = -1;
+          if (!firstError) firstError = err?.message || 'ตรวจสอบตารางไม่สำเร็จ';
         }
-      } catch (err: any) {
-        missingTables.push(spec.key);
-        tableCounts[spec.key] = -1;
-        if (!firstError) firstError = err?.message || 'ตรวจสอบตารางไม่สำเร็จ';
-      }
-    })
-  );
+      })
+    );
 
-  const schemaReady = missingTables.length === 0;
-  const totalRows = (Object.values(tableCounts) as number[]).reduce<number>(
-    (acc, v) => acc + (v > 0 ? v : 0),
-    0
-  );
-  const activePrimary = schemaReady && (totalRows > 0 || readActivationFlag());
+    const schemaReady = missingTables.length === 0;
+    const totalRows = (Object.values(tableCounts) as number[]).reduce<number>(
+      (acc, v) => acc + (v > 0 ? v : 0),
+      0
+    );
+    const activePrimary = schemaReady && (totalRows > 0 || readActivationFlag());
 
-  const res: SupabaseOnlineOpsReadyState = {
-    configured: true,
-    schemaReady,
-    activePrimary,
-    missingTables,
-    tableCounts,
-    error: firstError,
+    const res: SupabaseOnlineOpsReadyState = {
+      configured: true,
+      schemaReady,
+      activePrimary,
+      missingTables,
+      tableCounts,
+      error: firstError,
+    };
+    cachedReadyState = res;
+    cachedReadyTs = Date.now();
+    return res;
   };
-  cachedReadyState = res;
-  cachedReadyTs = Date.now();
-  return res;
+
+  inFlightOnlineOpsCheck = run().finally(() => {
+    inFlightOnlineOpsCheck = null;
+  });
+  return inFlightOnlineOpsCheck;
 }
 
 export async function isSupabaseOnlineOpsPrimaryActive(): Promise<boolean> {

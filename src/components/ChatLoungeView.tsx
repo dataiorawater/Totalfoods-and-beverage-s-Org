@@ -961,39 +961,71 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
               </div>
             )}
 
-            {/* Live Track Preview */}
-            <div className="flex items-center gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
-              <div className="w-16 h-12 rounded-lg overflow-hidden bg-[#0F172A] shrink-0 flex items-center justify-center">
-                {roomState?.current_thumbnail && thumbFailedId !== roomState.current_video_id ? (
-                  <img
-                    src={roomState.current_thumbnail}
-                    alt={roomState.current_title || 'ปกเพลงปัจจุบัน'}
-                    referrerPolicy="no-referrer"
-                    onError={() => setThumbFailedId(roomState.current_video_id || null)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <Music2 className="w-5 h-5 text-slate-400" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs text-slate-500">
-                  {roomState?.current_video_id
-                    ? roomState.is_playing
-                      ? 'กำลังเปิดเพลงอยู่ในห้อง'
-                      : 'เพลงกำลังพักชั่วคราว'
-                    : 'ยังไม่มีเพลงที่เปิดอยู่'}
+            {/* Live Track & Queue Preview */}
+            <div className="rounded-xl bg-slate-50 border border-slate-200 overflow-hidden">
+              <div className="flex items-center gap-4 p-4">
+                <div className="w-16 h-12 rounded-lg overflow-hidden bg-[#0F172A] shrink-0 flex items-center justify-center">
+                  {roomState?.current_thumbnail && thumbFailedId !== roomState.current_video_id ? (
+                    <img
+                      src={roomState.current_thumbnail}
+                      alt={roomState.current_title || 'ปกเพลงปัจจุบัน'}
+                      referrerPolicy="no-referrer"
+                      onError={() => setThumbFailedId(roomState.current_video_id || null)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Music2 className="w-5 h-5 text-slate-400" />
+                  )}
                 </div>
-                <div className="text-sm font-semibold text-[#0F172A] truncate mt-0.5">
-                  {roomState?.current_title || 'กดเข้าร่วมห้องเพื่อเริ่มพูดคุย ประชุมเสียง หรือเปิดเพลง'}
-                </div>
-                {roomState?.requested_by_name && (
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    ขอโดย {roomState.requested_by_name}
-                    {waitingQueue.length > 0 && ` · คิวรอเล่นอีก ${waitingQueue.length} เพลง`}
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs text-slate-500">
+                    {roomState?.current_video_id
+                      ? roomState.is_playing
+                        ? 'กำลังเปิดเพลงอยู่ในห้อง'
+                        : 'เพลงกำลังพักชั่วคราว'
+                      : 'ยังไม่มีเพลงที่เปิดอยู่'}
                   </div>
-                )}
+                  <div className="text-sm font-semibold text-[#0F172A] truncate mt-0.5">
+                    {roomState?.current_title || 'กดเข้าร่วมห้องเพื่อเริ่มพูดคุย ประชุมเสียง หรือเปิดเพลง'}
+                  </div>
+                  {(roomState?.requested_by_name || waitingQueue.length > 0) && (
+                    <div className="text-xs text-slate-500 mt-0.5">
+                      {roomState?.requested_by_name ? `ขอโดย ${roomState.requested_by_name}` : ''}
+                      {roomState?.requested_by_name && waitingQueue.length > 0 ? ' · ' : ''}
+                      {waitingQueue.length > 0 && `คิวรอเล่นอีก ${waitingQueue.length} เพลง`}
+                    </div>
+                  )}
+                </div>
               </div>
+
+              {waitingQueue.length > 0 && (
+                <div className="border-t border-slate-200/80 bg-white/80 px-4 py-3 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <ListMusic className="w-3.5 h-3.5 text-[#1D5297]" />
+                      <span>คิวเพลงปัจจุบัน ({waitingQueue.length})</span>
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {waitingQueue.slice(0, 4).map((item, idx) => (
+                      <div key={item.id} className="flex items-center gap-2 text-xs text-slate-700">
+                        <span className="w-4 text-[11px] font-semibold tabular-nums text-slate-400 text-center shrink-0">
+                          {idx + 1}
+                        </span>
+                        <span className="truncate flex-1 font-medium text-[#0F172A]">{item.title}</span>
+                        <span className="text-[11px] text-slate-400 shrink-0 max-w-[110px] truncate">
+                          {item.requested_by_name}
+                        </span>
+                      </div>
+                    ))}
+                    {waitingQueue.length > 4 && (
+                      <div className="text-[11px] text-slate-500 pl-6">
+                        และอีก {waitingQueue.length - 4} เพลงในคิว...
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* User Permission Summary */}
@@ -2815,17 +2847,66 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
               ((mobileSection === 'chat' || mobileSection === 'rooms') && rightPanelTab === 'queue')) && (
               <div className="space-y-3">
                 <div className="space-y-2">
+                  {/* Currently Playing Track Card */}
+                  {roomState?.current_video_id && (
+                    <div className="p-2.5 rounded-xl bg-[#12376A]/[0.05] border border-[#1D5297]/25 flex items-center gap-2.5">
+                      <div className="w-11 h-8 rounded-md overflow-hidden bg-slate-900 shrink-0 flex items-center justify-center">
+                        {roomState.current_thumbnail && thumbFailedId !== roomState.current_video_id ? (
+                          <img
+                            src={roomState.current_thumbnail}
+                            alt={roomState.current_title || 'กำลังเล่น'}
+                            referrerPolicy="no-referrer"
+                            onError={() => setThumbFailedId(roomState.current_video_id || null)}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Music2 className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] font-semibold text-[#1D5297] flex items-center gap-1">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              roomState.is_playing ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+                            }`}
+                          />
+                          <span>{roomState.is_playing ? 'กำลังเล่นตอนนี้' : 'พักเพลงอยู่'}</span>
+                        </div>
+                        <div className="text-xs font-semibold text-[#0F172A] truncate">
+                          {roomState.current_title || 'เพลงปัจจุบัน'}
+                        </div>
+                        {roomState.requested_by_name && (
+                          <div className="text-[10px] text-slate-500 truncate">
+                            ขอโดย {roomState.requested_by_name}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-700">รายการคิวเพลงถัดไป</span>
-                    {canControlMusic && waitingQueue.length > 0 && (
+                    <span className="text-xs font-semibold text-slate-700 tabular-nums">
+                      รายการคิวเพลงถัดไป ({waitingQueue.length})
+                    </span>
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => void handleTransportAction(clearQueue)}
-                        className="text-[11px] font-medium text-rose-600 hover:text-rose-700 cursor-pointer"
+                        onClick={() => void refreshRoomData()}
+                        title="รีเฟรชคิวเพลงล่าสุด"
+                        className="p-1 rounded-md text-slate-400 hover:text-[#1D5297] hover:bg-slate-100 transition-colors cursor-pointer"
                       >
-                        ล้างคิวที่รอ
+                        <RefreshCw className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                      {canControlMusic && waitingQueue.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleTransportAction(clearQueue)}
+                          className="text-[11px] font-medium text-rose-600 hover:text-rose-700 cursor-pointer"
+                        >
+                          ล้างคิวที่รอ
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {canControlMusic ? (

@@ -575,6 +575,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   const lastRegularChatNotifRef = useRef<number>(0);
   const advancingQueueIdRef = useRef<string | null>(null);
   const roomLoadSeqRef = useRef<number>(0);
+  const musicLoadSeqRef = useRef<number>(0);
   const dmPreviewTimersRef = useRef<Record<string, number>>({});
 
   const roomStateRef = useRef<ChatRoomPlayerState | null>(null);
@@ -864,6 +865,24 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     }
   }, []);
 
+  // Dedicated music state & queue loader (isolated from chat-room switches and message errors)
+  const refreshMusicState = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    const seq = ++musicLoadSeqRef.current;
+    const [stateRes, queueRes] = await Promise.allSettled([
+      fetchRoomPlayerState(),
+      fetchActiveMusicQueue(),
+    ]);
+    if (seq !== musicLoadSeqRef.current) return;
+
+    if (stateRes.status === 'fulfilled') {
+      setRoomState(stateRes.value);
+    }
+    if (queueRes.status === 'fulfilled') {
+      setQueue(queueRes.value);
+    }
+  }, []);
+
   const refreshRoomData = useCallback(async () => {
     if (!isSupabaseConfigured) {
       setConnectionStatus('unconfigured');
@@ -874,17 +893,20 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     const seq = ++roomLoadSeqRef.current;
     setIsLoadingInitial(true);
     setErrorMessage(null);
+
+    // Always hydrate current track & music queue independently so chat-room errors or room switches never drop the queue
+    const musicSyncPromise = refreshMusicState();
+
     try {
-      const [roomsRes, fetchedMessages, fetchedPinned, fetchedState, fetchedQueue] =
-        await Promise.all([
-          currentUser
-            ? fetchAccessibleChatRooms(currentUser.id)
-            : Promise.resolve({ rooms: [DEFAULT_MAIN_CHAT_ROOM], multiRoomSupported: false }),
-          fetchInitialChatMessages(targetRoomId, 50),
-          fetchPinnedChatMessages(targetRoomId),
-          fetchRoomPlayerState(),
-          fetchActiveMusicQueue(),
-        ]);
+      const [roomsRes, fetchedMessages, fetchedPinned] = await Promise.all([
+        currentUser
+          ? fetchAccessibleChatRooms(currentUser.id)
+          : Promise.resolve({ rooms: [DEFAULT_MAIN_CHAT_ROOM], multiRoomSupported: false }),
+        fetchInitialChatMessages(targetRoomId, 50),
+        fetchPinnedChatMessages(targetRoomId),
+      ]);
+
+      await musicSyncPromise;
 
       if (seq !== roomLoadSeqRef.current) return;
 
@@ -894,8 +916,6 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       setMessages(fetchedMessages);
       setHasMoreMessages(fetchedMessages.length >= 50);
       setPinnedMessages(fetchedPinned);
-      setRoomState(fetchedState);
-      setQueue(fetchedQueue);
 
       // Load Audio Ad Spots & Settings independently so missing ad-spot tables never block chat/music
       try {
@@ -916,6 +936,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         }
       }
     } catch (err: any) {
+      await musicSyncPromise.catch(() => {});
       if (isSupabaseMissingTableError(err)) {
         setSchemaMissing(true);
         setErrorMessage('ยังไม่ได้สร้างตารางห้องแชทบน Supabase (กรุณารันสคริปต์ SQL ด้านล่าง)');
@@ -927,15 +948,30 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         setIsLoadingInitial(false);
       }
     }
-  }, [currentUser]);
+  }, [currentUser, refreshMusicState]);
 
-  // Lightweight lobby preview when user opens the Chat Lounge tab before clicking Join
+  // Refresh lobby preview before joining, AND always re-sync live music queue when re-entering the Chat Lounge tab
   useEffect(() => {
     if (!currentUser || !canViewLounge || !isSupabaseConfigured) return;
-    if (isViewingChatTab && !isJoined) {
+    if (!isViewingChatTab) return;
+    if (!isJoined) {
       void refreshRoomData();
+    } else {
+      void refreshMusicState();
     }
-  }, [currentUser, canViewLounge, isViewingChatTab, isJoined, refreshRoomData]);
+  }, [currentUser, canViewLounge, isViewingChatTab, isJoined, refreshRoomData, refreshMusicState]);
+
+  // Re-sync music queue & current track whenever browser tab regains visibility while in/joined to chat lounge
+  useEffect(() => {
+    if (!currentUser || !canViewLounge || !isSupabaseConfigured) return;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && (isViewingChatTabRef.current || isJoinedRef.current)) {
+        void refreshMusicState();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [currentUser, canViewLounge, refreshMusicState]);
 
   // Sync YouTube IFrame Player with roomState (yields whenever an Audio Ad Spot is ON AIR)
   const syncPlayerToRoomState = useCallback(
@@ -1905,7 +1941,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             if (!item?.id) return;
             setQueue((prev) => {
               const filtered = prev.filter((q) => q.id !== item.id);
-              if (item.status === 'queued' || item.status === 'playing') {
+              if (item.status === 'queued') {
                 const next = [...filtered, item];
                 next.sort(
                   (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
@@ -2034,7 +2070,14 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       .on('broadcast', { event: 'player:sync' }, ({ payload }) => {
         if (payload?.state) {
           const nextState = payload.state as ChatRoomPlayerState;
+          const prevQueueId = roomStateRef.current?.current_queue_id;
           setRoomState(nextState);
+          if (nextState.current_queue_id) {
+            setQueue((prev) => prev.filter((q) => q.id !== nextState.current_queue_id));
+          }
+          if (nextState.current_queue_id !== prevQueueId) {
+            void refreshMusicState();
+          }
           syncPlayerToRoomState(nextState, true);
           if (!nextState.is_playing && !adSpotSettingsRef.current.active_spot_id) {
             window.setTimeout(() => {
@@ -2060,6 +2103,9 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
             }, 400);
           }
         }
+      })
+      .on('broadcast', { event: 'queue:sync' }, () => {
+        void refreshMusicState();
       })
       .on('broadcast', { event: 'spot:sync' }, ({ payload }) => {
         if (payload?.settings) {
@@ -2162,6 +2208,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     currentUserRoleMeta.roleName,
     currentUserRoleMeta.roleColor,
     refreshRoomData,
+    refreshMusicState,
     syncPlayerToRoomState,
     loadMessagesForRoom,
   ]);
@@ -2527,6 +2574,15 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       type: 'broadcast',
       event: 'player:sync',
       payload: { state },
+    });
+  }, []);
+
+  const broadcastQueueSync = useCallback(() => {
+    if (!channelRef.current) return;
+    void channelRef.current.send({
+      type: 'broadcast',
+      event: 'queue:sync',
+      payload: { ts: Date.now() },
     });
   }, []);
 
@@ -3271,15 +3327,18 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         serverNowIso,
       });
 
-      setQueue((prev) => {
-        if (prev.some((q) => q.id === item.id)) return prev;
-        return [...prev, item];
-      });
+      if (item.status === 'queued') {
+        setQueue((prev) => {
+          if (prev.some((q) => q.id === item.id)) return prev;
+          return [...prev, item];
+        });
+      }
 
       if (nextRoomState) {
         setRoomState(nextRoomState);
         broadcastPlayerSync(nextRoomState);
       }
+      broadcastQueueSync();
 
       onShowToast?.(
         'success',
@@ -3293,6 +3352,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       canControlMusic,
       getServerNowMs,
       broadcastPlayerSync,
+      broadcastQueueSync,
       onShowToast,
     ]
   );
@@ -3480,7 +3540,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     });
     if (nextState) {
       setRoomState(nextState);
+      if (nextState.current_queue_id) {
+        setQueue((prev) => prev.filter((q) => q.id !== nextState.current_queue_id));
+      }
       broadcastPlayerSync(nextState);
+      broadcastQueueSync();
       if (!nextState.current_video_id && isAutoPlayEnabledRef.current) {
         await runAutoPlayFallback({
           previousVideoId: prevVideoId,
@@ -3494,6 +3558,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     canControlMusic,
     getServerNowMs,
     broadcastPlayerSync,
+    broadcastQueueSync,
     runAutoPlayFallback,
     onShowToast,
   ]);
@@ -3686,12 +3751,16 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     });
     if (nextState) {
       setRoomState(nextState);
+      if (nextState.current_queue_id) {
+        setQueue((prev) => prev.filter((q) => q.id !== nextState.current_queue_id));
+      }
       broadcastPlayerSync(nextState);
+      broadcastQueueSync();
       if (nextState.current_title) {
         onShowToast?.('success', 'สุ่มเล่นเพลงถัดไปแล้ว', nextState.current_title);
       }
     }
-  }, [currentUser, canControlMusic, getServerNowMs, broadcastPlayerSync, onShowToast]);
+  }, [currentUser, canControlMusic, getServerNowMs, broadcastPlayerSync, broadcastQueueSync, onShowToast]);
 
   const isAdSpotOnAir = Boolean(
     adSpotSettings.active_spot_id &&
@@ -4199,9 +4268,11 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         serverNowIso: new Date(getServerNowMs()).toISOString(),
       });
       setRoomState(nextState);
+      setQueue((prev) => prev.filter((q) => q.id !== item.id));
       broadcastPlayerSync(nextState);
+      broadcastQueueSync();
     },
-    [currentUser, canControlMusic, getServerNowMs, broadcastPlayerSync, onShowToast]
+    [currentUser, canControlMusic, getServerNowMs, broadcastPlayerSync, broadcastQueueSync, onShowToast]
   );
 
   const removeQueueItem = useCallback(
@@ -4218,8 +4289,9 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       }
       await removeQueueTrack(item.id);
       setQueue((prev) => prev.filter((q) => q.id !== item.id));
+      broadcastQueueSync();
     },
-    [canControlMusic, currentUser, onShowToast, skipTrack]
+    [canControlMusic, currentUser, onShowToast, skipTrack, broadcastQueueSync]
   );
 
   const clearQueue = useCallback(async () => {
@@ -4228,8 +4300,9 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       return;
     }
     await clearWaitingMusicQueue();
-    setQueue((prev) => prev.filter((q) => q.status === 'playing'));
-  }, [canControlMusic, onShowToast]);
+    setQueue([]);
+    broadcastQueueSync();
+  }, [canControlMusic, onShowToast, broadcastQueueSync]);
 
   const seekToSeconds = useCallback(
     async (seconds: number) => {
