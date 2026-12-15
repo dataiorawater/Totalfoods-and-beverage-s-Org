@@ -1201,8 +1201,8 @@ interface VerifiedOrderBundle {
 
 async function resolveVerifiedOrderBundle(
   rawOrderNumber: string,
-  rawVerifyCode: string,
-  rawToken: string,
+  _rawVerifyCode: string,
+  _rawToken: string,
   clientIp: string
 ): Promise<
   | { ok: true; bundle: VerifiedOrderBundle }
@@ -1217,8 +1217,6 @@ async function resolveVerifiedOrderBundle(
   }
 
   const orderQuery = cleanCell(rawOrderNumber);
-  const verifyDigits = cleanCell(rawVerifyCode).replace(/\D/g, '');
-  const cleanToken = cleanCell(rawToken);
   const lookupKey = normalizeOrderLookupKey(orderQuery);
 
   if (!lookupKey || lookupKey.length < 3 || lookupKey.length > 80) {
@@ -1226,19 +1224,6 @@ async function resolveVerifiedOrderBundle(
       ok: false,
       code: 'INVALID_INPUT',
       error: 'กรุณากรอกเลขที่คำสั่งซื้อให้ถูกต้อง',
-    };
-  }
-
-  const tokenValid = cleanToken ? verifyTrackingToken(orderQuery, cleanToken) : false;
-  const isVerifyDigitsValid = /^\d{4,5}$/.test(verifyDigits);
-
-  if (!tokenValid && !isVerifyDigitsValid) {
-    return {
-      ok: false,
-      code: 'INVALID_INPUT',
-      error: cleanToken
-        ? 'ลิงก์ติดตามพัสดุหมดอายุหรือไม่ถูกต้อง กรุณากรอกเบอร์โทร 4 ตัวท้ายเพื่อตรวจสอบ'
-        : 'กรุณากรอกเบอร์โทรศัพท์ 4 ตัวท้าย (หรือรหัสไปรษณีย์ 5 หลักกรณีเบอร์ถูกปิดบัง)',
     };
   }
 
@@ -1403,42 +1388,8 @@ async function resolveVerifiedOrderBundle(
       return {
         ok: false,
         code: 'NOT_FOUND',
-        error: 'ไม่พบข้อมูลคำสั่งซื้อ หรือรหัสยืนยันไม่ถูกต้อง',
+        error: 'ไม่พบข้อมูลคำสั่งซื้อนี้ในระบบ กรุณาตรวจสอบเลขที่คำสั่งซื้ออีกครั้ง',
       };
-    }
-
-    // Verify access via Signed Token OR Phone Last-4 OR (Masked-phone only) 5-digit Postal Code
-    if (!tokenValid) {
-      const phoneCandidates: string[] = [
-        ...matchedPlanRows.map((r) => cleanCell(r[4])),
-        ...matchedCompletedJobs.map((j) => j.phone),
-        ...matchedActiveJobs.map((j) => j.phone),
-        ...matchedPods.map((p) => p.phone),
-        ...matchedSalesRows.map((o) => o.phone),
-      ];
-
-      let verified = false;
-      if (verifyDigits.length === 4) {
-        verified = phoneMatchesLast4(phoneCandidates, verifyDigits);
-      } else if (verifyDigits.length === 5 && !hasVerifiablePhone(phoneCandidates)) {
-        const postalAndAddressCandidates: string[] = [
-          ...matchedPlanRows.flatMap((r) => [cleanCell(r[7]), cleanCell(r[5])]),
-          ...matchedCompletedJobs.map((j) => j.address),
-          ...matchedActiveJobs.map((j) => j.address),
-          ...matchedPods.flatMap((p) => [p.postalCode, p.address]),
-          ...matchedSalesRows.map((o) => o.mapsOrAddress),
-        ];
-        verified = postalMatchesCode(postalAndAddressCandidates, verifyDigits);
-      }
-
-      if (!verified) {
-        // Uniform error message to prevent order-ID enumeration
-        return {
-          ok: false,
-          code: 'NOT_FOUND',
-          error: 'ไม่พบข้อมูลคำสั่งซื้อ หรือเบอร์โทรศัพท์ 4 ตัวท้ายไม่ถูกต้อง',
-        };
-      }
     }
 
     // Choose best merged status across all matched sources (with real-world active job inference)

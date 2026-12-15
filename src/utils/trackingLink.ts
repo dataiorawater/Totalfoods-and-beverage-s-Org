@@ -73,29 +73,8 @@ export function buildPublicTrackingUrl(
   };
 }
 
-function extractVerifyCodeForLink(phone?: string | null, postalCode?: string | null): string {
-  const cleanPhone = String(phone || '').trim();
-  if (cleanPhone && !/^\*+$/.test(cleanPhone) && !cleanPhone.includes('****')) {
-    const tokens = cleanPhone.split(/[,/;\n|]+/);
-    for (const token of tokens) {
-      const digits = token.replace(/\D/g, '');
-      if (digits.length >= 4) {
-        return digits.slice(-4);
-      }
-    }
-  }
-  const cleanZip = String(postalCode || '').replace(/\D/g, '');
-  if (cleanZip.length === 5) {
-    return cleanZip;
-  }
-  return '';
-}
-
 /**
- * Generates a customer tracking link. When a phone last-4 (or postal code for masked phones)
- * is known by staff, requests a server-signed 1-click token (`?track=...&k=...`) so the customer
- * can open the link directly without typing their phone number. Falls back cleanly to a plain
- * `?track=...` link if offline or if the order has not yet synced to Google Sheets.
+ * Generates a direct 1-click customer tracking link (`?track=...`) using the order number only.
  */
 export async function createCustomerTrackingLink(params: {
   orderNumber: string;
@@ -109,32 +88,9 @@ export async function createCustomerTrackingLink(params: {
   isPrivatePreview: boolean;
 }> {
   const cleanOrder = String(params.orderNumber || '').trim();
-  const verifyCode = extractVerifyCodeForLink(params.phone, params.postalCode);
-
-  if (cleanOrder && verifyCode) {
-    try {
-      const controller = new AbortController();
-      const timer = window.setTimeout(() => controller.abort(), 8000);
-      const res = await fetch('/api/public/track?action=link', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ action: 'link', orderNumber: cleanOrder, verifyCode }),
-        signal: controller.signal,
-      });
-      window.clearTimeout(timer);
-      if (res.ok) {
-        const payload = await res.json().catch(() => null);
-        if (payload?.success && typeof payload.token === 'string' && payload.token) {
-          return buildPublicTrackingUrl(cleanOrder, {
-            baseUrl: params.baseUrl,
-            token: payload.token,
-          });
-        }
-      }
-    } catch {
-      // Graceful fallback to unsigned ?track= link
-    }
-  }
-
-  return buildPublicTrackingUrl(cleanOrder, { baseUrl: params.baseUrl });
+  const built = buildPublicTrackingUrl(cleanOrder, { baseUrl: params.baseUrl });
+  return {
+    ...built,
+    isSigned: Boolean(cleanOrder),
+  };
 }

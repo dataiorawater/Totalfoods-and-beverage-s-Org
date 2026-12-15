@@ -150,6 +150,21 @@ function resolveDefaultUnit(name: string, rawUnit?: string): string {
   return 'หน่วย';
 }
 
+function getProductBrandTheme(
+  name: string,
+  category: string = '',
+  skus: string[] = []
+): 'iora' | 'hawaii' | 'other' {
+  const combined = `${name} ${category} ${skus.join(' ')}`.toLowerCase();
+  if (combined.includes('iora') || combined.includes('ไอออร่า')) {
+    return 'iora';
+  }
+  if (combined.includes('hawaii') || combined.includes('ฮาวาย')) {
+    return 'hawaii';
+  }
+  return 'other';
+}
+
 function getTodayLocalIso(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -1256,15 +1271,24 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
                 const diffFromPrior =
                   isCounted && priorRec !== undefined ? countedVal! - priorRec.countedQty : null;
                 const effectivePerPallet = getEffectivePerPallet(group);
+                const brandTheme = getProductBrandTheme(group.name, group.category, group.skus);
+                const cardSurfaceClass =
+                  brandTheme === 'iora'
+                    ? isCounted
+                      ? 'bg-sky-50 border-emerald-400 ring-1 ring-emerald-200/70 shadow-xs'
+                      : 'bg-sky-50 border-sky-200 shadow-xs'
+                    : brandTheme === 'hawaii'
+                    ? isCounted
+                      ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-300/70 shadow-xs'
+                      : 'bg-emerald-50 border-emerald-200 shadow-xs'
+                    : isCounted
+                    ? 'bg-white border-emerald-400 ring-1 ring-emerald-200/70 shadow-xs'
+                    : 'bg-white border-slate-200/90 shadow-xs';
 
                 return (
                   <div
                     key={group.groupKey}
-                    className={`rounded-2xl border p-3.5 transition-colors ${
-                      isCounted
-                        ? 'bg-emerald-50/30 border-emerald-300/90 shadow-xs'
-                        : 'bg-white border-slate-200/90 shadow-xs'
-                    }`}
+                    className={`rounded-2xl border p-3.5 transition-colors ${cardSurfaceClass}`}
                   >
                     {/* Top Row: Thumbnail + Name + Pallet Spec + Status */}
                     <div className="flex items-start gap-3">
@@ -1370,6 +1394,8 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
                         className={`h-11 flex-1 min-w-0 px-2 text-center font-mono text-lg font-extrabold rounded-xl border focus:outline-none focus:ring-2 tabular-nums disabled:opacity-75 disabled:cursor-not-allowed ${
                           isCounted
                             ? 'bg-white border-emerald-400 text-slate-900 focus:border-emerald-600 focus:ring-emerald-100'
+                            : brandTheme !== 'other'
+                            ? 'bg-white/95 border-slate-200/90 text-slate-900 placeholder:text-slate-400 placeholder:text-xs placeholder:font-sans placeholder:font-medium focus:bg-white focus:border-[#1D4ED8] focus:ring-blue-100'
                             : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-400 placeholder:text-xs placeholder:font-sans placeholder:font-medium focus:bg-white focus:border-[#1D4ED8] focus:ring-blue-100'
                         }`}
                       />

@@ -940,15 +940,13 @@ export const OnlineDeliveryView: React.FC<OnlineDeliveryViewProps> = React.memo(
           baseUrl: sheetsConfig?.publicTrackingBaseUrl,
         });
         await navigator.clipboard.writeText(link.url);
-        const modeHint = link.isSigned
-          ? 'ลูกค้ากดเปิดดูสถานะได้ทันทีไม่ต้องกรอกเบอร์'
-          : 'ลูกค้ายืนยันด้วยเบอร์โทร 4 ตัวท้าย';
+        const modeHint = 'ลูกค้ากดเปิดดูสถานะได้ทันทีด้วยเลขที่คำสั่งซื้อ';
         const domainHint = link.isPrivatePreview
           ? ' (แนะนำตั้งค่าโดเมนสาธารณะในเมนูตั้งค่าก่อนส่งลูกค้า)'
           : '';
         onShowToast?.(
           'success',
-          link.isSigned ? 'คัดลอกลิงก์ติดตาม 1-Click แล้ว' : 'คัดลอกลิงก์ติดตามพัสดุแล้ว',
+          'คัดลอกลิงก์ติดตามพัสดุแล้ว',
           `เลขที่ ${rec.jobId} · ${modeHint}${domainHint}`
         );
       } catch {

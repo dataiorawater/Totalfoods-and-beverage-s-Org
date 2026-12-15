@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Clock,
   Image as ImageIcon,
-  Lock,
   Package,
   Phone,
   Search,
@@ -174,7 +173,7 @@ function extractSafeErrorMessage(payload: any, status: number): string {
   if (status >= 500) {
     return 'ระบบหลังบ้านขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง';
   }
-  return 'ไม่พบข้อมูลคำสั่งซื้อ หรือรหัสยืนยัน (เบอร์โทร 4 ตัวท้าย / รหัสไปรษณีย์) ไม่ถูกต้อง';
+  return 'ไม่พบข้อมูลคำสั่งซื้อนี้ในระบบ กรุณาตรวจสอบเลขที่คำสั่งซื้ออีกครั้ง';
 }
 
 function normalizeTrackingResult(raw: any): PublicTrackingResult | null {
@@ -301,38 +300,29 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
   onBackToLogin,
 }) => {
   const [orderNumber, setOrderNumber] = useState(initialOrderNumber);
-  const [phoneLast4, setPhoneLast4] = useState('');
-  const [activeToken, setActiveToken] = useState(initialToken);
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingPhotos, setIsLoadingPhotos] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<PublicTrackingResult | null>(null);
   const [activeAuth, setActiveAuth] = useState<{
     orderNumber: string;
-    phoneLast4: string;
     token: string;
   } | null>(null);
   const [zoomedPhoto, setZoomedPhoto] = useState<PublicTrackingPhoto | null>(null);
-  const phoneInputRef = useRef<HTMLInputElement | null>(null);
+  const orderInputRef = useRef<HTMLInputElement | null>(null);
   const autoFetchedKeyRef = useRef<string>('');
 
   const runTrackingSearch = async (opts: {
     order: string;
-    verifyCode: string;
     token?: string;
   }) => {
     setErrorMsg(null);
     const cleanOrder = opts.order.trim();
-    const cleanVerify = opts.verifyCode.replace(/\D/g, '').slice(0, 5);
     const cleanToken = (opts.token || '').trim();
 
     if (!cleanOrder) {
       setErrorMsg('กรุณากรอกเลขที่คำสั่งซื้อ');
-      return;
-    }
-    if (!cleanToken && !/^\d{4,5}$/.test(cleanVerify)) {
-      setErrorMsg('กรุณากรอกเบอร์โทร 4 ตัวท้าย (หรือรหัสไปรษณีย์ 5 หลัก กรณีออเดอร์ซ่อนเบอร์โทร)');
-      phoneInputRef.current?.focus();
+      orderInputRef.current?.focus();
       return;
     }
 
@@ -344,8 +334,6 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
       const params = new URLSearchParams({ orderNumber: cleanOrder });
       if (cleanToken) {
         params.set('k', cleanToken);
-      } else {
-        params.set('phoneLast4', cleanVerify);
       }
       const res = await fetch(`/api/public/track?${params.toString()}`, {
         method: 'GET',
@@ -369,7 +357,6 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
         setResult(normalized);
         setActiveAuth({
           orderNumber: cleanOrder,
-          phoneLast4: cleanVerify,
           token: cleanToken,
         });
       }
@@ -388,21 +375,16 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
   };
 
   useEffect(() => {
-    if (initialOrderNumber) {
-      setOrderNumber(initialOrderNumber);
-      setActiveToken(initialToken || '');
-      if (initialToken) {
-        const key = `${initialOrderNumber}::${initialToken}`;
-        if (autoFetchedKeyRef.current !== key) {
-          autoFetchedKeyRef.current = key;
-          void runTrackingSearch({
-            order: initialOrderNumber,
-            verifyCode: '',
-            token: initialToken,
-          });
-        }
-      } else {
-        phoneInputRef.current?.focus();
+    const cleanInitial = initialOrderNumber.trim();
+    if (cleanInitial) {
+      setOrderNumber(cleanInitial);
+      const key = `${cleanInitial}::${initialToken || ''}`;
+      if (autoFetchedKeyRef.current !== key) {
+        autoFetchedKeyRef.current = key;
+        void runTrackingSearch({
+          order: cleanInitial,
+          token: initialToken,
+        });
       }
     }
   }, [initialOrderNumber, initialToken]);
@@ -422,7 +404,6 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
           body: JSON.stringify({
             action: 'photos',
             orderNumber: activeAuth.orderNumber,
-            phoneLast4: activeAuth.phoneLast4 || undefined,
             k: activeAuth.token || undefined,
           }),
           signal: controller.signal,
@@ -467,27 +448,18 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const useToken =
-      activeToken &&
-      orderNumber.trim().toLowerCase() === initialOrderNumber.trim().toLowerCase() &&
-      !phoneLast4.trim()
-        ? activeToken
-        : '';
     await runTrackingSearch({
       order: orderNumber,
-      verifyCode: phoneLast4,
-      token: useToken,
     });
   };
 
   const handleReset = () => {
     setOrderNumber('');
-    setPhoneLast4('');
-    setActiveToken('');
     setResult(null);
     setActiveAuth(null);
     setIsLoadingPhotos(false);
     setErrorMsg(null);
+    orderInputRef.current?.focus();
   };
 
   const activeVisual = result ? STATUS_VISUALS[result.status] || STATUS_VISUALS.pending : null;
@@ -533,7 +505,7 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-slate-100">
             <div>
               <h2 className="text-base sm:text-lg font-semibold text-[#0F172A]">
-                ค้นหาและยืนยันคำสั่งซื้อของคุณ
+                ค้นหาคำสั่งซื้อของคุณ
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 รองรับทั้ง Shopee, Lazada, TikTok, Facebook, LINE, Motocycle และ Pre-Order
@@ -541,12 +513,12 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
             </div>
             <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 shrink-0">
               <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>ยืนยันด้วยเบอร์โทร 4 ตัวท้ายเพื่อความปลอดภัย</span>
+              <span>ตรวจสอบได้ทันทีด้วยเลขที่คำสั่งซื้อ</span>
             </div>
           </div>
 
           <form onSubmit={handleSubmit} className="mt-4 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-            <div className="sm:col-span-6">
+            <div className="sm:col-span-9">
               <label
                 htmlFor="track-order-number"
                 className="block text-xs font-medium text-slate-700 mb-1.5"
@@ -556,43 +528,14 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
               <div className="relative">
                 <Package className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
+                  ref={orderInputRef}
                   id="track-order-number"
                   type="text"
                   autoComplete="off"
                   value={orderNumber}
-                  onChange={(e) => {
-                    setOrderNumber(e.target.value);
-                    if (activeToken) setActiveToken('');
-                  }}
+                  onChange={(e) => setOrderNumber(e.target.value)}
                   placeholder="เช่น 261207... หรือ ORD-... หรือ SM..."
                   className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F8FAFC] focus:bg-white border border-slate-200 text-sm text-[#0F172A] tabular-nums focus:ring-2 focus:ring-[#2563EB]/15 focus:border-[#2563EB] outline-none transition-all"
-                />
-              </div>
-            </div>
-
-            <div className="sm:col-span-3">
-              <label
-                htmlFor="track-phone-last4"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                เบอร์โทร 4 ตัวท้าย / รหัสไปรษณีย์
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  ref={phoneInputRef}
-                  id="track-phone-last4"
-                  type="tel"
-                  inputMode="numeric"
-                  maxLength={5}
-                  autoComplete="off"
-                  value={phoneLast4}
-                  onChange={(e) => {
-                    setPhoneLast4(e.target.value.replace(/\D/g, '').slice(0, 5));
-                    if (activeToken) setActiveToken('');
-                  }}
-                  placeholder={activeToken ? 'ยืนยันจากลิงก์แล้ว' : '4 หลัก (หรือปณ. 5 หลัก)'}
-                  className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F8FAFC] focus:bg-white border border-slate-200 text-sm font-semibold tracking-wider text-[#0F172A] tabular-nums focus:ring-2 focus:ring-[#2563EB]/15 focus:border-[#2563EB] outline-none transition-all"
                 />
               </div>
             </div>
@@ -616,7 +559,7 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
                   </>
                 )}
               </button>
-              {(result || orderNumber || phoneLast4) && (
+              {(result || orderNumber) && (
                 <button
                   type="button"
                   onClick={handleReset}
@@ -648,7 +591,7 @@ const PublicTrackingViewInner: React.FC<PublicTrackingViewProps> = ({
               <Truck className="w-6 h-6" />
             </div>
             <h3 className="text-sm sm:text-base font-semibold text-[#0F172A]">
-              กรอกเลขที่คำสั่งซื้อและเบอร์โทร 4 ตัวท้ายเพื่อติดตามสถานะ
+              กรอกเลขที่คำสั่งซื้อเพื่อติดตามสถานะ
             </h3>
             <p className="text-xs sm:text-sm text-slate-500 mt-1.5 max-w-lg mx-auto leading-relaxed">
               ระบบจะแสดงความคืบหน้าการจัดเตรียมสินค้า สายรถจัดส่ง และภาพถ่ายหลักฐานเมื่อส่งมอบสำเร็จ

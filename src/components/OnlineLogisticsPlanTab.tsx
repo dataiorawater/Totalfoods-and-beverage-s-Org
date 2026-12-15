@@ -774,15 +774,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         window.setTimeout(() => {
           setCopiedTrackingOrderKey((prev) => (prev === ord.orderGroupKey ? null : prev));
         }, 2000);
-        const modeHint = link.isSigned
-          ? 'ลูกค้าเปิดดูสถานะได้ทันทีไม่ต้องกรอกเบอร์'
-          : 'ยืนยันด้วยเบอร์โทร 4 ตัวท้าย หรือรหัสไปรษณีย์ 5 หลัก';
+        const modeHint = 'ลูกค้าเปิดดูสถานะได้ทันทีด้วยเลขที่คำสั่งซื้อ';
         const domainHint = link.isPrivatePreview
           ? ' (แนะนำตั้งค่าโดเมนสาธารณะในหน้าตั้งค่าก่อนส่งลูกค้า)'
           : '';
         onShowToast?.(
           'success',
-          link.isSigned ? 'คัดลอกลิงก์ติดตาม 1-Click แล้ว' : 'คัดลอกลิงก์ติดตามพัสดุแล้ว',
+          'คัดลอกลิงก์ติดตามพัสดุแล้ว',
           `ออเดอร์ ${ord.orderNumber} · ${modeHint}${domainHint}`
         );
       } catch {
