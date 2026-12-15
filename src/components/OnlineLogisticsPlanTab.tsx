@@ -3369,7 +3369,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         onShowToast?.(
           'info',
           'ไม่มีรถว่างในรอบถัดไป',
-          'รถในรอบถัดไปเต็มครบทุกคันแล้ว (จำกัด 1 ออเดอร์ต่อ 1 เที่ยว) กรุณาเพิ่มรถที่วิ่งวันนี้หรือย้ายไปงานพ่วง'
+          'รถในรอบถัดไปเต็มครบทุกคันแล้ว (จำกัด 1 ออเดอร์ต่อ 1 เที่ยว) กรุณาเพิ่มรถที่วิ่งวันนี้หรือย้ายไปรอจัดงาน'
         );
         return;
       }
@@ -5429,7 +5429,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   };
 
-  // Bidirectional manual transfer: Sales Delivery Plan ("แผนจัดส่งงานเซลล์") -> Online Piggyback ("งานพ่วง")
+  // Bidirectional manual transfer: Sales Delivery Plan ("แผนจัดส่งงานเซลล์") -> Online Unassigned Staging Queue ("รอจัดงาน / รอจัดแผน")
   const handleTransferOrderToPiggyback = async (order: OnlineGroupedOrder) => {
     if (!order?.orderNumber || transferringOrderKey) return;
     if (order.deliveryStatus === 'completed' || order.deliveryStatus === 'cancelled') return;
@@ -5442,6 +5442,10 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     const rowsToTransfer = existingRows.length > 0 ? existingRows : virtualRows;
     if (rowsToTransfer.length === 0) return;
 
+    const targetPlanDate =
+      String(rowsToTransfer.find((r) => String(r.planDate || '').trim())?.planDate || '').trim() ||
+      selectedPlanDate;
+
     setTransferringOrderKey(order.orderGroupKey);
     activeMutationCountRef.current += 1;
     mutationEpochRef.current += 1;
@@ -5451,7 +5455,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           spreadsheetId,
           order.orderNumber,
           rowsToTransfer,
-          'to_online_piggyback'
+          'to_online_piggyback',
+          { targetPlanDate }
         );
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
       } else {
@@ -5463,9 +5468,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         const existingLocalOnline = loadLocalCarryoverRows(LOCAL_CARRYOVER_STORAGE_KEY_ONLINE);
         const movedOnline = rowsToTransfer.map((r) => ({
           ...r,
-          deliveryStatus: 'mc_inbox' as OnlineDeliveryStatus,
+          planDate: targetPlanDate,
+          deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
           assignedRoute: '',
           assignedDriver: '',
+          sellerNote: stampMcPulledTag(r.sellerNote),
           sourceSheetTab: ONLINE_DELIVERY_PLAN_TAB_NAME,
           updatedAt: new Date().toLocaleString('th-TH'),
         }));
@@ -5490,13 +5497,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onCrossTabTransferred?.();
       onShowToast?.(
         'info',
-        'ย้ายไปแถบงานพ่วงแล้ว',
-        `ออเดอร์ ${order.orderNumber} (${order.totalPacks.toLocaleString()} แพค) ถูกส่งไปพักในแถบ "งานพ่วง" ของแผนจัดส่งออนไลน์เรียบร้อย`
+        'ย้ายไปรอจัดงานแล้ว',
+        `ออเดอร์ ${order.orderNumber} (${order.totalPacks.toLocaleString()} แพค) ถูกย้ายไปคิวรอจัดงาน (รอจัดแผน) ของแผนจัดส่งออนไลน์เรียบร้อย`
       );
     } catch (err: any) {
       onShowToast?.(
         'error',
-        'ย้ายไปงานพ่วงไม่สำเร็จ',
+        'ย้ายไปรอจัดงานไม่สำเร็จ',
         err?.message || 'กรุณาลองใหม่อีกครั้ง'
       );
     } finally {
@@ -9269,8 +9276,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                                 transferringOrderKey !== null
                                               }
                                               onClick={() => void handleTransferOrderToPiggyback(ord)}
-                                              title="ย้ายไปแถบงานพ่วง (แผนจัดส่งออนไลน์)"
-                                              aria-label={`ย้ายออเดอร์ ${ord.orderNumber} ไปงานพ่วง`}
+                                              title="ย้ายไปรอจัดงาน (แผนจัดส่งออนไลน์)"
+                                              aria-label={`ย้ายออเดอร์ ${ord.orderNumber} ไปรอจัดงาน`}
                                               className="w-5 h-6 rounded border border-slate-200 bg-white hover:bg-cyan-50 hover:border-cyan-300 text-slate-500 hover:text-cyan-700 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 shrink-0"
                                             >
                                               {transferringOrderKey === ord.orderGroupKey ? (

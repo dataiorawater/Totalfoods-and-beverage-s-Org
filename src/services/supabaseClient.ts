@@ -936,9 +936,11 @@ as $$
 declare
   v_clean_email text := lower(trim(coalesce(p_email, '')));
   v_user public.staff_users%rowtype;
+  v_prev_first text := '';
   v_prev_time bigint := 0;
   v_final_time bigint := coalesce(p_logged_in_at, (extract(epoch from now()) * 1000)::bigint);
   v_safe_label text;
+  v_new_token text := '';
   v_saved_token text := '';
 begin
   select * into v_user
@@ -951,8 +953,9 @@ begin
   end if;
 
   if char_length(trim(coalesce(p_session_id, ''))) > 0 then
+    v_prev_first := trim(split_part(coalesce(v_user.active_session_token, ''), ';;', 1));
     begin
-      v_prev_time := nullif(split_part(coalesce(v_user.active_session_token, ''), '|', 2), '')::bigint;
+      v_prev_time := nullif(split_part(v_prev_first, '|', 2), '')::bigint;
     exception when others then
       v_prev_time := 0;
     end;
@@ -961,12 +964,17 @@ begin
       v_final_time := v_prev_time + 1;
     end if;
 
-    v_safe_label := left(regexp_replace(coalesce(p_device_label, 'อุปกรณ์อื่น'), '[\\r\\n\\t|]+', ' ', 'g'), 60);
+    v_safe_label := left(regexp_replace(coalesce(p_device_label, 'อุปกรณ์อื่น'), '[\\r\\n\\t|;]+', ' ', 'g'), 60);
     if char_length(trim(v_safe_label)) = 0 then
       v_safe_label := 'อุปกรณ์อื่น';
     end if;
 
-    v_saved_token := trim(p_session_id) || '|' || v_final_time::text || '|' || trim(v_safe_label);
+    v_new_token := trim(p_session_id) || '|' || v_final_time::text || '|' || trim(v_safe_label);
+    if char_length(v_prev_first) > 0 and split_part(v_prev_first, '|', 1) <> trim(p_session_id) then
+      v_saved_token := v_new_token || ';;' || v_prev_first;
+    else
+      v_saved_token := v_new_token;
+    end if;
   else
     v_saved_token := coalesce(v_user.active_session_token, '');
   end if;

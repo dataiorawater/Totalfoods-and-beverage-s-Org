@@ -446,7 +446,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
             <div className="mt-5 flex items-center justify-center gap-1.5 text-[11px] text-slate-500 text-center">
               <ShieldCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span>รองรับการเข้าสู่ระบบได้ทีละ 1 อุปกรณ์ หากมีการล็อกอินซ้อน เครื่องเดิมจะออกจากระบบอัตโนมัติ</span>
+              <span>รองรับการเข้าสู่ระบบพร้อมกันได้สูงสุด 2 อุปกรณ์ หากมีการล็อกอินเพิ่มเป็นเครื่องที่ 3 เครื่องที่เก่าที่สุดจะออกจากระบบอัตโนมัติ</span>
             </div>
 
             {!sheetsConnected && (

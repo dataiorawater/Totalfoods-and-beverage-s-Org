@@ -1105,7 +1105,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
               </div>
               <div className="text-[11px] text-slate-500">
                 {isSalesPlanMode
-                  ? 'ออเดอร์งานเซลล์ (Preorder & Motocycle ≥ 400 แพคสินค้าหลัก) เข้าคิวนี้โดยอัตโนมัติ — กดจับคู่ลงรถเพื่อส่งงานให้คนขับ หรือย้ายสลับไปงานพ่วงได้'
+                  ? 'ออเดอร์งานเซลล์ (Preorder & Motocycle ≥ 400 แพคสินค้าหลัก) เข้าคิวนี้โดยอัตโนมัติ — กดจับคู่ลงรถเพื่อส่งงานให้คนขับ หรือย้ายไปรอจัดงานในแผนจัดส่งออนไลน์ได้'
                   : 'ออเดอร์ในหน้านี้ถูกบันทึกพักไว้แล้ว ยังไม่ถูกส่งไปหน้าพนักงานขับรถจนกว่าจะกดจับคู่ลงรถ'}
               </div>
             </div>
@@ -1929,7 +1929,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                                       type="button"
                                       disabled={isMatching || isTransferringOrderKey !== null}
                                       onClick={() => void onTransferOrderToPiggyback(ord)}
-                                      title="ย้ายออเดอร์นี้ไปเข้าแถบงานพ่วงของแผนจัดส่งออนไลน์"
+                                      title="ย้ายออเดอร์นี้ไปคิวรอจัดงาน (แผนจัดส่งออนไลน์)"
                                       className="h-7 px-2 rounded-lg bg-white hover:bg-cyan-50 text-cyan-700 border border-slate-200 hover:border-cyan-300 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                                     >
                                       {isTransferringOrderKey === ord.orderGroupKey ? (
@@ -1937,7 +1937,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                                       ) : (
                                         <ArrowLeftRight className="w-3 h-3" />
                                       )}
-                                      <span>ส่งไปงานพ่วง</span>
+                                      <span>ย้ายไปรอจัดงาน</span>
                                     </button>
                                   )}
                                   <button
@@ -2462,22 +2462,24 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                                 >
                                   จัดรถ
                                 </button>
-                                {onTransferOrderToPiggyback && (
-                                  <button
-                                    type="button"
-                                    disabled={isMatching || isTransferringOrderKey !== null}
-                                    onClick={() => void onTransferOrderToPiggyback(ord)}
-                                    title="ย้ายไปแถบงานพ่วง (แผนจัดส่งออนไลน์)"
-                                    className="h-7 w-7 rounded-lg bg-white hover:bg-cyan-50 text-cyan-700 border border-slate-200 hover:border-cyan-300 inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-                                  >
-                                    {isTransferringOrderKey === ord.orderGroupKey ? (
-                                      <Loader2 className="w-3 h-3 animate-spin" />
-                                    ) : (
-                                      <ArrowLeftRight className="w-3 h-3" />
-                                    )}
-                                  </button>
-                                )}
                               </div>
+                              {onTransferOrderToPiggyback && (
+                                <button
+                                  type="button"
+                                  disabled={isMatching || isTransferringOrderKey !== null}
+                                  onClick={() => void onTransferOrderToPiggyback(ord)}
+                                  title="ย้ายออเดอร์นี้ไปคิวรอจัดงาน (แผนจัดส่งออนไลน์)"
+                                  aria-label={`ย้ายออเดอร์ ${ord.orderNumber} ไปรอจัดงาน`}
+                                  className="w-full h-7 px-2 rounded-lg bg-white hover:bg-cyan-50 text-cyan-700 border border-slate-200 hover:border-cyan-300 text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                >
+                                  {isTransferringOrderKey === ord.orderGroupKey ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <ArrowLeftRight className="w-3 h-3" />
+                                  )}
+                                  <span>ย้ายไปรอจัดงาน</span>
+                                </button>
+                              )}
                             </div>
                           </div>
                         );
@@ -2751,7 +2753,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                               type="button"
                               disabled={isMatching || isTransferringOrderKey !== null}
                               onClick={() => void onTransferOrderToPiggyback(ord)}
-                              title="ย้ายออเดอร์นี้ไปเข้าแถบงานพ่วงของแผนจัดส่งออนไลน์"
+                              title="ย้ายออเดอร์นี้ไปคิวรอจัดงาน (แผนจัดส่งออนไลน์)"
                               className="h-7 px-2 rounded-lg bg-white hover:bg-cyan-50 text-cyan-700 border border-slate-200 hover:border-cyan-300 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                             >
                               {isTransferringOrderKey === ord.orderGroupKey ? (
@@ -2759,7 +2761,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                               ) : (
                                 <ArrowLeftRight className="w-3 h-3" />
                               )}
-                              <span>ส่งไปงานพ่วง</span>
+                              <span>ย้ายไปรอจัดงาน</span>
                             </button>
                           )}
                           {isSalesPlanMode && ord.totalPacks > SALES_TRUCK_SPLIT_THRESHOLD_PACKS && onSplitSalesOrder && (

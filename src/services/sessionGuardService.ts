@@ -2,6 +2,7 @@ import { RealtimeChannel } from '@supabase/supabase-js';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import {
   ActiveLoginSession,
+  MAX_CONCURRENT_SESSIONS,
   ParsedActiveSessionToken,
   isRemoteSessionNewer,
   sanitizeDeviceLabel,
@@ -19,6 +20,7 @@ interface SessionBroadcastPayload {
   loggedInAt: number;
   deviceLabel: string;
   isFreshLogin?: boolean;
+  activeSessionIds?: string[];
 }
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{8,96}$/;
@@ -26,7 +28,7 @@ const LOCAL_BROADCAST_CHANNEL_NAME = 'iora_single_session_guard_v1';
 
 /**
  * Deterministically hashes the normalized account email into a non-PII channel topic
- * so two devices using the same account join the exact same Realtime channel
+ * so devices using the same account join the exact same Realtime channel
  * without exposing raw email addresses in WebSocket topic names.
  */
 async function deriveAccountTopic(email: string): Promise<string> {
@@ -61,6 +63,21 @@ async function deriveAccountTopic(email: string): Promise<string> {
     .padStart(8, '0')}`;
 }
 
+function sanitizeActiveSessionIds(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    if (!SESSION_ID_PATTERN.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    cleaned.push(id);
+    if (cleaned.length >= MAX_CONCURRENT_SESSIONS) break;
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function parseBroadcastPayload(raw: unknown): SessionBroadcastPayload | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -74,6 +91,7 @@ function parseBroadcastPayload(raw: unknown): SessionBroadcastPayload | null {
     loggedInAt: Math.floor(loggedInAt),
     deviceLabel: sanitizeDeviceLabel(obj.deviceLabel),
     isFreshLogin: obj.isFreshLogin === true,
+    activeSessionIds: sanitizeActiveSessionIds(obj.activeSessionIds),
   };
 }
 
@@ -107,20 +125,24 @@ async function sendClaimPulses(
 }
 
 /**
- * Immediately notifies any already-online devices signed into the same account
- * that a brand-new login has claimed the account, forcing them to log out right away.
- * Works across devices via Supabase Realtime Broadcast (no SQL table required)
- * and across tabs via BroadcastChannel.
+ * Notifies other online devices signed into the same account that a brand-new login
+ * has taken one of the MAX_CONCURRENT_SESSIONS (2) allowed active slots.
+ * Only devices outside the newest 2 active sessions will be logged out.
  */
-export async function broadcastFreshLoginClaim(session: ActiveLoginSession): Promise<void> {
+export async function broadcastFreshLoginClaim(
+  session: ActiveLoginSession,
+  activeSessionIds?: string[]
+): Promise<void> {
   const cleanEmail = session.email.trim().toLowerCase();
   if (!cleanEmail || !session.sessionId) return;
 
+  const normalizedActiveIds = sanitizeActiveSessionIds(activeSessionIds);
   const payload: SessionBroadcastPayload = {
     sessionId: session.sessionId,
     loggedInAt: session.loggedInAt,
     deviceLabel: sanitizeDeviceLabel(session.deviceLabel),
     isFreshLogin: true,
+    ...(normalizedActiveIds ? { activeSessionIds: normalizedActiveIds } : {}),
   };
 
   // Same-origin cross-tab broadcast
@@ -228,19 +250,23 @@ export async function broadcastFreshLoginClaim(session: ActiveLoginSession): Pro
       });
     });
   } catch {
-    // Fallback durable enforcement still runs via Google Sheets activeSessionToken
+    // Fallback durable enforcement still runs via Supabase/Sheets activeSessionToken
   }
 }
 
 /**
- * Subscribes an active logged-in device to detect any newer login on the same account
- * in real time (via Supabase Realtime Broadcast + Presence and same-origin BroadcastChannel).
+ * Subscribes an active logged-in device to enforce a maximum of MAX_CONCURRENT_SESSIONS (2)
+ * simultaneous devices per account in real time (via Supabase Realtime Broadcast + Presence
+ * and same-origin BroadcastChannel). Displaces this device ONLY when 2 or more newer distinct
+ * sessions claim the account (i.e. a 3rd device signs in).
  */
 export function subscribeConcurrentLoginGuard(params: {
   session: ActiveLoginSession;
   onDisplaced: (displacement: ConcurrentSessionDisplacement) => void;
+  maxSessions?: number;
 }): () => void {
-  const { session, onDisplaced } = params;
+  const { session, onDisplaced, maxSessions = MAX_CONCURRENT_SESSIONS } = params;
+  const sessionLimit = Math.max(1, Math.floor(maxSessions));
   const cleanEmail = session.email.trim().toLowerCase();
   if (!cleanEmail || !session.sessionId) {
     return () => {};
@@ -251,11 +277,53 @@ export function subscribeConcurrentLoginGuard(params: {
   let realtimeChannel: RealtimeChannel | null = null;
   let registeredTopic: string | null = null;
   let localBc: BroadcastChannel | null = null;
+  const knownNewerSessions = new Map<string, SessionBroadcastPayload>();
 
   const fireDisplacement = (displacement: ConcurrentSessionDisplacement) => {
     if (isDisposed || alreadyTriggered) return;
     alreadyTriggered = true;
     onDisplaced(displacement);
+  };
+
+  const evaluateIncomingClaim = (
+    parsed: SessionBroadcastPayload,
+    source: 'realtime_broadcast' | 'realtime_presence'
+  ) => {
+    if (isDisposed || alreadyTriggered) return;
+    if (!parsed || parsed.sessionId === session.sessionId) return;
+
+    // Authoritative active-slot list from the newest login:
+    // If all slots are full and this device is NOT in the allowed active slots, displace immediately.
+    if (
+      parsed.activeSessionIds &&
+      parsed.activeSessionIds.length >= sessionLimit &&
+      !parsed.activeSessionIds.includes(session.sessionId) &&
+      (parsed.isFreshLogin || isRemoteSessionNewer(parsed, session))
+    ) {
+      fireDisplacement({
+        sessionId: parsed.sessionId,
+        loggedInAt: parsed.loggedInAt,
+        deviceLabel: parsed.deviceLabel,
+        source,
+      });
+      return;
+    }
+
+    // Track distinct newer sessions observed in real time
+    if (parsed.isFreshLogin || isRemoteSessionNewer(parsed, session)) {
+      const prev = knownNewerSessions.get(parsed.sessionId);
+      if (!prev || parsed.loggedInAt > prev.loggedInAt) {
+        knownNewerSessions.set(parsed.sessionId, parsed);
+      }
+      if (knownNewerSessions.size >= sessionLimit) {
+        fireDisplacement({
+          sessionId: parsed.sessionId,
+          loggedInAt: parsed.loggedInAt,
+          deviceLabel: parsed.deviceLabel,
+          source,
+        });
+      }
+    }
   };
 
   // 1. Same-origin BroadcastChannel listener
@@ -269,14 +337,7 @@ export function subscribeConcurrentLoginGuard(params: {
         if (targetEmail !== cleanEmail) return;
         const parsed = parseBroadcastPayload(data);
         if (!parsed || parsed.sessionId === session.sessionId) return;
-        if (parsed.isFreshLogin || isRemoteSessionNewer(parsed, session)) {
-          fireDisplacement({
-            sessionId: parsed.sessionId,
-            loggedInAt: parsed.loggedInAt,
-            deviceLabel: parsed.deviceLabel,
-            source: 'realtime_broadcast',
-          });
-        }
+        evaluateIncomingClaim(parsed, 'realtime_broadcast');
       };
     }
   } catch {
@@ -303,20 +364,43 @@ export function subscribeConcurrentLoginGuard(params: {
       const inspectPresenceState = () => {
         if (isDisposed || alreadyTriggered) return;
         const state = channel.presenceState<Record<string, unknown>>();
+        const distinctSessions = new Map<string, SessionBroadcastPayload>();
+
+        // Include local session so ranking is exact
+        distinctSessions.set(session.sessionId, {
+          sessionId: session.sessionId,
+          loggedInAt: session.loggedInAt,
+          deviceLabel: session.deviceLabel,
+        });
+
         for (const entries of Object.values(state)) {
           if (!Array.isArray(entries)) continue;
           for (const entry of entries) {
             const parsed = parseBroadcastPayload(entry);
             if (!parsed) continue;
-            if (isRemoteSessionNewer(parsed, session)) {
-              fireDisplacement({
-                sessionId: parsed.sessionId,
-                loggedInAt: parsed.loggedInAt,
-                deviceLabel: parsed.deviceLabel,
-                source: 'realtime_presence',
-              });
-              return;
+            const prev = distinctSessions.get(parsed.sessionId);
+            if (!prev || parsed.loggedInAt > prev.loggedInAt) {
+              distinctSessions.set(parsed.sessionId, parsed);
             }
+          }
+        }
+
+        const sorted = Array.from(distinctSessions.values()).sort((a, b) => {
+          if (b.loggedInAt !== a.loggedInAt) return b.loggedInAt - a.loggedInAt;
+          return b.sessionId.localeCompare(a.sessionId);
+        });
+
+        // Keep top `sessionLimit` (2) newest distinct sessions; displace only if local device falls outside
+        const localRank = sorted.findIndex((s) => s.sessionId === session.sessionId);
+        if (localRank >= sessionLimit) {
+          const newest = sorted[0];
+          if (newest && newest.sessionId !== session.sessionId) {
+            fireDisplacement({
+              sessionId: newest.sessionId,
+              loggedInAt: newest.loggedInAt,
+              deviceLabel: newest.deviceLabel,
+              source: 'realtime_presence',
+            });
           }
         }
       };
@@ -325,14 +409,9 @@ export function subscribeConcurrentLoginGuard(params: {
         .on('broadcast', { event: 'session_claimed' }, (msg) => {
           const parsed = parseBroadcastPayload(msg?.payload);
           if (!parsed || parsed.sessionId === session.sessionId) return;
-          if (parsed.isFreshLogin || isRemoteSessionNewer(parsed, session)) {
-            fireDisplacement({
-              sessionId: parsed.sessionId,
-              loggedInAt: parsed.loggedInAt,
-              deviceLabel: parsed.deviceLabel,
-              source: 'realtime_broadcast',
-            });
-          }
+          evaluateIncomingClaim(parsed, 'realtime_broadcast');
+          // Also inspect current presence state so 2nd + 3rd devices are counted together accurately
+          inspectPresenceState();
         })
         .on('presence', { event: 'sync' }, inspectPresenceState)
         .on('presence', { event: 'join' }, inspectPresenceState)
@@ -396,19 +475,40 @@ export function subscribeConcurrentLoginGuard(params: {
 }
 
 /**
- * Helper to check a remote activeSessionToken (from Google Sheets Users row)
+ * Checks the durable list of active session tokens (from Supabase/Sheets)
  * against the locally active session.
+ * Allows up to `maxSessions` (default 2) simultaneous devices; returns a displacement
+ * only when the local device is no longer in the active slots AND at least `maxSessions`
+ * newer distinct devices hold all slots.
  */
 export function evaluateRemoteSessionToken(
-  remoteToken: ParsedActiveSessionToken | null,
-  localSession: ActiveLoginSession | null
+  remoteTokensInput: ParsedActiveSessionToken[] | ParsedActiveSessionToken | null,
+  localSession: ActiveLoginSession | null,
+  maxSessions: number = MAX_CONCURRENT_SESSIONS
 ): ConcurrentSessionDisplacement | null {
-  if (!remoteToken || !localSession) return null;
-  if (!isRemoteSessionNewer(remoteToken, localSession)) return null;
+  if (!remoteTokensInput || !localSession) return null;
+  const sessionLimit = Math.max(1, Math.floor(maxSessions));
+  const remoteTokens = Array.isArray(remoteTokensInput)
+    ? remoteTokensInput
+    : [remoteTokensInput];
+  if (remoteTokens.length === 0) return null;
+
+  // Local device still holds one of the allowed active slots
+  if (remoteTokens.some((t) => t.sessionId === localSession.sessionId)) {
+    return null;
+  }
+
+  // Only displace if all `sessionLimit` (2) active slots have been claimed by newer logins
+  const newerTokens = remoteTokens.filter((t) => isRemoteSessionNewer(t, localSession));
+  if (newerTokens.length < sessionLimit) {
+    return null;
+  }
+
+  const newest = newerTokens[0];
   return {
-    sessionId: remoteToken.sessionId,
-    loggedInAt: remoteToken.loggedInAt,
-    deviceLabel: remoteToken.deviceLabel,
+    sessionId: newest.sessionId,
+    loggedInAt: newest.loggedInAt,
+    deviceLabel: newest.deviceLabel,
     source: 'sheet_sync',
   };
 }

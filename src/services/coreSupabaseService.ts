@@ -16,6 +16,12 @@ import type {
   WaterPaperPurchaseRecord,
 } from '../types';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
+import {
+  MAX_CONCURRENT_SESSIONS,
+  mergeActiveSessionTokens,
+  parseActiveSessionTokens,
+  removeActiveSessionToken,
+} from '../utils/dailySession';
 
 export type CoreTableKey =
   | 'staff_roles'
@@ -547,15 +553,69 @@ export async function changeStaffPasswordViaSupabase(
 export async function recordStaffLoginSessionViaSupabase(
   email: string,
   sessionInfo?: { sessionId: string; loggedInAt: number; deviceLabel: string }
-): Promise<{ savedToken?: string; loggedInAt?: number }> {
+): Promise<{ savedToken?: string; loggedInAt?: number; activeSessionIds?: string[] }> {
   const supabase = getSupabaseClient();
-  if (!supabase) return {};
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!supabase || !cleanEmail) return {};
+
+  const safeSessionId = String(sessionInfo?.sessionId || '').trim();
+  const safeLoggedInAt = Math.floor(sessionInfo?.loggedInAt || Date.now());
+  const safeDeviceLabel = String(sessionInfo?.deviceLabel || 'อุปกรณ์อื่น');
+
+  // Primary path: read existing multi-device tokens, merge up to MAX_CONCURRENT_SESSIONS (2), and persist directly
+  // so 2-device login works immediately even before a user re-runs the SQL RPC upgrade.
+  if (safeSessionId) {
+    try {
+      const { data: userRows, error: fetchErr } = await supabase
+        .from('staff_users')
+        .select('id,email,active_session_token')
+        .ilike('email', cleanEmail)
+        .limit(5);
+
+      const matched = !fetchErr
+        ? (userRows || []).find(
+            (r: any) => String(r?.email || '').trim().toLowerCase() === cleanEmail
+          )
+        : undefined;
+
+      if (matched?.id) {
+        const merged = mergeActiveSessionTokens(
+          matched.active_session_token,
+          {
+            sessionId: safeSessionId,
+            loggedInAt: safeLoggedInAt,
+            deviceLabel: safeDeviceLabel,
+          },
+          MAX_CONCURRENT_SESSIONS
+        );
+        const nowIso = new Date().toISOString();
+        const { error: updateErr } = await supabase
+          .from('staff_users')
+          .update({
+            last_login: new Date(merged.finalLoggedInAt).toISOString(),
+            active_session_token: merged.encoded,
+            updated_at: nowIso,
+          })
+          .eq('id', matched.id);
+
+        if (!updateErr) {
+          return {
+            savedToken: merged.encoded,
+            loggedInAt: merged.finalLoggedInAt,
+            activeSessionIds: merged.tokens.map((t) => t.sessionId),
+          };
+        }
+      }
+    } catch {
+      // Fall back to RPC below
+    }
+  }
 
   const { data, error } = await supabase.rpc('record_staff_login_session', {
-    p_email: String(email || '').trim().toLowerCase(),
-    p_session_id: String(sessionInfo?.sessionId || '').trim(),
-    p_logged_in_at: Math.floor(sessionInfo?.loggedInAt || Date.now()),
-    p_device_label: String(sessionInfo?.deviceLabel || 'อุปกรณ์อื่น'),
+    p_email: cleanEmail,
+    p_session_id: safeSessionId,
+    p_logged_in_at: safeLoggedInAt,
+    p_device_label: safeDeviceLabel,
   });
 
   if (error || !data) {
@@ -563,10 +623,51 @@ export async function recordStaffLoginSessionViaSupabase(
   }
   const res = data as { ok?: boolean; saved_token?: string; logged_in_at?: number };
   if (!res.ok) return {};
+  const savedToken = res.saved_token ? String(res.saved_token) : undefined;
   return {
-    savedToken: res.saved_token ? String(res.saved_token) : undefined,
+    savedToken,
     loggedInAt: Number(res.logged_in_at) || undefined,
+    activeSessionIds: savedToken
+      ? parseActiveSessionTokens(savedToken).map((t) => t.sessionId)
+      : undefined,
   };
+}
+
+export async function removeStaffLoginSessionViaSupabase(
+  email: string,
+  sessionId: string
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const targetId = String(sessionId || '').trim();
+  if (!supabase || !cleanEmail || !targetId) return;
+
+  try {
+    const { data: userRows, error: fetchErr } = await supabase
+      .from('staff_users')
+      .select('id,email,active_session_token')
+      .ilike('email', cleanEmail)
+      .limit(5);
+    if (fetchErr) return;
+
+    const matched = (userRows || []).find(
+      (r: any) => String(r?.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (!matched?.id || !matched.active_session_token) return;
+
+    const nextEncoded = removeActiveSessionToken(matched.active_session_token, targetId);
+    if (nextEncoded === String(matched.active_session_token || '').trim()) return;
+
+    await supabase
+      .from('staff_users')
+      .update({
+        active_session_token: nextEncoded,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', matched.id);
+  } catch {
+    // Best-effort cleanup on voluntary logout
+  }
 }
 
 /* ============================================================================

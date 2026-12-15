@@ -73,10 +73,12 @@ import {
   ActiveLoginSession,
   DAILY_SESSION_STORAGE_KEY,
   LOGGED_IN_STORAGE_KEY,
+  MAX_CONCURRENT_SESSIONS,
   clearActiveSessionStorage,
   createActiveSessionRecord,
   fetchAuthoritativeServerTime,
-  parseActiveSessionToken,
+  mergeActiveSessionTokens,
+  parseActiveSessionTokens,
   readActiveSession,
   saveActiveSession,
   validateActiveSession,
@@ -109,6 +111,7 @@ import {
   fetchRolesFromSheets,
   saveUserToSheet,
   recordUserLoginInSheet,
+  removeUserLoginSessionInSheet,
   fetchProductsFromSheet,
   fetchCustomersFromSheet,
   saveCustomerToSheet,
@@ -2978,18 +2981,28 @@ export default function App() {
       }
       const authoritativeNowMs = Date.now() + serverClockOffsetRef.current;
 
-      const freshSession = createActiveSessionRecord(matchedUser, authoritativeNowMs);
+      const freshSessionBase = createActiveSessionRecord(matchedUser, authoritativeNowMs);
+      const optimisticMerged = mergeActiveSessionTokens(
+        matchedUser.activeSessionToken,
+        freshSessionBase,
+        MAX_CONCURRENT_SESSIONS
+      );
+      const freshSession: ActiveLoginSession = {
+        ...freshSessionBase,
+        loggedInAt: optimisticMerged.finalLoggedInAt,
+      };
+      const optimisticActiveIds = optimisticMerged.tokens.map((t) => t.sessionId);
       const finalUser = {
         ...matchedUser,
         lastLogin: new Date(freshSession.loggedInAt).toISOString(),
-        activeSessionToken: `${freshSession.sessionId}|${freshSession.loggedInAt}|${freshSession.deviceLabel}`,
+        activeSessionToken: optimisticMerged.encoded,
       };
       pendingLoginUserRef.current = finalUser;
       pendingLoginSessionRef.current = freshSession;
       setCurrentUser(finalUser);
 
-      // Immediately kick out any previously active device signed into this same account
-      void broadcastFreshLoginClaim(freshSession);
+      // Notify other devices signed into this account (allows up to 2 simultaneous devices; evicts only 3rd/oldest)
+      void broadcastFreshLoginClaim(freshSession, optimisticActiveIds);
 
       configureAuditLogger({
         spreadsheetId: resolveDomainSpreadsheetId(sheetsConfig, 'auditLog'),
@@ -3006,7 +3019,7 @@ export default function App() {
         source: 'LoginScreen',
       });
 
-      // Persist login timestamp & monotonic activeSessionToken (Supabase primary / Sheets fallback)
+      // Persist login timestamp & monotonic 2-slot activeSessionToken (Supabase primary / Sheets fallback)
       if (useSupabaseCore || sheetsConfig?.spreadsheetId) {
         recordUserLoginInSheet(sheetsConfig?.spreadsheetId || '', finalUser.email, {
           sessionId: freshSession.sessionId,
@@ -3014,20 +3027,28 @@ export default function App() {
           deviceLabel: freshSession.deviceLabel,
         })
           .then((saved) => {
+            let effectiveSession = freshSession;
             if (
               saved?.loggedInAt &&
               saved.loggedInAt > freshSession.loggedInAt &&
               pendingLoginSessionRef.current?.sessionId === freshSession.sessionId
             ) {
-              const bumpedSession: ActiveLoginSession = {
+              effectiveSession = {
                 ...freshSession,
                 loggedInAt: saved.loggedInAt,
               };
-              pendingLoginSessionRef.current = bumpedSession;
-              saveActiveSession(bumpedSession);
+              pendingLoginSessionRef.current = effectiveSession;
+              saveActiveSession(effectiveSession);
               setActiveSession((prev) =>
-                prev && prev.sessionId === freshSession.sessionId ? bumpedSession : prev
+                prev && prev.sessionId === freshSession.sessionId ? effectiveSession : prev
               );
+            }
+            if (
+              saved?.activeSessionIds &&
+              saved.activeSessionIds.length >= MAX_CONCURRENT_SESSIONS &&
+              saved.activeSessionIds.join(',') !== optimisticActiveIds.join(',')
+            ) {
+              void broadcastFreshLoginClaim(effectiveSession, saved.activeSessionIds);
             }
           })
           .catch(() => {});
@@ -3040,6 +3061,14 @@ export default function App() {
   };
 
   const handleLogout = useCallback(() => {
+    const logoutSession = activeSession || readActiveSession();
+    if (logoutSession?.email && logoutSession?.sessionId) {
+      void removeUserLoginSessionInSheet(
+        sheetsConfig?.spreadsheetId || '',
+        logoutSession.email,
+        logoutSession.sessionId
+      );
+    }
     logAuditEvent({
       module: 'auth',
       action: 'LOGOUT',
@@ -3063,9 +3092,9 @@ export default function App() {
     setSessionNotice(null);
     setIsLoggedIn(false);
     showToast('info', 'ออกจากระบบเรียบร้อย', 'ท่านสามารถเข้าสู่ระบบด้วยบัญชีอื่นได้');
-  }, [showToast, currentUser]);
+  }, [activeSession, sheetsConfig?.spreadsheetId, showToast, currentUser]);
 
-  // Enforce single active device per account: automatically log out older device when a concurrent login occurs
+  // Enforce up to 2 simultaneous active devices per account: automatically log out the oldest device when a 3rd login occurs
   const triggerConcurrentLoginLogout = useCallback(
     (displacement: ConcurrentSessionDisplacement) => {
       if (concurrentLogoutInProgressRef.current) return;
@@ -3080,7 +3109,7 @@ export default function App() {
         entityType: 'session',
         entityId: currentUser?.id || accountEmail,
         entityLabel: currentUser?.name || accountEmail,
-        summary: `ออกจากระบบอัตโนมัติเนื่องจากมีการเข้าสู่ระบบซ้อนจาก ${deviceText} (${accountEmail})`,
+        summary: `ออกจากระบบอัตโนมัติเนื่องจากมีการเข้าสู่ระบบเกิน ${MAX_CONCURRENT_SESSIONS} เครื่องพร้อมกัน จาก ${deviceText} (${accountEmail})`,
         actorOverride: currentUser,
         source: 'ConcurrentLoginGuard',
       });
@@ -3102,13 +3131,13 @@ export default function App() {
       }
       setActiveSession(null);
       setSessionNotice(
-        `บัญชีนี้มีการเข้าสู่ระบบซ้อนจากอุปกรณ์อื่น (${deviceText}) ระบบจึงออกจากระบบบนเครื่องนี้โดยอัตโนมัติ กรุณาเข้าสู่ระบบใหม่อีกครั้งหากต้องการใช้งานต่อ`
+        `บัญชีนี้ใช้งานพร้อมกันได้สูงสุด ${MAX_CONCURRENT_SESSIONS} เครื่อง แต่มีการเข้าสู่ระบบเพิ่มจากอุปกรณ์อื่น (${deviceText}) ระบบจึงออกจากระบบบนเครื่องที่เก่าที่สุดโดยอัตโนมัติ`
       );
       setIsLoggedIn(false);
       showToast(
         'info',
-        'ออกจากระบบอัตโนมัติ (มีการล็อกอินซ้อน)',
-        `บัญชีนี้ถูกเข้าสู่ระบบจาก ${deviceText} แล้ว`
+        `ออกจากระบบอัตโนมัติ (เกิน ${MAX_CONCURRENT_SESSIONS} เครื่อง)`,
+        `บัญชีนี้ถูกเข้าสู่ระบบเพิ่มจาก ${deviceText} แล้ว`
       );
     },
     [activeSession?.email, activeSession?.sessionId, currentUser, showToast]
@@ -3147,8 +3176,12 @@ export default function App() {
           (u) => String(u?.email || '').trim().toLowerCase() === cleanEmail
         );
         if (!matched?.activeSessionToken) return;
-        const remoteToken = parseActiveSessionToken(matched.activeSessionToken);
-        const displacement = evaluateRemoteSessionToken(remoteToken, activeSession);
+        const remoteTokens = parseActiveSessionTokens(matched.activeSessionToken);
+        const displacement = evaluateRemoteSessionToken(
+          remoteTokens,
+          activeSession,
+          MAX_CONCURRENT_SESSIONS
+        );
         if (displacement) {
           triggerConcurrentLoginLogout(displacement);
         }
@@ -3193,12 +3226,8 @@ export default function App() {
         }
         if (check.session.sessionId !== activeSession.sessionId) {
           if (check.session.email === activeSession.email) {
-            triggerConcurrentLoginLogout({
-              sessionId: check.session.sessionId,
-              loggedInAt: check.session.loggedInAt,
-              deviceLabel: check.session.deviceLabel,
-              source: 'local_storage',
-            });
+            // Another tab in the same browser refreshed/signed in with the same account: adopt its session seamlessly
+            setActiveSession(check.session);
           } else {
             pendingLoginUserRef.current = null;
             pendingLoginSessionRef.current = null;
@@ -3234,8 +3263,12 @@ export default function App() {
       (u) => String(u?.email || '').trim().toLowerCase() === cleanEmail
     );
     if (!matched?.activeSessionToken) return;
-    const remoteToken = parseActiveSessionToken(matched.activeSessionToken);
-    const displacement = evaluateRemoteSessionToken(remoteToken, activeSession);
+    const remoteTokens = parseActiveSessionTokens(matched.activeSessionToken);
+    const displacement = evaluateRemoteSessionToken(
+      remoteTokens,
+      activeSession,
+      MAX_CONCURRENT_SESSIONS
+    );
     if (displacement) {
       triggerConcurrentLoginLogout(displacement);
     }

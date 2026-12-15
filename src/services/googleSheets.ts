@@ -41,6 +41,11 @@ import {
 } from '../utils/carryoverUtils';
 import { stampUrgentCancelSellerNote } from '../utils/urgentCancelUtils';
 import {
+  MAX_CONCURRENT_SESSIONS,
+  mergeActiveSessionTokens,
+  removeActiveSessionToken,
+} from '../utils/dailySession';
+import {
   ShopeeTaxInvoiceItem,
   ShopeeTaxInvoiceRecord,
   normalizeBranchCode,
@@ -75,6 +80,7 @@ import {
   fetchWaterPaperPurchasesFromSupabase,
   isSupabaseCorePrimaryActive,
   recordStaffLoginSessionViaSupabase,
+  removeStaffLoginSessionViaSupabase,
   saveSharedSystemConfigToSupabase,
   saveWaterPaperPricePerSheetToSupabase,
   setStaffPasswordViaSupabase,
@@ -1190,7 +1196,7 @@ export const recordUserLoginInSheet = async (
   id: string,
   email: string,
   sessionInfo?: { sessionId: string; loggedInAt: number; deviceLabel: string }
-): Promise<{ savedToken?: string; loggedInAt?: number }> => {
+): Promise<{ savedToken?: string; loggedInAt?: number; activeSessionIds?: string[] }> => {
   if (await isSupabaseCorePrimaryActive()) {
     return await recordStaffLoginSessionViaSupabase(email, sessionInfo);
   }
@@ -1201,26 +1207,55 @@ export const recordUserLoginInSheet = async (
 
   let finalLoggedInAt = sessionInfo?.loggedInAt || Date.now();
   let savedToken: string | undefined;
+  let activeSessionIds: string[] | undefined;
 
   if (sessionInfo?.sessionId) {
-    // Guarantee strictly monotonic timestamp even if two devices have skewed clocks
-    const prevParts = String(u.activeSessionToken || '').trim().split('|');
-    const prevTime = prevParts.length >= 2 ? Number(prevParts[1]) : 0;
-    if (Number.isFinite(prevTime) && prevTime >= finalLoggedInAt) {
-      finalLoggedInAt = Math.floor(prevTime) + 1;
-    }
-    const safeLabel = String(sessionInfo.deviceLabel || 'อุปกรณ์อื่น')
-      .replace(/[\r\n\t|]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 60);
-    savedToken = `${sessionInfo.sessionId}|${Math.floor(finalLoggedInAt)}|${safeLabel || 'อุปกรณ์อื่น'}`;
+    // Keep the 2 newest active devices and guarantee a strictly monotonic timestamp
+    const merged = mergeActiveSessionTokens(
+      u.activeSessionToken,
+      {
+        sessionId: sessionInfo.sessionId,
+        loggedInAt: finalLoggedInAt,
+        deviceLabel: sessionInfo.deviceLabel || 'อุปกรณ์อื่น',
+      },
+      MAX_CONCURRENT_SESSIONS
+    );
+    finalLoggedInAt = merged.finalLoggedInAt;
+    savedToken = merged.encoded;
+    activeSessionIds = merged.tokens.map((t) => t.sessionId);
     u.activeSessionToken = savedToken;
   }
 
   u.lastLogin = new Date(finalLoggedInAt).toISOString();
   await saveUserToSheet(id, u);
-  return { savedToken, loggedInAt: finalLoggedInAt };
+  return { savedToken, loggedInAt: finalLoggedInAt, activeSessionIds };
+};
+
+export const removeUserLoginSessionInSheet = async (
+  id: string,
+  email: string,
+  sessionId: string
+): Promise<void> => {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const targetId = String(sessionId || '').trim();
+  if (!cleanEmail || !targetId) return;
+
+  if (await isSupabaseCorePrimaryActive()) {
+    await removeStaffLoginSessionViaSupabase(cleanEmail, targetId);
+    return;
+  }
+  if (!id) return;
+  try {
+    const existing = await fetchUsersFromSheets(id, { forceSheets: true });
+    const u = existing.find((x) => String(x.email || '').trim().toLowerCase() === cleanEmail);
+    if (!u || !u.activeSessionToken) return;
+    const nextToken = removeActiveSessionToken(u.activeSessionToken, targetId);
+    if (nextToken === String(u.activeSessionToken || '').trim()) return;
+    u.activeSessionToken = nextToken;
+    await saveUserToSheet(id, u);
+  } catch {
+    // Best-effort cleanup on manual logout
+  }
 };
 
 export const setUserPasswordInSheet = async (id: string, email: string, p: string): Promise<boolean> => {
@@ -4546,6 +4581,9 @@ export const upsertSalesMotocycleOrderToOnlinePlanSheet = async (
         let nextSellerNote = row.sellerNote;
         if (stopWasManualPiggyback && !isSalesPlanTarget) {
           nextSellerNote = stampManualPiggybackTag(nextSellerNote);
+          if (!stopHoldInMcInbox && stopWasPulled) {
+            nextSellerNote = stampMcPulledTag(nextSellerNote);
+          }
         } else if (!stopHoldInMcInbox && (stopWasPulled || isSalesPlanTarget)) {
           nextSellerNote = stampMcPulledTag(nextSellerNote);
         }
@@ -4754,13 +4792,13 @@ export const transferOrderBetweenDeliveryPlanSheets = async (
     const nextSellerNote =
       direction === 'to_sales_plan'
         ? stampMcPulledTag(stampManualSalesPlanTag(r.sellerNote))
-        : stampManualPiggybackTag(stripMcPulledTag(r.sellerNote));
+        : stampMcPulledTag(stampManualPiggybackTag(r.sellerNote));
     return {
       ...r,
       planDate,
       assignedRoute: '',
       assignedDriver: '',
-      deliveryStatus: direction === 'to_sales_plan' ? 'unassigned' : 'mc_inbox',
+      deliveryStatus: 'unassigned',
       sellerNote: nextSellerNote,
       sourceSheetTab: destinationTab,
     };
