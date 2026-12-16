@@ -44,6 +44,7 @@ import {
 export type NavTabId =
   | 'orders'
   | 'sales_billing'
+  | 'customer_receivables'
   | 'dashboard'
   | 'customers'
   | 'checkin'
@@ -353,6 +354,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         countText: pendingBillingCount > 0 ? pendingBillingCount.toLocaleString() : undefined,
         badgeCount: pendingBillingCount > 0 ? pendingBillingCount : undefined,
         alertTone: pendingBillingCount > 0 ? 'amber' : 'neutral',
+      },
+      {
+        key: 'customer_receivables',
+        sidebarId: 'sidebar-tab-customer-receivables',
+        tab: 'customer_receivables',
+        icon: Wallet,
+        title: 'ยอดค้างชำระลูกค้า (Pre-Order & Motocycle)',
+        label: 'ยอดค้างชำระลูกค้า',
       },
       {
         key: 'hired_vehicles',

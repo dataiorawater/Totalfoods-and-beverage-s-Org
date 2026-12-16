@@ -162,6 +162,25 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
         ],
       },
       {
+        id: 'customer_receivables',
+        label: 'ยอดค้างชำระลูกค้า',
+        description: 'ติดตามยอดเก็บเงินและยอดค้างชำระจากออเดอร์เซลล์ Pre-Order & Motocycle พร้อมบันทึกรับชำระย้อนหลังทีละงวด',
+        viewKey: 'customer_receivables:view',
+        actions: [
+          {
+            key: 'customer_receivables:view',
+            label: 'ดูรายการยอดค้างชำระและประวัติหลักฐานรับเงิน',
+            shortLabel: 'ดูยอดค้าง',
+          },
+          {
+            key: 'customer_receivables:collect',
+            label: 'บันทึกรับชำระเงินย้อนหลังและยกเลิกรายการรับเงิน',
+            shortLabel: 'รับชำระ/จัดการ',
+            tone: 'accent',
+          },
+        ],
+      },
+      {
         id: 'hired_vehicles',
         label: 'ค่าใช้จ่ายรถเงินสด',
         description: 'บันทึกและตรวจเที่ยววิ่งรถรับจ้างภายนอก',
@@ -554,6 +573,7 @@ const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
   'orders:update_status',
   'sales_billing:view',
   'sales_billing:edit',
+  'customer_receivables:view',
   'customers:view',
   'customers:create',
   'customers:edit',
@@ -578,6 +598,8 @@ const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
   'orders:update_status',
   'sales_billing:view',
   'sales_billing:edit',
+  'customer_receivables:view',
+  'customer_receivables:collect',
   'customers:view',
   'customers:create',
   'customers:edit',
@@ -823,6 +845,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'maintenance:view',
       'sales_billing:view',
       'sales_billing:edit',
+      'customer_receivables:view',
+      'customer_receivables:collect',
       'deposits:view',
       'hired_vehicles:view',
       'partner_trip_fees:view',
@@ -863,6 +887,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'fleet_vehicles:view',
       'maintenance:view',
       'sales_billing:view',
+      'customer_receivables:view',
       'deposits:view',
       'hired_vehicles:view',
       'partner_trip_fees:view',
@@ -1070,6 +1095,7 @@ const AUDIT_LOG_MIGRATION_CUTOFF = '2026-12-12T00:00:00.000Z';
 const CHAT_LOUNGE_MIGRATION_CUTOFF = '2026-12-13T00:00:00.000Z';
 const FINANCE_AND_VOICE_MIGRATION_CUTOFF = '2026-12-13T12:00:00.000Z';
 const LOCATION_TRACKING_MIGRATION_CUTOFF = '2026-12-17T00:00:00.000Z';
+const CUSTOMER_RECEIVABLES_MIGRATION_CUTOFF = '2026-12-18T00:00:00.000Z';
 
 export function getDefaultRoleTemplate(roleId: string): RoleDefinition | undefined {
   const cleanId = String(roleId || '').trim().toLowerCase();
@@ -1305,6 +1331,34 @@ function migrateLegacyRolePermissions(
       cleanRoleId === 'supervisor_motorcycle'
     ) {
       next.add('chat_lounge:manage_rooms');
+    }
+  }
+
+  // Roles saved before customer_receivables was introduced inherit view/collect cleanly
+  const hasExplicitReceivablesKeys = permissions.some((p) =>
+    p.startsWith('customer_receivables:')
+  );
+  if (
+    !hasExplicitReceivablesKeys &&
+    (!updatedAt || updatedAt < CUSTOMER_RECEIVABLES_MIGRATION_CUTOFF)
+  ) {
+    if (
+      cleanRoleId === 'admin' ||
+      cleanRoleId === 'manager' ||
+      cleanRoleId === 'supervisor' ||
+      cleanRoleId === 'supervisor_preorder' ||
+      cleanRoleId === 'supervisor_motorcycle' ||
+      cleanRoleId === 'accounting'
+    ) {
+      next.add('customer_receivables:view');
+      next.add('customer_receivables:collect');
+    } else if (
+      cleanRoleId === 'sales_preorder' ||
+      cleanRoleId === 'sales_motorcycle' ||
+      cleanRoleId === 'viewer' ||
+      next.has('orders:view')
+    ) {
+      next.add('customer_receivables:view');
     }
   }
 
@@ -1886,6 +1940,7 @@ export function getRoleShortDisplayName(
 export type AppNavTabId =
   | 'orders'
   | 'sales_billing'
+  | 'customer_receivables'
   | 'dashboard'
   | 'customers'
   | 'checkin'
@@ -1922,6 +1977,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   dashboard: 'dashboard:view',
   orders: 'orders:view',
   sales_billing: 'sales_billing:view',
+  customer_receivables: 'customer_receivables:view',
   new_order: 'orders:create',
   customers: 'customers:view',
   checkin: 'checkin:view',
@@ -1968,6 +2024,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'store_paper_purchase',
   'orders',
   'sales_billing',
+  'customer_receivables',
   'logistics',
   'customers',
   'checkin',

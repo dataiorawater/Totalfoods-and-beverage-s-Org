@@ -32,6 +32,7 @@ import {
   FleetVehicle,
   OnlineDeliveryPodRecord,
   OnlineDeliveryPodStatus,
+  Order,
   OrderStatus,
   Product,
   RoleDefinition,
@@ -102,6 +103,7 @@ interface DriverDeliveryMapViewProps {
   roleList: RoleDefinition[];
   fleetVehicles: FleetVehicle[];
   products?: Product[];
+  orders?: Order[];
   sheetsConfig: SheetsConfig;
   sheetsConnected: boolean;
   onSalesOrderStatusSynced?: (orderNumber: string, newStatus: OrderStatus) => void;
@@ -327,6 +329,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
   roleList,
   fleetVehicles,
   products = [],
+  orders = [],
   sheetsConfig,
   sheetsConnected,
   onSalesOrderStatusSynced,
@@ -2318,6 +2321,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
           currentUser={currentUser}
           fleetVehicles={fleetVehicles}
           products={products}
+          orders={orders}
           sheetsConfig={sheetsConfig}
           canSubmit={canSubmitPod}
           onClose={() => setPodModalOrder(null)}

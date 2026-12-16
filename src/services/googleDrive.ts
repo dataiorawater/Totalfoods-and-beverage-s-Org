@@ -62,6 +62,8 @@ function getConfiguredSheetsSettings(): {
   spreadsheetId: string;
   storePhotoFolderId: string;
   checkInPhotoFolderId: string;
+  onlinePhotoFolderId: string;
+  paymentProofPhotoFolderId: string;
 } {
   try {
     const savedConfig = localStorage.getItem('iora_sheets_config');
@@ -69,6 +71,8 @@ function getConfiguredSheetsSettings(): {
       const parsed = JSON.parse(savedConfig);
       const storeFolder = extractDriveFolderId(parsed?.storePhotoFolderId);
       const checkInFolder = extractDriveFolderId(parsed?.checkInPhotoFolderId);
+      const onlineFolder = extractDriveFolderId(parsed?.onlinePhotoFolderId);
+      const paymentProofFolder = extractDriveFolderId(parsed?.paymentProofPhotoFolderId);
       const rawGas =
         parsed?.gasUrl && typeof parsed.gasUrl === 'string' && parsed.gasUrl.trim()
           ? parsed.gasUrl.trim()
@@ -83,6 +87,8 @@ function getConfiguredSheetsSettings(): {
             : DEFAULT_SPREADSHEET_ID,
         storePhotoFolderId: storeFolder || DEFAULT_STORE_PHOTO_FOLDER_ID,
         checkInPhotoFolderId: checkInFolder || DEFAULT_CHECKIN_PHOTO_FOLDER_ID,
+        onlinePhotoFolderId: onlineFolder || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+        paymentProofPhotoFolderId: paymentProofFolder || '',
       };
     }
   } catch {
@@ -93,6 +99,8 @@ function getConfiguredSheetsSettings(): {
     spreadsheetId: DEFAULT_SPREADSHEET_ID,
     storePhotoFolderId: DEFAULT_STORE_PHOTO_FOLDER_ID,
     checkInPhotoFolderId: DEFAULT_CHECKIN_PHOTO_FOLDER_ID,
+    onlinePhotoFolderId: DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+    paymentProofPhotoFolderId: '',
   };
 }
 
@@ -1157,6 +1165,168 @@ export async function resolveOnlineDeliveryPhotoUrl(
     return urlOrDataUrl;
   }
   const uploaded = await preUploadOnlineDeliveryPhoto(urlOrDataUrl, options);
+  return uploaded.webViewLink || uploaded.thumbnailUrl;
+}
+
+export async function uploadPaymentProofPhotoToDrive(
+  fileOrDataUrl: File | Blob | string,
+  options: {
+    orderNumber: string;
+    dateIso?: string;
+    paymentMethod: 'cash' | 'transfer';
+    stage?: 'driver_pod' | 'settlement';
+    collectorName?: string;
+    customFolderId?: string;
+  }
+): Promise<DriveUploadResult> {
+  const compressedDataUrl =
+    typeof fileOrDataUrl === 'string' && fileOrDataUrl.startsWith('data:')
+      ? fileOrDataUrl
+      : await compressImageFile(fileOrDataUrl, 1280, 1280, 0.8);
+
+  const cfgSettings = getConfiguredSheetsSettings();
+  const targetParentFolderId =
+    extractDriveFolderId(options.customFolderId) ||
+    cfgSettings.paymentProofPhotoFolderId ||
+    cfgSettings.onlinePhotoFolderId ||
+    DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+
+  const { year, month, day, hour, minute } = getBangkokDateParts(new Date());
+  const datePart =
+    options.dateIso && /^\d{4}-\d{2}-\d{2}$/.test(options.dateIso)
+      ? options.dateIso
+      : `${year}-${month}-${day}`;
+  const subFolderName = `หลักฐานรับเงิน_${datePart}`;
+  const safeOrder = sanitizeFilenamePart(options.orderNumber, 'ORDER');
+  const methodPart = options.paymentMethod === 'transfer' ? 'TRANSFER' : 'CASH';
+  const stagePart = options.stage === 'settlement' ? 'SETTLE' : 'POD';
+  const safeCollector = sanitizeFilenamePart(options.collectorName || '', 'staff').slice(0, 24);
+  const customFileName = `${datePart}_${safeOrder}_${stagePart}_${methodPart}_${hour}${minute}_${safeCollector}.jpg`;
+
+  const mimeMatch = compressedDataUrl.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,/);
+  if (!mimeMatch) {
+    throw new Error('ไฟล์รูปหลักฐานการเก็บเงินไม่ถูกต้อง กรุณาลองเลือกไฟล์ใหม่อีกครั้ง');
+  }
+  const mimeType = mimeMatch[1];
+  const base64Data = compressedDataUrl.slice(mimeMatch[0].length).replace(/\s+/g, '');
+
+  const performUpload = (cfg: { gasUrl?: string; spreadsheetId: string }) =>
+    callDriveApiWithFallback(
+      '/api/drive/upload-store-photo',
+      {
+        category: 'checkin',
+        parentFolderId: targetParentFolderId,
+        useCheckInRootSubfolder: false,
+        subFolderName,
+        customFileName,
+        storeName: subFolderName,
+        imageDataUrl: compressedDataUrl,
+        gasUrl: cfg.gasUrl,
+        spreadsheetId: cfg.spreadsheetId,
+      },
+      {
+        action: 'uploadDrivePhoto',
+        spreadsheetId: cfg.spreadsheetId,
+        parentFolderId: targetParentFolderId,
+        category: 'checkin',
+        useCheckInRootSubfolder: false,
+        subFolderName,
+        customFileName,
+        storeName: subFolderName,
+        base64Data,
+        mimeType,
+      },
+      cfg.gasUrl
+    );
+
+  let data = await performUpload({ gasUrl: cfgSettings.gasUrl, spreadsheetId: cfgSettings.spreadsheetId });
+  if (!data?.success && isStaleGasActionError(data?.error)) {
+    const healed = await trySelfHealDriveSettingsFromCloud(
+      cfgSettings.spreadsheetId,
+      cfgSettings.gasUrl
+    );
+    if (healed) {
+      data = await performUpload(healed);
+    }
+  }
+
+  if (!data?.success) {
+    throw new Error(data?.error || 'อัปโหลดรูปหลักฐานการเก็บเงินขึ้น Google Drive ไม่สำเร็จ');
+  }
+
+  const fileId = String(data.fileId || '');
+  const webViewLink =
+    data.webViewLink || (fileId ? `https://drive.google.com/file/d/${fileId}/view` : '');
+
+  return {
+    fileId,
+    fileName: String(data.fileName || customFileName),
+    folderId: data.folderId ? String(data.folderId) : targetParentFolderId,
+    folderName: data.folderName ? String(data.folderName) : subFolderName,
+    webViewLink,
+    thumbnailUrl: getDriveImageDisplayUrl(fileId || webViewLink, 1200),
+  };
+}
+
+export function preUploadPaymentProofPhoto(
+  dataUrl: string,
+  options: {
+    orderNumber: string;
+    dateIso?: string;
+    paymentMethod: 'cash' | 'transfer';
+    stage?: 'driver_pod' | 'settlement';
+    collectorName?: string;
+    customFolderId?: string;
+  }
+): Promise<DriveUploadResult> {
+  const key = getDataUrlFingerprint(dataUrl);
+  const resolvedUrl = preUploadResolvedMap.get(key);
+  if (resolvedUrl) {
+    return Promise.resolve({
+      fileId: extractDriveFileId(resolvedUrl) || '',
+      fileName: `${options.orderNumber}_payment_proof.jpg`,
+      webViewLink: resolvedUrl,
+      thumbnailUrl: getDriveImageDisplayUrl(resolvedUrl, 1200),
+    });
+  }
+
+  const existing = preUploadInFlightMap.get(key);
+  if (existing) return existing;
+
+  prunePreUploadCaches();
+  const promise = uploadPaymentProofPhotoToDrive(dataUrl, options)
+    .then((result) => {
+      const url = result.webViewLink || result.thumbnailUrl;
+      if (url) {
+        preUploadResolvedMap.set(key, url);
+      }
+      preUploadInFlightMap.delete(key);
+      return result;
+    })
+    .catch((err) => {
+      preUploadInFlightMap.delete(key);
+      throw err;
+    });
+
+  preUploadInFlightMap.set(key, promise);
+  return promise;
+}
+
+export async function resolvePaymentProofPhotoUrl(
+  urlOrDataUrl: string,
+  options: {
+    orderNumber: string;
+    dateIso?: string;
+    paymentMethod: 'cash' | 'transfer';
+    stage?: 'driver_pod' | 'settlement';
+    collectorName?: string;
+    customFolderId?: string;
+  }
+): Promise<string> {
+  if (!urlOrDataUrl || !urlOrDataUrl.startsWith('data:')) {
+    return urlOrDataUrl;
+  }
+  const uploaded = await preUploadPaymentProofPhoto(urlOrDataUrl, options);
   return uploaded.webViewLink || uploaded.thumbnailUrl;
 }
 

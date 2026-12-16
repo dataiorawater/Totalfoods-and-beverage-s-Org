@@ -511,6 +511,7 @@ export interface SharedSystemConfig {
   onlineOpsSpreadsheetId?: string;
   auditLogSpreadsheetId?: string;
   onlinePhotoFolderId?: string;
+  paymentProofPhotoFolderId?: string;
   storePhotoFolderId?: string;
   checkInPhotoFolderId?: string;
   publicTrackingBaseUrl?: string;
@@ -686,6 +687,8 @@ export const fetchSharedSystemConfig = async (
           config.auditLogSpreadsheetId = extractSheetId(value);
         } else if (key === 'onlinePhotoFolderId') {
           config.onlinePhotoFolderId = value;
+        } else if (key === 'paymentProofPhotoFolderId') {
+          config.paymentProofPhotoFolderId = value;
         } else if (key === 'storePhotoFolderId') {
           config.storePhotoFolderId = value;
         } else if (key === 'checkInPhotoFolderId') {
@@ -712,6 +715,7 @@ export const fetchSharedSystemConfig = async (
         config.onlineOpsSpreadsheetId !== undefined ||
         config.auditLogSpreadsheetId !== undefined ||
         config.onlinePhotoFolderId ||
+        config.paymentProofPhotoFolderId !== undefined ||
         config.storePhotoFolderId ||
         config.checkInPhotoFolderId ||
         config.publicTrackingBaseUrl !== undefined ||
@@ -885,6 +889,9 @@ export const saveSharedSystemConfig = async (
   }
   if (config.onlinePhotoFolderId !== undefined) {
     entries.push(['onlinePhotoFolderId', String(config.onlinePhotoFolderId || '').trim()]);
+  }
+  if (config.paymentProofPhotoFolderId !== undefined) {
+    entries.push(['paymentProofPhotoFolderId', String(config.paymentProofPhotoFolderId || '').trim()]);
   }
   if (config.storePhotoFolderId !== undefined) {
     entries.push(['storePhotoFolderId', String(config.storePhotoFolderId || '').trim()]);

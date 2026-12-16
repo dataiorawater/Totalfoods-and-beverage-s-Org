@@ -15,6 +15,7 @@ import {
   FleetVehicle,
   OnlineDeliveryPodRecord,
   OnlineDeliveryPodStatus,
+  Order,
   Product,
   SheetsConfig,
   StaffUser,
@@ -32,7 +33,14 @@ import {
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   getDriveImageDisplayUrl,
   resolveOnlineDeliveryPhotoUrl,
+  resolvePaymentProofPhotoUrl,
 } from '../services/googleDrive';
+import {
+  DriverPaymentCollectionDraft,
+  extractSalesOrderPaymentHint,
+  recordDriverPodPaymentOutcome,
+} from '../services/salesReceivablesService';
+import { DriverPaymentCollectionSection } from './DriverPaymentCollectionSection';
 import { publishNotificationToSupabase } from '../services/notificationService';
 import { buildOnlinePodNotificationPayload } from '../utils/realtimeNotifications';
 import {
@@ -173,6 +181,7 @@ export interface DriverPodModalProps {
   currentUser: StaffUser;
   fleetVehicles: FleetVehicle[];
   products?: Product[];
+  orders?: Order[];
   sheetsConfig: SheetsConfig;
   canSubmit: boolean;
   onClose: () => void;
@@ -190,6 +199,7 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
   currentUser,
   fleetVehicles,
   products = [],
+  orders = [],
   sheetsConfig,
   canSubmit,
   onClose,
@@ -230,6 +240,31 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
   const [gpsError, setGpsError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitStepLabel, setSubmitStepLabel] = useState<string>('');
+  const paymentHint = React.useMemo(
+    () => extractSalesOrderPaymentHint(order, orders),
+    [order, orders]
+  );
+  const [paymentDraft, setPaymentDraft] = useState<DriverPaymentCollectionDraft>(() => ({
+    choice:
+      existingPod?.paymentCollectionStatus === 'collected' ||
+      existingPod?.paymentCollectionStatus === 'unpaid'
+        ? existingPod.paymentCollectionStatus
+        : '',
+    method: existingPod?.paymentCollectedMethod || paymentHint.defaultMethod,
+    collectedAmountInput:
+      existingPod?.paymentCollectedAmount !== undefined && existingPod.paymentCollectedAmount > 0
+        ? String(existingPod.paymentCollectedAmount)
+        : paymentHint.expectedAmount > 0
+        ? String(paymentHint.expectedAmount)
+        : '',
+    proofPhotoUrl: existingPod?.paymentProofPhotoUrl || '',
+    unpaidReason: existingPod?.paymentUnpaidReason || '',
+    note: '',
+  }));
+  const [paymentProofUploadState, setPaymentProofUploadState] = useState<
+    'idle' | 'uploading' | 'done' | 'error'
+  >(existingPod?.paymentProofPhotoUrl ? 'done' : 'idle');
+  const rawPaymentProofPhotoRef = useRef<string>('');
 
   const POD_SLOT_LABELS: Record<PhotoSlotKey, string> = {
     receipt: 'รูปใบส่งของ',
@@ -350,6 +385,30 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
     }
   };
 
+  const handleSelectPaymentProofPhoto = async (file?: File | null) => {
+    if (!file) return;
+    try {
+      const compressedRaw = await compressImageFile(file, 960, 960, 0.78);
+      rawPaymentProofPhotoRef.current = compressedRaw;
+      const nowMeta = getBangkokDateTimeDisplays(new Date());
+      const currentCoords = gpsCoordsRef.current;
+      const stampedPreview = await stampDeliveryPhotoWatermark(compressedRaw, {
+        dateDisplay: nowMeta.dateDisplay,
+        timeDisplay: nowMeta.timeDisplay,
+        latitude: currentCoords?.lat,
+        longitude: currentCoords?.lng,
+        locationName: gpsLocationNameRef.current,
+        orderNumber: order.orderNumber,
+        slotLabel: paymentDraft.method === 'transfer' ? 'หลักฐานโอนเงิน' : 'หลักฐานรับเงินสด',
+        quality: 0.74,
+      });
+      setPaymentDraft((prev) => ({ ...prev, proofPhotoUrl: stampedPreview }));
+      setPaymentProofUploadState('idle');
+    } catch {
+      onShowToast?.('error', 'อ่านไฟล์รูปหลักฐานไม่สำเร็จ', 'กรุณาลองถ่ายรูปหรือเลือกรูปใหม่อีกครั้ง');
+    }
+  };
+
   const resolveOrderDriverMeta = () => {
     const assigned = String(order.assignedDriver || '').trim();
     const target = normalizeMatchToken(assigned);
@@ -393,6 +452,42 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
         'เลือกสาเหตุด่วนหรือพิมพ์หมายเหตุเพื่อให้แอดมินและแผนจัดส่งติดตามต่อได้'
       );
       return;
+    }
+
+    const requiresSalesPayment =
+      podStatus === 'completed' && paymentHint.isSalesOrder && !paymentHint.isMultiDropNonCollector;
+    let parsedCollectedAmount = 0;
+    if (requiresSalesPayment) {
+      if (paymentDraft.choice !== 'collected' && paymentDraft.choice !== 'unpaid') {
+        onShowToast?.(
+          'error',
+          'กรุณาระบุสถานะการเก็บเงิน',
+          'เลือกว่า "เก็บเงินแล้ว" หรือ "ยังไม่เก็บ (ค้างชำระ)" สำหรับออเดอร์งานเซลล์ก่อนกดส่งงาน'
+        );
+        return;
+      }
+      if (paymentDraft.choice === 'collected') {
+        const rawNum = Number(String(paymentDraft.collectedAmountInput || '').replace(/,/g, ''));
+        if (!Number.isFinite(rawNum) || rawNum <= 0) {
+          onShowToast?.(
+            'error',
+            'กรุณาระบุยอดเงินที่รับจริง',
+            'ใส่จำนวนเงินที่เก็บได้จริงจากลูกค้า (ต้องมากกว่า 0 บาท)'
+          );
+          return;
+        }
+        parsedCollectedAmount = Math.round(rawNum * 100) / 100;
+        if (!paymentDraft.proofPhotoUrl) {
+          onShowToast?.(
+            'error',
+            'กรุณาแนบรูปหลักฐานการเก็บเงิน 1 รูป',
+            paymentDraft.method === 'transfer'
+              ? 'บังคับแนบรูปสลิปโอนเงิน 1 รูปก่อนบันทึกส่งงาน'
+              : 'บังคับแนบรูปหลักฐานรับเงินสด / บิลรับเงิน 1 รูปก่อนบันทึกส่งงาน'
+          );
+          return;
+        }
+      }
     }
 
     setIsSubmitting(true);
@@ -453,25 +548,62 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
         })
       );
 
-      // 1. Upload all newly stamped photos IN PARALLEL
-      const hasPendingUploads = stampedPhotoValues.some((v) => v.startsWith('data:'));
+      let stampedPaymentProof = paymentDraft.proofPhotoUrl || '';
+      if (
+        requiresSalesPayment &&
+        paymentDraft.choice === 'collected' &&
+        rawPaymentProofPhotoRef.current &&
+        rawPaymentProofPhotoRef.current.startsWith('data:image')
+      ) {
+        stampedPaymentProof = await stampDeliveryPhotoWatermark(rawPaymentProofPhotoRef.current, {
+          dateDisplay: nowMeta.dateDisplay,
+          timeDisplay: nowMeta.timeDisplay,
+          latitude: finalCoords?.lat,
+          longitude: finalCoords?.lng,
+          locationName: finalLocationName,
+          orderNumber: order.orderNumber,
+          slotLabel: `${paymentDraft.method === 'transfer' ? 'โอนเงิน' : 'เงินสด'} ฿${parsedCollectedAmount.toLocaleString('th-TH')}`,
+          quality: 0.74,
+        });
+      }
+
+      // 1. Upload all newly stamped photos + payment proof photo IN PARALLEL
+      const hasPendingUploads =
+        stampedPhotoValues.some((v) => v.startsWith('data:')) ||
+        (requiresSalesPayment &&
+          paymentDraft.choice === 'collected' &&
+          stampedPaymentProof.startsWith('data:'));
       if (hasPendingUploads) {
         setSubmitStepLabel('กำลังอัปโหลดรูปภาพขึ้น Google Drive...');
       }
 
-      const resolvedPhotos = await Promise.all(
-        slotKeys.map(async (slot, idx) => {
-          const val = stampedPhotoValues[idx];
-          if (!val || !val.startsWith('data:')) return val || '';
-          return await resolveOnlineDeliveryPhotoUrl(val, {
-            orderNumber: order.orderNumber,
-            planDate,
-            slot,
-            driverName,
-            customFolderId: sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
-          });
-        })
-      );
+      const [resolvedPhotos, resolvedPaymentProofUrl] = await Promise.all([
+        Promise.all(
+          slotKeys.map(async (slot, idx) => {
+            const val = stampedPhotoValues[idx];
+            if (!val || !val.startsWith('data:')) return val || '';
+            return await resolveOnlineDeliveryPhotoUrl(val, {
+              orderNumber: order.orderNumber,
+              planDate,
+              slot,
+              driverName,
+              customFolderId: sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+            });
+          })
+        ),
+        requiresSalesPayment &&
+        paymentDraft.choice === 'collected' &&
+        stampedPaymentProof.startsWith('data:')
+          ? resolvePaymentProofPhotoUrl(stampedPaymentProof, {
+              orderNumber: order.orderNumber,
+              dateIso: planDate,
+              paymentMethod: paymentDraft.method,
+              stage: 'driver_pod',
+              collectorName: driverName,
+              customFolderId: sheetsConfig?.paymentProofPhotoFolderId || undefined,
+            })
+          : Promise.resolve(stampedPaymentProof),
+      ]);
 
       const uploadedUrls: PhotoDraftState = {
         receipt: resolvedPhotos[0],
@@ -540,6 +672,20 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
         syncedCompletedJobs: podStatus === 'completed',
         updatedAt: nowMeta.iso,
         sheetsRowIndex: existingPod?.sheetsRowIndex,
+        ...(requiresSalesPayment
+          ? {
+              paymentCollectionStatus: paymentDraft.choice as 'collected' | 'unpaid',
+              paymentCollectedMethod:
+                paymentDraft.choice === 'collected' ? paymentDraft.method : undefined,
+              paymentCollectedAmount:
+                paymentDraft.choice === 'collected' ? parsedCollectedAmount : 0,
+              paymentExpectedAmount: paymentHint.expectedAmount,
+              paymentProofPhotoUrl:
+                paymentDraft.choice === 'collected' ? resolvedPaymentProofUrl : '',
+              paymentUnpaidReason:
+                paymentDraft.choice === 'unpaid' ? paymentDraft.unpaidReason.trim() : '',
+            }
+          : {}),
       };
 
       const targetKey = order.orderNumber.trim().toUpperCase();
@@ -576,7 +722,7 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
           };
         });
 
-      // 2. Execute OnlineDeliveryPOD (fastPath) + Completed_Jobs + OnlineDeliveryPlan ALL IN PARALLEL!
+      // 2. Execute OnlineDeliveryPOD + Completed_Jobs + OnlineDeliveryPlan + Sales Receivables Ledger ALL IN PARALLEL!
       setSubmitStepLabel('กำลังบันทึกข้อมูลลงระบบพร้อมกัน...');
       const onlineOpsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
       const [savedPod, cjRes] = await Promise.all([
@@ -592,6 +738,35 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
         onlineOpsSpreadsheetId && matchingPlanRows.length > 0
           ? updateOnlinePlanRowsInSheet(onlineOpsSpreadsheetId, matchingPlanRows)
           : Promise.resolve(0),
+        requiresSalesPayment && paymentHint.salesChannel
+          ? recordDriverPodPaymentOutcome({
+              orderKey: paymentHint.orderKey,
+              parentOrderNumber: paymentHint.parentOrderNumber,
+              salesChannel: paymentHint.salesChannel,
+              customerName: paymentHint.customerName || order.recipientName,
+              customerPhone: paymentHint.customerPhone || order.phone,
+              salespersonId: paymentHint.salespersonId,
+              salespersonName: paymentHint.salespersonName,
+              deliveryDate: planDate,
+              deliveredAt: nowMeta.iso,
+              driverId: currentUser.id,
+              driverName,
+              driverRole: currentUser.role,
+              vehiclePlate,
+              podId: newPod.id,
+              expectedAmount: paymentHint.expectedAmount,
+              collectionStatus: paymentDraft.choice as 'collected' | 'unpaid',
+              collectedAmount:
+                paymentDraft.choice === 'collected' ? parsedCollectedAmount : 0,
+              paymentMethod:
+                paymentDraft.choice === 'collected' ? paymentDraft.method : undefined,
+              proofPhotoUrl:
+                paymentDraft.choice === 'collected' ? resolvedPaymentProofUrl : '',
+              unpaidReason:
+                paymentDraft.choice === 'unpaid' ? paymentDraft.unpaidReason.trim() : '',
+              note: paymentDraft.note.trim() || driverNote.trim(),
+            })
+          : Promise.resolve({ success: true }),
       ]);
 
       const completedJobsSyncWarning =
@@ -911,6 +1086,24 @@ export const DriverPodModal: React.FC<DriverPodModalProps> = ({
               จับพิกัดใหม่
             </button>
           </div>
+
+          {/* 3B. Sales Payment Collection Section (Pre-Order & Motocycle) */}
+          {podStatus === 'completed' && paymentHint.isSalesOrder && (
+            <DriverPaymentCollectionSection
+              hint={paymentHint}
+              draft={paymentDraft}
+              onChangeDraft={setPaymentDraft}
+              onSelectPhotoFile={handleSelectPaymentProofPhoto}
+              onRemovePhoto={() => {
+                rawPaymentProofPhotoRef.current = '';
+                setPaymentDraft((prev) => ({ ...prev, proofPhotoUrl: '' }));
+                setPaymentProofUploadState('idle');
+              }}
+              onPreviewPhoto={onPreviewPhoto}
+              photoUploadState={paymentProofUploadState}
+              disabled={isSubmitting}
+            />
+          )}
 
           {/* 4. Driver Note */}
           <div className="space-y-2">

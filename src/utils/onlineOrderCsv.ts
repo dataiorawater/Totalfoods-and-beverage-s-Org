@@ -4486,7 +4486,7 @@ function parseThaiOrderTimeToIso(
   return new Date().toISOString();
 }
 
-function parsePaymentAndNoteFromBuyerNote(buyerNote?: string): {
+export function parsePaymentAndNoteFromBuyerNote(buyerNote?: string): {
   paymentMethod: Order['paymentMethod'];
   taggedNetAmount: number;
   timeSlot: string;

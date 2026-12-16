@@ -264,6 +264,8 @@ export type PermissionKey =
   // 3. เมนูการเงิน-ค่าใช้จ่าย (Finance & Expenses)
   | 'sales_billing:view'
   | 'sales_billing:edit'
+  | 'customer_receivables:view'
+  | 'customer_receivables:collect'
   | 'hired_vehicles:view'
   | 'hired_vehicles:edit'
   | 'partner_trip_fees:view'
@@ -379,6 +381,7 @@ export interface SheetsConfig {
   auditLogSpreadsheetId?: string;
   onlineSpreadsheetId?: string;
   onlinePhotoFolderId?: string;
+  paymentProofPhotoFolderId?: string;
   storePhotoFolderId?: string;
   checkInPhotoFolderId?: string;
   publicTrackingBaseUrl?: string;
@@ -864,6 +867,12 @@ export interface OnlineDeliveryPodRecord {
   syncedCompletedJobs: boolean;
   updatedAt: string;
   sheetsRowIndex?: number;
+  paymentCollectionStatus?: 'collected' | 'unpaid' | 'not_applicable';
+  paymentCollectedMethod?: 'cash' | 'transfer';
+  paymentCollectedAmount?: number;
+  paymentExpectedAmount?: number;
+  paymentProofPhotoUrl?: string;
+  paymentUnpaidReason?: string;
 }
 
 export interface DailyStockCountRecord {

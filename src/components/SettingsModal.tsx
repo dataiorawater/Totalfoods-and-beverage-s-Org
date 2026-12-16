@@ -104,6 +104,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [onlinePhotoFolderId, setOnlinePhotoFolderId] = useState(
     sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID
   );
+  const [paymentProofPhotoFolderId, setPaymentProofPhotoFolderId] = useState(
+    sheetsConfig?.paymentProofPhotoFolderId || ''
+  );
   const [gasUrl, setGasUrl] = useState(sheetsConfig?.gasUrl || '');
   const [isTestingStoreFolder, setIsTestingStoreFolder] = useState(false);
   const [storeFolderTestResult, setStoreFolderTestResult] =
@@ -116,6 +119,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     useState<DriveFolderTestResult | null>(null);
   const [isTestingSlipFolder, setIsTestingSlipFolder] = useState(false);
   const [slipFolderTestResult, setSlipFolderTestResult] =
+    useState<DriveFolderTestResult | null>(null);
+  const [isTestingPaymentProofFolder, setIsTestingPaymentProofFolder] = useState(false);
+  const [paymentProofFolderTestResult, setPaymentProofFolderTestResult] =
     useState<DriveFolderTestResult | null>(null);
   const [driveMessage, setDriveMessage] = useState<{
     type: 'success' | 'error';
@@ -145,6 +151,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setStorePhotoFolderId(sheetsConfig?.storePhotoFolderId || '');
       setCheckInPhotoFolderId(sheetsConfig?.checkInPhotoFolderId || '');
       setOnlinePhotoFolderId(sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID);
+      setPaymentProofPhotoFolderId(sheetsConfig?.paymentProofPhotoFolderId || '');
       const nextGas = sheetsConfig?.gasUrl || '';
       setGasUrl(nextGas);
       setShowGasGuide(!nextGas.trim() || isKnownDeadGasUrl(nextGas));
@@ -154,6 +161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setCheckInFolderTestResult(null);
       setOnlinePhotoFolderTestResult(null);
       setSlipFolderTestResult(null);
+      setPaymentProofFolderTestResult(null);
       setGasTestResult(null);
       setOnlineSheetTestResult(null);
     }
@@ -166,6 +174,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     extractDriveFolderId(checkInPhotoFolderId) || DEFAULT_CHECKIN_PHOTO_FOLDER_ID;
   const resolvedOnlinePhotoFolderId =
     extractDriveFolderId(onlinePhotoFolderId) || DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+  const resolvedPaymentProofFolderId = extractDriveFolderId(paymentProofPhotoFolderId);
 
   // Test Online Delivery Google Sheet (Jobs / Completed_Jobs / Drivers)
   const handleTestOnlineSheet = async () => {
@@ -242,12 +251,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const rawStore = storePhotoFolderId.trim();
     const rawCheckIn = checkInPhotoFolderId.trim();
     const rawOnlinePhoto = onlinePhotoFolderId.trim();
+    const rawPaymentProof = paymentProofPhotoFolderId.trim();
 
     const cleanStoreId = rawStore ? extractDriveFolderId(rawStore) : '';
     const cleanCheckInId = rawCheckIn ? extractDriveFolderId(rawCheckIn) : '';
     const cleanOnlinePhotoId = rawOnlinePhoto
       ? extractDriveFolderId(rawOnlinePhoto)
       : DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+    const cleanPaymentProofId = rawPaymentProof ? extractDriveFolderId(rawPaymentProof) : '';
 
     if (rawStore && !cleanStoreId) {
       setDriveMessage({
@@ -269,6 +280,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setDriveMessage({
         type: 'error',
         text: 'รูปแบบ Folder ID / ลิงก์ของโฟลเดอร์รูปงานออนไลน์ (Delivered_Picture) ไม่ถูกต้อง กรุณาคัดลอก URL โฟลเดอร์ Google Drive อีกครั้ง',
+      });
+      return;
+    }
+
+    if (rawPaymentProof && !cleanPaymentProofId) {
+      setDriveMessage({
+        type: 'error',
+        text: 'รูปแบบ Folder ID / ลิงก์ของโฟลเดอร์รูปหลักฐานการเก็บเงินไม่ถูกต้อง กรุณาคัดลอก URL โฟลเดอร์ Google Drive อีกครั้ง',
       });
       return;
     }
@@ -298,11 +317,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       storePhotoFolderId: cleanStoreId,
       checkInPhotoFolderId: cleanCheckInId,
       onlinePhotoFolderId: cleanOnlinePhotoId,
+      paymentProofPhotoFolderId: cleanPaymentProofId,
     };
 
     setStorePhotoFolderId(cleanStoreId);
     setCheckInPhotoFolderId(cleanCheckInId);
     setOnlinePhotoFolderId(cleanOnlinePhotoId);
+    setPaymentProofPhotoFolderId(cleanPaymentProofId);
     onUpdateSheetsConfig(updated);
     setDriveMessage({
       type: 'success',
@@ -425,6 +446,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       });
     } finally {
       setIsTestingSlipFolder(false);
+    }
+  };
+
+  const handleTestPaymentProofFolder = async () => {
+    setIsTestingPaymentProofFolder(true);
+    setPaymentProofFolderTestResult(null);
+    try {
+      const target =
+        paymentProofPhotoFolderId.trim() ||
+        onlinePhotoFolderId.trim() ||
+        DEFAULT_ONLINE_PHOTO_FOLDER_ID;
+      const res = await testDriveFolderConnection(target, gasUrl, fallbackCoreId);
+      setPaymentProofFolderTestResult(res);
+    } catch (err: any) {
+      setPaymentProofFolderTestResult({
+        success: false,
+        message: err?.message || 'ไม่สามารถทดสอบการเชื่อมต่อโฟลเดอร์รูปหลักฐานการเก็บเงินได้',
+      });
+    } finally {
+      setIsTestingPaymentProofFolder(false);
     }
   };
 
@@ -1326,6 +1367,102 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                     )}
                     <span>{slipFolderTestResult.message}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* 5. Payment Proof Photo Folder (Sales Pre-Order & Motocycle) */}
+              <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/25 space-y-2.5 shadow-2xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                      <Camera className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+                        5. โฟลเดอร์เก็บรูปหลักฐานการเก็บเงิน (Pre-Order &amp; Motocycle)
+                      </h4>
+                      <p className="text-[11px] text-slate-600">
+                        ใช้เก็บรูปหลักฐานการรับเงินสด/สลิปโอน จากคนขับและเมนูยอดค้างชำระ แยกโฟลเดอร์ย่อยตามวันที่อัตโนมัติ
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {(resolvedPaymentProofFolderId || resolvedOnlinePhotoFolderId) && (
+                      <a
+                        href={getDriveFolderUrl(resolvedPaymentProofFolderId || resolvedOnlinePhotoFolderId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 rounded-lg transition-colors"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>เปิดโฟลเดอร์</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleTestPaymentProofFolder}
+                      disabled={isTestingPaymentProofFolder}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-indigo-100 hover:bg-indigo-200 text-indigo-800 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      {isTestingPaymentProofFolder ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>กำลังทดสอบ...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Activity className="w-3.5 h-3.5" />
+                          <span>ทดสอบโฟลเดอร์</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Google Drive Folder ID หรือ URL โฟลเดอร์รูปหลักฐานรับเงิน
+                  </label>
+                  <input
+                    type="text"
+                    value={paymentProofPhotoFolderId}
+                    onChange={(e) => {
+                      setPaymentProofPhotoFolderId(e.target.value);
+                      setPaymentProofFolderTestResult(null);
+                    }}
+                    placeholder="วางลิงก์โฟลเดอร์ Google Drive หรือ Folder ID (หากเว้นว่างจะใช้โฟลเดอร์ Delivered_Picture แทน)"
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-1 block">
+                    {resolvedPaymentProofFolderId ? (
+                      <>
+                        Folder ID ที่ใช้งาน:{' '}
+                        <code className="font-mono text-slate-700">{resolvedPaymentProofFolderId}</code>
+                      </>
+                    ) : (
+                      <>
+                        ยังไม่ได้ระบุโฟลเดอร์เฉพาะ — ระบบจะเก็บในโฟลเดอร์ย่อย{' '}
+                        <code className="font-mono text-slate-700">หลักฐานรับเงิน_YYYY-MM-DD</code> ใต้โฟลเดอร์ Delivered_Picture ชั่วคราว
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                {paymentProofFolderTestResult && (
+                  <div
+                    className={`p-2.5 rounded-lg text-[11px] flex items-start gap-2 ${
+                      paymentProofFolderTestResult.success
+                        ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                        : 'bg-rose-50 text-rose-900 border border-rose-200'
+                    }`}
+                  >
+                    {paymentProofFolderTestResult.success ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    )}
+                    <span>{paymentProofFolderTestResult.message}</span>
                   </div>
                 )}
               </div>

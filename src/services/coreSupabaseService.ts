@@ -115,6 +115,7 @@ export interface SupabaseCoreSharedConfig {
   onlineOpsSpreadsheetId?: string;
   auditLogSpreadsheetId?: string;
   onlinePhotoFolderId?: string;
+  paymentProofPhotoFolderId?: string;
   storePhotoFolderId?: string;
   checkInPhotoFolderId?: string;
   publicTrackingBaseUrl?: string;
@@ -941,6 +942,9 @@ export async function fetchSharedSystemConfigFromSupabase(): Promise<SupabaseCor
     } else if (key === 'onlinePhotoFolderId') {
       config.onlinePhotoFolderId = value;
       hasAnyKey = true;
+    } else if (key === 'paymentProofPhotoFolderId') {
+      config.paymentProofPhotoFolderId = value;
+      hasAnyKey = true;
     } else if (key === 'storePhotoFolderId') {
       config.storePhotoFolderId = value;
       hasAnyKey = true;
@@ -1022,6 +1026,9 @@ export async function saveSharedSystemConfigToSupabase(
   }
   if (config.onlinePhotoFolderId !== undefined) {
     entries.push({ key: 'onlinePhotoFolderId', value: String(config.onlinePhotoFolderId || '').trim() });
+  }
+  if (config.paymentProofPhotoFolderId !== undefined) {
+    entries.push({ key: 'paymentProofPhotoFolderId', value: String(config.paymentProofPhotoFolderId || '').trim() });
   }
   if (config.storePhotoFolderId !== undefined) {
     entries.push({ key: 'storePhotoFolderId', value: String(config.storePhotoFolderId || '').trim() });

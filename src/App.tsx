@@ -291,6 +291,7 @@ const WaterPaperPurchaseView = lazyWithRetry(() => import('./components/WaterPap
 const AuditLogView = lazyWithRetry(() => import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView })), 'AuditLogView');
 const ChatLoungeView = lazyWithRetry(() => import('./components/ChatLoungeView').then((m) => ({ default: m.ChatLoungeView })), 'ChatLoungeView');
 const LocationTrackingView = lazyWithRetry(() => import('./components/LocationTrackingView').then((m) => ({ default: m.LocationTrackingView })), 'LocationTrackingView');
+const CustomerReceivablesView = lazyWithRetry(() => import('./components/CustomerReceivablesView').then((m) => ({ default: m.CustomerReceivablesView })), 'CustomerReceivablesView');
 import { PublicTrackingView } from './components/PublicTrackingView';
 import { useStaffLocationReporter } from './hooks/useStaffLocationReporter';
 
@@ -338,6 +339,7 @@ const PENDING_SYNC_QUEUE_KEY = 'iora_pending_sync_queue';
 type AppTab =
   | 'orders'
   | 'sales_billing'
+  | 'customer_receivables'
   | 'dashboard'
   | 'customers'
   | 'checkin'
@@ -375,6 +377,7 @@ const ACTIVE_TAB_STORAGE_KEY = 'iora_active_tab';
 const VALID_APP_TABS: readonly AppTab[] = [
   'orders',
   'sales_billing',
+  'customer_receivables',
   'dashboard',
   'customers',
   'checkin',
@@ -1093,6 +1096,8 @@ export default function App() {
               parsed.onlineSpreadsheetId || DEFAULT_SHEETS_CONFIG.onlineSpreadsheetId,
             onlinePhotoFolderId:
               parsed.onlinePhotoFolderId || DEFAULT_SHEETS_CONFIG.onlinePhotoFolderId,
+            paymentProofPhotoFolderId:
+              parsed.paymentProofPhotoFolderId || '',
             spreadsheetUrl: parsed.spreadsheetUrl || DEFAULT_SHEETS_CONFIG.spreadsheetUrl,
             gasUrl: resolvedGasUrl,
             storePhotoFolderId:
@@ -1520,6 +1525,7 @@ export default function App() {
           cloud.onlineOpsSpreadsheetId !== undefined ||
           cloud.auditLogSpreadsheetId !== undefined ||
           cloud.onlinePhotoFolderId ||
+          cloud.paymentProofPhotoFolderId !== undefined ||
           cloud.storePhotoFolderId ||
           cloud.checkInPhotoFolderId ||
           cloud.publicTrackingBaseUrl !== undefined ||
@@ -1551,6 +1557,10 @@ export default function App() {
             cloud.onlinePhotoFolderId !== undefined && cloud.onlinePhotoFolderId !== ''
               ? cloud.onlinePhotoFolderId
               : prev.onlinePhotoFolderId || DEFAULT_SHEETS_CONFIG.onlinePhotoFolderId || '';
+          const nextPaymentProofFolder =
+            cloud.paymentProofPhotoFolderId !== undefined
+              ? cloud.paymentProofPhotoFolderId
+              : prev.paymentProofPhotoFolderId || '';
           const nextStoreFolder =
             cloud.storePhotoFolderId !== undefined && cloud.storePhotoFolderId !== ''
               ? cloud.storePhotoFolderId
@@ -1576,6 +1586,7 @@ export default function App() {
             nextOnlineOpsSheetId === (prev.onlineOpsSpreadsheetId || '') &&
             nextAuditLogSheetId === (prev.auditLogSpreadsheetId || '') &&
             nextOnlinePhotoFolder === (prev.onlinePhotoFolderId || '') &&
+            nextPaymentProofFolder === (prev.paymentProofPhotoFolderId || '') &&
             nextStoreFolder === (prev.storePhotoFolderId || '') &&
             nextCheckInFolder === (prev.checkInPhotoFolderId || '') &&
             nextPublicTrackingBaseUrl === (prev.publicTrackingBaseUrl || '') &&
@@ -1593,6 +1604,7 @@ export default function App() {
             onlineOpsSpreadsheetId: nextOnlineOpsSheetId,
             auditLogSpreadsheetId: nextAuditLogSheetId,
             onlinePhotoFolderId: nextOnlinePhotoFolder,
+            paymentProofPhotoFolderId: nextPaymentProofFolder,
             storePhotoFolderId: nextStoreFolder,
             checkInPhotoFolderId: nextCheckInFolder,
             publicTrackingBaseUrl: nextPublicTrackingBaseUrl,
@@ -1614,6 +1626,7 @@ export default function App() {
             (config.onlineOpsSpreadsheetId && config.onlineOpsSpreadsheetId.trim()) ||
             (config.auditLogSpreadsheetId && config.auditLogSpreadsheetId.trim()) ||
             (config.onlinePhotoFolderId && config.onlinePhotoFolderId.trim()) ||
+            (config.paymentProofPhotoFolderId && config.paymentProofPhotoFolderId.trim()) ||
             (config.publicTrackingBaseUrl && config.publicTrackingBaseUrl.trim())
         );
         if (hasCustomGasUrl || hasCustomFolders) {
@@ -1627,6 +1640,7 @@ export default function App() {
               onlineOpsSpreadsheetId: config.onlineOpsSpreadsheetId,
               auditLogSpreadsheetId: config.auditLogSpreadsheetId,
               onlinePhotoFolderId: config.onlinePhotoFolderId,
+              paymentProofPhotoFolderId: config.paymentProofPhotoFolderId,
               storePhotoFolderId: config.storePhotoFolderId,
               checkInPhotoFolderId: config.checkInPhotoFolderId,
               publicTrackingBaseUrl: config.publicTrackingBaseUrl,
@@ -1717,6 +1731,7 @@ export default function App() {
         onlineOpsSpreadsheetId: updated.onlineOpsSpreadsheetId ?? '',
         auditLogSpreadsheetId: updated.auditLogSpreadsheetId ?? '',
         onlinePhotoFolderId: updated.onlinePhotoFolderId,
+        paymentProofPhotoFolderId: updated.paymentProofPhotoFolderId ?? '',
         storePhotoFolderId: updated.storePhotoFolderId,
         checkInPhotoFolderId: updated.checkInPhotoFolderId,
         publicTrackingBaseUrl: updated.publicTrackingBaseUrl ?? '',
@@ -6554,6 +6569,7 @@ export default function App() {
               roleList={roleList}
               fleetVehicles={fleetVehicles}
               products={products}
+              orders={orders}
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
@@ -6568,6 +6584,7 @@ export default function App() {
               roleList={roleList}
               fleetVehicles={fleetVehicles}
               products={products}
+              orders={orders}
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
@@ -6638,6 +6655,13 @@ export default function App() {
               coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
               logisticsSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'logistics')}
               canEdit={hasPermission(currentUser, 'store_paper_purchase:edit', roleList)}
+              onShowToast={showToast}
+            />
+          ) : activeTab === 'customer_receivables' ? (
+            <CustomerReceivablesView
+              currentUser={currentUser}
+              roleList={roleList}
+              sheetsConfig={sheetsConfig}
               onShowToast={showToast}
             />
           ) : activeTab === 'location_tracking' ? (
