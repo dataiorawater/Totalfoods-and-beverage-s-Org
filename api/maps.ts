@@ -5,7 +5,7 @@ import {
   computeOsrmRouteDirect,
   geocodeThaiAddressDirect,
   isValidLatLng,
-} from '../src/utils/freeMapsCore';
+} from '../src/utils/freeMapsCore.ts';
 
 interface ApiRequest {
   method?: string;
