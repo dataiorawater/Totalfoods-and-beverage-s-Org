@@ -750,10 +750,10 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
           const batchUpdates: Record<string, CachedGeocodeEntry> = {};
           const now = Date.now();
 
-          // Layer 1: Try backend /api/maps/geocode (Vercel Serverless / Express)
+          // Layer 1: Try backend /api/maps?action=geocode (Vercel Serverless / Express)
           let usedServerResults = false;
           try {
-            const res = await fetch('/api/maps/geocode', {
+            const res = await fetch('/api/maps?action=geocode', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ addresses: batch }),
@@ -882,10 +882,10 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
         const destPt = { lat: depot.lat, lng: depot.lng };
         const intermediatePts = geocodedStops.map((g) => ({ lat: g.geo.lat, lng: g.geo.lng }));
 
-        // Layer 1: Try backend /api/maps/compute-route
+        // Layer 1: Try backend /api/maps?action=compute-route
         let data: any = null;
         try {
-          const res = await fetch('/api/maps/compute-route', {
+          const res = await fetch('/api/maps?action=compute-route', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1451,7 +1451,7 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
       try {
         let hit: { lat: number; lng: number; formattedAddress?: string } | null = null;
         try {
-          const res = await fetch('/api/maps/geocode', {
+          const res = await fetch('/api/maps?action=geocode', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

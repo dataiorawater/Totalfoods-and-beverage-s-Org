@@ -1097,14 +1097,14 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
         const batch = missing.slice(i, i + BATCH_SIZE);
         const updates: Record<string, CachedGeocodeEntry> = {};
 
-        // Layer 1: /api/maps/geocode
+        // Layer 1: /api/maps?action=geocode
         let apiResults: Record<string, any> = {};
         try {
-          const res = await fetch('/api/maps/geocode', {
+          const res = await fetch('/api/maps?action=geocode', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              items: batch.map((b) => ({
+              addresses: batch.map((b) => ({
                 key: b.key,
                 address: b.address,
                 postalCode: b.postalCode,

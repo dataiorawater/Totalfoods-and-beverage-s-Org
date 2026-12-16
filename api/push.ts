@@ -1,5 +1,6 @@
-// Self-contained Vercel Serverless Function & Express handler: POST /api/push/send
-// Reads subscribed devices from Supabase `app_push_subscriptions` and delivers encrypted Web Push payloads via VAPID.
+// Unified self-contained Vercel Serverless Function & Express handler for Web Push:
+//   - GET  /api/push -> Returns public VAPID key and configuration status
+//   - POST /api/push -> Reads subscribed devices from Supabase `app_push_subscriptions` and sends Web Push
 import * as webpush from 'web-push';
 
 interface ApiRequest {
@@ -116,11 +117,18 @@ function getWatchColumnForEvent(eventType: string): keyof PushSubscriptionRow | 
   }
 }
 
-export default async function handler(req: ApiRequest, res: ApiResponse) {
-  if (req.method !== 'POST') {
-    return sendJson(res, 405, { success: false, error: 'Method not allowed' });
-  }
+function handlePushConfig(res: ApiResponse) {
+  const publicKey = (process.env.VAPID_PUBLIC_KEY || process.env.VITE_VAPID_PUBLIC_KEY || '').trim();
+  const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  const configured = Boolean(publicKey && privateKey);
 
+  return sendJson(res, 200, {
+    configured,
+    publicKey: configured ? publicKey : null,
+  });
+}
+
+async function handlePushSend(req: ApiRequest, res: ApiResponse) {
   // Basic same-origin / XHR header check
   const xhrHeader = getHeader(req, 'x-requested-with');
   const originHeader = getHeader(req, 'origin');
@@ -207,7 +215,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return sendJson(res, 400, { success: false, error: 'Invalid push notification payload' });
   }
 
-  // Enforce server-side policy: chat_message sends background push for 1-on-1 DMs, @mentions, or pinned announcements
   if (eventType === 'chat_message') {
     const isQualifyingChat = Boolean(
       metadata.isDirectMessage ||
@@ -227,7 +234,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   try {
-    // Query matching subscribed devices from Supabase PostgREST
     const queryUrl = new URL(`${supabaseUrl}/rest/v1/app_push_subscriptions`);
     queryUrl.searchParams.set(
       'select',
@@ -305,7 +311,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           sentCount += 1;
         } catch (err: any) {
           const statusCode = Number(err?.statusCode || 0);
-          // 404 Not Found or 410 Gone means the device unsubscribed or browser revoked the endpoint
           if (statusCode === 404 || statusCode === 410) {
             expiredIds.push(sub.id);
           }
@@ -313,7 +318,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       })
     );
 
-    // Clean up expired subscriptions automatically
     if (expiredIds.length > 0) {
       const cleanIds = expiredIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id));
       if (cleanIds.length > 0) {
@@ -343,4 +347,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       error: typeof err?.message === 'string' ? err.message : 'Push delivery failed',
     });
   }
+}
+
+export default async function handler(req: ApiRequest, res: ApiResponse) {
+  if (req.method === 'GET') {
+    return handlePushConfig(res);
+  }
+  if (req.method === 'POST') {
+    return handlePushSend(req, res);
+  }
+  return sendJson(res, 405, { success: false, error: 'Method not allowed' });
 }

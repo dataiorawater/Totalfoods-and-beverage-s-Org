@@ -125,12 +125,12 @@ async function fetchIceServers(): Promise<RTCIceServer[]> {
     return supabaseIce;
   }
 
-  // 2. Secondary: Local / Vercel API route (`/api/chat/voice-ice`)
+  // 2. Secondary: Local / Vercel API route (`/api/chat?action=voice-ice`)
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 3500);
     try {
-      const res = await fetch('/api/chat/voice-ice', {
+      const res = await fetch('/api/chat?action=voice-ice', {
         method: 'GET',
         headers: { Accept: 'application/json' },
         cache: 'no-store',

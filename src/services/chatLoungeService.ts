@@ -134,7 +134,7 @@ export async function fetchYouTubeTrackMetadata(videoId: string): Promise<YouTub
   }
 
   try {
-    const res = await fetch(`/api/chat/youtube-meta?videoId=${encodeURIComponent(videoId)}`, {
+    const res = await fetch(`/api/chat?action=youtube-meta&videoId=${encodeURIComponent(videoId)}`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
@@ -168,7 +168,7 @@ export async function searchYouTubeTracks(
   if (!clean) return [];
 
   const res = await fetch(
-    `/api/chat/youtube-search?q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`,
+    `/api/chat?action=youtube-search&q=${encodeURIComponent(clean)}&limit=${encodeURIComponent(String(limit))}`,
     {
       method: 'GET',
       headers: { Accept: 'application/json' },

@@ -4,22 +4,14 @@ import path from 'path';
 import crypto from 'crypto';
 import 'dotenv/config';
 import {
-  geocodeThaiAddressDirect,
-  computeOsrmRouteDirect,
-  isValidLatLng,
-} from './src/utils/freeMapsCore.ts';
-import {
   lookupPublicTracking,
   lookupPublicTrackingPhotos,
 } from './src/utils/publicTrackingCore.ts';
 import lineNotifyHandler from './api/line-notify.ts';
-import readOdometerHandler from './api/gemini/read-odometer.ts';
-import readMaintenanceQuoteHandler from './api/gemini/read-maintenance-quote.ts';
-import youtubeMetaHandler from './api/chat/youtube-meta.ts';
-import youtubeSearchHandler from './api/chat/youtube-search.ts';
-import pushConfigHandler from './api/push/config.ts';
-import pushSendHandler from './api/push/send.ts';
-import voiceIceHandler from './api/chat/voice-ice.ts';
+import geminiHandler from './api/gemini.ts';
+import mapsHandler from './api/maps.ts';
+import chatHandler from './api/chat.ts';
+import pushHandler from './api/push.ts';
 import readSheetTabHandler from './api/sheets/read-tab.ts';
 
 const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
@@ -1198,164 +1190,14 @@ async function startServer() {
     await lineNotifyHandler(req, res);
   });
 
-  // Gemini Odometer / Mileage reader endpoint (shared with Vercel /api/gemini/read-odometer)
-  app.post('/api/gemini/read-odometer', async (req, res) => {
-    await readOdometerHandler(req, res);
+  // Unified Gemini OCR endpoint (shared with Vercel /api/gemini?action=read-odometer|read-maintenance-quote)
+  app.post('/api/gemini', async (req, res) => {
+    await geminiHandler(req, res);
   });
 
-  // Gemini Maintenance Quotation / Invoice / Receipt OCR endpoint (shared with Vercel)
-  app.post('/api/gemini/read-maintenance-quote', async (req, res) => {
-    await readMaintenanceQuoteHandler(req, res);
-  });
-
-  // ============================================================================
-  // FREE ZERO-KEY GEOCODING (ARCGIS + OSM) & OSRM ROUTING PROXY
-  // Uses shared src/utils/freeMapsCore (identical to Vercel api/maps/*)
-  // ============================================================================
-  const GEOCODE_CACHE_MAX = 4000;
-  const GEOCODE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
-  const geocodeCache = new Map<
-    string,
-    {
-      lat: number;
-      lng: number;
-      formattedAddress: string;
-      approximate: boolean;
-      provider: string;
-      cachedAt: number;
-    }
-  >();
-
-  const ROUTE_CACHE_MAX = 400;
-  const ROUTE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
-  const routeCache = new Map<string, { payload: Record<string, any>; cachedAt: number }>();
-
-  app.post('/api/maps/geocode', async (req, res) => {
-    try {
-      const rawItems = Array.isArray(req.body?.addresses) ? req.body.addresses : [];
-      if (rawItems.length === 0) {
-        return res.json({ success: true, results: {} });
-      }
-
-      const items: Array<{ key: string; address: string; postalCode?: string }> = rawItems
-        .slice(0, 60)
-        .map((it: any) => ({
-          key: String(it?.key || '').trim(),
-          address: String(it?.address || '').trim().slice(0, 400),
-          postalCode: String(it?.postalCode || '').trim().slice(0, 20),
-        }))
-        .filter((it: { key: string; address: string }) => it.key && it.address);
-
-      const results: Record<string, any> = {};
-
-      for (let i = 0; i < items.length; i += 6) {
-        const chunk = items.slice(i, i + 6);
-        await Promise.all(
-          chunk.map(async (item) => {
-            const cacheKey = `v3::${item.address.toLowerCase().replace(/\s+/g, ' ').trim()}::${(item.postalCode || '').trim()}`;
-            const cached = geocodeCache.get(cacheKey);
-            if (cached && Date.now() - cached.cachedAt < GEOCODE_CACHE_TTL_MS) {
-              results[item.key] = {
-                found: true,
-                lat: cached.lat,
-                lng: cached.lng,
-                formattedAddress: cached.formattedAddress,
-                approximate: cached.approximate || item.address.includes('****'),
-                provider: cached.provider,
-              };
-              return;
-            }
-
-            const hit = await geocodeThaiAddressDirect(item.address, item.postalCode, { isServer: true });
-            if (hit) {
-              if (geocodeCache.size >= GEOCODE_CACHE_MAX) {
-                const oldest = geocodeCache.keys().next().value;
-                if (oldest) geocodeCache.delete(oldest);
-              }
-              geocodeCache.set(cacheKey, { ...hit, cachedAt: Date.now() });
-              results[item.key] = {
-                found: true,
-                lat: hit.lat,
-                lng: hit.lng,
-                formattedAddress: hit.formattedAddress,
-                approximate: hit.approximate || item.address.includes('****'),
-                provider: hit.provider,
-              };
-            } else {
-              results[item.key] = { found: false, error: 'NOT_FOUND' };
-            }
-          })
-        );
-      }
-
-      return res.json({ success: true, results });
-    } catch (err: any) {
-      console.error('/api/maps/geocode error:', err);
-      return res.status(500).json({
-        success: false,
-        error: err?.message || 'เกิดข้อผิดพลาดในการแปลงพิกัดที่อยู่',
-      });
-    }
-  });
-
-  app.post('/api/maps/compute-route', async (req, res) => {
-    try {
-      const {
-        origin,
-        destination,
-        intermediates = [],
-        optimizeWaypointOrder = false,
-      } = req.body || {};
-
-      if (!isValidLatLng(origin) || !isValidLatLng(destination)) {
-        return res.status(400).json({
-          success: false,
-          error: 'พิกัดจุดเริ่มต้นหรือปลายทางไม่ถูกต้อง',
-        });
-      }
-
-      const validIntermediates = Array.isArray(intermediates)
-        ? intermediates.filter(isValidLatLng).slice(0, 80)
-        : [];
-      const wantOptimize = Boolean(optimizeWaypointOrder) && validIntermediates.length >= 2;
-
-      const cacheSig = JSON.stringify({
-        v: 'dist-v2',
-        o: [Number(origin.lat.toFixed(5)), Number(origin.lng.toFixed(5))],
-        d: [Number(destination.lat.toFixed(5)), Number(destination.lng.toFixed(5))],
-        i: validIntermediates.map((p) => [Number(p.lat.toFixed(5)), Number(p.lng.toFixed(5))]),
-        opt: wantOptimize,
-      });
-
-      const cachedRoute = routeCache.get(cacheSig);
-      if (cachedRoute && Date.now() - cachedRoute.cachedAt < ROUTE_CACHE_TTL_MS) {
-        return res.json({ ...cachedRoute.payload, cached: true });
-      }
-
-      const payload = await computeOsrmRouteDirect(
-        origin,
-        destination,
-        validIntermediates,
-        wantOptimize,
-        { isServer: true }
-      );
-
-      if (!payload.isFallbackStraightLine) {
-        if (routeCache.size >= ROUTE_CACHE_MAX) {
-          const oldest = routeCache.keys().next().value;
-          if (oldest) routeCache.delete(oldest);
-        }
-        routeCache.set(cacheSig, { payload, cachedAt: Date.now() });
-      }
-
-      return res.json(payload);
-    } catch (err: any) {
-      console.error('/api/maps/compute-route error:', err);
-      return res.status(500).json({
-        success: false,
-        error: err?.message || 'เกิดข้อผิดพลาดในการคำนวณเส้นทาง',
-      });
-    }
+  // Unified Free Zero-Key Maps endpoint (shared with Vercel /api/maps?action=geocode|compute-route)
+  app.post('/api/maps', async (req, res) => {
+    await mapsHandler(req, res);
   });
 
   // Public Customer Parcel Tracking (Read-only, Phone Last-4 / Signed Token Verified, Rate Limited)
@@ -1421,27 +1263,18 @@ async function startServer() {
     });
   });
 
-  // Safe YouTube oEmbed metadata & search endpoints (shared with Vercel /api/chat/*)
-  app.get('/api/chat/youtube-meta', async (req, res) => {
-    await youtubeMetaHandler(req, res);
+  // Unified Chat Lounge & WebRTC Voice ICE endpoint (shared with Vercel /api/chat?action=...)
+  app.get('/api/chat', async (req, res) => {
+    await chatHandler(req, res);
   });
 
-  app.get('/api/chat/youtube-search', async (req, res) => {
-    await youtubeSearchHandler(req, res);
+  // Unified Web Push (VAPID) public config (GET) & background delivery (POST) endpoint
+  app.get('/api/push', async (req, res) => {
+    await pushHandler(req, res);
   });
 
-  // WebRTC Voice Meeting ICE / TURN configuration endpoint
-  app.get('/api/chat/voice-ice', async (req, res) => {
-    await voiceIceHandler(req, res);
-  });
-
-  // Web Push (VAPID) public config & background delivery endpoints
-  app.get('/api/push/config', async (req, res) => {
-    await pushConfigHandler(req, res);
-  });
-
-  app.post('/api/push/send', async (req, res) => {
-    await pushSendHandler(req, res);
+  app.post('/api/push', async (req, res) => {
+    await pushHandler(req, res);
   });
 
   // Direct Google Sheets tab reader fallback (bypasses dead/deleted GAS deployments for read-only tabs)

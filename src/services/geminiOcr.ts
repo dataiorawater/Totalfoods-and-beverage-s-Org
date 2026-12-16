@@ -83,7 +83,7 @@ export async function readOdometerFromImage(
 ): Promise<OdometerOcrResult> {
   try {
     const result = await postGeminiJsonWithRetry(
-      '/api/gemini/read-odometer',
+      '/api/gemini?action=read-odometer',
       {
         image: imageBase64,
         mileageType,
@@ -256,7 +256,7 @@ export async function readMaintenanceQuoteFromFile(
 ): Promise<MaintenanceQuoteOcrResult> {
   try {
     const result = await postGeminiJsonWithRetry(
-      '/api/gemini/read-maintenance-quote',
+      '/api/gemini?action=read-maintenance-quote',
       {
         fileDataUrl,
         fileName: options?.fileName,

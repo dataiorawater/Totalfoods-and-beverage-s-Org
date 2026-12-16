@@ -51,7 +51,7 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 export async function fetchWebPushServerConfig(forceRefresh = false): Promise<WebPushServerConfig> {
   if (cachedServerConfig && !forceRefresh) return cachedServerConfig;
   try {
-    const res = await fetch('/api/push/config', {
+    const res = await fetch('/api/push', {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
@@ -286,14 +286,14 @@ export function shouldDeliverWebPushForEvent(input: PublishNotificationInput): b
 }
 
 /**
- * Fire-and-forget call to `/api/push/send` so background / lock-screen devices receive Web Push.
+ * Fire-and-forget call to `/api/push` so background / lock-screen devices receive Web Push.
  */
 export async function triggerWebPushDelivery(input: PublishNotificationInput): Promise<void> {
   if (!shouldDeliverWebPushForEvent(input)) return;
   if (typeof fetch === 'undefined') return;
 
   try {
-    await fetch('/api/push/send', {
+    await fetch('/api/push', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
