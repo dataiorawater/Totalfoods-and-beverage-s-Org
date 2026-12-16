@@ -433,6 +433,20 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
         actions: [{ key: 'routes:manage', label: 'จัดการสายงาน', shortLabel: 'จัดการสาย' }],
       },
       {
+        id: 'location_tracking',
+        label: 'ติดตามโลเคชั่น',
+        description: 'ดูตำแหน่งปัจจุบันแบบเรียลไทม์และเส้นทางย้อนหลังรายวันของพนักงานขายและทีมขับรถ',
+        viewKey: 'location_tracking:view',
+        actions: [
+          {
+            key: 'location_tracking:view',
+            label: 'เข้าดูแผนที่ติดตามโลเคชั่นและเส้นทางย้อนหลัง',
+            shortLabel: 'ติดตามโลเคชั่น',
+            tone: 'accent',
+          },
+        ],
+      },
+      {
         id: 'export',
         label: 'ส่งออกรายงาน',
         description: 'ดาวน์โหลดรายงานยอดขาย ออเดอร์ และลูกค้าเป็นไฟล์ Excel',
@@ -600,6 +614,7 @@ const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
   'store_paper_purchase:edit',
   'users:manage',
   'routes:manage',
+  'location_tracking:view',
   'export:run',
   'audit_log:view',
   'chat_lounge:view',
@@ -1054,6 +1069,7 @@ const STORE_PAPER_PURCHASE_MIGRATION_CUTOFF = '2026-12-11T00:00:00.000Z';
 const AUDIT_LOG_MIGRATION_CUTOFF = '2026-12-12T00:00:00.000Z';
 const CHAT_LOUNGE_MIGRATION_CUTOFF = '2026-12-13T00:00:00.000Z';
 const FINANCE_AND_VOICE_MIGRATION_CUTOFF = '2026-12-13T12:00:00.000Z';
+const LOCATION_TRACKING_MIGRATION_CUTOFF = '2026-12-17T00:00:00.000Z';
 
 export function getDefaultRoleTemplate(roleId: string): RoleDefinition | undefined {
   const cleanId = String(roleId || '').trim().toLowerCase();
@@ -1194,6 +1210,25 @@ function migrateLegacyRolePermissions(
       next.has('users:manage')
     ) {
       next.add('audit_log:view');
+    }
+  }
+
+  // Roles saved before location_tracking:view was introduced inherit it for management & logistics supervisors
+  const hasExplicitLocationTracking = permissions.includes('location_tracking:view');
+  if (
+    !hasExplicitLocationTracking &&
+    (!updatedAt || updatedAt < LOCATION_TRACKING_MIGRATION_CUTOFF)
+  ) {
+    if (
+      cleanRoleId === 'admin' ||
+      cleanRoleId === 'manager' ||
+      cleanRoleId === 'supervisor' ||
+      cleanRoleId === 'supervisor_preorder' ||
+      cleanRoleId === 'supervisor_motorcycle' ||
+      cleanRoleId === 'delivery' ||
+      next.has('users:manage')
+    ) {
+      next.add('location_tracking:view');
     }
   }
 
@@ -1879,6 +1914,7 @@ export type AppNavTabId =
   | 'online_delivery'
   | 'online_customer_cases'
   | 'chat_lounge'
+  | 'location_tracking'
   | 'audit_log'
   | 'settings';
 
@@ -1910,6 +1946,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   hired_transfer_slips: 'hired_transfer_slips:view',
   maintenance: 'maintenance:view',
   chat_lounge: 'chat_lounge:view',
+  location_tracking: 'location_tracking:view',
   export: 'export:run',
   routes: 'routes:manage',
   users: 'users:manage',

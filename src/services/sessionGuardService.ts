@@ -97,6 +97,47 @@ function parseBroadcastPayload(raw: unknown): SessionBroadcastPayload | null {
 
 const activeGuardChannels = new Map<string, { channel: RealtimeChannel; subscribed: boolean }>();
 const pendingFreshClaims = new Map<string, { payload: SessionBroadcastPayload; expiresAt: number }>();
+const topicLifecycleLocks = new Map<string, Promise<void>>();
+
+/**
+ * Serializes channel setup and teardown per topic so rapid React remounts or overlapping
+ * session transitions never call `.on('presence', ...)` on an already-subscribed channel.
+ */
+function runSerializedForTopic(topic: string, task: () => Promise<void>): Promise<void> {
+  const previous = topicLifecycleLocks.get(topic) ?? Promise.resolve();
+  const next = previous
+    .catch(() => {})
+    .then(task)
+    .finally(() => {
+      if (topicLifecycleLocks.get(topic) === next) {
+        topicLifecycleLocks.delete(topic);
+      }
+    });
+  topicLifecycleLocks.set(topic, next);
+  return next;
+}
+
+/**
+ * Ensures any existing Supabase Realtime channel registered for `topic` is fully removed
+ * before a fresh channel instance is created and callbacks are attached.
+ */
+async function removeExistingChannelsForTopic(
+  supabase: NonNullable<ReturnType<typeof getSupabaseClient>>,
+  topic: string
+): Promise<void> {
+  const fullTopic = `realtime:${topic}`;
+  const existingChannels = supabase
+    .getChannels()
+    .filter((ch) => ch.topic === fullTopic || ch.topic === topic);
+
+  for (const existing of existingChannels) {
+    try {
+      await supabase.removeChannel(existing);
+    } catch {
+      // ignore errors on channels that are already closed
+    }
+  }
+}
 
 async function sendClaimPulses(
   channel: RealtimeChannel,
@@ -184,6 +225,11 @@ export async function broadcastFreshLoginClaim(
     // can broadcast on the single shared channel without creating duplicate/colliding channels.
     pendingFreshClaims.set(topic, { payload, expiresAt: Date.now() + 10_000 });
 
+    // If a guard channel is already registered and currently subscribing, let it flush pendingFreshClaims on SUBSCRIBED
+    if (activeEntry) {
+      return;
+    }
+
     // Wait briefly for subscribeConcurrentLoginGuard to mount and claim the topic
     await new Promise<void>((resolve) => window.setTimeout(resolve, 350));
 
@@ -194,12 +240,23 @@ export async function broadcastFreshLoginClaim(
 
     // Fallback one-shot channel (only if no active guard mounted for this topic)
     pendingFreshClaims.delete(topic);
-    const claimChannel = supabase.channel(topic, {
-      config: {
-        broadcast: { self: false },
-        presence: { key: session.sessionId },
-      },
+    let claimChannel: RealtimeChannel | null = null;
+    await runSerializedForTopic(topic, async () => {
+      if (activeGuardChannels.has(topic)) return;
+      await removeExistingChannelsForTopic(supabase, topic);
+      claimChannel = supabase.channel(topic, {
+        config: {
+          broadcast: { self: false },
+          presence: { key: session.sessionId },
+        },
+      });
     });
+
+    if (!claimChannel || activeGuardChannels.has(topic)) {
+      return;
+    }
+
+    const activeClaimChannel: RealtimeChannel = claimChannel;
 
     await new Promise<void>((resolve) => {
       let settled = false;
@@ -217,12 +274,13 @@ export async function broadcastFreshLoginClaim(
         window.clearTimeout(timeoutId);
         // Defer removeChannel out of the synchronous subscribe callback to prevent re-entrant CLOSED recursion
         window.setTimeout(() => {
-          try {
-            void supabase.removeChannel(claimChannel).catch(() => {});
-          } catch {
-            // ignore
-          }
-          done();
+          void runSerializedForTopic(topic, async () => {
+            try {
+              await supabase.removeChannel(activeClaimChannel);
+            } catch {
+              // ignore
+            }
+          }).finally(done);
         }, 0);
       };
 
@@ -230,10 +288,10 @@ export async function broadcastFreshLoginClaim(
         cleanupChannelOnce();
       }, 2500);
 
-      claimChannel.subscribe((status) => {
+      activeClaimChannel.subscribe((status) => {
         if (isCleaningUp) return;
         if (status === 'SUBSCRIBED') {
-          void sendClaimPulses(claimChannel, payload, () => !isCleaningUp).finally(() => {
+          void sendClaimPulses(activeClaimChannel, payload, () => !isCleaningUp).finally(() => {
             window.clearTimeout(timeoutId);
             window.setTimeout(() => {
               cleanupChannelOnce();
@@ -348,101 +406,128 @@ export function subscribeConcurrentLoginGuard(params: {
   const supabase = getSupabaseClient();
   if (supabase && isSupabaseConfigured) {
     void (async () => {
-      const topic = await deriveAccountTopic(cleanEmail);
-      if (isDisposed) return;
+      try {
+        const topic = await deriveAccountTopic(cleanEmail);
+        if (isDisposed) return;
 
-      const channel = supabase.channel(topic, {
-        config: {
-          broadcast: { self: false },
-          presence: { key: session.sessionId },
-        },
-      });
-      realtimeChannel = channel;
-      registeredTopic = topic;
-      activeGuardChannels.set(topic, { channel, subscribed: false });
+        await runSerializedForTopic(topic, async () => {
+          if (isDisposed) return;
 
-      const inspectPresenceState = () => {
-        if (isDisposed || alreadyTriggered) return;
-        const state = channel.presenceState<Record<string, unknown>>();
-        const distinctSessions = new Map<string, SessionBroadcastPayload>();
+          // Clear any existing/lingering channel on the same topic before registering callbacks
+          await removeExistingChannelsForTopic(supabase, topic);
+          if (isDisposed) return;
 
-        // Include local session so ranking is exact
-        distinctSessions.set(session.sessionId, {
-          sessionId: session.sessionId,
-          loggedInAt: session.loggedInAt,
-          deviceLabel: session.deviceLabel,
-        });
-
-        for (const entries of Object.values(state)) {
-          if (!Array.isArray(entries)) continue;
-          for (const entry of entries) {
-            const parsed = parseBroadcastPayload(entry);
-            if (!parsed) continue;
-            const prev = distinctSessions.get(parsed.sessionId);
-            if (!prev || parsed.loggedInAt > prev.loggedInAt) {
-              distinctSessions.set(parsed.sessionId, parsed);
-            }
-          }
-        }
-
-        const sorted = Array.from(distinctSessions.values()).sort((a, b) => {
-          if (b.loggedInAt !== a.loggedInAt) return b.loggedInAt - a.loggedInAt;
-          return b.sessionId.localeCompare(a.sessionId);
-        });
-
-        // Keep top `sessionLimit` (2) newest distinct sessions; displace only if local device falls outside
-        const localRank = sorted.findIndex((s) => s.sessionId === session.sessionId);
-        if (localRank >= sessionLimit) {
-          const newest = sorted[0];
-          if (newest && newest.sessionId !== session.sessionId) {
-            fireDisplacement({
-              sessionId: newest.sessionId,
-              loggedInAt: newest.loggedInAt,
-              deviceLabel: newest.deviceLabel,
-              source: 'realtime_presence',
+          const createFreshChannel = () =>
+            supabase.channel(topic, {
+              config: {
+                broadcast: { self: false },
+                presence: { key: session.sessionId },
+              },
             });
+
+          let channel = createFreshChannel();
+          // Extra guard: if Supabase returned a non-closed channel instance, remove and recreate it
+          const channelState = (channel as unknown as { state?: string }).state;
+          if (channelState && channelState !== 'closed') {
+            try {
+              await supabase.removeChannel(channel);
+            } catch {
+              // ignore
+            }
+            if (isDisposed) return;
+            channel = createFreshChannel();
           }
-        }
-      };
 
-      channel
-        .on('broadcast', { event: 'session_claimed' }, (msg) => {
-          const parsed = parseBroadcastPayload(msg?.payload);
-          if (!parsed || parsed.sessionId === session.sessionId) return;
-          evaluateIncomingClaim(parsed, 'realtime_broadcast');
-          // Also inspect current presence state so 2nd + 3rd devices are counted together accurately
-          inspectPresenceState();
-        })
-        .on('presence', { event: 'sync' }, inspectPresenceState)
-        .on('presence', { event: 'join' }, inspectPresenceState)
-        .subscribe((status) => {
-          if (status === 'SUBSCRIBED' && !isDisposed) {
-            const currentEntry = activeGuardChannels.get(topic);
-            if (currentEntry?.channel === channel) {
-              currentEntry.subscribed = true;
+          realtimeChannel = channel;
+          registeredTopic = topic;
+          activeGuardChannels.set(topic, { channel, subscribed: false });
+
+          const inspectPresenceState = () => {
+            if (isDisposed || alreadyTriggered) return;
+            const state = channel.presenceState<Record<string, unknown>>();
+            const distinctSessions = new Map<string, SessionBroadcastPayload>();
+
+            // Include local session so ranking is exact
+            distinctSessions.set(session.sessionId, {
+              sessionId: session.sessionId,
+              loggedInAt: session.loggedInAt,
+              deviceLabel: session.deviceLabel,
+            });
+
+            for (const entries of Object.values(state)) {
+              if (!Array.isArray(entries)) continue;
+              for (const entry of entries) {
+                const parsed = parseBroadcastPayload(entry);
+                if (!parsed) continue;
+                const prev = distinctSessions.get(parsed.sessionId);
+                if (!prev || parsed.loggedInAt > prev.loggedInAt) {
+                  distinctSessions.set(parsed.sessionId, parsed);
+                }
+              }
             }
 
-            // Flush any queued fresh login claim immediately on this single shared channel
-            const pending = pendingFreshClaims.get(topic);
-            if (pending && pending.expiresAt > Date.now() && pending.payload.sessionId === session.sessionId) {
-              pendingFreshClaims.delete(topic);
-              void sendClaimPulses(channel, pending.payload, () => !isDisposed);
-            }
+            const sorted = Array.from(distinctSessions.values()).sort((a, b) => {
+              if (b.loggedInAt !== a.loggedInAt) return b.loggedInAt - a.loggedInAt;
+              return b.sessionId.localeCompare(a.sessionId);
+            });
 
-            void channel
-              .track({
-                sessionId: session.sessionId,
-                loggedInAt: session.loggedInAt,
-                deviceLabel: sanitizeDeviceLabel(session.deviceLabel),
-              })
-              .catch(() => {});
-          } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-            const currentEntry = activeGuardChannels.get(topic);
-            if (currentEntry?.channel === channel) {
-              currentEntry.subscribed = false;
+            // Keep top `sessionLimit` (2) newest distinct sessions; displace only if local device falls outside
+            const localRank = sorted.findIndex((s) => s.sessionId === session.sessionId);
+            if (localRank >= sessionLimit) {
+              const newest = sorted[0];
+              if (newest && newest.sessionId !== session.sessionId) {
+                fireDisplacement({
+                  sessionId: newest.sessionId,
+                  loggedInAt: newest.loggedInAt,
+                  deviceLabel: newest.deviceLabel,
+                  source: 'realtime_presence',
+                });
+              }
             }
-          }
+          };
+
+          channel
+            .on('broadcast', { event: 'session_claimed' }, (msg) => {
+              const parsed = parseBroadcastPayload(msg?.payload);
+              if (!parsed || parsed.sessionId === session.sessionId) return;
+              evaluateIncomingClaim(parsed, 'realtime_broadcast');
+              // Also inspect current presence state so 2nd + 3rd devices are counted together accurately
+              inspectPresenceState();
+            })
+            .on('presence', { event: 'sync' }, inspectPresenceState)
+            .on('presence', { event: 'join' }, inspectPresenceState)
+            .subscribe((status) => {
+              if (status === 'SUBSCRIBED' && !isDisposed) {
+                const currentEntry = activeGuardChannels.get(topic);
+                if (currentEntry?.channel === channel) {
+                  currentEntry.subscribed = true;
+                }
+
+                // Flush any queued fresh login claim immediately on this single shared channel
+                const pending = pendingFreshClaims.get(topic);
+                if (pending && pending.expiresAt > Date.now() && pending.payload.sessionId === session.sessionId) {
+                  pendingFreshClaims.delete(topic);
+                  void sendClaimPulses(channel, pending.payload, () => !isDisposed);
+                }
+
+                void channel
+                  .track({
+                    sessionId: session.sessionId,
+                    loggedInAt: session.loggedInAt,
+                    deviceLabel: sanitizeDeviceLabel(session.deviceLabel),
+                  })
+                  .catch(() => {});
+              } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+                const currentEntry = activeGuardChannels.get(topic);
+                if (currentEntry?.channel === channel) {
+                  currentEntry.subscribed = false;
+                }
+              }
+            });
         });
+      } catch {
+        // Fallback durable session enforcement continues via Supabase/Sheets activeSessionToken
+      }
     })();
   }
 
@@ -456,19 +541,30 @@ export function subscribeConcurrentLoginGuard(params: {
       }
       localBc = null;
     }
-    if (registeredTopic && realtimeChannel) {
-      const currentEntry = activeGuardChannels.get(registeredTopic);
-      if (currentEntry?.channel === realtimeChannel) {
-        activeGuardChannels.delete(registeredTopic);
+    const topicToClean = registeredTopic;
+    const ch = realtimeChannel;
+    realtimeChannel = null;
+    if (topicToClean && ch) {
+      const currentEntry = activeGuardChannels.get(topicToClean);
+      if (currentEntry?.channel === ch) {
+        activeGuardChannels.delete(topicToClean);
       }
     }
-    if (realtimeChannel && supabase) {
-      const ch = realtimeChannel;
-      realtimeChannel = null;
-      try {
-        void supabase.removeChannel(ch).catch(() => {});
-      } catch {
-        // ignore
+    if (ch && supabase) {
+      if (topicToClean) {
+        void runSerializedForTopic(topicToClean, async () => {
+          try {
+            await supabase.removeChannel(ch);
+          } catch {
+            // ignore
+          }
+        });
+      } else {
+        try {
+          void supabase.removeChannel(ch).catch(() => {});
+        } catch {
+          // ignore
+        }
       }
     }
   };

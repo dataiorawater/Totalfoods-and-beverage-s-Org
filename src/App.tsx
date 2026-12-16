@@ -290,7 +290,9 @@ const WarehouseCounterSalesView = lazyWithRetry(() => import('./components/Wareh
 const WaterPaperPurchaseView = lazyWithRetry(() => import('./components/WaterPaperPurchaseView').then((m) => ({ default: m.WaterPaperPurchaseView })), 'WaterPaperPurchaseView');
 const AuditLogView = lazyWithRetry(() => import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView })), 'AuditLogView');
 const ChatLoungeView = lazyWithRetry(() => import('./components/ChatLoungeView').then((m) => ({ default: m.ChatLoungeView })), 'ChatLoungeView');
+const LocationTrackingView = lazyWithRetry(() => import('./components/LocationTrackingView').then((m) => ({ default: m.LocationTrackingView })), 'LocationTrackingView');
 import { PublicTrackingView } from './components/PublicTrackingView';
+import { useStaffLocationReporter } from './hooks/useStaffLocationReporter';
 
 import {
   CheckCircle2,
@@ -364,6 +366,7 @@ type AppTab =
   | 'online_delivery'
   | 'online_customer_cases'
   | 'chat_lounge'
+  | 'location_tracking'
   | 'audit_log'
   | 'settings';
 
@@ -400,6 +403,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'online_delivery',
   'online_customer_cases',
   'chat_lounge',
+  'location_tracking',
   'audit_log',
   'settings',
 ];
@@ -1236,6 +1240,12 @@ export default function App() {
     onOnlineOrderStatusSynced: handleSalesOrderStatusSyncedFromOnline,
     onShowToast: showToast,
   });
+
+  // Live GPS & daily route history reporter for the 6 tracked field positions
+  const staffLocationReporter = useStaffLocationReporter(
+    isLoggedIn ? currentUser : null,
+    roleList
+  );
 
   // Division & team-scoped orders exposed to Sales views (OrderList, DashboardView, ExportReportView, Navbar)
   // Supports dual-role users (e.g. supervisor_motorcycle + secondary sales_preorder):
@@ -6630,6 +6640,14 @@ export default function App() {
               canEdit={hasPermission(currentUser, 'store_paper_purchase:edit', roleList)}
               onShowToast={showToast}
             />
+          ) : activeTab === 'location_tracking' ? (
+            <LocationTrackingView
+              staffList={staffList}
+              roleList={roleList}
+              currentUser={currentUser}
+              reporterState={staffLocationReporter}
+              onShowToast={showToast}
+            />
           ) : activeTab === 'audit_log' ? (
             <AuditLogView
               sheetsConfig={sheetsConfig}
@@ -6663,6 +6681,7 @@ export default function App() {
               customers={customers}
               routes={routes}
               staffList={staffList}
+              existingOrders={orders}
               initialCustomer={preselectedCustomerForOrder}
               editingOrder={editingOrder}
               onClose={() => {
@@ -6754,6 +6773,7 @@ export default function App() {
               customers={customers}
               routes={routes}
               staffList={staffList}
+              existingOrders={orders}
               initialCustomer={preselectedCustomerForOrder}
               editingOrder={editingOrder}
               onClose={() => {

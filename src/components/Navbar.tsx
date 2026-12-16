@@ -32,6 +32,7 @@ import {
   MessageSquare,
   Moon,
   Sun,
+  Radio,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, RoleDefinition } from '../types';
 import {
@@ -71,6 +72,7 @@ export type NavTabId =
   | 'online_delivery'
   | 'online_customer_cases'
   | 'chat_lounge'
+  | 'location_tracking'
   | 'audit_log'
   | 'settings';
 
@@ -470,6 +472,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         icon: Navigation,
         title: 'จัดการสายการเข้าเยี่ยม',
         label: 'สายการเข้าเยี่ยม',
+      },
+      {
+        key: 'location_tracking',
+        sidebarId: 'sidebar-btn-location-tracking',
+        tab: 'location_tracking',
+        icon: Radio,
+        title: 'ติดตามโลเคชั่นพนักงานแบบเรียลไทม์และเส้นทางย้อนหลัง',
+        label: 'ติดตามโลเคชั่น',
       },
       {
         key: 'export',

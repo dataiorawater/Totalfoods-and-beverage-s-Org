@@ -49,6 +49,8 @@ import {
   Gift,
   Receipt,
   Truck,
+  History,
+  RotateCcw,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import {
@@ -66,6 +68,7 @@ interface OrderFormModalProps {
   customers?: Customer[];
   routes?: Route[];
   staffList?: StaffUser[];
+  existingOrders?: Order[];
   initialCustomer?: Customer | null;
   editingOrder?: Order | null;
   onClose: () => void;
@@ -74,6 +77,73 @@ interface OrderFormModalProps {
   onRefreshProducts?: () => Promise<void>;
   onRefreshCustomers?: () => Promise<void>;
   sheetsConnected?: boolean;
+}
+
+interface PrePullOrderSnapshot {
+  selectedItems: OrderItem[];
+  freebieItems: FreebieItem[];
+  customProductRowIds: string[];
+  customFreebieRowIds: string[];
+  priceDrafts: Record<string, string>;
+  requestedDeliveryDate: string;
+  deliveryTimeSlot: 'anytime' | 'morning' | 'afternoon' | 'custom';
+  customDeliveryTime: string;
+  deliveryMode: 'single' | 'multi_drop';
+  paymentCollectionMode: MultiDropPaymentMode;
+  lumpSumStopNumber: number;
+  multiDropStops: MultiDropStopDraft[];
+  note: string;
+  billNumber: string;
+  paymentMethod: 'transfer' | 'cash';
+  discount: number;
+  address: string;
+  deliveryCity: string;
+  deliveryPostalCode: string;
+  latitude: number | undefined;
+  longitude: number | undefined;
+  mapsUrl: string;
+  requireTaxInvoice: boolean;
+  taxCompanyName: string;
+  taxId: string;
+  taxBranchType: 'headquarters' | 'branch';
+  taxBranchNumber: string;
+  taxAddress: string;
+  taxPhone: string;
+  taxEmail: string;
+  taxNote: string;
+  orderSalesChannel: SalesDivision;
+  customerName: string;
+  customerPhone: string;
+}
+
+function normalizeCustomerNameKey(name?: string): string {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function normalizePhoneDigitsKey(phone?: string): string {
+  const digits = String(phone || '').replace(/[^0-9]/g, '');
+  if (digits.startsWith('66') && digits.length >= 11) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
+
+function formatShortThaiOrderDate(rawDate?: string): string {
+  if (!rawDate) return '';
+  try {
+    const parsed = parseDateRobust(rawDate);
+    if (isNaN(parsed.getTime())) return '';
+    return parsed.toLocaleDateString('th-TH', {
+      day: 'numeric',
+      month: 'short',
+      year: '2-digit',
+    });
+  } catch {
+    return '';
+  }
 }
 
 function stripPaymentNotePrefix(rawNote?: string): string {
@@ -96,6 +166,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   customers = [],
   routes = [],
   staffList = [],
+  existingOrders = [],
   initialCustomer,
   editingOrder,
   onClose,
@@ -364,6 +435,10 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Pull latest order state (new-order mode only)
+  const [pulledFromOrder, setPulledFromOrder] = useState<{ id: string; orderNumber: string } | null>(null);
+  const [prePullSnapshot, setPrePullSnapshot] = useState<PrePullOrderSnapshot | null>(null);
+
   useEffect(() => {
     setSalespersonName(currentUser.name);
   }, [currentUser]);
@@ -525,7 +600,333 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
       setLumpSumStopNumber(1);
       setMultiDropStops([]);
     }
+    setPulledFromOrder(null);
+    setPrePullSnapshot(null);
   }, [editingOrder, isOpen, initialCustomer]);
+
+  // Resolve latest non-cancelled order across ALL company orders for the currently selected/entered customer
+  const latestCustomerOrder = useMemo<Order | null>(() => {
+    if (editingOrder || !existingOrders || existingOrders.length === 0) return null;
+
+    const targetNameKey =
+      normalizeCustomerNameKey(customerName) ||
+      normalizeCustomerNameKey(lastSelectedCustomer?.name);
+    const targetPhoneKey =
+      normalizePhoneDigitsKey(customerPhone) ||
+      normalizePhoneDigitsKey(lastSelectedCustomer?.phone);
+
+    if (!targetNameKey && targetPhoneKey.length < 9) return null;
+
+    const matchingOrders = existingOrders.filter((ord) => {
+      if (!ord) return false;
+      if (String(ord.status || '').toLowerCase() === 'cancelled') return false;
+
+      const ordNameKey = normalizeCustomerNameKey(ord.customerName);
+      const ordPhoneKey = normalizePhoneDigitsKey(ord.customerPhone);
+
+      const nameMatches = Boolean(targetNameKey && ordNameKey && ordNameKey === targetNameKey);
+      const phoneMatches = Boolean(
+        targetPhoneKey.length >= 9 && ordPhoneKey.length >= 9 && ordPhoneKey === targetPhoneKey
+      );
+
+      return nameMatches || phoneMatches;
+    });
+
+    if (matchingOrders.length === 0) return null;
+
+    const sorted = [...matchingOrders].sort((a, b) => {
+      const timeA = a.createdAt ? parseDateRobust(a.createdAt).getTime() : 0;
+      const timeB = b.createdAt ? parseDateRobust(b.createdAt).getTime() : 0;
+      const safeA = Number.isFinite(timeA) ? timeA : 0;
+      const safeB = Number.isFinite(timeB) ? timeB : 0;
+      if (safeB !== safeA) return safeB - safeA;
+      return String(b.orderNumber || '').localeCompare(String(a.orderNumber || ''));
+    });
+
+    return sorted[0] || null;
+  }, [editingOrder, existingOrders, customerName, customerPhone, lastSelectedCustomer]);
+
+  // Reset pulled confirmation if user switches to another customer with a different latest order
+  useEffect(() => {
+    if (pulledFromOrder && latestCustomerOrder?.id !== pulledFromOrder.id) {
+      setPulledFromOrder(null);
+      setPrePullSnapshot(null);
+    }
+  }, [latestCustomerOrder?.id, pulledFromOrder]);
+
+  const handlePullLatestOrder = () => {
+    if (!latestCustomerOrder || editingOrder) return;
+
+    // Save current form snapshot so user can undo in 1 click
+    setPrePullSnapshot({
+      selectedItems: selectedItems.map((it) => ({ ...it })),
+      freebieItems: freebieItems.map((fb) => ({ ...fb })),
+      customProductRowIds: [...customProductRowIds],
+      customFreebieRowIds: [...customFreebieRowIds],
+      priceDrafts: { ...priceDrafts },
+      requestedDeliveryDate,
+      deliveryTimeSlot,
+      customDeliveryTime,
+      deliveryMode,
+      paymentCollectionMode,
+      lumpSumStopNumber,
+      multiDropStops: multiDropStops.map((st) => ({
+        ...st,
+        itemQtyById: { ...st.itemQtyById },
+        freebieQtyById: { ...st.freebieQtyById },
+      })),
+      note,
+      billNumber,
+      paymentMethod,
+      discount,
+      address,
+      deliveryCity,
+      deliveryPostalCode,
+      latitude,
+      longitude,
+      mapsUrl,
+      requireTaxInvoice,
+      taxCompanyName,
+      taxId,
+      taxBranchType,
+      taxBranchNumber,
+      taxAddress,
+      taxPhone,
+      taxEmail,
+      taxNote,
+      orderSalesChannel,
+      customerName,
+      customerPhone,
+    });
+
+    // 0. Auto-fill customer name or phone if one of them was left blank while matching by the other
+    if (!String(customerName || '').trim() && latestCustomerOrder.customerName) {
+      setCustomerName(String(latestCustomerOrder.customerName));
+    }
+    if (!String(customerPhone || '').trim() && latestCustomerOrder.customerPhone) {
+      setCustomerPhone(String(latestCustomerOrder.customerPhone));
+    }
+
+    const baseTs = Date.now();
+    const tomorrow = getTomorrowDate();
+
+    // 1. Hydrate products preserving exact historical unitPrice & subtotal
+    const hydratedItems: OrderItem[] = (latestCustomerOrder.items || []).map((it, idx) => {
+      const qty = Math.max(1, Number(it.quantity) || 1);
+      const unitPrice = Number(it.unitPrice) || 0;
+      const subtotal =
+        typeof it.subtotal === 'number' && Number.isFinite(it.subtotal)
+          ? it.subtotal
+          : qty * unitPrice;
+      return {
+        ...it,
+        id: `repeat-item-${idx}-${baseTs}`,
+        quantity: qty,
+        unitPrice,
+        subtotal,
+      };
+    });
+
+    // 2. Hydrate freebies
+    const hydratedFreebies: FreebieItem[] = (latestCustomerOrder.freebies || []).map((fb, idx) => ({
+      ...fb,
+      id: `repeat-fb-${idx}-${baseTs}`,
+      quantity: Math.max(1, Number(fb.quantity) || 1),
+    }));
+
+    setSelectedItems(hydratedItems);
+    setFreebieItems(hydratedFreebies);
+    setCustomProductRowIds(
+      hydratedItems
+        .filter(
+          (it) =>
+            it.name &&
+            !products.some((p) => (it.productId && p.id === it.productId) || p.name === it.name)
+        )
+        .map((it) => it.id)
+    );
+    setCustomFreebieRowIds(
+      hydratedFreebies
+        .filter(
+          (fb) =>
+            fb.name &&
+            !products.some((p) => (fb.productId && p.id === fb.productId) || p.name === fb.name)
+        )
+        .map((fb) => fb.id)
+    );
+    setPriceDrafts({});
+
+    // 3. Always set delivery date to tomorrow, billNumber empty, orderDateTime now; keep prior time slot
+    setOrderDateTime(getNowFormatted());
+    setRequestedDeliveryDate(tomorrow);
+    setBillNumber('');
+
+    const prevReqDate = String(latestCustomerOrder.requestedDeliveryDate || '');
+    if (prevReqDate.includes('ช่วงเช้า')) {
+      setDeliveryTimeSlot('morning');
+      setCustomDeliveryTime('');
+    } else if (prevReqDate.includes('ช่วงบ่าย')) {
+      setDeliveryTimeSlot('afternoon');
+      setCustomDeliveryTime('');
+    } else if (prevReqDate.includes('เวลา')) {
+      setDeliveryTimeSlot('custom');
+      const timeMatch = prevReqDate.match(/เวลา\s*([\d:]+)/);
+      setCustomDeliveryTime(timeMatch ? timeMatch[1] : '');
+    } else {
+      setDeliveryTimeSlot('anytime');
+      setCustomDeliveryTime('');
+    }
+
+    // 4. Financial & note fields
+    setDiscount(Number(latestCustomerOrder.discount) || 0);
+    setPaymentMethod(latestCustomerOrder.paymentMethod === 'cash' ? 'cash' : 'transfer');
+    setNote(stripPaymentNotePrefix(latestCustomerOrder.note || ''));
+
+    // 5. Location (only overwrite fields that exist in latest order to preserve customer profile data)
+    const prevAddr = String(latestCustomerOrder.location?.address || '').trim();
+    if (prevAddr) {
+      setAddress(prevAddr);
+      const extractedZip = extractThaiPostalCodeFromText(prevAddr);
+      if (extractedZip) setDeliveryPostalCode(extractedZip);
+      const extractedCity = extractThaiDistrictFromText(prevAddr);
+      if (extractedCity) setDeliveryCity(extractedCity);
+    }
+    if (
+      typeof latestCustomerOrder.location?.latitude === 'number' &&
+      typeof latestCustomerOrder.location?.longitude === 'number'
+    ) {
+      setLatitude(latestCustomerOrder.location.latitude);
+      setLongitude(latestCustomerOrder.location.longitude);
+    }
+    if (latestCustomerOrder.location?.mapsUrl) {
+      setMapsUrl(String(latestCustomerOrder.location.mapsUrl));
+    }
+
+    // 6. Multi-drop configuration (force every stop's deliveryDate to tomorrow & strip old delivery metadata)
+    if (
+      latestCustomerOrder.deliveryMode === 'multi_drop' &&
+      Array.isArray(latestCustomerOrder.deliveryStops) &&
+      latestCustomerOrder.deliveryStops.length >= 2
+    ) {
+      setDeliveryMode('multi_drop');
+      setPaymentCollectionMode(latestCustomerOrder.paymentCollectionMode || 'split');
+      setLumpSumStopNumber(latestCustomerOrder.lumpSumStopNumber || 1);
+      const freshStops = hydrateMultiDropDraftsFromOrder(
+        latestCustomerOrder,
+        hydratedItems,
+        hydratedFreebies,
+        tomorrow
+      ).map((stop, idx) => ({
+        ...stop,
+        id: `repeat-stop-${idx + 1}-${baseTs}`,
+        deliveryDate: tomorrow,
+        existingStopOrderNumber: undefined,
+        existingStatus: undefined,
+        existingDriver: undefined,
+        existingVehicle: undefined,
+        existingPlanDate: undefined,
+      }));
+      setMultiDropStops(freshStops);
+    } else {
+      setDeliveryMode('single');
+      setPaymentCollectionMode('split');
+      setLumpSumStopNumber(1);
+      setMultiDropStops([]);
+    }
+
+    // 7. Tax Invoice details
+    const wantsTax = !!latestCustomerOrder.requireTaxInvoice;
+    setRequireTaxInvoice(wantsTax);
+    if (latestCustomerOrder.taxInvoiceDetails) {
+      setTaxCompanyName(
+        latestCustomerOrder.taxInvoiceDetails.companyName ||
+          customerName ||
+          latestCustomerOrder.customerName ||
+          ''
+      );
+      setTaxId(latestCustomerOrder.taxInvoiceDetails.taxId || '');
+      setTaxBranchType(latestCustomerOrder.taxInvoiceDetails.branchType || 'headquarters');
+      setTaxBranchNumber(latestCustomerOrder.taxInvoiceDetails.branchNumber || '');
+      setTaxAddress(
+        latestCustomerOrder.taxInvoiceDetails.address ||
+          prevAddr ||
+          address ||
+          ''
+      );
+      setTaxPhone(
+        latestCustomerOrder.taxInvoiceDetails.phone ||
+          customerPhone ||
+          latestCustomerOrder.customerPhone ||
+          ''
+      );
+      setTaxEmail(latestCustomerOrder.taxInvoiceDetails.email || '');
+      setTaxNote(latestCustomerOrder.taxInvoiceDetails.note || '');
+    } else if (!wantsTax) {
+      setTaxId('');
+      setTaxBranchType('headquarters');
+      setTaxBranchNumber('');
+      setTaxEmail('');
+      setTaxNote('');
+    }
+
+    // 8. Dual sales division user channel sync
+    if (isDualSalesUser) {
+      setOrderSalesChannel(
+        isSalesMotocycleOrderNumber(latestCustomerOrder.orderNumber) ||
+          String(latestCustomerOrder.id || '').startsWith('online-')
+          ? 'motorcycle'
+          : 'preorder'
+      );
+    }
+
+    setErrorMessage(null);
+    setPulledFromOrder({
+      id: latestCustomerOrder.id,
+      orderNumber: latestCustomerOrder.orderNumber || 'ออเดอร์ล่าสุด',
+    });
+  };
+
+  const handleUndoPullLatestOrder = () => {
+    if (!prePullSnapshot) return;
+    setSelectedItems(prePullSnapshot.selectedItems);
+    setFreebieItems(prePullSnapshot.freebieItems);
+    setCustomProductRowIds(prePullSnapshot.customProductRowIds);
+    setCustomFreebieRowIds(prePullSnapshot.customFreebieRowIds);
+    setPriceDrafts(prePullSnapshot.priceDrafts);
+    setRequestedDeliveryDate(prePullSnapshot.requestedDeliveryDate);
+    setDeliveryTimeSlot(prePullSnapshot.deliveryTimeSlot);
+    setCustomDeliveryTime(prePullSnapshot.customDeliveryTime);
+    setDeliveryMode(prePullSnapshot.deliveryMode);
+    setPaymentCollectionMode(prePullSnapshot.paymentCollectionMode);
+    setLumpSumStopNumber(prePullSnapshot.lumpSumStopNumber);
+    setMultiDropStops(prePullSnapshot.multiDropStops);
+    setNote(prePullSnapshot.note);
+    setBillNumber(prePullSnapshot.billNumber);
+    setPaymentMethod(prePullSnapshot.paymentMethod);
+    setDiscount(prePullSnapshot.discount);
+    setAddress(prePullSnapshot.address);
+    setDeliveryCity(prePullSnapshot.deliveryCity);
+    setDeliveryPostalCode(prePullSnapshot.deliveryPostalCode);
+    setLatitude(prePullSnapshot.latitude);
+    setLongitude(prePullSnapshot.longitude);
+    setMapsUrl(prePullSnapshot.mapsUrl);
+    setRequireTaxInvoice(prePullSnapshot.requireTaxInvoice);
+    setTaxCompanyName(prePullSnapshot.taxCompanyName);
+    setTaxId(prePullSnapshot.taxId);
+    setTaxBranchType(prePullSnapshot.taxBranchType);
+    setTaxBranchNumber(prePullSnapshot.taxBranchNumber);
+    setTaxAddress(prePullSnapshot.taxAddress);
+    setTaxPhone(prePullSnapshot.taxPhone);
+    setTaxEmail(prePullSnapshot.taxEmail);
+    setTaxNote(prePullSnapshot.taxNote);
+    if (isDualSalesUser) {
+      setOrderSalesChannel(prePullSnapshot.orderSalesChannel);
+    }
+    setCustomerName(prePullSnapshot.customerName);
+    setCustomerPhone(prePullSnapshot.customerPhone);
+    setPulledFromOrder(null);
+    setPrePullSnapshot(null);
+  };
 
   // Deduplicated product list sorted strictly: ไอโอร่า (350,600,1500) -> ฮาวาย (350,600,1500) -> Momo -> Crystal -> อื่นๆ -> เกรดบี
   const uniqueProducts = useMemo(() => {
@@ -1404,6 +1805,97 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
               </div>
             </div>
           </div>
+
+          {!editingOrder && latestCustomerOrder && (() => {
+            const isPulled = pulledFromOrder?.id === latestCustomerOrder.id;
+            const summaryDate = formatShortThaiOrderDate(latestCustomerOrder.createdAt);
+            const itemCount = (latestCustomerOrder.items || []).length;
+            const freebieCount = (latestCustomerOrder.freebies || []).filter((fb) =>
+              String(fb?.name || '').trim()
+            ).length;
+            const isMultiDropPrev =
+              latestCustomerOrder.deliveryMode === 'multi_drop' &&
+              Array.isArray(latestCustomerOrder.deliveryStops) &&
+              latestCustomerOrder.deliveryStops.length >= 2;
+            const totalAmountFormatted = `฿${Number(latestCustomerOrder.totalAmount || 0).toLocaleString('th-TH', {
+              maximumFractionDigits: 2,
+            })}`;
+
+            const summaryParts = [
+              summaryDate || null,
+              `${itemCount} รายการ${freebieCount > 0 ? ` (+${freebieCount} ของแถม)` : ''}`,
+              isMultiDropPrev ? `ส่ง ${latestCustomerOrder.deliveryStops!.length} จุด` : null,
+              totalAmountFormatted,
+            ].filter(Boolean);
+
+            return (
+              <div
+                className={`mt-3 px-3.5 py-2.5 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 animate-in fade-in duration-150 ${
+                  isPulled
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : 'bg-blue-50/60 border-blue-200/80'
+                }`}
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {isPulled ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <History className="w-4 h-4 text-[#2563EB] shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    {isPulled ? (
+                      <>
+                        <p className="text-xs font-bold text-emerald-900">
+                          ดึงข้อมูลจาก{' '}
+                          <span className="font-mono tabular-nums">
+                            {pulledFromOrder?.orderNumber}
+                          </span>{' '}
+                          เรียบร้อยแล้ว
+                        </p>
+                        <p className="text-[11px] text-emerald-800/80 mt-0.5 tabular-nums">
+                          ใช้ราคาเดิมจากออเดอร์ล่าสุด · วันที่ส่งตั้งเป็นวันพรุ่งนี้ · เว้นว่างเลขที่บิล
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-xs font-bold text-slate-800">
+                          พบประวัติสั่งซื้อล่าสุด{' '}
+                          <span className="font-mono text-[#2563EB] tabular-nums">
+                            {latestCustomerOrder.orderNumber || 'ออเดอร์เดิม'}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-600 mt-0.5 tabular-nums truncate">
+                          {summaryParts.join(' · ')}
+                        </p>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  {isPulled ? (
+                    <button
+                      type="button"
+                      onClick={handleUndoPullLatestOrder}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-white hover:bg-emerald-100/70 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      ย้อนกลับ
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handlePullLatestOrder}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      ดึงออเดอร์ล่าสุด
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {isPiggybackDeliveryOrder && (
             <div className="mt-3 pt-3.5 border-t border-cyan-100 space-y-3 bg-cyan-50/40 -mx-4 sm:-mx-5 px-4 sm:px-5 pb-1 rounded-b-xl">

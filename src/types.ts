@@ -305,6 +305,7 @@ export type PermissionKey =
   // 8. เมนูการจัดการ (System & Management)
   | 'users:manage'
   | 'routes:manage'
+  | 'location_tracking:view'
   | 'export:run'
   | 'audit_log:view'
   | 'settings:manage';
