@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { SheetsConfig, LineSettings, StaffUser } from '../types';
 import { sendLineNotification } from '../services/lineNotify';
-import { googleSignIn } from '../services/auth';
 import {
   testGasConnection,
   fixAndAlignOrderHeaders,
@@ -72,6 +71,7 @@ import {
   Package,
   Settings,
   Link2,
+  Gauge,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { CoreDbSupabaseSection } from './CoreDbMigrationModals';
@@ -141,8 +141,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [publicTrackingBaseUrl, setPublicTrackingBaseUrl] = useState(
     sheetsConfig?.publicTrackingBaseUrl || ''
   );
+  const [requireDriverDailyMileage, setRequireDriverDailyMileage] = useState<boolean>(
+    sheetsConfig?.requireDriverDailyMileage !== false
+  );
   const [sheetName, setSheetName] = useState(sheetsConfig?.sheetName || 'รายการออเดอร์ (Orders)');
-  const [isLoggingInGoogle, setIsLoggingInGoogle] = useState(false);
   const [sheetsMessage, setSheetsMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [driveSheets, setDriveSheets] = useState<Array<{ id: string; name: string }>>([]);
   const [isTestingOnlineSheet, setIsTestingOnlineSheet] = useState(false);
@@ -200,6 +202,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setSheetName(sheetsConfig?.sheetName || 'รายการออเดอร์ (Orders)');
       setGasUrl(sheetsConfig?.gasUrl || '');
       setPublicTrackingBaseUrl(sheetsConfig?.publicTrackingBaseUrl || '');
+      setRequireDriverDailyMileage(sheetsConfig?.requireDriverDailyMileage !== false);
       setStorePhotoFolderId(sheetsConfig?.storePhotoFolderId || '');
       setCheckInPhotoFolderId(sheetsConfig?.checkInPhotoFolderId || '');
       setOnlinePhotoFolderId(sheetsConfig?.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID);
@@ -318,21 +321,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  // Handle Google Sign In
-  const handleGoogleLogin = async () => {
-    setIsLoggingInGoogle(true);
-    setSheetsMessage(null);
-    try {
-      const res = await googleSignIn();
-      if (res) {
-        setSheetsMessage({ type: 'success', text: `เข้าสู่ระบบ Google สำเร็จ (${res.user.email})` });
-      }
-    } catch (err: any) {
-      setSheetsMessage({ type: 'error', text: err.message || 'เข้าสู่ระบบ Google ไม่สำเร็จ' });
-    } finally {
-      setIsLoggingInGoogle(false);
-    }
-  };
 
 
 
@@ -403,6 +391,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         : '',
       gasUrl: gasUrl.trim(),
       publicTrackingBaseUrl: cleanPublicTrackUrl,
+      requireDriverDailyMileage,
       storePhotoFolderId: extractDriveFolderId(storePhotoFolderId) || sheetsConfig?.storePhotoFolderId || '',
       checkInPhotoFolderId: extractDriveFolderId(checkInPhotoFolderId) || sheetsConfig?.checkInPhotoFolderId || '',
       onlinePhotoFolderId:
@@ -719,7 +708,62 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                   <span>{sheetsMessage.text}</span>
                 </div>              )}
-              
+
+              {/* Driver Daily Start/End Odometer Enforcement Setting */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200/80 text-blue-700 flex items-center justify-center shrink-0">
+                    <Gauge className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <h2 className="text-sm font-bold text-slate-900">
+                        บังคับบันทึกเลขไมล์ไป–กลับ (พนักงานขับรถ)
+                      </h2>
+                      <span className="text-xs font-medium text-slate-500">
+                        · รีเซ็ตทุก 05:00 น. · ซิงค์ค่าใช้จ่ายรายวัน &amp; ไมล์รถอัตโนมัติ
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      เด้งหน้าต่างบังคับกรอก <strong>เลขไมล์ไป + ถ่ายรูปหน้าปัด</strong> ในครั้งแรกที่พนักงานขับรถเปิดเมนู &ldquo;งานจัดส่งของฉัน&rdquo; ของแต่ละวัน และบังคับกรอก <strong>เลขไมล์กลับ + ถ่ายรูปหน้าปัด</strong> เมื่อจัดส่งครบทุกจุดหรือเมื่อกดปุ่ม &ldquo;ปิดงาน&rdquo; (ไม่บังคับแอดมินที่ดูภาพรวม)
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/70">
+                  <span
+                    className={`text-xs font-bold whitespace-nowrap ${
+                      requireDriverDailyMileage ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {requireDriverDailyMileage ? 'เปิดบังคับใช้งาน' : 'ปิดการบังคับ'}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={requireDriverDailyMileage}
+                    aria-label="เปิดหรือปิดการบังคับบันทึกเลขไมล์ไป-กลับสำหรับพนักงานขับรถ"
+                    onClick={() => {
+                      const nextVal = !requireDriverDailyMileage;
+                      setRequireDriverDailyMileage(nextVal);
+                      onUpdateSheetsConfig({
+                        ...sheetsConfig,
+                        requireDriverDailyMileage: nextVal,
+                      });
+                    }}
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${
+                      requireDriverDailyMileage ? 'bg-blue-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        requireDriverDailyMileage ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
               <div className="space-y-4 pt-2">
                 <CoreDbSupabaseSection
                   coreSpreadsheetId={extractSheetId(spreadsheetId) || sheetsConfig?.spreadsheetId || ''}

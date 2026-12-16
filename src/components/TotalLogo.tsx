@@ -81,32 +81,3 @@ export const TotalEmblem: React.FC<TotalEmblemProps> = ({
     </svg>
   );
 };
-
-interface TotalLogoFullProps {
-  className?: string;
-  showSubtitle?: boolean;
-}
-
-/**
- * Full TOTAL Foods & Beverage Logo (Emblem + Typography)
- */
-export const TotalLogoFull: React.FC<TotalLogoFullProps> = ({
-  className = 'w-48',
-  showSubtitle = true,
-}) => {
-  return (
-    <div className={`flex flex-col items-center select-none ${className}`}>
-      <TotalEmblem className="w-20 h-20 drop-shadow-sm" />
-      <div className="text-center mt-2.5">
-        <span className="block text-2xl sm:text-3xl font-black tracking-wider text-[#1D5297] leading-none">
-          TOTAL
-        </span>
-        {showSubtitle && (
-          <span className="block text-[9px] sm:text-[10px] font-bold tracking-[0.28em] text-[#1D5297] mt-1 uppercase">
-            Foods &amp; Beverage
-          </span>
-        )}
-      </div>
-    </div>
-  );
-};

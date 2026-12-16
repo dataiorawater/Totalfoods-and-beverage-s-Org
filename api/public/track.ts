@@ -1,8 +1,7 @@
 // Shared server-side Public Parcel Tracking engine (Express + Vercel Serverless)
 // Reads ALL sales channels: Total_DB_Online (OnlineDeliveryPlan, Jobs, Completed_Jobs, OnlineDeliveryPOD)
-// and Total_DB_Sales (Orders), verifies customer phone last-4 digits (or masked-phone postal / signed token)
-// on the server, and projects ONLY safe fields.
-import crypto from 'node:crypto';
+// and Total_DB_Sales (Orders), applies rate limiting and order number validation on the server,
+// and projects ONLY safe fields (no customer PII).
 
 export type PublicTrackingStatus =
   | 'pending'
@@ -71,13 +70,6 @@ export interface PublicTrackPhotosResponse {
   code?: 'INVALID_INPUT' | 'RATE_LIMITED' | 'NOT_FOUND' | 'SERVER_ERROR';
 }
 
-export interface PublicTrackLinkResponse {
-  success: boolean;
-  token?: string;
-  error?: string;
-  code?: 'INVALID_INPUT' | 'RATE_LIMITED' | 'NOT_FOUND' | 'SERVER_ERROR';
-}
-
 const DEFAULT_MAIN_SPREADSHEET_ID = '1a4fKQhjvqwg486PXTO7VRPU65IPaUW_gEARl9Ky7USA';
 const DEFAULT_SALES_SPREADSHEET_ID = '1nu7yq8LZbDz4iuHLwtP7-_asUaHaTotwULvLweVndJQ';
 const DEFAULT_ONLINE_OPS_SPREADSHEET_ID = '1ZiwkaTlF-WAaMOLgOjAFHiAicrXlvTYs1I53Bm5OSoo';
@@ -98,54 +90,6 @@ const SYSTEM_CONFIG_CACHE_TTL_MS = 10 * 60 * 1000;
 const PHOTO_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 30;
-const TRACKING_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
-
-let fallbackTokenSecret: string | null = null;
-function getTrackingTokenSecret(): string {
-  const envSecret = process.env.TRACKING_TOKEN_SECRET?.trim();
-  if (envSecret && envSecret.length >= 16) return envSecret;
-  if (!fallbackTokenSecret) {
-    fallbackTokenSecret = crypto.randomBytes(32).toString('hex');
-  }
-  return fallbackTokenSecret;
-}
-
-export function signTrackingToken(orderNumber: string, ttlSeconds = TRACKING_TOKEN_TTL_SECONDS): string {
-  const normKey = normalizeOrderLookupKey(orderNumber);
-  const expSec = Math.floor(Date.now() / 1000) + Math.max(60, ttlSeconds);
-  const payload = `${normKey}.${expSec}`;
-  const sig = crypto
-    .createHmac('sha256', getTrackingTokenSecret())
-    .update(payload)
-    .digest('base64url')
-    .slice(0, 24);
-  return `${expSec}.${sig}`;
-}
-
-export function verifyTrackingToken(orderNumber: string, rawToken: string): boolean {
-  const cleanToken = String(rawToken || '').trim();
-  if (!cleanToken) return false;
-  const parts = cleanToken.split('.');
-  if (parts.length !== 2) return false;
-  const expSec = Number(parts[0]);
-  const providedSig = parts[1];
-  if (!Number.isInteger(expSec) || expSec <= Math.floor(Date.now() / 1000)) return false;
-  if (!/^[A-Za-z0-9_-]{24}$/.test(providedSig)) return false;
-
-  const normKey = normalizeOrderLookupKey(orderNumber);
-  if (!normKey) return false;
-  const payload = `${normKey}.${expSec}`;
-  const expectedSig = crypto
-    .createHmac('sha256', getTrackingTokenSecret())
-    .update(payload)
-    .digest('base64url')
-    .slice(0, 24);
-
-  const a = Buffer.from(providedSig, 'utf8');
-  const b = Buffer.from(expectedSig, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
 
 interface CacheEntry<T> {
   value: T;
@@ -511,63 +455,6 @@ function normalizeOrderLookupKey(val: unknown): string {
     .replace(/\s+/g, '');
 }
 
-function hasVerifiablePhone(rawPhoneCandidates: string[]): boolean {
-  for (const raw of rawPhoneCandidates) {
-    const cleaned = cleanCell(raw);
-    if (!cleaned || /^\*+$/.test(cleaned) || cleaned.includes('****')) continue;
-    const tokens = cleaned.split(/[,/;\n|]+/);
-    for (const token of tokens) {
-      const digits = token.replace(/\D/g, '');
-      if (digits.length >= 4) return true;
-    }
-  }
-  return false;
-}
-
-function phoneMatchesLast4(rawPhoneCandidates: string[], phoneLast4: string): boolean {
-  for (const raw of rawPhoneCandidates) {
-    const cleaned = cleanCell(raw);
-    if (!cleaned || /^\*+$/.test(cleaned) || cleaned.includes('****')) continue;
-    // Split multi-phone strings (comma, slash, semicolon, newline)
-    const tokens = cleaned.split(/[,/;\n|]+/);
-    for (const token of tokens) {
-      const digits = token.replace(/\D/g, '');
-      if (digits.length >= 4 && digits.slice(-4) === phoneLast4) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function postalMatchesCode(rawPostalAndAddressCandidates: string[], postalCode5: string): boolean {
-  if (!/^\d{5}$/.test(postalCode5)) return false;
-  for (const raw of rawPostalAndAddressCandidates) {
-    const cleaned = cleanCell(raw);
-    if (!cleaned || cleaned.includes('****')) continue;
-    const matches = cleaned.match(/\b\d{5}\b/g);
-    if (matches && matches.includes(postalCode5)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function maskCustomerName(rawName: string): string {
-  const cleaned = cleanCell(rawName);
-  if (!cleaned || cleaned === '-') return 'คุณลูกค้า';
-  const tokens = cleaned.split(/\s+/).filter(Boolean);
-  const maskedTokens = tokens.slice(0, 4).map((token) => {
-    const chars = Array.from(token);
-    if (chars.length <= 1) return '*';
-    if (chars.length === 2) return `${chars[0]}*`;
-    if (chars.length <= 4) return `${chars.slice(0, 2).join('')}${'*'.repeat(chars.length - 2)}`;
-    const visible = Math.min(3, Math.ceil(chars.length * 0.4));
-    return `${chars.slice(0, visible).join('')}***`;
-  });
-  return maskedTokens.join(' ');
-}
-
 function formatChannelLabel(rawPlatform: string, orderNumber: string, isPreOrder: boolean): string {
   const raw = cleanCell(rawPlatform);
   const upperOrder = orderNumber.toUpperCase();
@@ -587,40 +474,6 @@ function formatChannelLabel(rawPlatform: string, orderNumber: string, isPreOrder
     return 'Pre-Order / สั่งซื้อโดยตรง';
   }
   return raw || (isPreOrder ? 'Pre-Order / สั่งซื้อโดยตรง' : 'สั่งซื้อออนไลน์');
-}
-
-function buildSafeDestinationSummary(
-  cityOrDistrict?: string,
-  postalCode?: string,
-  addressFallback?: string
-): string {
-  const parts: string[] = [];
-  const cleanDistrict = cleanCell(cityOrDistrict);
-  const cleanZip = cleanCell(postalCode);
-  if (cleanDistrict && !cleanDistrict.includes('****')) {
-    parts.push(cleanDistrict);
-  }
-  if (/^\d{5}$/.test(cleanZip)) {
-    parts.push(cleanZip);
-  }
-  if (parts.length > 0) {
-    return parts.join(' · ');
-  }
-
-  // Fallback: extract province/district words only (never house number or street)
-  const rawAddr = cleanCell(addressFallback);
-  if (rawAddr && !rawAddr.includes('****')) {
-    const provMatch = rawAddr.match(/(จังหวัด|จ\.|กรุงเทพมหานคร|กรุงเทพฯ|กทม\.?)\s*([ก-๙A-Za-z]+)?/);
-    const amphoeMatch = rawAddr.match(/(เขต|อำเภอ|อ\.)\s*([ก-๙A-Za-z]+)/);
-    const extracted = [
-      amphoeMatch ? amphoeMatch[0].trim() : '',
-      provMatch ? provMatch[0].trim() : '',
-    ].filter(Boolean);
-    if (extracted.length > 0) {
-      return extracted.join(' · ');
-    }
-  }
-  return 'ปลายทางตามที่อยู่ที่ลงทะเบียน';
 }
 
 function normalizeDisplayDateTime(raw: unknown): string {
@@ -1668,38 +1521,11 @@ export async function lookupPublicTrackingPhotos(
   return { success: true, photos };
 }
 
-/**
- * Mints an HMAC-signed 1-click tracking token ONLY if the caller proves knowledge
- * of the order's actual phone last-4 (or 5-digit postal code for masked phones).
- */
-export async function mintPublicTrackingToken(
-  rawOrderNumber: string,
-  rawVerifyCode: string,
-  clientIp = 'unknown'
-): Promise<PublicTrackLinkResponse> {
-  const verifiedRes = await resolveVerifiedOrderBundle(
-    rawOrderNumber,
-    rawVerifyCode,
-    '',
-    clientIp
-  );
-  if (!('bundle' in verifiedRes)) {
-    return {
-      success: false,
-      code: verifiedRes.code,
-      error: verifiedRes.error,
-    };
-  }
-  const token = signTrackingToken(verifiedRes.bundle.orderQuery);
-  return { success: true, token };
-}
-
 // ============================================================================
 // Unified Self-Contained Vercel Serverless Handler (ZERO relative imports!)
 // Handles:
-//   - GET  /api/public/track?orderNumber=...&phoneLast4=...&k=...
-//   - POST /api/public/track?action=photos  (and rewrite from /api/public/track-photos)
-//   - POST /api/public/track?action=link    (and rewrite from /api/public/track-link)
+//   - GET  /api/public/track?orderNumber=...
+//   - POST /api/public/track?action=photos
 // ============================================================================
 interface VercelApiRequest {
   method?: string;
@@ -1777,32 +1603,11 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
       const body = parseVercelBody(req.body);
       const queryAction = pickVercelQueryParam(req.query, "action").toLowerCase();
       const bodyAction = typeof body.action === "string" ? body.action.toLowerCase() : "";
-      const urlStr = String(req.url || "").toLowerCase();
-      const mode =
-        queryAction ||
-        bodyAction ||
-        (urlStr.includes("track-photos") ? "photos" : urlStr.includes("track-link") ? "link" : "");
+      const mode = queryAction || bodyAction;
 
       if (mode === "photos") {
         const orderNumber = typeof body.orderNumber === "string" ? body.orderNumber : "";
-        const phoneLast4 = typeof body.phoneLast4 === "string" ? body.phoneLast4 : "";
-        const token =
-          typeof body.token === "string"
-            ? body.token
-            : typeof body.k === "string"
-              ? body.k
-              : "";
-        const result = await lookupPublicTrackingPhotos(orderNumber, phoneLast4, token, clientIp);
-        if (!result.success) {
-          return sendVercelJson(res, statusCodeForError(result.code), result);
-        }
-        return sendVercelJson(res, 200, result);
-      }
-
-      if (mode === "link") {
-        const orderNumber = typeof body.orderNumber === "string" ? body.orderNumber : "";
-        const verifyCode = typeof body.verifyCode === "string" ? body.verifyCode : "";
-        const result = await mintPublicTrackingToken(orderNumber, verifyCode, clientIp);
+        const result = await lookupPublicTrackingPhotos(orderNumber, "", "", clientIp);
         if (!result.success) {
           return sendVercelJson(res, statusCodeForError(result.code), result);
         }

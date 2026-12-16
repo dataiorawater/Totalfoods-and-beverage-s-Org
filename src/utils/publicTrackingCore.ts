@@ -5,13 +5,9 @@ export {
   checkPublicTrackRateLimit,
   lookupPublicTracking,
   lookupPublicTrackingPhotos,
-  mintPublicTrackingToken,
-  signTrackingToken,
-  verifyTrackingToken,
 } from '../../api/public/track.ts';
 
 export type {
-  PublicTrackLinkResponse,
   PublicTrackPhotosResponse,
   PublicTrackResponse,
   PublicTrackingItem,

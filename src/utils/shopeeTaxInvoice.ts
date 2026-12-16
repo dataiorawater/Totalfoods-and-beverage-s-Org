@@ -13,6 +13,10 @@
  * - Multi-SKU orders repeating across multiple rows (aggregated into 1 record per orderNumber).
  */
 
+import { decodeCsvBuffer as decodeSharedCsvBuffer, parseCsvMatrix } from './onlineOrderCsv';
+
+export { parseCsvMatrix };
+
 export interface ShopeeTaxInvoiceItem {
   sku: string;
   productName: string;
@@ -140,77 +144,6 @@ export function parseMoneyNumber(val?: unknown): number {
   if (!cleaned) return 0;
   const num = Number(cleaned);
   return Number.isFinite(num) ? num : 0;
-}
-
-/**
- * RFC-4180 compliant CSV parser that properly handles quoted multiline fields
- * (e.g. " บริษัท \nโลกัสอีแอนด์ซีจำกัด") and escaped double quotes ("").
- */
-export function parseCsvMatrix(csvText: string): string[][] {
-  const text = csvText.replace(/^\uFEFF/, '');
-  const rows: string[][] = [];
-  let currentRow: string[] = [];
-  let currentCell = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    const next = text[i + 1];
-
-    if (inQuotes) {
-      if (ch === '"' && next === '"') {
-        currentCell += '"';
-        i++;
-      } else if (ch === '"') {
-        inQuotes = false;
-      } else {
-        currentCell += ch;
-      }
-    } else {
-      if (ch === '"') {
-        inQuotes = true;
-      } else if (ch === ',') {
-        currentRow.push(currentCell);
-        currentCell = '';
-      } else if (ch === '\r' && next === '\n') {
-        currentRow.push(currentCell);
-        rows.push(currentRow);
-        currentRow = [];
-        currentCell = '';
-        i++;
-      } else if (ch === '\n' || ch === '\r') {
-        currentRow.push(currentCell);
-        rows.push(currentRow);
-        currentRow = [];
-        currentCell = '';
-      } else {
-        currentCell += ch;
-      }
-    }
-  }
-
-  if (currentCell.length > 0 || currentRow.length > 0) {
-    currentRow.push(currentCell);
-    rows.push(currentRow);
-  }
-
-  // Filter out trailing completely empty rows
-  return rows.filter((row) => row.some((cell) => String(cell || '').trim() !== ''));
-}
-
-function decodeCsvBuffer(buffer: ArrayBuffer): { text: string; encodingLabel: string } {
-  const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
-  const utf8Text = utf8Decoder.decode(buffer);
-  const replacementCount = (utf8Text.match(/\uFFFD/g) || []).length;
-  if (replacementCount === 0) {
-    return { text: utf8Text, encodingLabel: 'CSV (UTF-8)' };
-  }
-  try {
-    const thaiDecoder = new TextDecoder('windows-874', { fatal: false });
-    return { text: thaiDecoder.decode(buffer), encodingLabel: 'CSV (Windows-874)' };
-  } catch {
-    return { text: utf8Text, encodingLabel: 'CSV (UTF-8)' };
-  }
 }
 
 function normalizeHeader(h: string): string {
@@ -631,7 +564,8 @@ export async function parseShopeeTaxInvoiceBuffer(
     );
   }
 
-  const { text, encodingLabel } = decodeCsvBuffer(buffer);
+  const { text, encoding } = decodeSharedCsvBuffer(buffer);
+  const encodingLabel = encoding === 'windows-874' ? 'CSV (Windows-874)' : 'CSV (UTF-8)';
   const matrix = parseCsvMatrix(text);
   return parseShopeeTaxInvoiceMatrix(matrix, fileName, encodingLabel);
 }

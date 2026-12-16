@@ -1821,7 +1821,6 @@ export async function prefetchOnlineDeliveryPhotosBatch(
 // ============================================================
 
 export const ONLINE_CHECKED_DONE = 'เช็คแล้ว';
-export const ONLINE_CHECKED_PENDING = 'ยังไม่เช็ค';
 
 export interface UpdateCheckedStatusResult {
   success: boolean;

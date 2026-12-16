@@ -34,11 +34,13 @@ import {
   isOrderInUserSalesScope,
   isOwnerInUserScope,
   isPreorderSalesRole,
+  matchesStaffRecordIdentity,
   mergeRolesWithDefaults,
   setActiveRolesRegistry,
   setActiveStaffRegistry,
   userHasSalesDivision,
 } from './services/permissions';
+import { isSalesMileageRecord } from './utils/salesMileageUtils';
 import {
   INITIAL_ORDERS,
   INITIAL_STAFF_USERS,
@@ -154,7 +156,6 @@ import {
   deletePartnerDepositWithdrawalFromSheet,
   resolveDomainSpreadsheetId,
 } from './services/googleSheets';
-import { logoutGoogle } from './services/auth';
 import {
   configureAuditLogger,
   computeAuditDiff,
@@ -166,6 +167,7 @@ import {
   fetchProductsFromSupabase,
   fetchRolesFromSupabase,
   fetchRoutesFromSupabase,
+  fetchUserSessionTokenFromSupabase,
   fetchUsersFromSupabase,
   isSupabaseCorePrimaryActive,
   verifyStaffLoginViaSupabase,
@@ -262,6 +264,7 @@ const OrderList = lazyWithRetry(() => import('./components/OrderList').then((m) 
 const DashboardView = lazyWithRetry(() => import('./components/DashboardView').then((m) => ({ default: m.DashboardView })), 'DashboardView');
 const CustomerManagementView = lazyWithRetry(() => import('./components/CustomerManagementView').then((m) => ({ default: m.CustomerManagementView })), 'CustomerManagementView');
 const StoreCheckInView = lazyWithRetry(() => import('./components/StoreCheckInView').then((m) => ({ default: m.StoreCheckInView })), 'StoreCheckInView');
+const SalesMileageView = lazyWithRetry(() => import('./components/SalesMileageView').then((m) => ({ default: m.SalesMileageView })), 'SalesMileageView');
 const ExpenseManagementView = lazyWithRetry(() => import('./components/ExpenseManagementView').then((m) => ({ default: m.ExpenseManagementView })), 'ExpenseManagementView');
 const NewCustomerModal = lazyWithRetry(() => import('./components/NewCustomerModal').then((m) => ({ default: m.NewCustomerModal })), 'NewCustomerModal');
 const RouteManagementView = lazyWithRetry(() => import('./components/RouteManagementView').then((m) => ({ default: m.RouteManagementView })), 'RouteManagementView');
@@ -339,6 +342,7 @@ type AppTab =
   | 'dashboard'
   | 'customers'
   | 'checkin'
+  | 'sales_mileage'
   | 'expenses'
   | 'users'
   | 'routes'
@@ -374,6 +378,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'dashboard',
   'customers',
   'checkin',
+  'sales_mileage',
   'expenses',
   'users',
   'routes',
@@ -1529,7 +1534,8 @@ export default function App() {
           cloud.onlinePhotoFolderId ||
           cloud.storePhotoFolderId ||
           cloud.checkInPhotoFolderId ||
-          cloud.publicTrackingBaseUrl !== undefined)
+          cloud.publicTrackingBaseUrl !== undefined ||
+          cloud.requireDriverDailyMileage !== undefined)
       ) {
         setSheetsConfig((prev) => {
           const nextGasUrl = cloud.gasUrl || prev.gasUrl || DEFAULT_GAS_URL;
@@ -1569,6 +1575,10 @@ export default function App() {
             cloud.publicTrackingBaseUrl !== undefined
               ? cloud.publicTrackingBaseUrl
               : prev.publicTrackingBaseUrl || '';
+          const nextRequireDriverDailyMileage =
+            cloud.requireDriverDailyMileage !== undefined
+              ? cloud.requireDriverDailyMileage
+              : prev.requireDriverDailyMileage ?? true;
 
           if (
             nextGasUrl === (prev.gasUrl || '') &&
@@ -1580,7 +1590,8 @@ export default function App() {
             nextOnlinePhotoFolder === (prev.onlinePhotoFolderId || '') &&
             nextStoreFolder === (prev.storePhotoFolderId || '') &&
             nextCheckInFolder === (prev.checkInPhotoFolderId || '') &&
-            nextPublicTrackingBaseUrl === (prev.publicTrackingBaseUrl || '')
+            nextPublicTrackingBaseUrl === (prev.publicTrackingBaseUrl || '') &&
+            nextRequireDriverDailyMileage === (prev.requireDriverDailyMileage ?? true)
           ) {
             return prev;
           }
@@ -1597,6 +1608,7 @@ export default function App() {
             storePhotoFolderId: nextStoreFolder,
             checkInPhotoFolderId: nextCheckInFolder,
             publicTrackingBaseUrl: nextPublicTrackingBaseUrl,
+            requireDriverDailyMileage: nextRequireDriverDailyMileage,
           };
           return merged;
         });
@@ -1694,6 +1706,7 @@ export default function App() {
         'auditLogSpreadsheetId',
         'gasUrl',
         'autoSync',
+        'requireDriverDailyMileage',
       ]);
       logAuditEvent({
         module: 'system',
@@ -1701,7 +1714,7 @@ export default function App() {
         entityType: 'sheets_config',
         entityId: updated.spreadsheetId || 'system_config',
         entityLabel: 'ตั้งค่า Google Sheets & ฐานข้อมูล',
-        summary: 'อัปเดตการตั้งค่าเชื่อมต่อฐานข้อมูล Google Sheets และโฟลเดอร์ระบบ',
+        summary: 'อัปเดตการตั้งค่าเชื่อมต่อฐานข้อมูลและเงื่อนไขระบบ',
         changes: diff,
         source: 'SettingsModal',
       });
@@ -1721,6 +1734,7 @@ export default function App() {
           storePhotoFolderId: updated.storePhotoFolderId,
           checkInPhotoFolderId: updated.checkInPhotoFolderId,
           publicTrackingBaseUrl: updated.publicTrackingBaseUrl ?? '',
+          requireDriverDailyMileage: updated.requireDriverDailyMileage ?? true,
         },
         updated.gasUrl
       )
@@ -1882,8 +1896,10 @@ export default function App() {
               isSupabaseOnlineOpsPrimaryActive(),
             ]);
           useSupabaseOnlineOps = onlineOpsActive;
-          setSalesRealtimeReady(useSupabaseSales);
-          setLogisticsRealtimeReady(useSupabaseLogistics);
+          setSalesRealtimeReady(useSupabaseSales && canAccessSalesTables);
+          setLogisticsRealtimeReady(
+            useSupabaseLogistics && (canAccessLogisticsTables || canAccessCallPlanSchedules)
+          );
           const shouldFetchCoreBulkFromSheets =
             !useSupabaseCore ||
             (!useSupabaseSales && canAccessSalesTables && salesId === coreId) ||
@@ -2300,9 +2316,8 @@ export default function App() {
           console.warn('[Auto-sync] GAS returned HTML login page. Set "Who has access" to "Anyone" in Apps Script.');
         } else if (err.message === 'UNAUTHENTICATED') {
           console.warn('Session expired. Logging out.');
-          logoutGoogle().then(() => {
-            setCurrentUser(null);
-          });
+          localStorage.removeItem('app_user_login');
+          setCurrentUser(null);
         } else {
           console.warn('[Auto-sync notice]', err?.message || err);
         }
@@ -3161,22 +3176,31 @@ export default function App() {
       },
     });
 
-    // 2. Durable cross-device verification via Google Sheets Users activeSessionToken (covers offline/sleeping devices)
+    // 2. Durable cross-device verification (single-row Supabase lookup or Sheets fallback for offline/sleeping devices)
     const verifyRemoteSheetSession = async (force = false) => {
       if (cancelled || !sheetsConfig?.spreadsheetId) return;
+      if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
       const now = Date.now();
-      if (!force && now - lastRemoteCheckAt < 10_000) return;
+      if (!force && now - lastRemoteCheckAt < 120_000) return;
       lastRemoteCheckAt = now;
 
       try {
-        const freshUsers = await fetchUsersFromSheets(sheetsConfig.spreadsheetId);
-        if (cancelled || !Array.isArray(freshUsers) || freshUsers.length === 0) return;
         const cleanEmail = activeSession.email.trim().toLowerCase();
-        const matched = freshUsers.find(
-          (u) => String(u?.email || '').trim().toLowerCase() === cleanEmail
-        );
-        if (!matched?.activeSessionToken) return;
-        const remoteTokens = parseActiveSessionTokens(matched.activeSessionToken);
+        let rawToken: string | null = null;
+        if (await isSupabaseCorePrimaryActive()) {
+          rawToken = await fetchUserSessionTokenFromSupabase(cleanEmail);
+        } else {
+          const freshUsers = await fetchUsersFromSheets(sheetsConfig.spreadsheetId);
+          if (cancelled || !Array.isArray(freshUsers) || freshUsers.length === 0) return;
+          const matched = freshUsers.find(
+            (u) => String(u?.email || '').trim().toLowerCase() === cleanEmail
+          );
+          rawToken = matched?.activeSessionToken || null;
+        }
+        if (cancelled || !rawToken) return;
+        const remoteTokens = parseActiveSessionTokens(rawToken);
         const displacement = evaluateRemoteSessionToken(
           remoteTokens,
           activeSession,
@@ -3190,15 +3214,15 @@ export default function App() {
       }
     };
 
-    // Delay initial sheet check briefly so a brand-new login write finishes first
+    // Delay initial check briefly so a brand-new login write finishes first
     const initialCheckTimer = window.setTimeout(() => {
       void verifyRemoteSheetSession(true);
-    }, 5_000);
+    }, 8_000);
 
-    // Periodic durable check every 60 seconds (handles firewall/WebSocket drops & wake from sleep)
+    // Periodic durable check every 5 minutes (Realtime Broadcast/Presence already handles instant kickout)
     const sheetPollIntervalId = window.setInterval(() => {
       void verifyRemoteSheetSession(false);
-    }, 60_000);
+    }, 300_000);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -3836,111 +3860,191 @@ export default function App() {
     });
   };
 
-  // Handle Save Expense
+  // Handle Save Expense (or Sales Mileage record)
   const handleSaveExpense = async (expense: import('./types').Expense) => {
+    const isMileage = isSalesMileageRecord(expense);
     if (!hasPermission(currentUser, 'expenses:create', roleList)) {
-      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์บันทึกค่าใช้จ่าย');
+      showToast(
+        'error',
+        'ไม่มีสิทธิ์ดำเนินการ',
+        isMileage ? 'บัญชีของคุณไม่มีสิทธิ์บันทึกเลขไมล์' : 'บัญชีของคุณไม่มีสิทธิ์บันทึกค่าใช้จ่าย'
+      );
       return false;
     }
     try {
       const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
-      if (salesSpreadsheetId) {
-        await syncExpenseToSheets(salesSpreadsheetId, expense);
-      }
+      await syncExpenseToSheets(salesSpreadsheetId, expense);
       setExpenses((prev) => [expense, ...prev]);
       playNotificationChime('success');
-      showToast('success', 'บันทึกค่าใช้จ่ายสำเร็จ', `บันทึก${expense.expenseType} ${expense.amount} บาท เรียบร้อยแล้ว`);
+      if (isMileage) {
+        const distMsg =
+          expense.endMileage !== undefined && expense.distance !== undefined
+            ? `ไมล์ไป ${expense.startMileage?.toLocaleString() ?? '-'} → กลับ ${expense.endMileage.toLocaleString()} กม. (ระยะทาง ${expense.distance.toLocaleString()} กม.)`
+            : `บันทึกเลขไมล์ไป ${expense.startMileage?.toLocaleString() ?? '-'} กม. เรียบร้อยแล้ว`;
+        showToast('success', 'บันทึกเลขไมล์สำเร็จ', distMsg);
+      } else {
+        showToast(
+          'success',
+          'บันทึกค่าใช้จ่ายสำเร็จ',
+          `บันทึก${expense.expenseType} ฿${(expense.amount || 0).toLocaleString()} เรียบร้อยแล้ว`
+        );
+      }
       logAuditEvent({
         module: 'sales',
         action: 'CREATE',
-        entityType: 'expense',
+        entityType: isMileage ? 'sales_mileage' : 'expense',
         entityId: expense.id,
         entityLabel: `${expense.expenseType} (${expense.date || '-'})`,
-        summary: `บันทึกค่าใช้จ่าย "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()}`,
-        source: 'ExpenseManagementView',
+        summary: isMileage
+          ? `บันทึกเลขไมล์ ไป ${expense.startMileage ?? '-'} / กลับ ${expense.endMileage ?? '-'} กม. (${expense.date || '-'})`
+          : `บันทึกค่าใช้จ่าย "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()}`,
+        source: isMileage ? 'SalesMileageView' : 'ExpenseManagementView',
       });
       return true;
     } catch (err: any) {
       console.error('Error saving expense:', err);
-      showToast('error', 'บันทึกค่าใช้จ่ายไม่สำเร็จ', err.message || 'เกิดข้อผิดพลาดในการบันทึกข้อมูล');
+      showToast(
+        'error',
+        isMileage ? 'บันทึกเลขไมล์ไม่สำเร็จ' : 'บันทึกค่าใช้จ่ายไม่สำเร็จ',
+        err.message || 'เกิดข้อผิดพลาดในการบันทึกข้อมูล'
+      );
       return false;
     }
   };
 
-  // Handle Update Expense
+  // Handle Update Expense (or Close/Edit Sales Mileage record)
   const handleUpdateExpense = async (expense: import('./types').Expense) => {
-    if (!hasPermission(currentUser, 'expenses:edit', roleList)) {
-      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์แก้ไขรายการค่าใช้จ่าย');
+    const isMileage = isSalesMileageRecord(expense);
+    const prevExpense = expenses.find((e) => e.id === expense.id);
+    const isSelfClosingMileageTrip =
+      isMileage &&
+      prevExpense !== undefined &&
+      prevExpense.endMileage === undefined &&
+      expense.endMileage !== undefined &&
+      matchesStaffRecordIdentity(currentUser, {
+        id: prevExpense.salespersonId,
+        name: prevExpense.salespersonName,
+      });
+
+    const allowedToUpdate =
+      hasPermission(currentUser, 'expenses:edit', roleList) ||
+      (isSelfClosingMileageTrip && hasPermission(currentUser, 'expenses:create', roleList));
+
+    if (!allowedToUpdate) {
+      showToast(
+        'error',
+        'ไม่มีสิทธิ์ดำเนินการ',
+        isMileage
+          ? 'บัญชีของคุณไม่มีสิทธิ์แก้ไขรายการเลขไมล์'
+          : 'บัญชีของคุณไม่มีสิทธิ์แก้ไขรายการค่าใช้จ่าย'
+      );
       return false;
     }
     try {
-      const prevExpense = expenses.find((e) => e.id === expense.id);
       const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
-      if (salesSpreadsheetId) {
-        await updateExpenseInSheet(salesSpreadsheetId, expense);
-      }
+      await updateExpenseInSheet(salesSpreadsheetId, expense);
       setExpenses((prev) => prev.map((e) => (e.id === expense.id ? expense : e)));
       playNotificationChime('success');
-      showToast('success', 'อัปเดตค่าใช้จ่ายสำเร็จ', `อัปเดต ${expense.expenseType} ฿${(expense.amount || 0).toLocaleString()} เรียบร้อยแล้ว`);
+      if (isMileage) {
+        const title = isSelfClosingMileageTrip ? 'บันทึกเลขไมล์กลับสำเร็จ' : 'อัปเดตเลขไมล์สำเร็จ';
+        const msg =
+          expense.endMileage !== undefined && expense.distance !== undefined
+            ? `ไมล์ไป ${expense.startMileage?.toLocaleString() ?? '-'} → กลับ ${expense.endMileage.toLocaleString()} กม. (ระยะทางรวม ${expense.distance.toLocaleString()} กม.)`
+            : `อัปเดตเลขไมล์ไป ${expense.startMileage?.toLocaleString() ?? '-'} กม. เรียบร้อยแล้ว`;
+        showToast('success', title, msg);
+      } else {
+        showToast(
+          'success',
+          'อัปเดตค่าใช้จ่ายสำเร็จ',
+          `อัปเดต ${expense.expenseType} ฿${(expense.amount || 0).toLocaleString()} เรียบร้อยแล้ว`
+        );
+      }
       logAuditEvent({
         module: 'sales',
         action: 'UPDATE',
-        entityType: 'expense',
+        entityType: isMileage ? 'sales_mileage' : 'expense',
         entityId: expense.id,
         entityLabel: `${expense.expenseType} (${expense.date || '-'})`,
-        summary: `แก้ไขค่าใช้จ่าย "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()}`,
-        changes: computeAuditDiff(prevExpense as any, expense as any, ['expenseType', 'amount', 'date', 'notes']),
-        source: 'ExpenseManagementView',
+        summary: isMileage
+          ? `อัปเดตเลขไมล์ ไป ${expense.startMileage ?? '-'} → กลับ ${expense.endMileage ?? '-'} กม. (ระยะทาง ${expense.distance ?? 0} กม.)`
+          : `แก้ไขค่าใช้จ่าย "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()}`,
+        changes: computeAuditDiff(prevExpense as any, expense as any, [
+          'expenseType',
+          'amount',
+          'date',
+          'startMileage',
+          'endMileage',
+          'distance',
+          'note',
+        ]),
+        source: isMileage ? 'SalesMileageView' : 'ExpenseManagementView',
       });
       return true;
     } catch (err: any) {
       console.error('Error updating expense:', err);
-      showToast('error', 'อัปเดตค่าใช้จ่ายไม่สำเร็จ', err.message || 'เกิดข้อผิดพลาดในการอัปเดตข้อมูล');
+      showToast(
+        'error',
+        isMileage ? 'อัปเดตเลขไมล์ไม่สำเร็จ' : 'อัปเดตค่าใช้จ่ายไม่สำเร็จ',
+        err.message || 'เกิดข้อผิดพลาดในการอัปเดตข้อมูล'
+      );
       return false;
     }
   };
 
-  // Handle Delete Expense
+  // Handle Delete Expense (or Sales Mileage record)
   const handleDeleteExpense = (expense: import('./types').Expense) => {
+    const isMileage = isSalesMileageRecord(expense);
     if (!hasPermission(currentUser, 'expenses:delete', roleList)) {
-      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบรายการค่าใช้จ่าย');
+      showToast(
+        'error',
+        'ไม่มีสิทธิ์ดำเนินการ',
+        isMileage ? 'บัญชีของคุณไม่มีสิทธิ์ลบรายการเลขไมล์' : 'บัญชีของคุณไม่มีสิทธิ์ลบรายการค่าใช้จ่าย'
+      );
       return;
     }
 
     setConfirmDialog({
       isOpen: true,
-      title: 'ยืนยันการลบรายการค่าใช้จ่าย',
-      message: `คุณต้องการลบรายการ "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()} ใช่หรือไม่?`,
-      confirmText: 'ลบค่าใช้จ่าย',
+      title: isMileage ? 'ยืนยันการลบรายการบันทึกเลขไมล์' : 'ยืนยันการลบรายการค่าใช้จ่าย',
+      message: isMileage
+        ? `คุณต้องการลบบันทึกเลขไมล์วันที่ ${expense.date} (${expense.salespersonName}) ใช่หรือไม่?`
+        : `คุณต้องการลบรายการ "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()} ใช่หรือไม่?`,
+      confirmText: isMileage ? 'ลบบันทึกเลขไมล์' : 'ลบค่าใช้จ่าย',
       isDestructive: true,
       onConfirm: () => {
         setExpenses((prev) => prev.filter((e) => e.id !== expense.id));
         playNotificationChime('success');
-        showToast('success', 'ลบค่าใช้จ่ายสำเร็จ', `ลบรายการ ${expense.expenseType} เรียบร้อยแล้ว`);
+        showToast(
+          'success',
+          isMileage ? 'ลบบันทึกเลขไมล์สำเร็จ' : 'ลบค่าใช้จ่ายสำเร็จ',
+          isMileage
+            ? `ลบบันทึกเลขไมล์วันที่ ${expense.date} เรียบร้อยแล้ว`
+            : `ลบรายการ ${expense.expenseType} เรียบร้อยแล้ว`
+        );
         logAuditEvent({
           module: 'sales',
           action: 'DELETE',
-          entityType: 'expense',
+          entityType: isMileage ? 'sales_mileage' : 'expense',
           entityId: expense.id,
           entityLabel: `${expense.expenseType} (${expense.date || '-'})`,
-          summary: `ลบค่าใช้จ่าย "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()}`,
-          source: 'ExpenseManagementView',
+          summary: isMileage
+            ? `ลบบันทึกเลขไมล์วันที่ ${expense.date || '-'}`
+            : `ลบค่าใช้จ่าย "${expense.expenseType}" จำนวน ฿${(expense.amount || 0).toLocaleString()}`,
+          source: isMileage ? 'SalesMileageView' : 'ExpenseManagementView',
         });
         setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
 
         const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
-        if (salesSpreadsheetId) {
-          deleteExpenseFromSheet(salesSpreadsheetId, expense.id)
-            .then((deletedCount) => {
-              if (!deletedCount) {
-                showToast('error', 'ลบข้อมูลบน Sheets ไม่สำเร็จ', 'ไม่พบแถวรายการค่าใช้จ่ายนี้บน Google Sheets');
-              }
-            })
-            .catch((err) => {
-              console.warn('Delete expense in sheet failed:', err);
-              showToast('error', 'ซิงค์การลบบน Sheets ไม่สำเร็จ', err?.message || 'กรุณาตรวจสอบการเชื่อมต่อ');
-            });
-        }
+        deleteExpenseFromSheet(salesSpreadsheetId, expense.id)
+          .then((deletedCount) => {
+            if (!deletedCount) {
+              showToast('error', 'ลบข้อมูลบนระบบไม่สำเร็จ', 'ไม่พบรายการนี้ในฐานข้อมูล');
+            }
+          })
+          .catch((err) => {
+            console.warn('Delete expense in sheet failed:', err);
+            showToast('error', 'ซิงค์การลบข้อมูลไม่สำเร็จ', err?.message || 'กรุณาตรวจสอบการเชื่อมต่อ');
+          });
       },
     });
   };
@@ -4365,8 +4469,10 @@ export default function App() {
             isSupabaseOnlineOpsPrimaryActive(),
           ]);
         useSupabaseOnlineOpsRefresh = onlineOpsActive;
-        setSalesRealtimeReady(useSupabaseSales);
-        setLogisticsRealtimeReady(useSupabaseLogistics);
+        setSalesRealtimeReady(useSupabaseSales && canAccessSalesTables);
+        setLogisticsRealtimeReady(
+          useSupabaseLogistics && (canAccessLogisticsTables || canAccessCallPlanSchedules)
+        );
         const shouldFetchCoreBulkFromSheets =
           !useSupabaseCore ||
           (!useSupabaseSales && canAccessSalesTables && salesId === coreId) ||
@@ -4694,7 +4800,8 @@ export default function App() {
         showToast('error', 'ข้อผิดพลาด', err.message || 'ไม่สามารถดึงข้อมูลจาก Google Sheets ได้');
       }
       if (err.message === 'UNAUTHENTICATED') {
-        logoutGoogle().then(() => setCurrentUser(null));
+        localStorage.removeItem('app_user_login');
+        setCurrentUser(null);
       }
     } finally {
       setIsLoadingData(false);
@@ -6064,6 +6171,7 @@ export default function App() {
             sales_billing: 'คิวเปิดบิล',
             customers: 'ข้อมูลลูกค้า',
             checkin: 'เช็คอินหน้าร้าน',
+            sales_mileage: 'บันทึกเลขไมล์',
             expenses: 'บันทึกค่าใช้จ่าย',
             logistics_dashboard: 'สรุปจัดส่ง',
             logistics: 'แผนจัดส่ง',
@@ -6257,6 +6365,16 @@ export default function App() {
               onBatchSaveDailySchedules={handleBatchSaveDailySchedules}
               onDeleteDailySchedule={handleDeleteDailySchedule}
             />
+          ) : activeTab === 'sales_mileage' ? (
+            <SalesMileageView
+              currentUser={currentUser}
+              expenses={expenses}
+              onSaveExpense={handleSaveExpense}
+              onUpdateExpense={handleUpdateExpense}
+              onDeleteExpense={handleDeleteExpense}
+              onNavigateToExpenses={() => setActiveTab('expenses')}
+              onShowToast={showToast}
+            />
           ) : activeTab === 'expenses' ? (
             <ExpenseManagementView
               currentUser={currentUser}
@@ -6264,6 +6382,7 @@ export default function App() {
               onSaveExpense={handleSaveExpense}
               onUpdateExpense={handleUpdateExpense}
               onDeleteExpense={handleDeleteExpense}
+              onNavigateToMileage={() => setActiveTab('sales_mileage')}
               onShowToast={showToast}
             />
           ) : activeTab === 'users' ? (
@@ -6468,6 +6587,7 @@ export default function App() {
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
               onSalesOrderStatusSynced={handleSalesOrderStatusSyncedFromOnline}
+              onSyncFleetMileage={syncFleetMileageFromMaintenance}
               onNavigateToOnlineDelivery={() => handleSelectTab('online_delivery')}
               onNavigateToSummary={() => handleSelectTab('driver_summary')}
             />

@@ -52,6 +52,7 @@ import {
   buildDriverProductSkuLookup,
   resolveDriverProductDisplayInfo,
 } from '../utils/driverProductMatch';
+import { normalizeMatchToken } from '../utils/commonHelpers';
 
 type PhotoSlotKey = 'product' | 'receipt' | 'location';
 
@@ -74,13 +75,6 @@ const CANCELLED_QUICK_REASONS = [
   'ลูกค้าขอยกเลิกออเดอร์',
   'สินค้าชำรุดระหว่างขนส่ง',
 ];
-
-function normalizeMatchToken(raw?: string | null): string {
-  return String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ');
-}
 
 function getBangkokDateTimeDisplays(date = new Date()): {
   iso: string;

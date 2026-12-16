@@ -3,15 +3,15 @@
 
 interface ApiRequest {
   method?: string;
-  query?: Record<string, string | string[] | undefined>;
+  query?: Record<string, unknown>;
 }
 
 interface ApiResponse {
   statusCode?: number;
-  setHeader?: (name: string, value: string) => void;
-  status?: (code: number) => ApiResponse;
-  json?: (body: unknown) => void;
-  end?: (chunk?: string) => void;
+  setHeader?: (name: string, value: any) => any;
+  status?: (code: number) => any;
+  json?: (body: unknown) => any;
+  end?: (chunk?: string) => any;
 }
 
 interface YouTubeSearchResultItem {
@@ -134,7 +134,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   const rawQ = req.query?.q;
-  const query = (Array.isArray(rawQ) ? rawQ[0] : rawQ || '').trim().slice(0, 120);
+  const query = String(Array.isArray(rawQ) ? rawQ[0] ?? '' : rawQ ?? '')
+    .trim()
+    .slice(0, 120);
   const rawLimit = req.query?.limit;
   const parsedLimit = Number(Array.isArray(rawLimit) ? rawLimit[0] : rawLimit);
   const clampedLimit = Math.max(

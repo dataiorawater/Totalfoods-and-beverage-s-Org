@@ -3,6 +3,7 @@ import type {
   SalesDeliveryRoundName,
   SalesRoundSlotGroup,
 } from '../utils/onlineOrderCsv';
+import { escapeHtml } from '../utils/commonHelpers';
 
 export type PickListWaterSizeKey = '350ml' | '600ml' | '1500ml' | 'other';
 
@@ -97,15 +98,6 @@ const TOTAL_EMBLEM_SVG = `<svg viewBox="0 0 120 120" fill="none" xmlns="http://w
   </g>
   <circle cx="60" cy="60" r="55" stroke="#0F172A" stroke-width="2" />
 </svg>`;
-
-function escapeHtml(raw: string): string {
-  return String(raw || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 function getOwnershipLabel(ownership?: FleetVehicle['ownershipType']): string {
   switch (ownership) {

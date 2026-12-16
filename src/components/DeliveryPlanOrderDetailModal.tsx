@@ -34,6 +34,7 @@ import {
 } from '../utils/onlineOrderCsv';
 import { ShopeeTaxInvoiceRecord } from '../utils/shopeeTaxInvoice';
 import { parseUrgentCancelMeta, stripUrgentCancelTag } from '../utils/urgentCancelUtils';
+import { toTelHref } from '../utils/phoneUtils';
 
 export interface OnlineOrderEditItemDraft {
   itemIndex: number;
@@ -146,11 +147,6 @@ function buildGoogleMapsUrl(order: OnlineGroupedOrder): string {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
     query || order.recipientName || order.orderNumber
   )}`;
-}
-
-function toTelHref(phone: string): string {
-  const digits = String(phone || '').replace(/[^0-9+]/g, '');
-  return digits ? `tel:${digits}` : '#';
 }
 
 function cleanSellerNoteForDetail(raw?: string): string {
@@ -1002,7 +998,7 @@ export const DeliveryPlanOrderDetailModal: React.FC<DeliveryPlanOrderDetailModal
                     </div>
                     {order.phone && (
                       <a
-                        href={toTelHref(order.phone)}
+                        href={toTelHref(order.phone) || '#'}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-800 hover:text-[#1D4ED8] font-mono font-semibold text-xs transition-colors"
                       >
                         <Phone className="w-3.5 h-3.5 shrink-0" />

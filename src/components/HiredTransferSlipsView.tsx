@@ -28,6 +28,7 @@ import {
 import { hasPermission } from '../services/permissions';
 import { publishNotificationToSupabase } from '../services/notificationService';
 import { buildTransferSlipNotificationPayload } from '../utils/realtimeNotifications';
+import { getTodayBangkokIso } from '../utils/commonHelpers';
 import {
   AlertCircle,
   Calendar,
@@ -86,25 +87,6 @@ function getTransferSlipCategoryLabel(category?: HiredTransferSlipCategory): str
     TRANSFER_SLIP_CATEGORIES.find((c) => c.id === normalized)?.label ||
     'รถเงินสดออนไลน์'
   );
-}
-
-function getTodayBangkokIso(): string {
-  try {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Bangkok',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(new Date());
-    const pick = (t: string) => parts.find((p) => p.type === t)?.value || '';
-    const y = pick('year');
-    const m = pick('month').padStart(2, '0');
-    const d = pick('day').padStart(2, '0');
-    if (y && m && d) return `${y}-${m}-${d}`;
-  } catch {
-    // fallback
-  }
-  return new Date().toISOString().slice(0, 10);
 }
 
 function loadCachedSlips(): HiredTransferSlip[] {

@@ -2076,9 +2076,6 @@ export function buildSalesRoundSlotGroups(params: {
   });
 }
 
-export const SAMPLE_ONLINE_CSV_PATH =
-  '/assets/aistudio/Order-SKU-inprocess20260715090107415_3a457049.csv';
-
 /**
  * Common Thai postal code area hints (Bangkok & Samut Prakan focus)
  * Used alongside district names parsed directly from the uploaded CSV.
@@ -3754,14 +3751,6 @@ export function parseMultiDropMeta(sellerNote?: string): MultiDropTagMeta | null
   };
 }
 
-export function stripMultiDropTagsFromSellerNote(sellerNote?: string): string {
-  return String(sellerNote || '')
-    .replace(/\[หลายจุด:[^\]]+\]/g, '')
-    .replace(/\[พิกัดจุด:[^\]]+\]/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-}
-
 export function parseStopCoordsFromSellerNote(
   sellerNote?: string
 ): { latitude?: number; longitude?: number } {
@@ -5279,18 +5268,6 @@ export function calculateSalesOrderPaidMainPacks(
 ): number {
   const built = buildOnlineDeliveryPlanRowsFromSalesOrder(order, products);
   return calculateRowsPaidMainPacks(built.rows, skuRules);
-}
-
-/**
- * Returns true if a Sales Order meets the >= 400 paid main-product packs threshold
- * to route directly into the "แผนจัดส่งงานเซลล์" (SalesDeliveryPlan) tab.
- */
-export function qualifiesForSalesDeliveryPlan(
-  order: Order,
-  products: Product[] = [],
-  skuRules: SkuPackRule[] = DEFAULT_SKU_PACK_RULES
-): boolean {
-  return calculateSalesOrderPaidMainPacks(order, products, skuRules) >= SALES_DELIVERY_MIN_PAID_PACKS;
 }
 
 /**

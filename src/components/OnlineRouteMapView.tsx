@@ -39,6 +39,12 @@ import {
   upsertOnlineAddressPinsToSheet,
   deleteOnlineAddressPinFromSheet,
 } from '../services/googleSheets';
+import {
+  escapeHtml,
+  formatDistanceKm,
+  formatDurationThai,
+  loadMapTileStyle,
+} from '../utils/commonHelpers';
 
 // ============================================================================
 // CONSTANTS & TYPES (100% Free OpenStreetMap + Leaflet + OSRM, Zero API Key)
@@ -150,14 +156,6 @@ interface OnlineRouteMapViewProps {
 // ============================================================================
 // HELPERS
 // ============================================================================
-function escapeHtml(raw: string): string {
-  return String(raw || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 function getTripDisplayTitle(trip: PlannedTruckTrip): string {
   if (trip.matchReason === 'unassigned') {
@@ -256,16 +254,6 @@ function saveRouteOrders(ordersMap: Record<string, string[]>) {
   }
 }
 
-function loadTileStyle(): MapTileStyle {
-  try {
-    const raw = localStorage.getItem(TILE_STYLE_STORAGE_KEY);
-    if (raw === 'osm' || raw === 'carto_light' || raw === 'satellite') return raw;
-  } catch {
-    // ignore
-  }
-  return 'osm';
-}
-
 function buildAddressQueryForOrder(ord: OnlineGroupedOrder): string {
   const cleanAddr = (ord.address || '').replace(/\*+/g, '').replace(/\s+/g, ' ').trim();
   const city = (ord.city || '').trim();
@@ -337,21 +325,6 @@ function buildStopsForTrip(trip: PlannedTruckTrip): DeliveryStop[] {
   }
 
   return orderedKeys.map((k) => groupedByKey[k]);
-}
-
-function formatDistanceKm(meters: number): string {
-  if (!meters || meters <= 0) return '0.0 กม.';
-  return `${(meters / 1000).toFixed(1)} กม.`;
-}
-
-function formatDurationThai(seconds: number): string {
-  if (!seconds || seconds <= 0) return '0 นาที';
-  const totalMins = Math.round(seconds / 60);
-  const hrs = Math.floor(totalMins / 60);
-  const mins = totalMins % 60;
-  if (hrs <= 0) return `${mins} นาที`;
-  if (mins === 0) return `${hrs} ชม.`;
-  return `${hrs} ชม. ${mins} นาที`;
 }
 
 /**
@@ -431,7 +404,9 @@ export const OnlineRouteMapView: React.FC<OnlineRouteMapViewProps> = ({
   const [mapMode, setMapMode] = useState<'single' | 'all'>(() =>
     initialSelectedTripId ? 'single' : truckTrips.length > 0 ? 'single' : 'all'
   );
-  const [tileStyle, setTileStyle] = useState<MapTileStyle>(loadTileStyle);
+  const [tileStyle, setTileStyle] = useState<MapTileStyle>(() =>
+    loadMapTileStyle(TILE_STYLE_STORAGE_KEY)
+  );
   const [selectedTripId, setSelectedTripId] = useState<string>(() => {
     if (initialSelectedTripId && truckTrips.some((t) => t.tripId === initialSelectedTripId)) {
       return initialSelectedTripId;

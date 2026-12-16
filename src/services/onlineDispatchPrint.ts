@@ -1,3 +1,5 @@
+import { escapeHtml } from '../utils/commonHelpers';
+
 export interface PrintableProductSummaryItem {
   displayName: string;
   skus: string[];
@@ -108,15 +110,6 @@ export function compactThaiAddress(
   }
 
   return text.replace(/\s+/g, ' ').trim();
-}
-
-function escapeHtml(value: unknown): string {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function getDensityTier(orderCount: number): 'comfort' | 'compact' | 'ultra' {

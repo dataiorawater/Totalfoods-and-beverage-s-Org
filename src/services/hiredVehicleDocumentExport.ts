@@ -14,6 +14,7 @@ import {
   ResolvedHiredSkuMap,
   resolveHiredSkuMap,
 } from '../utils/hiredSkuMapping';
+import { escapeHtml } from '../utils/commonHelpers';
 
 export interface VehicleBankInfo {
   plateNumber?: string;
@@ -245,15 +246,6 @@ async function waitForImages(root: HTMLElement): Promise<void> {
         })
     )
   );
-}
-
-function escapeHtml(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function fmtMoney(n: number): string {

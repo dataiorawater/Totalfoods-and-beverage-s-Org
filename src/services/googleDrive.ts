@@ -14,8 +14,6 @@ export const SLIP_DRIVE_FOLDER_ID = '19M6rMtOH3gp8auYoEQwCEojYTbwk2XqX';
 export const SLIP_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${SLIP_DRIVE_FOLDER_ID}`;
 export const HIRED_TRANSFER_SLIP_SUBFOLDER_NAME = 'ใบโอนรถจ้าง';
 export const WAREHOUSE_SALE_SLIP_SUBFOLDER_NAME = 'ขายหน้าโกดัง';
-export const PARENT_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${PARENT_DRIVE_FOLDER_ID}`;
-export const DEFAULT_USER_AVATAR_FOLDER_URL = `https://drive.google.com/drive/folders/${DEFAULT_USER_AVATAR_FOLDER_ID}`;
 
 export interface DriveUploadResult {
   fileId: string;
@@ -644,7 +642,7 @@ export async function uploadOnlineDeliveryPhotoToDrive(
   options: {
     orderNumber: string;
     planDate: string; // YYYY-MM-DD
-    slot: 'product' | 'receipt' | 'location';
+    slot: 'product' | 'receipt' | 'location' | 'odometer_start' | 'odometer_end';
     driverName?: string;
     customFolderId?: string;
   }
@@ -660,10 +658,12 @@ export async function uploadOnlineDeliveryPhotoToDrive(
   const subFolderName = `POD_${yearMonth}`;
   const safeOrder = sanitizeFilenamePart(options.orderNumber || '', 'ORDER');
   const safeDriver = sanitizeFilenamePart(options.driverName || '', 'driver');
-  const slotMap: Record<'product' | 'receipt' | 'location', string> = {
+  const slotMap: Record<'product' | 'receipt' | 'location' | 'odometer_start' | 'odometer_end', string> = {
     product: 'product',
     receipt: 'receipt',
     location: 'location',
+    odometer_start: 'odometer_start',
+    odometer_end: 'odometer_end',
   };
   const slotLabel = slotMap[options.slot] || 'photo';
   const customFileName = `${cleanPlanDate}_${safeOrder}_${slotLabel}_${safeDriver}_${Date.now()}.jpg`;

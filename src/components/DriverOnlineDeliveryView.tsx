@@ -26,8 +26,11 @@ import {
   XCircle,
   AlertTriangle,
   Calendar,
+  Flag,
+  Gauge,
 } from 'lucide-react';
 import {
+  DriverDailyExpenseLogRecord,
   FleetVehicle,
   OnlineDeliveryPodRecord,
   OnlineDeliveryPodStatus,
@@ -39,12 +42,17 @@ import {
 import {
   SALES_DELIVERY_PLAN_TAB_NAME,
   fetchAllDeliveryPlansFromSheet,
+  fetchDriverDailyExpenseLogsFromSheet,
   fetchOnlineDeliveryPodsFromSheet,
   fetchOnlineTaxInvoicesFromSheet,
   fetchProductsFromSheet,
+  loadLocalDriverDailyExpenseLogs,
   loadLocalOnlineDeliveryPods,
+  mergeDriverDailyExpenseLogs,
   mergeOnlineDeliveryPods,
   resolveDomainSpreadsheetId,
+  saveDriverDailyExpenseLogToSheet,
+  saveLocalDriverDailyExpenseLogs,
   saveLocalOnlineDeliveryPods,
   updateOnlinePlanRowsInSheet,
   upsertOnlineDeliveryPodToSheet,
@@ -61,6 +69,7 @@ import {
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   getDriveImageDisplayUrl,
   resolveOnlineDeliveryPhotoUrl,
+  uploadOnlineDeliveryPhotoToDrive,
 } from '../services/googleDrive';
 import { hasPermission } from '../services/permissions';
 import { publishNotificationToSupabase } from '../services/notificationService';
@@ -102,9 +111,30 @@ import {
   stampDriverAckUrgentCancelSellerNote,
 } from '../utils/urgentCancelUtils';
 import {
+  buildDriverProductSkuLookup,
+  resolveDriverProductDisplayInfo,
+} from '../utils/driverProductMatch';
+import { getTodayBangkokIso, normalizeMatchToken } from '../utils/commonHelpers';
+import {
   DriverReturnToWarehouseBanner,
   DriverUrgentCancelAlertModal,
 } from './DriverUrgentCancelOverlay';
+import {
+  DriverDailyMileageModal,
+  DriverMileageSubmitPayload,
+} from './DriverDailyMileageModal';
+import {
+  DriverDailyMileageRecord,
+  buildDriverDailyExpenseLogId,
+  buildMergedExpenseLogWithMileage,
+  expenseLogToDailyMileageRecord,
+  extractMileageMetaFromExpenseLog,
+  getDriverShiftDateIso,
+  getLocalDriverDailyMileage,
+  parseMileageNumber,
+  saveLocalDriverDailyMileage,
+  slugifyDriverLogKey,
+} from '../utils/driverMileageUtils';
 import { toTelHref } from '../utils/phoneUtils';
 
 interface DriverOnlineDeliveryViewProps {
@@ -116,6 +146,7 @@ interface DriverOnlineDeliveryViewProps {
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
   onSalesOrderStatusSynced?: (orderNumber: string, newStatus: import('../types').OrderStatus) => void;
+  onSyncFleetMileage?: (plate: string, mileage?: number) => void;
   onNavigateToOnlineDelivery?: () => void;
   onNavigateToSummary?: () => void;
 }
@@ -143,16 +174,6 @@ const CANCELLED_QUICK_REASONS = [
   'สินค้าชำรุดระหว่างขนส่ง',
 ];
 
-function getTodayBangkokIso(): string {
-  const now = new Date();
-  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-  const bkk = new Date(utc + 7 * 3600000);
-  const y = bkk.getFullYear();
-  const m = String(bkk.getMonth() + 1).padStart(2, '0');
-  const d = String(bkk.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
 function formatThaiShortDate(isoDate: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
   const [y, m, d] = isoDate.split('-').map(Number);
@@ -178,13 +199,6 @@ function getBangkokDateTimeDisplays(date = new Date()): {
     dateDisplay: `${dd}/${mm}/${yyyy}`,
     timeDisplay: `${hh}:${min}:${sec}`,
   };
-}
-
-function normalizeMatchToken(raw?: string | null): string {
-  return String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ');
 }
 
 function computeWaterSizeBreakdown(order: OnlineGroupedOrder): {
@@ -289,89 +303,6 @@ function resolvePreviewImageSrc(rawUrl: string): string {
   return getDriveImageDisplayUrl(rawUrl, 800) || rawUrl;
 }
 
-interface DriverProductSkuLookupIndex {
-  exactMap: Map<string, Product>;
-  compactMap: Map<string, Product>;
-  prefixEntries: Array<{ upperSku: string; product: Product }>;
-}
-
-interface DriverResolvedProductDisplay {
-  displayName: string;
-  rawName: string;
-  matchedFromCatalog: boolean;
-  catalogSku?: string;
-}
-
-function buildDriverProductSkuLookup(products: Product[]): DriverProductSkuLookupIndex {
-  const exactMap = new Map<string, Product>();
-  const compactMap = new Map<string, Product>();
-  const prefixEntries: Array<{ upperSku: string; product: Product }> = [];
-
-  for (const prod of products) {
-    const rawSku = String(prod.sku || '').trim();
-    const rawName = String(prod.name || '').trim();
-    if (!rawSku || !rawName) continue;
-    const upper = rawSku.toUpperCase();
-    if (!exactMap.has(upper)) {
-      exactMap.set(upper, prod);
-    }
-    const compact = upper.replace(/[^A-Z0-9]/g, '');
-    if (compact && !compactMap.has(compact)) {
-      compactMap.set(compact, prod);
-    }
-    if (upper.length >= 4) {
-      prefixEntries.push({ upperSku: upper, product: prod });
-    }
-  }
-
-  prefixEntries.sort((a, b) => b.upperSku.length - a.upperSku.length);
-  return { exactMap, compactMap, prefixEntries };
-}
-
-function resolveDriverProductDisplayInfo(
-  sku: string | undefined,
-  fallbackProductName: string | undefined,
-  lookup: DriverProductSkuLookupIndex
-): DriverResolvedProductDisplay {
-  const rawSku = String(sku || '').trim();
-  const rawName = String(fallbackProductName || '').trim();
-
-  if (rawSku && rawSku !== '-') {
-    const upper = rawSku.toUpperCase();
-    let matched = lookup.exactMap.get(upper);
-    if (!matched) {
-      const compact = upper.replace(/[^A-Z0-9]/g, '');
-      if (compact) matched = lookup.compactMap.get(compact);
-    }
-    if (!matched) {
-      const prefixHit = lookup.prefixEntries.find(
-        (entry) =>
-          upper.startsWith(entry.upperSku) &&
-          /^[^0-9]/.test(upper.slice(entry.upperSku.length))
-      );
-      if (prefixHit) matched = prefixHit.product;
-    }
-
-    if (matched && matched.name.trim()) {
-      const isFreebieRow =
-        /^\[(?:ของแถม|แถมฟรี)\]/i.test(rawName) || /-FREE(?:-\d+)?$/i.test(upper);
-      const baseCatalogName = matched.name.trim();
-      return {
-        displayName: isFreebieRow ? `[ของแถม] ${baseCatalogName}` : baseCatalogName,
-        rawName,
-        matchedFromCatalog: true,
-        catalogSku: matched.sku.trim(),
-      };
-    }
-  }
-
-  return {
-    displayName: rawName || rawSku || '-',
-    rawName,
-    matchedFromCatalog: false,
-  };
-}
-
 export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> = ({
   currentUser,
   roleList,
@@ -381,6 +312,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   sheetsConnected,
   onShowToast,
   onSalesOrderStatusSynced,
+  onSyncFleetMileage,
   onNavigateToOnlineDelivery,
   onNavigateToSummary,
 }) => {
@@ -397,12 +329,42 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     [currentUser, roleList]
   );
 
+  // Operational shift date (resets daily at 05:00 AM Bangkok time)
+  const [currentShiftDate, setCurrentShiftDate] = useState<string>(() => getDriverShiftDateIso());
+  const isDriverMileageEnforced = sheetsConfig?.requireDriverDailyMileage !== false;
+  const isDriverSubjectToMileage = !canViewAllDrivers && canSubmitPod;
+  const driverMileageKey = useMemo(
+    () => slugifyDriverLogKey(currentUser.username || currentUser.name || currentUser.id),
+    [currentUser.username, currentUser.name, currentUser.id]
+  );
+
   // State
   const [selectedDate, setSelectedDate] = useState<string>(getTodayBangkokIso);
   const [allPlanRows, setAllPlanRows] = useState<OnlineOrderRawRow[]>([]);
+  const [hasLoadedPlanOnce, setHasLoadedPlanOnce] = useState<boolean>(false);
   const [podRecords, setPodRecords] = useState<OnlineDeliveryPodRecord[]>(() =>
     loadLocalOnlineDeliveryPods()
   );
+  const [expenseLogs, setExpenseLogs] = useState<DriverDailyExpenseLogRecord[]>(() =>
+    loadLocalDriverDailyExpenseLogs()
+  );
+  const [dailyMileage, setDailyMileage] = useState<DriverDailyMileageRecord | null>(() =>
+    getLocalDriverDailyMileage(
+      getDriverShiftDateIso(),
+      slugifyDriverLogKey(currentUser.username || currentUser.name || currentUser.id)
+    )
+  );
+  const [hasHydratedDailyMileage, setHasHydratedDailyMileage] = useState<boolean>(() =>
+    Boolean(
+      getLocalDriverDailyMileage(
+        getDriverShiftDateIso(),
+        slugifyDriverLogKey(currentUser.username || currentUser.name || currentUser.id)
+      )?.startMileage
+    )
+  );
+  const [manualMileageModalMode, setManualMileageModalMode] = useState<'start' | 'end' | null>(null);
+  const [isSubmittingMileage, setIsSubmittingMileage] = useState<boolean>(false);
+  const expenseLogsLoadedShiftRef = useRef<string>('');
   const [taxInvoiceMap, setTaxInvoiceMap] = useState<Map<string, ShopeeTaxInvoiceRecord>>(() => {
     const localList = loadLocalShopeeTaxInvoices();
     const map = new Map<string, ShopeeTaxInvoiceRecord>();
@@ -562,10 +524,15 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     [sheetsConfig]
   );
 
+  const productsLoadedRef = useRef<boolean>(false);
+  const [supabaseRealtimeActive, setSupabaseRealtimeActive] = useState<boolean>(false);
+  const pendingRealtimeRefreshRef = useRef<boolean>(false);
+
   // Load plan + PODs + tax invoices + catalog Products from Total_DB_Main
   const loadData = useCallback(
     async (silent = false) => {
       const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+      if (useSupabase) setSupabaseRealtimeActive(true);
       if (!onlineOpsSpreadsheetId && !useSupabase) {
         setLoadError('ยังไม่ได้เชื่อมต่อฐานข้อมูลจัดส่งออนไลน์ กรุณาติดต่อผู้ดูแลระบบ');
         return;
@@ -573,18 +540,25 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       if (!silent) setIsLoading(true);
       setLoadError(null);
       try {
-        const [planRows, remotePodsResult, remoteTax, remoteProducts] = await Promise.all([
+        const shouldFetchProducts = Boolean(coreSpreadsheetId) && (!silent || !productsLoadedRef.current);
+        const shouldFetchExpenseLogs = !silent || expenseLogsLoadedShiftRef.current !== currentShiftDate;
+        const [planRows, remotePodsResult, remoteTax, remoteProducts, remoteExpenseLogs] = await Promise.all([
           fetchAllDeliveryPlansFromSheet(onlineOpsSpreadsheetId),
           fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId, { throwOnError: true }).catch(
             () => null
           ),
           fetchOnlineTaxInvoicesFromSheet(onlineOpsSpreadsheetId).catch(() => []),
-          coreSpreadsheetId
+          shouldFetchProducts
             ? fetchProductsFromSheet(coreSpreadsheetId).catch(() => [])
             : Promise.resolve([]),
+          shouldFetchExpenseLogs
+            ? fetchDriverDailyExpenseLogsFromSheet(onlineOpsSpreadsheetId, { throwOnError: true }).catch(
+                () => null
+              )
+            : Promise.resolve(null),
         ]);
 
-        // Protect optimistic rows for orders currently syncing in background from being reverted by 12s auto-poll
+        // Protect optimistic rows for orders currently syncing in background from being reverted by auto-poll
         const activeSyncByOrder = new Map<string, BackgroundPodSyncJob>();
         for (const job of bgSyncJobsRef.current) {
           activeSyncByOrder.set(job.orderKey, job);
@@ -618,8 +592,24 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
             })
           );
         }
+        setHasLoadedPlanOnce(true);
+
         if (Array.isArray(remoteProducts) && remoteProducts.length > 0) {
+          productsLoadedRef.current = true;
           setSheetProducts(remoteProducts);
+        }
+
+        if (remoteExpenseLogs !== null) {
+          const mergedExpenses = mergeDriverDailyExpenseLogs(
+            remoteExpenseLogs,
+            loadLocalDriverDailyExpenseLogs()
+          );
+          setExpenseLogs(mergedExpenses);
+          saveLocalDriverDailyExpenseLogs(mergedExpenses);
+          expenseLogsLoadedShiftRef.current = currentShiftDate;
+        }
+        if (shouldFetchExpenseLogs) {
+          setHasHydratedDailyMileage(true);
         }
 
         const mergedPods = mergeOnlineDeliveryPods(
@@ -663,35 +653,145 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         );
       } catch (err: any) {
         setLoadError(err?.message || 'ไม่สามารถโหลดแผนจัดส่งออนไลน์จาก Google Sheets ได้');
+        setHasHydratedDailyMileage(true);
       } finally {
         if (!silent) setIsLoading(false);
       }
     },
-    [onlineOpsSpreadsheetId, coreSpreadsheetId, canViewAllDrivers, matchesCurrentDriver]
+    [onlineOpsSpreadsheetId, coreSpreadsheetId, canViewAllDrivers, matchesCurrentDriver, currentShiftDate]
   );
 
   useEffect(() => {
     loadData(false);
   }, [loadData]);
 
-  // Smart Auto-Sync (Approach A): poll every 12s while visible + immediate sync on tab focus/visibility (throttled >= 4s)
+  // Monitor 05:00 AM Bangkok operational day reset (lightweight local clock check, zero network calls until rollover)
+  useEffect(() => {
+    const checkRollover = () => {
+      const nextShiftDate = getDriverShiftDateIso();
+      setCurrentShiftDate((prev) => {
+        if (prev !== nextShiftDate) {
+          expenseLogsLoadedShiftRef.current = '';
+          return nextShiftDate;
+        }
+        return prev;
+      });
+    };
+    const timer = window.setInterval(checkRollover, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') checkRollover();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  // Reconcile current driver's daily mileage record for currentShiftDate from both local cache and cloud expenseLogs
+  useEffect(() => {
+    const expectedLogId = buildDriverDailyExpenseLogId(
+      currentShiftDate,
+      currentUser.username || currentUser.name || currentUser.id
+    );
+    const userNameTok = normalizeMatchToken(currentUser.name);
+    const userUsernameTok = normalizeMatchToken(currentUser.username);
+
+    const matchingExpenseLog = expenseLogs.find((rec) => {
+      if (rec.logDate !== currentShiftDate) return false;
+      if (rec.logId === expectedLogId) return true;
+      const recUserTok = normalizeMatchToken(rec.driverUsername);
+      const recNameTok = normalizeMatchToken(rec.driverName);
+      if (userUsernameTok && recUserTok && recUserTok === userUsernameTok) return true;
+      if (userNameTok && recNameTok && recNameTok === userNameTok) return true;
+      return false;
+    });
+
+    const localRec = getLocalDriverDailyMileage(currentShiftDate, driverMileageKey);
+    const remoteRec = matchingExpenseLog
+      ? expenseLogToDailyMileageRecord(matchingExpenseLog, driverMileageKey)
+      : null;
+
+    if (!localRec && !remoteRec) {
+      setDailyMileage(null);
+      return;
+    }
+
+    const startMileage = remoteRec?.startMileage || localRec?.startMileage || '';
+    const startMileagePhoto = remoteRec?.startMileagePhoto || localRec?.startMileagePhoto || '';
+    const startRecordedAt = remoteRec?.startRecordedAt || localRec?.startRecordedAt || '';
+    const endMileage = remoteRec?.endMileage || localRec?.endMileage || '';
+    const endMileagePhoto = remoteRec?.endMileagePhoto || localRec?.endMileagePhoto || '';
+    const endRecordedAt = remoteRec?.endRecordedAt || localRec?.endRecordedAt || '';
+    const startNum = parseMileageNumber(startMileage);
+    const endNum = parseMileageNumber(endMileage);
+    const totalDistanceKm =
+      startNum > 0 && endNum >= startNum ? Math.round(endNum - startNum) : 0;
+
+    if (!startMileage && !endMileage) {
+      setDailyMileage(null);
+      return;
+    }
+
+    const merged: DriverDailyMileageRecord = {
+      shiftDate: currentShiftDate,
+      driverKey: driverMileageKey,
+      driverUsername: currentUser.username || remoteRec?.driverUsername || localRec?.driverUsername || '',
+      driverName: currentUser.name || remoteRec?.driverName || localRec?.driverName || '',
+      vehiclePlate:
+        remoteRec?.vehiclePlate || localRec?.vehiclePlate || driverIdentity.primaryPlate || '',
+      startMileage,
+      startMileagePhoto,
+      startRecordedAt,
+      endMileage,
+      endMileagePhoto,
+      endRecordedAt,
+      totalDistanceKm,
+      shiftClosed: Boolean(endMileage),
+      updatedAt: remoteRec?.updatedAt || localRec?.updatedAt || new Date().toISOString(),
+    };
+
+    setDailyMileage(merged);
+    saveLocalDriverDailyMileage(merged);
+  }, [
+    currentShiftDate,
+    driverMileageKey,
+    expenseLogs,
+    currentUser.id,
+    currentUser.name,
+    currentUser.username,
+    driverIdentity.primaryPlate,
+  ]);
+
+  // Smart Auto-Sync: when Supabase Realtime is active, use 5-min safety-net polling only (12s fallback for Google Sheets)
   const lastAutoSyncTsRef = useRef<number>(0);
   useEffect(() => {
-    if (!onlineOpsSpreadsheetId) return;
+    if (!onlineOpsSpreadsheetId && !supabaseRealtimeActive) return;
 
-    const triggerSilentSync = (forceMinGapMs = 4000) => {
+    const pollIntervalMs = supabaseRealtimeActive ? 300_000 : 12_000;
+    const pollMinGapMs = supabaseRealtimeActive ? 240_000 : 10_000;
+    const focusMinGapMs = supabaseRealtimeActive ? 90_000 : 4_000;
+
+    const triggerSilentSync = (forceMinGapMs = focusMinGapMs, forceNow = false) => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
-      if (now - lastAutoSyncTsRef.current < forceMinGapMs) return;
+      if (!forceNow && now - lastAutoSyncTsRef.current < forceMinGapMs) return;
+      pendingRealtimeRefreshRef.current = false;
       lastAutoSyncTsRef.current = now;
       void loadData(true);
     };
 
-    const intervalId = window.setInterval(() => triggerSilentSync(10000), 12000);
+    const intervalId = window.setInterval(() => triggerSilentSync(pollMinGapMs), pollIntervalMs);
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') triggerSilentSync(4000);
+      if (document.visibilityState === 'visible') {
+        const hadPending = pendingRealtimeRefreshRef.current;
+        triggerSilentSync(focusMinGapMs, hadPending);
+      }
     };
-    const onWindowFocus = () => triggerSilentSync(4000);
+    const onWindowFocus = () => {
+      const hadPending = pendingRealtimeRefreshRef.current;
+      triggerSilentSync(focusMinGapMs, hadPending);
+    };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('focus', onWindowFocus);
@@ -700,7 +800,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onWindowFocus);
     };
-  }, [onlineOpsSpreadsheetId, loadData]);
+  }, [onlineOpsSpreadsheetId, supabaseRealtimeActive, loadData]);
 
   // Realtime cross-device updates from Supabase (plan, POD, tax invoices)
   useEffect(() => {
@@ -710,18 +810,26 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
 
     const scheduleRefresh = () => {
       if (!active) return;
+      if (document.visibilityState !== 'visible') {
+        pendingRealtimeRefreshRef.current = true;
+        return;
+      }
       if (timerId !== null) window.clearTimeout(timerId);
       timerId = window.setTimeout(() => {
         timerId = null;
-        if (active) {
+        if (active && document.visibilityState === 'visible') {
+          pendingRealtimeRefreshRef.current = false;
           lastAutoSyncTsRef.current = Date.now();
           void loadData(true);
+        } else if (active) {
+          pendingRealtimeRefreshRef.current = true;
         }
-      }, 600);
+      }, 1800);
     };
 
     void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
       if (!active || !isPrimary) return;
+      setSupabaseRealtimeActive(true);
       unsubscribe = subscribeOnlineOpsRealtime({
         onAnyChange: (table) => {
           if (
@@ -1025,6 +1133,292 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   const [bulkDeferCustomNote, setBulkDeferCustomNote] = useState('');
   const [isBulkDeferSubmitting, setIsBulkDeferSubmitting] = useState(false);
   const [bulkDeferProgressText, setBulkDeferProgressText] = useState('');
+
+  // Shift-day delivery completion stats for current driver (used to auto-trigger End Mileage when all stops are resolved)
+  const todayShiftStats = useMemo(() => {
+    if (!isDriverSubjectToMileage) {
+      return { completed: 0, deferred: 0, cancelled: 0, pending: 0, totalStops: 0, totalAllStops: 0 };
+    }
+    const shiftRows = allPlanRows.filter(
+      (r) =>
+        r.planDate === currentShiftDate &&
+        isSavedTruckPlanRow(r) &&
+        matchesCurrentDriver(r.assignedDriver)
+    );
+    if (shiftRows.length === 0) {
+      return { completed: 0, deferred: 0, cancelled: 0, pending: 0, totalStops: 0, totalAllStops: 0 };
+    }
+    const skuRules = loadSkuPackRules();
+    const { groupedOrders } = groupOnlineOrdersByPostalCode(shiftRows, {
+      planDateIso: currentShiftDate,
+      skuRules,
+    });
+    const shiftPodsMap = new Map<string, OnlineDeliveryPodRecord>();
+    for (const p of podRecords) {
+      if (p.planDate && p.planDate !== currentShiftDate) continue;
+      const key = String(p.orderNumber || '').trim().toUpperCase();
+      if (key && !shiftPodsMap.has(key)) shiftPodsMap.set(key, p);
+    }
+
+    let completed = 0;
+    let deferred = 0;
+    let cancelled = 0;
+    let pending = 0;
+
+    for (const ord of groupedOrders) {
+      const pod = shiftPodsMap.get(ord.orderNumber.trim().toUpperCase());
+      let st: OnlineDeliveryStatus;
+      if (pod?.status === 'completed') st = 'completed';
+      else if (ord.deliveryStatus === 'cancelled' || pod?.status === 'cancelled') st = 'cancelled';
+      else if (
+        pod?.status === 'deferred' &&
+        pod.sheetsRowIndex &&
+        (ord.deliveryStatus === 'pending' ||
+          ord.deliveryStatus === 'delivering' ||
+          ord.deliveryStatus === 'carryover')
+      ) {
+        st = ord.deliveryStatus;
+      } else if (pod) {
+        st = pod.status;
+      } else {
+        st = ord.deliveryStatus || 'pending';
+      }
+
+      if (st === 'completed') completed++;
+      else if (st === 'deferred') deferred++;
+      else if (st === 'cancelled') cancelled++;
+      else pending++;
+    }
+
+    const totalAllStops = groupedOrders.length;
+    const totalStops = Math.max(0, totalAllStops - cancelled);
+    return { completed, deferred, cancelled, pending, totalStops, totalAllStops };
+  }, [isDriverSubjectToMileage, allPlanRows, currentShiftDate, matchesCurrentDriver, podRecords]);
+
+  // Admin preview: inspect selected driver's recorded daily mileage for selectedDate
+  const adminSelectedDriverMileage = useMemo(() => {
+    if (!canViewAllDrivers || adminDriverFilter === '__all__') return null;
+    const targetTok = normalizeMatchToken(adminDriverFilter);
+    if (!targetTok) return null;
+    const matched = expenseLogs.find((rec) => {
+      if (rec.logDate !== selectedDate) return false;
+      const nameTok = normalizeMatchToken(rec.driverName);
+      const userTok = normalizeMatchToken(rec.driverUsername);
+      const plateTok = normalizeMatchToken(rec.vehiclePlate);
+      return (
+        (nameTok && (targetTok.includes(nameTok) || nameTok.includes(targetTok))) ||
+        (userTok && (targetTok.includes(userTok) || userTok.includes(targetTok))) ||
+        (plateTok && (targetTok.includes(plateTok) || plateTok.includes(targetTok)))
+      );
+    });
+    if (!matched) return null;
+    const meta = extractMileageMetaFromExpenseLog(matched);
+    if (!meta.startMileage && !meta.endMileage) return null;
+    return {
+      vehiclePlate: matched.vehiclePlate,
+      driverName: matched.driverName,
+      startMileage: meta.startMileage,
+      endMileage: meta.endMileage,
+      startMileagePhoto: meta.startMileagePhoto,
+      endMileagePhoto: meta.endMileagePhoto,
+      totalDistanceKm: matched.totalDistanceKm || 0,
+    };
+  }, [canViewAllDrivers, adminDriverFilter, expenseLogs, selectedDate]);
+
+  // Mandatory auto-popup conditions (Drivers only; controlled by Settings toggle)
+  const shouldForceStartMileage =
+    isDriverMileageEnforced &&
+    isDriverSubjectToMileage &&
+    hasHydratedDailyMileage &&
+    !dailyMileage?.startMileage &&
+    activeUrgentModalOrders.length === 0;
+
+  const shouldForceEndMileage =
+    isDriverMileageEnforced &&
+    isDriverSubjectToMileage &&
+    hasHydratedDailyMileage &&
+    hasLoadedPlanOnce &&
+    Boolean(dailyMileage?.startMileage) &&
+    !dailyMileage?.endMileage &&
+    todayShiftStats.totalAllStops > 0 &&
+    todayShiftStats.pending === 0 &&
+    !activeOrder &&
+    !isBulkDeferOpen &&
+    activeUrgentModalOrders.length === 0;
+
+  const activeMileageModalMode: 'start' | 'end' | null = shouldForceStartMileage
+    ? 'start'
+    : shouldForceEndMileage
+    ? 'end'
+    : manualMileageModalMode;
+
+  const isActiveMileageModalMandatory =
+    (activeMileageModalMode === 'start' && shouldForceStartMileage) ||
+    (activeMileageModalMode === 'end' && shouldForceEndMileage);
+
+  // 3-Way Sync Submit Handler (Google Drive photo + Driver Expense Log + Fleet Vehicle currentMileage)
+  const handleSubmitDailyMileage = useCallback(
+    async (payload: DriverMileageSubmitPayload) => {
+      const mode = activeMileageModalMode;
+      if (!mode) return;
+      setIsSubmittingMileage(true);
+      try {
+        const nowIso = new Date().toISOString();
+        const plate = payload.vehiclePlate || dailyMileage?.vehiclePlate || driverIdentity.primaryPlate || '';
+
+        // 1) Upload odometer photo to Google Drive (fallback to compressed data URL if offline)
+        let savedPhotoUrl = payload.photoDataUrl;
+        try {
+          const uploaded = await uploadOnlineDeliveryPhotoToDrive(payload.photoDataUrl, {
+            orderNumber: `ODOMETER_${mode.toUpperCase()}_${plate || 'VEH'}`,
+            planDate: currentShiftDate,
+            slot: mode === 'start' ? 'odometer_start' : 'odometer_end',
+            driverName: currentUser.name || currentUser.username || 'driver',
+            customFolderId: sheetsConfig.onlinePhotoFolderId || DEFAULT_ONLINE_PHOTO_FOLDER_ID,
+          });
+          savedPhotoUrl = uploaded.thumbnailUrl || uploaded.webViewLink || payload.photoDataUrl;
+        } catch (uploadErr) {
+          console.warn('[DriverDailyMileage] Drive upload failed, keeping local photo fallback:', uploadErr);
+        }
+
+        // 2) Build & save daily mileage record locally immediately
+        const nextStartMileage =
+          mode === 'start' ? payload.mileage : dailyMileage?.startMileage || '';
+        const nextStartPhoto =
+          mode === 'start' ? savedPhotoUrl : dailyMileage?.startMileagePhoto || '';
+        const nextStartAt =
+          mode === 'start' ? nowIso : dailyMileage?.startRecordedAt || '';
+        const nextEndMileage =
+          mode === 'end' ? payload.mileage : dailyMileage?.endMileage || '';
+        const nextEndPhoto =
+          mode === 'end' ? savedPhotoUrl : dailyMileage?.endMileagePhoto || '';
+        const nextEndAt =
+          mode === 'end' ? nowIso : dailyMileage?.endRecordedAt || '';
+
+        const startNum = parseMileageNumber(nextStartMileage);
+        const endNum = parseMileageNumber(nextEndMileage);
+        const totalDistanceKm =
+          startNum > 0 && endNum >= startNum ? Math.round(endNum - startNum) : 0;
+
+        const updatedMileage: DriverDailyMileageRecord = {
+          shiftDate: currentShiftDate,
+          driverKey: driverMileageKey,
+          driverUsername: currentUser.username || '',
+          driverName: currentUser.name || currentUser.username || 'พนักงานขับรถ',
+          vehiclePlate: plate,
+          startMileage: nextStartMileage,
+          startMileagePhoto: nextStartPhoto,
+          startRecordedAt: nextStartAt,
+          endMileage: nextEndMileage,
+          endMileagePhoto: nextEndPhoto,
+          endRecordedAt: nextEndAt,
+          totalDistanceKm,
+          shiftClosed: Boolean(nextEndMileage),
+          updatedAt: nowIso,
+        };
+
+        saveLocalDriverDailyMileage(updatedMileage);
+        setDailyMileage(updatedMileage);
+
+        // 3) Sync into Driver Daily Expense Log (Supabase / Google Sheets)
+        const expectedLogId = buildDriverDailyExpenseLogId(
+          currentShiftDate,
+          currentUser.username || currentUser.name || currentUser.id
+        );
+        const userNameTok = normalizeMatchToken(currentUser.name);
+        const userUsernameTok = normalizeMatchToken(currentUser.username);
+        const existingLocalLogs = mergeDriverDailyExpenseLogs(
+          expenseLogs,
+          loadLocalDriverDailyExpenseLogs()
+        );
+        const existingLog =
+          existingLocalLogs.find(
+            (rec) =>
+              rec.logDate === currentShiftDate &&
+              (rec.logId === expectedLogId ||
+                (userUsernameTok && normalizeMatchToken(rec.driverUsername) === userUsernameTok) ||
+                (userNameTok && normalizeMatchToken(rec.driverName) === userNameTok))
+          ) || null;
+
+        const mergedExpenseLog = buildMergedExpenseLogWithMileage({
+          existingLog,
+          mileage: updatedMileage,
+          updatedBy: currentUser.name || currentUser.username || 'คนขับ',
+        });
+
+        const nextLogs = mergeDriverDailyExpenseLogs([mergedExpenseLog], existingLocalLogs);
+        setExpenseLogs(nextLogs);
+        saveLocalDriverDailyExpenseLogs(nextLogs);
+
+        if (onlineOpsSpreadsheetId || supabaseRealtimeActive) {
+          try {
+            await saveDriverDailyExpenseLogToSheet(onlineOpsSpreadsheetId, mergedExpenseLog);
+          } catch (syncErr) {
+            console.warn('[DriverDailyMileage] Expense log cloud sync warning:', syncErr);
+          }
+        }
+
+        // 4) Auto-update vehicle's currentMileage in Fleet Management
+        if (plate && payload.mileageNum > 0) {
+          onSyncFleetMileage?.(plate, payload.mileageNum);
+        }
+
+        // 5) Audit trail
+        logAuditEvent({
+          module: 'driver',
+          action: mode === 'start' ? 'CREATE' : 'UPDATE',
+          entityType: 'driver_daily_mileage',
+          entityId: mergedExpenseLog.logId,
+          entityLabel: `${currentUser.name} (${plate || 'ไม่ระบุทะเบียน'})`,
+          summary:
+            mode === 'start'
+              ? `บันทึกเลขไมล์ไป ${payload.mileageNum.toLocaleString()} กม. รอบวันที่ ${currentShiftDate}`
+              : `ปิดงานและบันทึกเลขไมล์กลับ ${payload.mileageNum.toLocaleString()} กม. (ระยะทางรวม ${totalDistanceKm.toLocaleString()} กม.) รอบวันที่ ${currentShiftDate}`,
+          changes: {
+            [mode === 'start' ? 'startMileage' : 'endMileage']: {
+              before: mode === 'start' ? dailyMileage?.startMileage || '' : dailyMileage?.endMileage || '',
+              after: String(payload.mileageNum),
+            },
+          },
+        });
+
+        setManualMileageModalMode(null);
+        onShowToast?.(
+          'success',
+          mode === 'start'
+            ? `บันทึกเลขไมล์ไปเรียบร้อย (${payload.mileageNum.toLocaleString()} กม.)`
+            : `ปิดงานและบันทึกเลขไมล์กลับเรียบร้อย (${payload.mileageNum.toLocaleString()} กม.)`,
+          mode === 'end' && totalDistanceKm > 0
+            ? `ระยะทางวิ่งรวมวันนี้ ${totalDistanceKm.toLocaleString()} กม. · ซิงค์เข้าค่าใช้จ่ายรายวันและข้อมูลรถแล้ว`
+            : 'ซิงค์เข้าบันทึกค่าใช้จ่ายรายวันและอัปเดตเลขไมล์รถเรียบร้อย'
+        );
+      } catch (err: any) {
+        onShowToast?.(
+          'error',
+          'บันทึกเลขไมล์ไม่สำเร็จ',
+          err?.message || 'กรุณาตรวจสอบสัญญาณอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง'
+        );
+      } finally {
+        setIsSubmittingMileage(false);
+      }
+    },
+    [
+      activeMileageModalMode,
+      dailyMileage,
+      driverIdentity.primaryPlate,
+      currentShiftDate,
+      currentUser.id,
+      currentUser.name,
+      currentUser.username,
+      sheetsConfig.onlinePhotoFolderId,
+      driverMileageKey,
+      expenseLogs,
+      onlineOpsSpreadsheetId,
+      supabaseRealtimeActive,
+      onSyncFleetMileage,
+      onShowToast,
+    ]
+  );
 
   // Filtered stops (urgently cancelled orders are removed from active 'all' & 'pending' views, still inspectable in 'issue' or Return Banner)
   const filteredStops = useMemo(() => {
@@ -2083,6 +2477,193 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
           </div>
         )}
       </div>
+
+      {/* Daily Start/End Mileage Status Strip (Drivers + Admin Single-Driver Preview) */}
+      {(isDriverSubjectToMileage || adminSelectedDriverMileage) && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs px-3.5 py-3 sm:px-5 sm:py-3.5">
+          {isDriverSubjectToMileage ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                  <Gauge className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                    <span className="font-bold text-slate-900">
+                      เลขไมล์รอบวันที่ {formatThaiShortDate(currentShiftDate)}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="text-slate-500">
+                      {dailyMileage?.vehiclePlate || driverIdentity.primaryPlate || 'ยังไม่ระบุทะเบียน'}
+                    </span>
+                    <span className="text-slate-400 hidden sm:inline">·</span>
+                    <span className="text-[11px] text-slate-400 hidden sm:inline">รีเซ็ต 05:00 น.</span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs tabular-nums">
+                    <div className="inline-flex items-center gap-1.5">
+                      <span className="text-slate-500">ไมล์ไป:</span>
+                      <strong className="text-slate-900 font-bold">
+                        {dailyMileage?.startMileage
+                          ? `${parseMileageNumber(dailyMileage.startMileage).toLocaleString()} กม.`
+                          : 'ยังไม่บันทึก'}
+                      </strong>
+                      {dailyMileage?.startMileagePhoto && (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxUrl(resolvePreviewImageSrc(dailyMileage.startMileagePhoto))}
+                          title="ดูรูปหน้าปัดไมล์ไป"
+                          className="w-7 h-7 rounded-md overflow-hidden border border-slate-200 hover:border-blue-500 shrink-0 cursor-pointer"
+                        >
+                          <img
+                            src={resolvePreviewImageSrc(dailyMileage.startMileagePhoto)}
+                            alt="รูปหน้าปัดไมล์ไป"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      )}
+                    </div>
+
+                    <span className="text-slate-300">·</span>
+
+                    <div className="inline-flex items-center gap-1.5">
+                      <span className="text-slate-500">ไมล์กลับ:</span>
+                      <strong className="text-slate-900 font-bold">
+                        {dailyMileage?.endMileage
+                          ? `${parseMileageNumber(dailyMileage.endMileage).toLocaleString()} กม.`
+                          : 'รอปิดงาน'}
+                      </strong>
+                      {dailyMileage?.endMileagePhoto && (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxUrl(resolvePreviewImageSrc(dailyMileage.endMileagePhoto))}
+                          title="ดูรูปหน้าปัดไมล์กลับ"
+                          className="w-7 h-7 rounded-md overflow-hidden border border-slate-200 hover:border-emerald-500 shrink-0 cursor-pointer"
+                        >
+                          <img
+                            src={resolvePreviewImageSrc(dailyMileage.endMileagePhoto)}
+                            alt="รูปหน้าปัดไมล์กลับ"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      )}
+                    </div>
+
+                    {dailyMileage && dailyMileage.totalDistanceKm > 0 && (
+                      <>
+                        <span className="text-slate-300">·</span>
+                        <span className="font-bold text-emerald-700">
+                          ระยะทางรวม {dailyMileage.totalDistanceKm.toLocaleString()} กม.
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="shrink-0">
+                {!dailyMileage?.startMileage ? (
+                  <button
+                    type="button"
+                    onClick={() => setManualMileageModalMode('start')}
+                    className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs shadow-blue-600/20 transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <Gauge className="w-4 h-4 shrink-0" />
+                    <span>บันทึกเลขไมล์ไป</span>
+                  </button>
+                ) : !dailyMileage?.endMileage ? (
+                  <button
+                    type="button"
+                    onClick={() => setManualMileageModalMode('end')}
+                    className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-xs shadow-emerald-600/20 transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <Flag className="w-4 h-4 shrink-0" />
+                    <span>ปิดงาน / ใส่เลขไมล์กลับ</span>
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>ปิดงานเรียบร้อยแล้ว</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : adminSelectedDriverMileage ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+              <div className="flex items-center gap-2 text-slate-700">
+                <Gauge className="w-4 h-4 text-slate-500 shrink-0" />
+                <span className="font-bold text-slate-900">
+                  เลขไมล์ {adminSelectedDriverMileage.driverName}
+                  {adminSelectedDriverMileage.vehiclePlate
+                    ? ` (${adminSelectedDriverMileage.vehiclePlate})`
+                    : ''}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="text-slate-500">ไป:</span>
+                  <strong className="text-slate-900">
+                    {adminSelectedDriverMileage.startMileage
+                      ? `${parseMileageNumber(adminSelectedDriverMileage.startMileage).toLocaleString()} กม.`
+                      : '-'}
+                  </strong>
+                  {adminSelectedDriverMileage.startMileagePhoto && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxUrl(resolvePreviewImageSrc(adminSelectedDriverMileage.startMileagePhoto))
+                      }
+                      className="w-6 h-6 rounded overflow-hidden border border-slate-200 cursor-pointer"
+                    >
+                      <img
+                        src={resolvePreviewImageSrc(adminSelectedDriverMileage.startMileagePhoto)}
+                        alt="รูปหน้าปัดไมล์ไป"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  )}
+                </span>
+                <span className="text-slate-300">·</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="text-slate-500">กลับ:</span>
+                  <strong className="text-slate-900">
+                    {adminSelectedDriverMileage.endMileage
+                      ? `${parseMileageNumber(adminSelectedDriverMileage.endMileage).toLocaleString()} กม.`
+                      : '-'}
+                  </strong>
+                  {adminSelectedDriverMileage.endMileagePhoto && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxUrl(resolvePreviewImageSrc(adminSelectedDriverMileage.endMileagePhoto))
+                      }
+                      className="w-6 h-6 rounded overflow-hidden border border-slate-200 cursor-pointer"
+                    >
+                      <img
+                        src={resolvePreviewImageSrc(adminSelectedDriverMileage.endMileagePhoto)}
+                        alt="รูปหน้าปัดไมล์กลับ"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  )}
+                </span>
+                {adminSelectedDriverMileage.totalDistanceKm > 0 && (
+                  <>
+                    <span className="text-slate-300">·</span>
+                    <strong className="text-emerald-700">
+                      รวม {adminSelectedDriverMileage.totalDistanceKm.toLocaleString()} กม.
+                    </strong>
+                  </>
+                )}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {/* Return-to-Warehouse Banner for Urgently Cancelled Orders */}
       <DriverReturnToWarehouseBanner
@@ -3174,6 +3755,25 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         isAcknowledging={isAcknowledgingCancel}
         onAcknowledge={handleAcknowledgeUrgentCancels}
         driverName={currentUser.fullName || currentUser.name}
+      />
+
+      {/* Daily Mandatory Start / End Odometer Mileage Modal */}
+      <DriverDailyMileageModal
+        isOpen={activeMileageModalMode !== null}
+        mode={activeMileageModalMode || 'start'}
+        mandatory={isActiveMileageModalMandatory}
+        shiftDate={currentShiftDate}
+        shiftDateThaiLabel={formatThaiShortDate(currentShiftDate)}
+        driverName={currentUser.fullName || currentUser.name || currentUser.username}
+        fleetVehicles={fleetVehicles}
+        defaultVehiclePlate={dailyMileage?.vehiclePlate || driverIdentity.primaryPlate}
+        startMileage={dailyMileage?.startMileage}
+        shiftStats={todayShiftStats}
+        isSubmitting={isSubmittingMileage}
+        onSubmit={handleSubmitDailyMileage}
+        onClose={
+          isActiveMileageModalMandatory ? undefined : () => setManualMileageModalMode(null)
+        }
       />
     </div>
   );

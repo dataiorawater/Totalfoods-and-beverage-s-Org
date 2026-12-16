@@ -1,16 +1,8 @@
 import type { WaterPaperPurchaseRecord } from '../types';
+import { escapeHtml, printHtmlViaHiddenIframe } from './commonHelpers';
 
 const FONT_LINK_TAG =
   '<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@500;600;700&family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">';
-
-function escapeHtml(val: unknown): string {
-  return String(val ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 function fmtMoney(n: number): string {
   return (Number(n) || 0).toLocaleString('th-TH', {
@@ -120,77 +112,6 @@ function buildTotalEmblemSvgMarkup(sizePx: number): string {
       <path d="M 105 122 C 124 110, 151 114, 166 133 C 180 151, 185 176, 166 195 C 147 210, 116 206, 105 191 C 86 166, 91 136, 105 122 Z" fill="#174E93" opacity="0.85" />
     </g>
   </svg>`;
-}
-
-async function printHtmlViaHiddenIframe(html: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const existing = document.getElementById('water-paper-purchase-print-iframe');
-    if (existing) existing.remove();
-
-    const iframe = document.createElement('iframe');
-    iframe.id = 'water-paper-purchase-print-iframe';
-    iframe.setAttribute('aria-hidden', 'true');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    iframe.style.visibility = 'hidden';
-    document.body.appendChild(iframe);
-
-    const cleanup = () => {
-      if (iframe.parentNode) {
-        iframe.parentNode.removeChild(iframe);
-      }
-    };
-
-    const doc = iframe.contentDocument || iframe.contentWindow?.document;
-    const win = iframe.contentWindow;
-    if (!doc || !win) {
-      cleanup();
-      reject(new Error('ไม่สามารถเปิดหน้าต่างสำหรับสั่งพิมพ์ได้'));
-      return;
-    }
-
-    doc.open();
-    doc.write(html);
-    doc.close();
-
-    const triggerPrint = () => {
-      try {
-        const handleAfterPrint = () => {
-          win.removeEventListener('afterprint', handleAfterPrint);
-          window.setTimeout(cleanup, 300);
-        };
-        win.addEventListener('afterprint', handleAfterPrint);
-        window.setTimeout(cleanup, 60000);
-
-        win.focus();
-        win.print();
-        resolve();
-      } catch (err) {
-        cleanup();
-        try {
-          window.print();
-          resolve();
-        } catch {
-          reject(err);
-        }
-      }
-    };
-
-    const fontWait = doc.fonts?.ready
-      ? Promise.race([
-          doc.fonts.ready,
-          new Promise<void>((r) => window.setTimeout(r, 1500)),
-        ])
-      : Promise.resolve();
-
-    void fontWait.then(() => {
-      window.setTimeout(triggerPrint, 180);
-    });
-  });
 }
 
 export async function printWaterPaperPurchaseReport(params: {
@@ -475,5 +396,8 @@ export async function printWaterPaperPurchaseReport(params: {
 </body>
 </html>`;
 
-  await printHtmlViaHiddenIframe(html);
+  await printHtmlViaHiddenIframe(html, {
+    iframeId: 'water-paper-purchase-print-iframe',
+    delayMs: 180,
+  });
 }

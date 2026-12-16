@@ -89,6 +89,13 @@ import {
   DriverReturnToWarehouseBanner,
   DriverUrgentCancelAlertModal,
 } from './DriverUrgentCancelOverlay';
+import {
+  formatDistanceKm as formatSharedDistanceKm,
+  formatDurationThai,
+  getTodayBangkokIso,
+  loadMapTileStyle,
+  normalizeMatchToken,
+} from '../utils/commonHelpers';
 
 interface DriverDeliveryMapViewProps {
   currentUser: StaffUser;
@@ -157,27 +164,11 @@ const TILE_LAYERS: Record<
   },
 };
 
-function getTodayBangkokIso(): string {
-  const now = new Date();
-  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-  const bkk = new Date(utc + 7 * 3600000);
-  return `${bkk.getFullYear()}-${String(bkk.getMonth() + 1).padStart(2, '0')}-${String(
-    bkk.getDate()
-  ).padStart(2, '0')}`;
-}
-
 function formatThaiShortDate(isoDate: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
   const [y, m, d] = isoDate.split('-').map(Number);
   const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
   return `${d} ${months[(m - 1) % 12]} ${y + 543}`;
-}
-
-function normalizeMatchToken(raw?: string | null): string {
-  return String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ');
 }
 
 /**
@@ -244,31 +235,8 @@ function saveSequences(seqMap: Record<string, string[]>) {
   }
 }
 
-function loadTileStyle(): MapTileStyle {
-  try {
-    const raw = localStorage.getItem(DRIVER_TILE_STYLE_KEY);
-    if (raw === 'carto_light' || raw === 'osm' || raw === 'satellite') return raw;
-  } catch {
-    // ignore
-  }
-  return 'osm';
-}
-
-function formatDistanceKm(meters: number): string {
-  if (!meters || meters <= 0) return '0.0 กม.';
-  if (meters < 1000) return `${Math.round(meters)} ม.`;
-  return `${(meters / 1000).toFixed(1)} กม.`;
-}
-
-function formatDurationThai(seconds: number): string {
-  if (!seconds || seconds <= 0) return '0 นาที';
-  const totalMins = Math.round(seconds / 60);
-  const hrs = Math.floor(totalMins / 60);
-  const mins = totalMins % 60;
-  if (hrs <= 0) return `${mins} นาที`;
-  if (mins === 0) return `${hrs} ชม.`;
-  return `${hrs} ชม. ${mins} นาที`;
-}
+const formatDistanceKm = (meters: number): string =>
+  formatSharedDistanceKm(meters, { showMetersUnderKm: true });
 
 function buildGoogleMapsBatchLinks(
   origin: { lat: number; lng: number } | null,
@@ -401,7 +369,9 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
   // Map controls state
   const [adminDriverFilter, setAdminDriverFilter] = useState<string>('__all__');
   const [stopFilter, setStopFilter] = useState<MapStopFilter>('pending');
-  const [tileStyle, setTileStyle] = useState<MapTileStyle>(loadTileStyle);
+  const [tileStyle, setTileStyle] = useState<MapTileStyle>(() =>
+    loadMapTileStyle(DRIVER_TILE_STYLE_KEY)
+  );
   const [depot, setDepot] = useState<DepotPoint>(DEFAULT_DEPOT);
   const [geocodeCache, setGeocodeCache] = useState<Record<string, CachedGeocodeEntry>>(loadGeocodeCache);
   const [sheetsPinsLoaded, setSheetsPinsLoaded] = useState<boolean>(!sheetsConnected);
@@ -507,10 +477,16 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     [sheetsConfig]
   );
 
+  const pinsLoadedRef = useRef<boolean>(false);
+  const [supabaseRealtimeActive, setSupabaseRealtimeActive] = useState<boolean>(false);
+  const pendingRealtimeRefreshRef = useRef<boolean>(false);
+  const pendingPinsRefreshRef = useRef<boolean>(false);
+
   // Load plan, PODs, tax invoices, AND shared OnlineAddressPins (2A)
   const loadAllData = useCallback(
-    async (silent = false) => {
+    async (silent = false, options?: { includePins?: boolean }) => {
       const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+      if (useSupabase) setSupabaseRealtimeActive(true);
       if (!onlineOpsSpreadsheetId && !useSupabase) {
         setLoadError('ยังไม่ได้เชื่อมต่อฐานข้อมูลจัดส่งออนไลน์');
         setSheetsPinsLoaded(true);
@@ -519,14 +495,20 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       if (!silent) setIsLoading(true);
       setLoadError(null);
       try {
+        const shouldFetchPins = !silent || !pinsLoadedRef.current || Boolean(options?.includePins);
         const [planRows, remotePods, remoteTax, sheetPins] = await Promise.all([
           fetchAllDeliveryPlansFromSheet(onlineOpsSpreadsheetId),
           fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
           fetchOnlineTaxInvoicesFromSheet(onlineOpsSpreadsheetId).catch(() => []),
-          fetchOnlineAddressPinsFromSheet(onlineOpsSpreadsheetId).catch(() => []),
+          shouldFetchPins
+            ? fetchOnlineAddressPinsFromSheet(onlineOpsSpreadsheetId).catch(() => [])
+            : Promise.resolve([]),
         ]);
 
         if (!isMountedRef.current) return;
+        if (shouldFetchPins) {
+          pinsLoadedRef.current = true;
+        }
 
         setAllPlanRows(planRows);
 
@@ -612,24 +594,35 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     loadAllData(false);
   }, [loadAllData]);
 
-  // Smart Auto-Sync (Approach A): poll every 12s while visible + immediate sync on tab focus/visibility (throttled >= 4s)
+  // Smart Auto-Sync: when Supabase Realtime is active, use 5-min safety-net polling only (12s fallback for Google Sheets)
   const lastAutoSyncTsRef = useRef<number>(0);
   useEffect(() => {
-    if (!onlineOpsSpreadsheetId) return;
+    if (!onlineOpsSpreadsheetId && !supabaseRealtimeActive) return;
 
-    const triggerSilentSync = (minGapMs = 4000) => {
+    const pollIntervalMs = supabaseRealtimeActive ? 300_000 : 12_000;
+    const pollMinGapMs = supabaseRealtimeActive ? 240_000 : 10_000;
+    const focusMinGapMs = supabaseRealtimeActive ? 90_000 : 4_000;
+
+    const triggerSilentSync = (minGapMs = focusMinGapMs, forceNow = false) => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
-      if (now - lastAutoSyncTsRef.current < minGapMs) return;
+      if (!forceNow && now - lastAutoSyncTsRef.current < minGapMs) return;
+      const includePins = pendingPinsRefreshRef.current;
+      pendingRealtimeRefreshRef.current = false;
+      pendingPinsRefreshRef.current = false;
       lastAutoSyncTsRef.current = now;
-      void loadAllData(true);
+      void loadAllData(true, { includePins });
     };
 
-    const intervalId = window.setInterval(() => triggerSilentSync(10000), 12000);
+    const intervalId = window.setInterval(() => triggerSilentSync(pollMinGapMs), pollIntervalMs);
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') triggerSilentSync(4000);
+      if (document.visibilityState === 'visible') {
+        triggerSilentSync(focusMinGapMs, pendingRealtimeRefreshRef.current);
+      }
     };
-    const onWindowFocus = () => triggerSilentSync(4000);
+    const onWindowFocus = () => {
+      triggerSilentSync(focusMinGapMs, pendingRealtimeRefreshRef.current);
+    };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('focus', onWindowFocus);
@@ -638,7 +631,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onWindowFocus);
     };
-  }, [onlineOpsSpreadsheetId, loadAllData]);
+  }, [onlineOpsSpreadsheetId, supabaseRealtimeActive, loadAllData]);
 
   // Realtime cross-device updates from Supabase (plan, POD, address pins, tax invoices)
   useEffect(() => {
@@ -646,20 +639,31 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     let unsubscribe: (() => void) | null = null;
     let timerId: number | null = null;
 
-    const scheduleRefresh = () => {
+    const scheduleRefresh = (pinsChanged = false) => {
       if (!active) return;
+      if (pinsChanged) pendingPinsRefreshRef.current = true;
+      if (document.visibilityState !== 'visible') {
+        pendingRealtimeRefreshRef.current = true;
+        return;
+      }
       if (timerId !== null) window.clearTimeout(timerId);
       timerId = window.setTimeout(() => {
         timerId = null;
-        if (active) {
+        if (active && document.visibilityState === 'visible') {
+          const includePins = pendingPinsRefreshRef.current;
+          pendingRealtimeRefreshRef.current = false;
+          pendingPinsRefreshRef.current = false;
           lastAutoSyncTsRef.current = Date.now();
-          void loadAllData(true);
+          void loadAllData(true, { includePins });
+        } else if (active) {
+          pendingRealtimeRefreshRef.current = true;
         }
-      }, 650);
+      }, 1800);
     };
 
     void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
       if (!active || !isPrimary) return;
+      setSupabaseRealtimeActive(true);
       unsubscribe = subscribeOnlineOpsRealtime({
         onAnyChange: (table) => {
           if (
@@ -669,7 +673,7 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
             table === 'online_address_pins' ||
             table === 'online_tax_invoices'
           ) {
-            scheduleRefresh();
+            scheduleRefresh(table === 'online_address_pins');
           }
         },
       });

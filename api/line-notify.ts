@@ -1,3 +1,6 @@
+import net from 'node:net';
+import dns from 'node:dns/promises';
+
 interface ApiRequest {
   method?: string;
   body?: unknown;
@@ -34,36 +37,57 @@ function parseBody(raw: unknown): Record<string, any> {
   return {};
 }
 
-function isSafeExternalWebhookUrl(rawUrl: string): string | null {
+function isPrivateOrReservedIp(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase();
+  if (!normalized) return true;
+  if (normalized.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(normalized.slice(7));
+  }
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    const parts = normalized.split('.').map((p) => Number(p));
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (version === 6) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (/^fe[89ab][0-9a-f]:/i.test(normalized)) return true;
+    if (/^f[cd][0-9a-f]{2}:/i.test(normalized)) return true;
+    if (/^ff[0-9a-f]{2}:/i.test(normalized)) return true;
+    return false;
+  }
+  return true;
+}
+
+async function isSafeExternalWebhookUrl(rawUrl: string): Promise<string | null> {
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:') return null;
     if (parsed.username || parsed.password) return null;
-    const rawHost = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-    const host = rawHost.startsWith('::ffff:') ? rawHost.slice(7) : rawHost;
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
     if (!host || !host.includes('.')) return null;
     if (
       host === 'localhost' ||
-      host === '0.0.0.0' ||
-      host === '::' ||
-      host === '::1' ||
       host.endsWith('.localhost') ||
       host.endsWith('.local') ||
       host.endsWith('.internal') ||
-      host.endsWith('.arpa') ||
-      /^0\./.test(host) ||
-      /^127\./.test(host) ||
-      /^10\./.test(host) ||
-      /^192\.168\./.test(host) ||
-      /^169\.254\./.test(host) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
-      /^fe[89ab][0-9a-f]:/i.test(host) ||
-      /^f[cd][0-9a-f]{2}:/i.test(host) ||
-      /^ff[0-9a-f]{2}:/i.test(host)
+      host.endsWith('.arpa')
     ) {
       return null;
     }
+    if (net.isIP(host)) {
+      return isPrivateOrReservedIp(host) ? null : parsed.toString();
+    }
+    const resolved = await dns.lookup(host, { all: true });
+    if (!Array.isArray(resolved) || resolved.length === 0) return null;
+    if (resolved.some((entry) => isPrivateOrReservedIp(entry.address))) return null;
     return parsed.toString();
   } catch {
     return null;
@@ -91,11 +115,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           : null;
 
     if (candidateWebhook) {
-      const safeUrl = isSafeExternalWebhookUrl(candidateWebhook);
+      const safeUrl = await isSafeExternalWebhookUrl(candidateWebhook);
       if (!safeUrl) {
         return sendJson(res, 400, {
           success: false,
-          error: 'Webhook URL ไม่ถูกต้อง (ต้องเป็นลิงก์ https สาธารณะเท่านั้น)',
+          error: 'Webhook URL ไม่ถูกต้อง (ต้องเป็นลิงก์ https สาธารณะที่ตรวจสอบได้เท่านั้น)',
         });
       }
       try {
@@ -109,9 +133,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         if (whRes.ok) {
           return sendJson(res, 200, { success: true, message: 'ส่งข้อความผ่าน Webhook สำเร็จ' });
         }
+        let errorMsg = `Webhook ตอบกลับสถานะ HTTP ${whRes.status}`;
+        if (whRes.status === 404) {
+          errorMsg =
+            'Webhook ตอบกลับ 404 (Not Found) - โปรดตรวจสอบว่า URL ถูกต้อง, หากเป็น Google Apps Script ต้องมี doPost(e) และ Deploy ใหม่, หากใช้ Make.com ต้องกดเปิด ON';
+        } else if (whRes.status === 405) {
+          errorMsg = 'Webhook ตอบกลับ 405 (Method Not Allowed) - URL นี้ไม่รองรับการส่ง POST';
+        }
         return sendJson(res, 200, {
           success: false,
-          error: `Webhook ตอบกลับสถานะ HTTP ${whRes.status}`,
+          error: errorMsg,
         });
       } catch (whErr: any) {
         return sendJson(res, 200, {

@@ -167,33 +167,6 @@ export function parseActiveSessionTokens(raw: unknown): ParsedActiveSessionToken
   return Array.from(byId.values()).sort(compareSessionsNewestFirst);
 }
 
-export function encodeActiveSessionTokens(
-  tokens: ParsedActiveSessionToken[],
-  maxSessions: number = MAX_CONCURRENT_SESSIONS
-): string {
-  const limit = Math.max(1, Math.floor(maxSessions));
-  const byId = new Map<string, ParsedActiveSessionToken>();
-  for (const token of tokens) {
-    if (!token || !SESSION_ID_PATTERN.test(token.sessionId) || !Number.isFinite(token.loggedInAt) || token.loggedInAt <= 0) {
-      continue;
-    }
-    const clean: ParsedActiveSessionToken = {
-      sessionId: token.sessionId.trim(),
-      loggedInAt: Math.floor(token.loggedInAt),
-      deviceLabel: sanitizeDeviceLabel(token.deviceLabel),
-    };
-    const prev = byId.get(clean.sessionId);
-    if (!prev || clean.loggedInAt > prev.loggedInAt) {
-      byId.set(clean.sessionId, clean);
-    }
-  }
-  return Array.from(byId.values())
-    .sort(compareSessionsNewestFirst)
-    .slice(0, limit)
-    .map((t) => encodeActiveSessionToken(t))
-    .join(ACTIVE_SESSION_TOKEN_DELIMITER);
-}
-
 /**
  * Merges a new login session into the stored multi-device token list, keeping the
  * `maxSessions` (default 2) most recent distinct devices and guaranteeing a strictly
@@ -248,10 +221,6 @@ export function removeActiveSessionToken(existingRaw: unknown, sessionIdToRemove
     (t) => t.sessionId !== targetId
   );
   return remaining.map((t) => encodeActiveSessionToken(t)).join(ACTIVE_SESSION_TOKEN_DELIMITER);
-}
-
-export function parseActiveSessionToken(raw: unknown): ParsedActiveSessionToken | null {
-  return parseActiveSessionTokens(raw)[0] ?? null;
 }
 
 /**

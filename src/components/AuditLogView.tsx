@@ -148,7 +148,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedSearch(searchQuery.trim());
-    }, 300);
+    }, 500);
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
 
@@ -182,7 +182,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
     }
     setIsCheckingSupabase(true);
     try {
-      const state = await checkSupabaseAuditLogsReady();
+      const state = await checkSupabaseAuditLogsReady(showFeedback);
       setSbReady(state);
       setHasCheckedSupabase(true);
       if (state.ready) {
@@ -250,7 +250,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
       if (!hasCheckedSupabase) return;
       setIsLoading(true);
       try {
-        if (options?.flushFirst && (sbReady.ready || auditSpreadsheetId)) {
+        if (options?.flushFirst && getPendingAuditLogCount() > 0 && (sbReady.ready || auditSpreadsheetId)) {
           await flushAuditLogQueue(auditSpreadsheetId);
         }
         setPendingCount(getPendingAuditLogCount());
@@ -258,7 +258,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
         // 1. Primary path: Supabase (`public.audit_logs`)
         if (sbReady.ready) {
           const [monthsFromSb, queryRes] = await Promise.all([
-            listAuditLogMonthsFromSupabase(),
+            listAuditLogMonthsFromSupabase(Boolean(options?.flushFirst)),
             fetchAuditLogsFromSupabase({
               monthKey: monthKeyToLoad,
               module: moduleFilter,
@@ -267,7 +267,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
               startDate,
               endDate,
               searchQuery: debouncedSearch,
-              limit: 1000,
+              limit: 300,
             }),
           ]);
 
@@ -353,9 +353,12 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
     ]
   );
 
+  const didInitialFlushRef = useRef<boolean>(false);
   useEffect(() => {
     if (!hasCheckedSupabase) return;
-    void loadMonthListAndLogs(selectedMonth, { flushFirst: true, silent: true });
+    const shouldFlush = !didInitialFlushRef.current;
+    didInitialFlushRef.current = true;
+    void loadMonthListAndLogs(selectedMonth, { flushFirst: shouldFlush, silent: true });
   }, [hasCheckedSupabase, selectedMonth, loadMonthListAndLogs]);
 
   // Live Realtime subscription when Supabase is ready & Live toggle is ON

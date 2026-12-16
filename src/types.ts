@@ -381,6 +381,7 @@ export interface SheetsConfig {
   storePhotoFolderId?: string;
   checkInPhotoFolderId?: string;
   publicTrackingBaseUrl?: string;
+  requireDriverDailyMileage?: boolean;
   lastSyncTime?: string;
   autoSync: boolean;
 }
@@ -923,6 +924,10 @@ export interface DriverDailyDeliveryRow {
   qty350ml: number;
   qty600ml: number;
   qty1500ml: number;
+  startMileagePhoto?: string;
+  endMileagePhoto?: string;
+  startRecordedAt?: string;
+  endRecordedAt?: string;
 }
 
 export interface DriverDailyExpenseLogRecord {
@@ -949,6 +954,10 @@ export interface DriverDailyExpenseLogRecord {
   otherExpense: number; // อื่นๆ
   totalExpenseAmount: number; // fuelCost + tollFee + parkingFee + allowanceFee + otherExpense
   deliveryRows: DriverDailyDeliveryRow[];
+  startMileagePhoto?: string;
+  endMileagePhoto?: string;
+  startMileageRecordedAt?: string;
+  endMileageRecordedAt?: string;
   updatedAt: string;
   updatedBy: string;
   sheetsRowIndex?: number;

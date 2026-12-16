@@ -1,16 +1,8 @@
 import { DriverDailyDeliveryRow, DriverDailyExpenseLogRecord } from '../types';
+import { escapeHtml } from '../utils/commonHelpers';
 
 const FONT_LINK_TAG =
   '<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700;800&display=swap" rel="stylesheet">';
-
-function escapeHtml(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 function parseDatePartsThai(isoDate?: string): { day: string; month: string; yearBeShort: string; yearBeFull: string } {
   const clean = String(isoDate || '').trim();

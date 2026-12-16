@@ -480,6 +480,7 @@ export interface SharedSystemConfig {
   publicTrackingBaseUrl?: string;
   onlineUnavailableVehiclesByDateJson?: string;
   salesUnavailableVehiclesByDateJson?: string;
+  requireDriverDailyMileage?: boolean;
   updatedAt?: string;
 }
 
@@ -659,6 +660,8 @@ export const fetchSharedSystemConfig = async (
           config.onlineUnavailableVehiclesByDateJson = value;
         } else if (key === 'salesUnavailableVehiclesByDate') {
           config.salesUnavailableVehiclesByDateJson = value;
+        } else if (key === 'requireDriverDailyMileage') {
+          config.requireDriverDailyMileage = value.toLowerCase() !== 'false';
         }
         if (updatedAt && (!config.updatedAt || updatedAt > config.updatedAt)) {
           config.updatedAt = updatedAt;
@@ -677,7 +680,8 @@ export const fetchSharedSystemConfig = async (
         config.checkInPhotoFolderId ||
         config.publicTrackingBaseUrl !== undefined ||
         config.onlineUnavailableVehiclesByDateJson !== undefined ||
-        config.salesUnavailableVehiclesByDateJson !== undefined
+        config.salesUnavailableVehiclesByDateJson !== undefined ||
+        config.requireDriverDailyMileage !== undefined
       ) {
         return config;
       }
@@ -865,6 +869,12 @@ export const saveSharedSystemConfig = async (
     entries.push([
       'salesUnavailableVehiclesByDate',
       String(config.salesUnavailableVehiclesByDateJson || '').trim(),
+    ]);
+  }
+  if (config.requireDriverDailyMileage !== undefined) {
+    entries.push([
+      'requireDriverDailyMileage',
+      config.requireDriverDailyMileage ? 'true' : 'false',
     ]);
   }
   if (entries.length === 0) return false;
@@ -2016,10 +2026,6 @@ export const parseOrdersFromValues = (values: any[]): Order[] => {
   return Array.from(ordersMap.values()).map((e) => e.order);
 };
 
-export const parseOrders = (values: any[]): Order[] => {
-  return parseOrdersFromValues(values);
-};
-
 export const fetchOrdersFromSheet = async (
   config: any,
   options?: { forceSheets?: boolean }
@@ -2660,81 +2666,6 @@ export const fetchDepositsFromSheet = async (
   }
   const res = await gasRequest(spreadsheetId, 'getData', DEPOSITS_TAB_NAME);
   return parseDeposits(res?.values || []);
-};
-
-export const syncDepositToSheets = async (spreadsheetId: string, d: DepositRecord) => {
-  if (await isSupabaseSalesPrimaryActive()) {
-    await upsertDepositToSupabase(d);
-    return;
-  }
-  const rowData = [
-    d.id,
-    d.depositNumber,
-    d.createdAt,
-    d.customerId || '',
-    d.customerName || '',
-    formatPhoneForGoogleSheets(d.customerPhone),
-    d.customerAddress || '',
-    d.routeName || '',
-    d.itemType || '',
-    d.quantity,
-    d.unitPrice,
-    d.totalAmount,
-    d.refundedAmount || 0,
-    d.deductedAmount || 0,
-    d.status === 'refunded' ? 'คืนแล้ว' : d.status === 'forfeited' ? 'ยึด/หักชำรุด' : d.status === 'partial_refunded' ? 'คืนบางส่วน' : 'ถือครองเงินประกัน',
-    d.paymentMethod === 'transfer' ? 'โอนเงิน' : d.paymentMethod === 'credit' ? 'เครดิต' : 'เงินสด',
-    d.receivedBy || '',
-    d.refundedAt || '',
-    d.refundedBy || '',
-    d.refundReason || '',
-    d.notes || '',
-    d.slipPhotoUrl || '',
-  ];
-  await gasRequest(spreadsheetId, 'appendRow', DEPOSITS_TAB_NAME, undefined, rowData);
-};
-
-export const updateDepositInSheet = async (spreadsheetId: string, d: DepositRecord) => {
-  if (await isSupabaseSalesPrimaryActive()) {
-    await upsertDepositToSupabase(d);
-    return;
-  }
-  const rowData = [
-    d.id,
-    d.depositNumber,
-    d.createdAt,
-    d.customerId || '',
-    d.customerName || '',
-    formatPhoneForGoogleSheets(d.customerPhone),
-    d.customerAddress || '',
-    d.routeName || '',
-    d.itemType || '',
-    d.quantity,
-    d.unitPrice,
-    d.totalAmount,
-    d.refundedAmount || 0,
-    d.deductedAmount || 0,
-    d.status === 'refunded' ? 'คืนแล้ว' : d.status === 'forfeited' ? 'ยึด/หักชำรุด' : d.status === 'partial_refunded' ? 'คืนบางส่วน' : 'ถือครองเงินประกัน',
-    d.paymentMethod === 'transfer' ? 'โอนเงิน' : d.paymentMethod === 'credit' ? 'เครดิต' : 'เงินสด',
-    d.receivedBy || '',
-    d.refundedAt || '',
-    d.refundedBy || '',
-    d.refundReason || '',
-    d.notes || '',
-    d.slipPhotoUrl || '',
-  ];
-  if (d.sheetsRowIndex) {
-    await gasRequest(spreadsheetId, 'updateRow', DEPOSITS_TAB_NAME, d.sheetsRowIndex, rowData);
-  } else {
-    // Find row by id
-    const existing = await fetchDepositsFromSheet(spreadsheetId, { forceSheets: true });
-    const found = existing.find((x) => x.id === d.id);
-    if (found && found.sheetsRowIndex) {
-      await gasRequest(spreadsheetId, 'updateRow', DEPOSITS_TAB_NAME, found.sheetsRowIndex, rowData);
-    } else {
-      await gasRequest(spreadsheetId, 'appendRow', DEPOSITS_TAB_NAME, undefined, rowData);
-    }
-  }
 };
 
 export const fetchCheckInsFromSheet = async (
@@ -4357,22 +4288,6 @@ export const updateOnlinePlanRowsInSheet = async (
     totalUpdated += await updateDeliveryPlanRowsInSingleTab(spreadsheetId, rowsForTab, tab);
   }
   return totalUpdated;
-};
-
-/**
- * Fetches Sales Motocycle orders from BOTH `OnlineDeliveryPlan` and `SalesDeliveryPlan`
- * and reconstructs them as full `Order` records so >= 400-pack Motocycle orders stay visible everywhere.
- */
-export const fetchSalesMotocycleOrdersFromOnlineSheet = async (
-  onlineOpsSpreadsheetId: string,
-  products: Product[] = [],
-  staffList: StaffUser[] = []
-): Promise<Order[]> => {
-  const targetId = extractSheetId(onlineOpsSpreadsheetId);
-  const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
-  if (!targetId && !useSupabase) return [];
-  const planRows = await fetchAllDeliveryPlansFromSheet(targetId);
-  return buildSalesOrdersFromOnlineDeliveryPlanRows(planRows, products, staffList);
 };
 
 /**
@@ -6125,61 +6040,6 @@ export const fetchPartnerDepositDataFromSheet = async (
   };
 };
 
-const buildPartnerDepositVehicleRow = (v: PartnerDepositVehicle): any[] => [
-  v.vehicleId,
-  v.licensePlate,
-  v.driverName,
-  formatPhoneForGoogleSheets(v.phone),
-  formatSheetsTextCell(v.startDate),
-  Number(v.monthlyDeduction) || 0,
-  Number(v.targetAmount) || 0,
-  v.status,
-  v.notes || '',
-  v.fleetVehicleId || '',
-];
-
-export const appendPartnerDepositVehicleToSheet = async (
-  spreadsheetId: string,
-  vehicle: PartnerDepositVehicle
-): Promise<void> => {
-  if (await isSupabaseLogisticsPrimaryActive()) {
-    await upsertPartnerDepositVehicleToSupabase(vehicle);
-    return;
-  }
-  await gasRequest(
-    spreadsheetId,
-    'appendRow',
-    PARTNER_DEPOSIT_VEHICLES_TAB_NAME,
-    undefined,
-    buildPartnerDepositVehicleRow(vehicle)
-  );
-};
-
-export const updatePartnerDepositVehicleInSheet = async (
-  spreadsheetId: string,
-  vehicle: PartnerDepositVehicle
-): Promise<void> => {
-  if (await isSupabaseLogisticsPrimaryActive()) {
-    await upsertPartnerDepositVehicleToSupabase(vehicle);
-    return;
-  }
-  const rowData = buildPartnerDepositVehicleRow(vehicle);
-  const res = await gasRequest(spreadsheetId, 'getData', PARTNER_DEPOSIT_VEHICLES_TAB_NAME);
-  const rows: any[][] = res?.values || [];
-  let foundRowIndex: number | null = null;
-  for (let i = 1; i < rows.length; i++) {
-    if (String(rows[i]?.[0] ?? '').trim() === vehicle.vehicleId) {
-      foundRowIndex = i + 1;
-      break;
-    }
-  }
-  if (foundRowIndex) {
-    await gasRequest(spreadsheetId, 'updateRow', PARTNER_DEPOSIT_VEHICLES_TAB_NAME, foundRowIndex, rowData);
-  } else {
-    await gasRequest(spreadsheetId, 'appendRow', PARTNER_DEPOSIT_VEHICLES_TAB_NAME, undefined, rowData);
-  }
-};
-
 export const deletePartnerDepositHistoryForVehicleFromSheet = async (
   spreadsheetId: string,
   depositCode: string
@@ -6208,18 +6068,6 @@ export const deletePartnerDepositHistoryForVehicleFromSheet = async (
 
   await deleteMatchingRows(PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME, 1);
   await deleteMatchingRows(PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME, 1);
-};
-
-export const deletePartnerDepositVehicleFromSheet = async (
-  spreadsheetId: string,
-  vehicleId: string
-): Promise<void> => {
-  if (await isSupabaseLogisticsPrimaryActive()) {
-    await deletePartnerDepositVehicleFromSupabase(vehicleId);
-    await deletePartnerDepositHistoryForVehicleFromSupabase(vehicleId);
-    return;
-  }
-  await deletePartnerDepositHistoryForVehicleFromSheet(spreadsheetId, vehicleId);
 };
 
 export const appendPartnerDepositDeductionToSheet = async (
@@ -8817,12 +8665,27 @@ function parseDriverDailyExpenseLogRows(values: any[][]): DriverDailyExpenseLogR
             qty350ml: toNum(item?.qty350ml),
             qty600ml: toNum(item?.qty600ml),
             qty1500ml: toNum(item?.qty1500ml),
+            ...(item?.startMileagePhoto
+              ? { startMileagePhoto: String(item.startMileagePhoto).trim() }
+              : {}),
+            ...(item?.endMileagePhoto
+              ? { endMileagePhoto: String(item.endMileagePhoto).trim() }
+              : {}),
+            ...(item?.startRecordedAt
+              ? { startRecordedAt: String(item.startRecordedAt).trim() }
+              : {}),
+            ...(item?.endRecordedAt
+              ? { endRecordedAt: String(item.endRecordedAt).trim() }
+              : {}),
           }));
         }
       } catch {
         deliveryRows = [];
       }
     }
+
+    const rowWithStartPhoto = deliveryRows.find((dr) => dr.startMileagePhoto);
+    const rowWithEndPhoto = deliveryRows.find((dr) => dr.endMileagePhoto);
 
     results.push({
       logId: logId || `DDL-${rawDate}-${i}`,
@@ -8848,6 +8711,10 @@ function parseDriverDailyExpenseLogRows(values: any[][]): DriverDailyExpenseLogR
       otherExpense: toNum(row[20]),
       totalExpenseAmount: toNum(row[21]),
       deliveryRows,
+      startMileagePhoto: rowWithStartPhoto?.startMileagePhoto,
+      endMileagePhoto: rowWithEndPhoto?.endMileagePhoto,
+      startMileageRecordedAt: rowWithStartPhoto?.startRecordedAt,
+      endMileageRecordedAt: rowWithEndPhoto?.endRecordedAt,
       updatedAt: toStr(row[23]),
       updatedBy: toStr(row[24]),
       sheetsRowIndex: i + 1,

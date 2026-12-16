@@ -1,5 +1,6 @@
 import { HiredTransferSlip } from '../types';
 import { getDriveImageDisplayUrl } from './googleDrive';
+import { escapeHtml } from '../utils/commonHelpers';
 
 export interface PrintTransferSlipsParams {
   slips: HiredTransferSlip[];
@@ -10,15 +11,6 @@ export interface PrintTransferSlipsParams {
 
 const FONT_LINK_TAG =
   '<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@500;600;700&family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">';
-
-function escapeHtml(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 export function normalizeWorkDateIso(rawDate?: string): string {
   const clean = String(rawDate || '').replace(/^'+/, '').trim();

@@ -485,11 +485,35 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       },
     });
   } catch (err: any) {
-    console.error('Vercel maintenance quote OCR error:', err);
+    console.error('Gemini Maintenance Quote OCR error:', err);
+    const errMsg = String(err?.message || '');
+    const upperMsg = errMsg.toUpperCase();
+    if (upperMsg.includes('RESOURCE_EXHAUSTED') || err?.status === 429) {
+      return sendJson(res, 429, {
+        success: false,
+        retryable: true,
+        error: 'โควต้าการใช้งาน AI เต็มชั่วคราว (429) กรุณารอสักครู่แล้วลองใหม่อีกครั้ง',
+      });
+    }
+    if (
+      upperMsg.includes('UNAVAILABLE') ||
+      upperMsg.includes('HIGH DEMAND') ||
+      upperMsg.includes('OVERLOADED') ||
+      err?.status === 503
+    ) {
+      return sendJson(res, 503, {
+        success: false,
+        retryable: true,
+        error: 'ระบบ AI กำลังมีผู้ใช้งานหนาแน่นชั่วคราว (503) กรุณารอสักครู่แล้วกด "ลองสแกนใหม่"',
+      });
+    }
     return sendJson(res, 500, {
       success: false,
       retryable: true,
-      error: 'เกิดข้อผิดพลาดในการอ่านใบเสนอซ่อมด้วย AI กรุณาลองใหม่อีกครั้ง',
+      error:
+        errMsg && !errMsg.trim().startsWith('{')
+          ? errMsg
+          : 'เกิดข้อผิดพลาดในการอ่านใบเสนอซ่อมด้วย AI กรุณาลองใหม่อีกครั้ง',
     });
   }
 }

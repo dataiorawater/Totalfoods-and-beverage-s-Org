@@ -21,6 +21,15 @@ import {
   normalizeCustomerNameKey,
   normalizeCustomerPhoneKey,
 } from '../utils/customerDuplicateUtils';
+import {
+  getTodayBangkokYmd,
+  isMissingTableError,
+  toSafeDateYmd,
+  toSafeIso,
+  toSafeNumber,
+  toSafeOptionalNumber,
+  toSafeUrl,
+} from '../utils/supabaseHelpers';
 
 export type SalesTableKey =
   | 'sales_orders'
@@ -82,22 +91,42 @@ export interface SupabaseSalesReadyState {
 }
 
 const SALES_ACTIVATED_STORAGE_KEY = 'iora_supabase_sales_activated';
-const READY_CACHE_TTL_MS = 5 * 60_000;
+const SALES_PRIMARY_SESSION_CACHE_KEY = 'iora_sb_sales_primary_ok_v1';
+const READY_CACHE_TTL_MS = 6 * 60 * 60_000; // 6 hours — migration modal uses forceRefresh=true
 let cachedSalesReady: SupabaseSalesReadyState | null = null;
+let cachedSalesPrimaryOkTs = 0;
 let inFlightSalesCheck: Promise<SupabaseSalesReadyState> | null = null;
+let inFlightSalesPrimaryProbe: Promise<boolean> | null = null;
 
-function isMissingTableError(err: unknown): boolean {
-  if (!err) return false;
-  const obj = err as { code?: string; message?: string; details?: string };
-  const code = String(obj.code || '');
-  const msg = `${obj.message || ''} ${obj.details || ''}`.toLowerCase();
-  return (
-    code === '42P01' ||
-    code === 'PGRST205' ||
-    code === 'PGRST202' ||
-    msg.includes('does not exist') ||
-    msg.includes('could not find the table')
-  );
+function readSalesPrimarySessionCache(): boolean {
+  if (cachedSalesPrimaryOkTs > 0 && Date.now() - cachedSalesPrimaryOkTs < READY_CACHE_TTL_MS) {
+    return true;
+  }
+  try {
+    if (typeof sessionStorage === 'undefined') return false;
+    const raw = sessionStorage.getItem(SALES_PRIMARY_SESSION_CACHE_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (Number.isFinite(ts) && Date.now() - ts < READY_CACHE_TTL_MS) {
+      cachedSalesPrimaryOkTs = ts;
+      return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
+function writeSalesPrimarySessionCache(): void {
+  const now = Date.now();
+  cachedSalesPrimaryOkTs = now;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(SALES_PRIMARY_SESSION_CACHE_KEY, String(now));
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function emptyCounts(): Record<SalesTableKey, number> {
@@ -131,7 +160,16 @@ export function markSupabaseSalesActivated(): void {
 
 export function resetSupabaseSalesReadyCache(): void {
   cachedSalesReady = null;
+  cachedSalesPrimaryOkTs = 0;
   inFlightSalesCheck = null;
+  inFlightSalesPrimaryProbe = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(SALES_PRIMARY_SESSION_CACHE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export async function checkSupabaseSalesReady(
@@ -215,6 +253,9 @@ export async function checkSupabaseSalesReady(
     };
 
     cachedSalesReady = result;
+    if (result.activePrimary) {
+      writeSalesPrimarySessionCache();
+    }
     return result;
   };
 
@@ -226,68 +267,39 @@ export async function checkSupabaseSalesReady(
 }
 
 export async function isSupabaseSalesPrimaryActive(): Promise<boolean> {
-  const state = await checkSupabaseSalesReady(false);
-  return state.activePrimary;
+  if (!isSupabaseConfigured) return false;
+  if (readSalesPrimarySessionCache()) return true;
+  if (cachedSalesReady && Date.now() - cachedSalesReady.checkedAt < READY_CACHE_TTL_MS) {
+    return cachedSalesReady.activePrimary;
+  }
+  if (inFlightSalesPrimaryProbe) return inFlightSalesPrimaryProbe;
+
+  const probe = async (): Promise<boolean> => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return false;
+    try {
+      // Lightweight 1-row probe (avoids 5 parallel count:'exact' full-table scans)
+      const { data, error } = await supabase.from('sales_orders').select('order_number').limit(1);
+      if (!error && ((Array.isArray(data) && data.length > 0) || isActivatedFlagSet())) {
+        writeSalesPrimarySessionCache();
+        return true;
+      }
+    } catch {
+      // Fallback to full check below
+    }
+    const state = await checkSupabaseSalesReady(false);
+    return state.activePrimary;
+  };
+
+  inFlightSalesPrimaryProbe = probe().finally(() => {
+    inFlightSalesPrimaryProbe = null;
+  });
+  return inFlightSalesPrimaryProbe;
 }
 
 /* ============================================================================
  * Shared Sanitizers
  * ========================================================================== */
-
-function toSafeIso(value?: string | null): string | null {
-  const raw = String(value || '').trim();
-  if (!raw) return null;
-  const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return parsed.toISOString();
-}
-
-function getTodayBangkokYmd(): string {
-  const bkk = new Date(Date.now() + 7 * 60 * 60 * 1000);
-  const y = bkk.getUTCFullYear();
-  const m = String(bkk.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(bkk.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function toSafeDateYmd(value?: string | null): string {
-  const raw = String(value || '').trim();
-  const direct = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (direct) return `${direct[1]}-${direct[2]}-${direct[3]}`;
-  const dmy = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-  if (dmy) {
-    let year = Number(dmy[3]);
-    if (year > 2400) year -= 543;
-    return `${year}-${String(Number(dmy[2])).padStart(2, '0')}-${String(Number(dmy[1])).padStart(2, '0')}`;
-  }
-  const parsed = new Date(raw);
-  if (!Number.isNaN(parsed.getTime())) {
-    const bkk = new Date(parsed.getTime() + 7 * 60 * 60 * 1000);
-    return `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(bkk.getUTCDate()).padStart(2, '0')}`;
-  }
-  return getTodayBangkokYmd();
-}
-
-function toSafeNumber(value: unknown, fallback = 0): number {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function toSafeOptionalNumber(value: unknown): number | null {
-  if (value === undefined || value === null || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-function toSafeUrl(value?: string | null): string {
-  const raw = String(value || '').trim();
-  if (!raw) return '';
-  const lower = raw.toLowerCase();
-  if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
-    return '';
-  }
-  return raw;
-}
 
 function toSafePaymentMethod(value?: string | null): 'cash' | 'transfer' | 'credit' {
   const v = String(value || '').trim().toLowerCase();

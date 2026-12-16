@@ -17,6 +17,7 @@ import {
   type OnlinePostalRouteMapping,
 } from '../utils/onlineOrderCsv';
 import type { ShopeeTaxInvoiceItem, ShopeeTaxInvoiceRecord } from '../utils/shopeeTaxInvoice';
+import { isMissingTableError, toSafeNumber } from '../utils/supabaseHelpers';
 
 /* ============================================================================
  * Total_DB_Online -> Supabase Service Layer (8 Tables + Multiplexed Realtime)
@@ -124,11 +125,48 @@ export interface SupabaseOnlineOpsReadyState {
 }
 
 const ACTIVATION_FLAG_KEY = 'iora_supabase_online_ops_activated_v1';
-const READY_CACHE_TTL_MS = 5 * 60_000;
+const ONLINE_OPS_PRIMARY_SESSION_CACHE_KEY = 'iora_sb_online_ops_primary_ok_v1';
+const READY_CACHE_TTL_MS = 6 * 60 * 60_000; // 6 hours — migration modal uses forceRefresh=true
 
 let cachedReadyState: SupabaseOnlineOpsReadyState | null = null;
 let cachedReadyTs = 0;
+let cachedOnlineOpsPrimaryOkTs = 0;
 let inFlightOnlineOpsCheck: Promise<SupabaseOnlineOpsReadyState> | null = null;
+let inFlightOnlineOpsPrimaryProbe: Promise<boolean> | null = null;
+
+function readOnlineOpsPrimarySessionCache(): boolean {
+  if (
+    cachedOnlineOpsPrimaryOkTs > 0 &&
+    Date.now() - cachedOnlineOpsPrimaryOkTs < READY_CACHE_TTL_MS
+  ) {
+    return true;
+  }
+  try {
+    if (typeof sessionStorage === 'undefined') return false;
+    const raw = sessionStorage.getItem(ONLINE_OPS_PRIMARY_SESSION_CACHE_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (Number.isFinite(ts) && Date.now() - ts < READY_CACHE_TTL_MS) {
+      cachedOnlineOpsPrimaryOkTs = ts;
+      return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
+function writeOnlineOpsPrimarySessionCache(): void {
+  const now = Date.now();
+  cachedOnlineOpsPrimaryOkTs = now;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(ONLINE_OPS_PRIMARY_SESSION_CACHE_KEY, String(now));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function makeEmptyCounts(): Record<OnlineOpsTableKey, number> {
   return {
@@ -165,17 +203,21 @@ export function markSupabaseOnlineOpsActivated(): void {
 export function resetSupabaseOnlineOpsReadyCache(): void {
   cachedReadyState = null;
   cachedReadyTs = 0;
+  cachedOnlineOpsPrimaryOkTs = 0;
   inFlightOnlineOpsCheck = null;
+  inFlightOnlineOpsPrimaryProbe = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(ONLINE_OPS_PRIMARY_SESSION_CACHE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function toSafeText(value: unknown, maxLen = 1000): string {
   const s = String(value ?? '').trim();
   return s.length > maxLen ? s.slice(0, maxLen) : s;
-}
-
-function toSafeNumber(value: unknown, fallback = 0): number {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
 }
 
 function toSafeInt(value: unknown, fallback = 0): number {
@@ -241,18 +283,6 @@ function normalizeCaseStatus(raw: unknown): OnlineCustomerCaseStatus | '' {
     return s;
   }
   return '';
-}
-
-function isMissingTableError(error: any): boolean {
-  const code = String(error?.code || '');
-  const msg = String(error?.message || '').toLowerCase();
-  return (
-    code === '42P01' ||
-    code === 'PGRST205' ||
-    msg.includes('does not exist') ||
-    msg.includes('could not find the table') ||
-    msg.includes('schema cache')
-  );
 }
 
 /* ============================================================================
@@ -349,6 +379,9 @@ export async function checkSupabaseOnlineOpsReady(
     };
     cachedReadyState = res;
     cachedReadyTs = Date.now();
+    if (res.activePrimary) {
+      writeOnlineOpsPrimarySessionCache();
+    }
     return res;
   };
 
@@ -359,8 +392,34 @@ export async function checkSupabaseOnlineOpsReady(
 }
 
 export async function isSupabaseOnlineOpsPrimaryActive(): Promise<boolean> {
-  const st = await checkSupabaseOnlineOpsReady(false);
-  return st.activePrimary;
+  if (!isSupabaseConfigured) return false;
+  if (readOnlineOpsPrimarySessionCache()) return true;
+  if (cachedReadyState && Date.now() - cachedReadyTs < READY_CACHE_TTL_MS) {
+    return cachedReadyState.activePrimary;
+  }
+  if (inFlightOnlineOpsPrimaryProbe) return inFlightOnlineOpsPrimaryProbe;
+
+  const probe = async (): Promise<boolean> => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return false;
+    try {
+      // Lightweight 1-row probe (avoids 8 parallel count:'exact' full-table scans)
+      const { data, error } = await supabase.from('online_delivery_plan').select('id').limit(1);
+      if (!error && ((Array.isArray(data) && data.length > 0) || readActivationFlag())) {
+        writeOnlineOpsPrimarySessionCache();
+        return true;
+      }
+    } catch {
+      // Fallback to full check below
+    }
+    const st = await checkSupabaseOnlineOpsReady(false);
+    return st.activePrimary;
+  };
+
+  inFlightOnlineOpsPrimaryProbe = probe().finally(() => {
+    inFlightOnlineOpsPrimaryProbe = null;
+  });
+  return inFlightOnlineOpsPrimaryProbe;
 }
 
 /* ============================================================================
@@ -1405,7 +1464,14 @@ export function mapRowToDriverDailyExpenseLog(
     qty350ml: Math.max(0, toSafeInt(dr?.qty350ml, 0)),
     qty600ml: Math.max(0, toSafeInt(dr?.qty600ml, 0)),
     qty1500ml: Math.max(0, toSafeInt(dr?.qty1500ml, 0)),
+    ...(dr?.startMileagePhoto ? { startMileagePhoto: toSafeText(dr.startMileagePhoto, 1200) } : {}),
+    ...(dr?.endMileagePhoto ? { endMileagePhoto: toSafeText(dr.endMileagePhoto, 1200) } : {}),
+    ...(dr?.startRecordedAt ? { startRecordedAt: toSafeText(dr.startRecordedAt, 80) } : {}),
+    ...(dr?.endRecordedAt ? { endRecordedAt: toSafeText(dr.endRecordedAt, 80) } : {}),
   }));
+
+  const rowWithStartPhoto = deliveryRows.find((dr) => dr.startMileagePhoto);
+  const rowWithEndPhoto = deliveryRows.find((dr) => dr.endMileagePhoto);
 
   return {
     logId: toSafeText(row.log_id, 160),
@@ -1431,6 +1497,14 @@ export function mapRowToDriverDailyExpenseLog(
     otherExpense: toSafeNumber(row.other_expense, 0),
     totalExpenseAmount: toSafeNumber(row.total_expense_amount, 0),
     deliveryRows,
+    startMileagePhoto:
+      toSafeText(row.start_mileage_photo, 1200) || rowWithStartPhoto?.startMileagePhoto || undefined,
+    endMileagePhoto:
+      toSafeText(row.end_mileage_photo, 1200) || rowWithEndPhoto?.endMileagePhoto || undefined,
+    startMileageRecordedAt:
+      toSafeText(row.start_mileage_recorded_at, 80) || rowWithStartPhoto?.startRecordedAt || undefined,
+    endMileageRecordedAt:
+      toSafeText(row.end_mileage_recorded_at, 80) || rowWithEndPhoto?.endRecordedAt || undefined,
     updatedAt: toSafeText(row.updated_at, 80),
     updatedBy: toSafeText(row.updated_by, 160),
     sheetsRowIndex: idx + 2,

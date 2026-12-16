@@ -12,6 +12,7 @@ import {
   MapPin,
   Navigation,
   Wallet,
+  Gauge,
   X,
   ShieldCheck,
   CircleDollarSign,
@@ -45,6 +46,7 @@ export type NavTabId =
   | 'dashboard'
   | 'customers'
   | 'checkin'
+  | 'sales_mileage'
   | 'expenses'
   | 'users'
   | 'routes'
@@ -263,6 +265,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         icon: MapPin,
         title: 'เช็คอินร้านค้า',
         label: 'เช็คอินร้านค้า',
+      },
+      {
+        key: 'sales_mileage',
+        sidebarId: 'sidebar-tab-sales-mileage',
+        tab: 'sales_mileage',
+        icon: Gauge,
+        title: 'บันทึกเลขไมล์',
+        label: 'บันทึกเลขไมล์',
       },
       {
         key: 'expenses',

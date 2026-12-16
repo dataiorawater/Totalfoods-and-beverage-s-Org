@@ -84,12 +84,12 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
       },
       {
         id: 'expenses',
-        label: 'บันทึกค่าใช้จ่าย',
-        description: 'บันทึกและตรวจสอบบิลค่าน้ำมัน ค่าทางด่วน และเลขไมล์',
+        label: 'บันทึกเลขไมล์ / ค่าใช้จ่าย',
+        description: 'บันทึกเลขไมล์ไป-กลับ และบันทึกค่าใช้จ่ายรายวันของพนักงานขาย',
         viewKey: 'expenses:view',
         actions: [
           { key: 'expenses:view', label: 'ดูรายการ', shortLabel: 'ดู' },
-          { key: 'expenses:create', label: 'บันทึกค่าใช้จ่าย', shortLabel: 'เพิ่ม' },
+          { key: 'expenses:create', label: 'บันทึกข้อมูล', shortLabel: 'เพิ่ม' },
           { key: 'expenses:edit', label: 'แก้ไขรายการ', shortLabel: 'แก้ไข' },
           { key: 'expenses:delete', label: 'ลบรายการ', shortLabel: 'ลบ', tone: 'danger' },
         ],
@@ -1571,30 +1571,6 @@ export function getDataScope(
   return computeEffectiveAccess(user, roles).scopes[scopeKey];
 }
 
-export function isOwnDataScope(
-  user: StaffUser | null | undefined,
-  scopeKey: DataScopeKey,
-  roles?: RoleDefinition[]
-): boolean {
-  return getDataScope(user, scopeKey, roles) === 'own';
-}
-
-export function isTeamDataScope(
-  user: StaffUser | null | undefined,
-  scopeKey: DataScopeKey,
-  roles?: RoleDefinition[]
-): boolean {
-  return getDataScope(user, scopeKey, roles) === 'team';
-}
-
-export function isRestrictedDataScope(
-  user: StaffUser | null | undefined,
-  scopeKey: DataScopeKey,
-  roles?: RoleDefinition[]
-): boolean {
-  return getDataScope(user, scopeKey, roles) !== 'all';
-}
-
 export function isMotorcycleSalesRole(roleId?: string | null): boolean {
   const clean = String(roleId || '').trim().toLowerCase();
   return clean === 'sales_motorcycle' || clean === 'supervisor_motorcycle';
@@ -1608,15 +1584,6 @@ export function isPreorderSalesRole(roleId?: string | null): boolean {
 export function isTeamSupervisorRole(roleId?: string | null): boolean {
   const clean = String(roleId || '').trim().toLowerCase();
   return clean === 'supervisor_preorder' || clean === 'supervisor_motorcycle';
-}
-
-/**
- * Mobile navigation now exclusively uses the slide-out sidebar drawer across all roles.
- */
-export function shouldShowMobileBottomNav(
-  _userOrRole?: Pick<StaffUser, 'role' | 'secondaryRoles'> | string | null
-): boolean {
-  return false;
 }
 
 export function getUserSalesDivision(
@@ -1887,6 +1854,7 @@ export type AppNavTabId =
   | 'dashboard'
   | 'customers'
   | 'checkin'
+  | 'sales_mileage'
   | 'expenses'
   | 'users'
   | 'routes'
@@ -1921,6 +1889,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   new_order: 'orders:create',
   customers: 'customers:view',
   checkin: 'checkin:view',
+  sales_mileage: 'expenses:view',
   expenses: 'expenses:view',
   logistics_dashboard: 'logistics_dashboard:view',
   logistics: 'logistics:view',
@@ -1965,6 +1934,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'logistics',
   'customers',
   'checkin',
+  'sales_mileage',
   'expenses',
   'deposits',
   'hired_vehicles',

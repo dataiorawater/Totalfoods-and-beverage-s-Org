@@ -144,18 +144,32 @@ export interface SupabaseAuditReadyState {
   error?: string;
 }
 
-export async function checkSupabaseAuditLogsReady(): Promise<SupabaseAuditReadyState> {
+const AUDIT_READY_CACHE_TTL_MS = 30 * 60_000;
+let cachedAuditReady: { state: SupabaseAuditReadyState; ts: number } | null = null;
+
+export async function checkSupabaseAuditLogsReady(
+  forceRefresh = false
+): Promise<SupabaseAuditReadyState> {
   const supabase = getSupabaseClient();
   if (!supabase || !isSupabaseConfigured) {
     return { configured: false, ready: false, missingTable: false };
   }
-  const { error } = await supabase
-    .from(AUDIT_LOGS_TABLE)
-    .select('log_id', { head: true, count: 'exact' })
-    .limit(1);
+  if (
+    !forceRefresh &&
+    cachedAuditReady &&
+    cachedAuditReady.state.ready &&
+    Date.now() - cachedAuditReady.ts < AUDIT_READY_CACHE_TTL_MS
+  ) {
+    return cachedAuditReady.state;
+  }
+
+  // Lightweight 1-row existence check (avoids count:'exact' full-table scan)
+  const { error } = await supabase.from(AUDIT_LOGS_TABLE).select('log_id').limit(1);
 
   if (!error) {
-    return { configured: true, ready: true, missingTable: false };
+    const state: SupabaseAuditReadyState = { configured: true, ready: true, missingTable: false };
+    cachedAuditReady = { state, ts: Date.now() };
+    return state;
   }
   if (isMissingAuditLogsTableError(error)) {
     return {
@@ -234,7 +248,7 @@ export async function fetchAuditLogsFromSupabase(
     return { entries: [], hasMore: false };
   }
 
-  const limit = Math.min(Math.max(Number(params.limit) || 500, 50), 2000);
+  const limit = Math.min(Math.max(Number(params.limit) || 300, 50), 1000);
   let query = supabase
     .from(AUDIT_LOGS_TABLE)
     .select('*')
@@ -290,17 +304,28 @@ export async function fetchAuditLogsFromSupabase(
   };
 }
 
-export async function listAuditLogMonthsFromSupabase(): Promise<string[]> {
+const AUDIT_MONTHS_CACHE_TTL_MS = 10 * 60_000;
+let cachedAuditMonths: { months: string[]; ts: number } | null = null;
+
+export async function listAuditLogMonthsFromSupabase(forceRefresh = false): Promise<string[]> {
   const supabase = getSupabaseClient();
   if (!supabase || !isSupabaseConfigured) return [];
+
+  if (
+    !forceRefresh &&
+    cachedAuditMonths &&
+    Date.now() - cachedAuditMonths.ts < AUDIT_MONTHS_CACHE_TTL_MS
+  ) {
+    return cachedAuditMonths.months;
+  }
 
   const { data, error } = await supabase
     .from(AUDIT_LOGS_TABLE)
     .select('month_key')
     .order('month_key', { ascending: false })
-    .limit(2000);
+    .limit(500);
 
-  if (error || !data) return [];
+  if (error || !data) return cachedAuditMonths?.months || [];
   const monthSet = new Set<string>();
   for (const row of data as Array<{ month_key?: string }>) {
     const mk = String(row.month_key || '').trim();
@@ -308,7 +333,9 @@ export async function listAuditLogMonthsFromSupabase(): Promise<string[]> {
       monthSet.add(mk);
     }
   }
-  return Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+  const months = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+  cachedAuditMonths = { months, ts: Date.now() };
+  return months;
 }
 
 export interface SixMonthRetentionSummary {

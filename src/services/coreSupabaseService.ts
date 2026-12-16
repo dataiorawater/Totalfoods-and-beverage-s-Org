@@ -22,6 +22,7 @@ import {
   parseActiveSessionTokens,
   removeActiveSessionToken,
 } from '../utils/dailySession';
+import { toSafeDateYmd, toSafeIso } from '../utils/supabaseHelpers';
 
 export type CoreTableKey =
   | 'staff_roles'
@@ -119,6 +120,7 @@ export interface SupabaseCoreSharedConfig {
   publicTrackingBaseUrl?: string;
   onlineUnavailableVehiclesByDateJson?: string;
   salesUnavailableVehiclesByDateJson?: string;
+  requireDriverDailyMileage?: boolean;
   updatedAt?: string;
 }
 
@@ -134,9 +136,43 @@ export interface SupabaseCoreReadyState {
   error?: string;
 }
 
-const READY_CACHE_TTL_MS = 5 * 60_000;
+const READY_CACHE_TTL_MS = 6 * 60 * 60_000; // 6 hours — migration modal uses forceRefresh=true
+const CORE_PRIMARY_SESSION_CACHE_KEY = 'iora_sb_core_primary_ok_v1';
 let cachedCoreReady: SupabaseCoreReadyState | null = null;
+let cachedCorePrimaryOkTs = 0;
 let inFlightCoreCheck: Promise<SupabaseCoreReadyState> | null = null;
+let inFlightCorePrimaryProbe: Promise<boolean> | null = null;
+
+function readCorePrimarySessionCache(): boolean {
+  if (cachedCorePrimaryOkTs > 0 && Date.now() - cachedCorePrimaryOkTs < READY_CACHE_TTL_MS) {
+    return true;
+  }
+  try {
+    if (typeof sessionStorage === 'undefined') return false;
+    const raw = sessionStorage.getItem(CORE_PRIMARY_SESSION_CACHE_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (Number.isFinite(ts) && Date.now() - ts < READY_CACHE_TTL_MS) {
+      cachedCorePrimaryOkTs = ts;
+      return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
+function writeCorePrimarySessionCache(): void {
+  const now = Date.now();
+  cachedCorePrimaryOkTs = now;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(CORE_PRIMARY_SESSION_CACHE_KEY, String(now));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function isMissingTableOrRpcError(err: unknown): boolean {
   if (!err) return false;
@@ -168,7 +204,16 @@ function emptyCounts(): Record<CoreTableKey, number> {
 
 export function resetSupabaseCoreReadyCache(): void {
   cachedCoreReady = null;
+  cachedCorePrimaryOkTs = 0;
   inFlightCoreCheck = null;
+  inFlightCorePrimaryProbe = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(CORE_PRIMARY_SESSION_CACHE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export async function checkSupabaseCoreReady(
@@ -245,6 +290,9 @@ export async function checkSupabaseCoreReady(
       error: firstOtherError || undefined,
     };
     cachedCoreReady = state;
+    if (state.activePrimary) {
+      writeCorePrimarySessionCache();
+    }
     return state;
   };
 
@@ -256,32 +304,33 @@ export async function checkSupabaseCoreReady(
 
 export async function isSupabaseCorePrimaryActive(): Promise<boolean> {
   if (!isSupabaseConfigured) return false;
-  const state = await checkSupabaseCoreReady(false);
-  return state.activePrimary;
-}
-
-function toSafeIso(raw?: string | null): string | null {
-  const s = String(raw || '').trim();
-  if (!s) return null;
-  const d = new Date(s);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
-}
-
-function toSafeDateYmd(raw?: string | null): string {
-  const s = String(raw || '').trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const d = new Date(s);
-  if (!Number.isNaN(d.getTime())) {
-    const bkk = new Date(d.getTime() + 7 * 60 * 60 * 1000);
-    return `${bkk.getUTCFullYear()}-${String(bkk.getUTCMonth() + 1).padStart(2, '0')}-${String(
-      bkk.getUTCDate()
-    ).padStart(2, '0')}`;
+  if (readCorePrimarySessionCache()) return true;
+  if (cachedCoreReady && Date.now() - cachedCoreReady.checkedAt < READY_CACHE_TTL_MS) {
+    return cachedCoreReady.activePrimary;
   }
-  const nowBkk = new Date(Date.now() + 7 * 60 * 60 * 1000);
-  return `${nowBkk.getUTCFullYear()}-${String(nowBkk.getUTCMonth() + 1).padStart(2, '0')}-${String(
-    nowBkk.getUTCDate()
-  ).padStart(2, '0')}`;
+  if (inFlightCorePrimaryProbe) return inFlightCorePrimaryProbe;
+
+  const probe = async (): Promise<boolean> => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return false;
+    try {
+      // Lightweight 1-row probe (avoids 8 parallel count:'exact' full-table scans)
+      const { data, error } = await supabase.from('staff_users').select('id').limit(1);
+      if (!error && Array.isArray(data) && data.length > 0) {
+        writeCorePrimarySessionCache();
+        return true;
+      }
+    } catch {
+      // Fallback to full check below
+    }
+    const state = await checkSupabaseCoreReady(false);
+    return state.activePrimary;
+  };
+
+  inFlightCorePrimaryProbe = probe().finally(() => {
+    inFlightCorePrimaryProbe = null;
+  });
+  return inFlightCorePrimaryProbe;
 }
 
 function mapRowToStaffUser(row: Record<string, any>): StaffUser {
@@ -425,6 +474,27 @@ export async function fetchUsersFromSupabase(): Promise<StaffUser[]> {
     throw new Error(error.message || 'ไม่สามารถดึงรายชื่อพนักงานจาก Supabase ได้');
   }
   return (data || []).map((row: any) => mapRowToStaffUser(row));
+}
+
+/**
+ * Lightweight single-row, single-column query for durable concurrent-login session verification.
+ * Avoids scanning the entire staff_users table on periodic checks.
+ */
+export async function fetchUserSessionTokenFromSupabase(email: string): Promise<string | null> {
+  const supabase = getSupabaseClient();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!supabase || !cleanEmail) return null;
+
+  const { data, error } = await supabase
+    .from('staff_users')
+    .select('active_session_token')
+    .ilike('email', cleanEmail)
+    .limit(1)
+    .maybeSingle();
+
+  if (error || !data) return null;
+  const token = String((data as { active_session_token?: string | null }).active_session_token || '').trim();
+  return token || null;
 }
 
 export async function upsertUserToSupabase(user: StaffUser): Promise<StaffUser | null> {
@@ -886,6 +956,9 @@ export async function fetchSharedSystemConfigFromSupabase(): Promise<SupabaseCor
     } else if (key === 'salesUnavailableVehiclesByDate') {
       config.salesUnavailableVehiclesByDateJson = value;
       hasAnyKey = true;
+    } else if (key === 'requireDriverDailyMileage') {
+      config.requireDriverDailyMileage = value.toLowerCase() !== 'false';
+      hasAnyKey = true;
     }
 
     if (updatedAt && (!config.updatedAt || updatedAt > config.updatedAt)) {
@@ -969,6 +1042,12 @@ export async function saveSharedSystemConfigToSupabase(
     entries.push({
       key: 'salesUnavailableVehiclesByDate',
       value: String(config.salesUnavailableVehiclesByDateJson || '').trim(),
+    });
+  }
+  if (config.requireDriverDailyMileage !== undefined) {
+    entries.push({
+      key: 'requireDriverDailyMileage',
+      value: config.requireDriverDailyMileage ? 'true' : 'false',
     });
   }
 

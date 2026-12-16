@@ -53,6 +53,7 @@ import {
   mergeShopeeTaxInvoices,
   normalizeShopeeOrderNumber,
 } from '../utils/shopeeTaxInvoice';
+import { getTodayBangkokIso, normalizeMatchToken } from '../utils/commonHelpers';
 
 interface DriverDeliverySummaryViewProps {
   currentUser: StaffUser;
@@ -65,28 +66,11 @@ interface DriverDeliverySummaryViewProps {
   onNavigateToOnlineDelivery?: () => void;
 }
 
-function getTodayBangkokIso(): string {
-  const now = new Date();
-  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-  const bkk = new Date(utc + 7 * 3600000);
-  const y = bkk.getFullYear();
-  const m = String(bkk.getMonth() + 1).padStart(2, '0');
-  const d = String(bkk.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
 function formatThaiShortDate(isoDate: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
   const [y, m, d] = isoDate.split('-').map(Number);
   const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
   return `${d} ${months[(m - 1) % 12]} ${y + 543}`;
-}
-
-function normalizeMatchToken(raw?: string | null): string {
-  return String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ');
 }
 
 function resolvePreviewImageSrc(rawUrl: string): string {
@@ -305,15 +289,33 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
     let active = true;
     let unsubscribe: (() => void) | null = null;
     let timerId: number | null = null;
+    let pendingWhileHidden = false;
 
     const scheduleRefresh = () => {
       if (!active) return;
+      if (document.visibilityState !== 'visible') {
+        pendingWhileHidden = true;
+        return;
+      }
       if (timerId !== null) window.clearTimeout(timerId);
       timerId = window.setTimeout(() => {
         timerId = null;
-        if (active) void loadData(true);
-      }, 650);
+        if (active && document.visibilityState === 'visible') {
+          pendingWhileHidden = false;
+          void loadData(true);
+        } else if (active) {
+          pendingWhileHidden = true;
+        }
+      }, 1800);
     };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && pendingWhileHidden) {
+        pendingWhileHidden = false;
+        void loadData(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
     void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
       if (!active || !isPrimary) return;
@@ -333,6 +335,7 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (timerId !== null) window.clearTimeout(timerId);
       if (unsubscribe) unsubscribe();
     };

@@ -1,5 +1,6 @@
 import type { WarehouseSaleRecord } from '../types';
 import { extractDriveFileId, getDriveImageDisplayUrl } from '../services/googleDrive';
+import { escapeHtml, printHtmlViaHiddenIframe } from './commonHelpers';
 
 const FONT_LINK_TAG =
   '<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@500;600;700&family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">';
@@ -17,15 +18,6 @@ export interface PaymentMethodSummaryRow {
   paymentMethod: string;
   billCount: number;
   totalAmount: number;
-}
-
-function escapeHtml(val: unknown): string {
-  return String(val ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 export function formatThaiFullDate(isoDate: string): string {
@@ -184,77 +176,6 @@ async function waitForDocImages(doc: Document): Promise<void> {
         })
     )
   );
-}
-
-async function printHtmlViaHiddenIframe(html: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const existing = document.getElementById('warehouse-sales-print-iframe');
-    if (existing) existing.remove();
-
-    const iframe = document.createElement('iframe');
-    iframe.id = 'warehouse-sales-print-iframe';
-    iframe.setAttribute('aria-hidden', 'true');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    iframe.style.visibility = 'hidden';
-    document.body.appendChild(iframe);
-
-    const cleanup = () => {
-      if (iframe.parentNode) {
-        iframe.parentNode.removeChild(iframe);
-      }
-    };
-
-    const doc = iframe.contentDocument || iframe.contentWindow?.document;
-    const win = iframe.contentWindow;
-    if (!doc || !win) {
-      cleanup();
-      reject(new Error('ไม่สามารถเปิดหน้าต่างสำหรับสั่งพิมพ์ได้'));
-      return;
-    }
-
-    doc.open();
-    doc.write(html);
-    doc.close();
-
-    const triggerPrint = () => {
-      try {
-        const handleAfterPrint = () => {
-          win.removeEventListener('afterprint', handleAfterPrint);
-          window.setTimeout(cleanup, 300);
-        };
-        win.addEventListener('afterprint', handleAfterPrint);
-        window.setTimeout(cleanup, 60000);
-
-        win.focus();
-        win.print();
-        resolve();
-      } catch (err) {
-        cleanup();
-        try {
-          window.print();
-          resolve();
-        } catch {
-          reject(err);
-        }
-      }
-    };
-
-    const fontWait = doc.fonts?.ready
-      ? Promise.race([
-          doc.fonts.ready,
-          new Promise<void>((r) => window.setTimeout(r, 1500)),
-        ])
-      : Promise.resolve();
-
-    void Promise.all([fontWait, waitForDocImages(doc)]).then(() => {
-      window.setTimeout(triggerPrint, 200);
-    });
-  });
 }
 
 export async function printWarehouseDailySummaryReport(params: {
@@ -775,7 +696,11 @@ export async function printWarehouseDailySummaryReport(params: {
 </body>
 </html>`;
 
-  await printHtmlViaHiddenIframe(html);
+  await printHtmlViaHiddenIframe(html, {
+    iframeId: 'warehouse-sales-print-iframe',
+    beforePrint: waitForDocImages,
+    delayMs: 200,
+  });
 }
 
 export function printWarehouseBillReceipt(bill: WarehouseSaleRecord): void {
@@ -864,5 +789,9 @@ export function printWarehouseBillReceipt(bill: WarehouseSaleRecord): void {
 </body>
 </html>`;
 
-  void printHtmlViaHiddenIframe(html);
+  void printHtmlViaHiddenIframe(html, {
+    iframeId: 'warehouse-sales-print-iframe',
+    beforePrint: waitForDocImages,
+    delayMs: 200,
+  });
 }

@@ -55,7 +55,6 @@ import {
   Inbox,
   Link2,
 } from 'lucide-react';
-import { BrandLogo } from './BrandLogo';
 import {
   DeliveryPlanOrderDetailModal,
   OnlineOrderEditPayload,
@@ -94,7 +93,6 @@ import {
   OnlinePostalRouteMapping,
   PlannedTruckTrip,
   PostalCodeRouteGroup,
-  SAMPLE_ONLINE_CSV_PATH,
   SALES_DELIVERY_MIN_PAID_PACKS,
   SALES_DELIVERY_ROUNDS,
   SALES_NORMAL_ROUND_BUCKET,
@@ -1618,13 +1616,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [taxInvoiceByOrderMap]
   );
 
-  // Load OnlineDeliveryPlan (and optionally mappings/tax/products) from Google Sheets
-  // Supports 'plan_only' mode for 12s auto-poll & post-mutation refreshes (-75% Sheets API reads)
+  const lastPlanSyncTsRef = useRef<number>(0);
+  const pendingRealtimePlanRefreshRef = useRef<boolean>(false);
+  const pendingRealtimeOppositeRefreshRef = useRef<boolean>(false);
+
+  // Load OnlineDeliveryPlan (and optionally mappings/tax/products) from Supabase / Google Sheets
+  // Supports 'plan_only' and skipOppositeTab to minimize redundant full-table reads
   const loadFromGoogleSheets = useCallback(
     async (
       silent = false,
       mode: 'full' | 'plan_only' = 'full',
-      options?: { bypassMutationGuard?: boolean }
+      options?: { bypassMutationGuard?: boolean; skipOppositeTab?: boolean }
     ) => {
       if (!spreadsheetId && !supabaseOnlineOpsActive) return;
       if (isLoadingSheetsRef.current && silent && !options?.bypassMutationGuard) return;
@@ -1638,7 +1640,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         if (mode === 'plan_only') {
           const [planRows, oppositePlanRows] = await Promise.all([
             fetchOnlineDeliveryPlanFromSheet(spreadsheetId, activeSheetTabName),
-            fetchOnlineDeliveryPlanFromSheet(spreadsheetId, oppositeSheetTabName).catch(() => []),
+            options?.skipOppositeTab
+              ? Promise.resolve<OnlineOrderRawRow[] | null>(null)
+              : fetchOnlineDeliveryPlanFromSheet(spreadsheetId, oppositeSheetTabName).catch(() => []),
           ]);
           // Guard against stale background poll overwriting an in-flight or newer optimistic mutation
           if (
@@ -1649,13 +1653,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             return;
           }
           setSheetAllRows(planRows);
-          setOtherSheetOrderNumbers(
-            new Set(
-              oppositePlanRows
-                .map((r) => String(r.orderNumber || '').trim().toUpperCase())
-                .filter(Boolean)
-            )
-          );
+          if (oppositePlanRows !== null) {
+            setOtherSheetOrderNumbers(
+              new Set(
+                oppositePlanRows
+                  .map((r) => String(r.orderNumber || '').trim().toUpperCase())
+                  .filter(Boolean)
+              )
+            );
+          }
         } else {
           const configSheetId = coreSpreadsheetId || spreadsheetId;
           const [
@@ -1731,6 +1737,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             });
           }
         }
+        lastPlanSyncTsRef.current = Date.now();
         setLastSyncedAt(
           new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })
         );
@@ -1784,23 +1791,49 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     let active = true;
     let planTimerId: number | null = null;
     let fullTimerId: number | null = null;
+    const oppositeTableName =
+      oppositeSheetTabName === 'SalesDeliveryPlan' ? 'sales_delivery_plan' : 'online_delivery_plan';
 
-    const schedulePlanRefresh = () => {
+    const schedulePlanRefresh = (oppositeChanged = false) => {
       if (!active) return;
+      if (oppositeChanged) pendingRealtimeOppositeRefreshRef.current = true;
+      if (document.visibilityState !== 'visible') {
+        pendingRealtimePlanRefreshRef.current = true;
+        return;
+      }
       if (planTimerId !== null) window.clearTimeout(planTimerId);
       planTimerId = window.setTimeout(() => {
         planTimerId = null;
-        if (active) void loadFromGoogleSheets(true, 'plan_only');
-      }, 650);
+        if (active && document.visibilityState === 'visible') {
+          const includeOpposite = pendingRealtimeOppositeRefreshRef.current;
+          pendingRealtimePlanRefreshRef.current = false;
+          pendingRealtimeOppositeRefreshRef.current = false;
+          void loadFromGoogleSheets(true, 'plan_only', {
+            skipOppositeTab: !includeOpposite,
+          });
+        } else if (active) {
+          pendingRealtimePlanRefreshRef.current = true;
+        }
+      }, 1800);
     };
 
     const scheduleFullRefresh = () => {
       if (!active) return;
+      if (document.visibilityState !== 'visible') {
+        pendingRealtimePlanRefreshRef.current = true;
+        return;
+      }
       if (fullTimerId !== null) window.clearTimeout(fullTimerId);
       fullTimerId = window.setTimeout(() => {
         fullTimerId = null;
-        if (active) void loadFromGoogleSheets(true, 'full');
-      }, 800);
+        if (active && document.visibilityState === 'visible') {
+          pendingRealtimePlanRefreshRef.current = false;
+          pendingRealtimeOppositeRefreshRef.current = false;
+          void loadFromGoogleSheets(true, 'full');
+        } else if (active) {
+          pendingRealtimePlanRefreshRef.current = true;
+        }
+      }, 2500);
     };
 
     const unsubscribe = subscribeOnlineOpsRealtime({
@@ -1810,7 +1843,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
           table === 'sales_delivery_plan' ||
           table === 'online_delivery_pods'
         ) {
-          schedulePlanRefresh();
+          schedulePlanRefresh(table === oppositeTableName);
         } else if (table === 'online_postal_routes' || table === 'online_tax_invoices') {
           scheduleFullRefresh();
         }
@@ -1823,7 +1856,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       if (fullTimerId !== null) window.clearTimeout(fullTimerId);
       unsubscribe();
     };
-  }, [supabaseOnlineOpsActive, loadFromGoogleSheets]);
+  }, [supabaseOnlineOpsActive, oppositeSheetTabName, loadFromGoogleSheets]);
 
   // Sync base routeAssignments & driverAssignments whenever activeRows or postalMappings change
   // Shallow-equal check prevents cascading auto-planner re-runs on background polls when nothing changed
@@ -2329,25 +2362,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       onShowToast?.('error', 'อ่านไฟล์ Shopee ไม่สำเร็จ', msg);
     } finally {
       setIsLoadingShopeeTaxFile(false);
-    }
-  };
-
-  const handleLoadSampleCsv = async () => {
-    setIsLoadingFile(true);
-    setUploadError(null);
-    try {
-      const response = await fetch(SAMPLE_ONLINE_CSV_PATH);
-      if (!response.ok) throw new Error('ไม่สามารถโหลดไฟล์ตัวอย่าง BigSeller ได้');
-      const buffer = await response.arrayBuffer();
-      await processArrayBuffer(
-        buffer,
-        'Order-SKU-inprocess20260715090107415.csv (ไฟล์ BigSeller จริง)',
-        'sample'
-      );
-    } catch (err: any) {
-      setUploadError(err?.message || 'ไม่สามารถโหลดไฟล์ตัวอย่างได้');
-    } finally {
-      setIsLoadingFile(false);
     }
   };
 
@@ -3004,12 +3018,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     prevUnackedCancelKeysRef.current = currentUnacked;
   }, [urgentCancelledSummary, onShowToast]);
 
-  // Smart Auto-Sync (12s when waiting for urgent cancel ack, 30s idle for incoming Motorcycle Sales orders + visibilitychange)
+  // Smart Auto-Sync: when Supabase Realtime is active, use 5-min safety-net polling only (12s/30s fallback for Google Sheets)
   useEffect(() => {
     if (!canUseSheets) return;
-    const intervalMs = urgentCancelledSummary.unackedCount > 0 ? 12000 : 30000;
+    const intervalMs = supabaseOnlineOpsActive
+      ? 300_000
+      : urgentCancelledSummary.unackedCount > 0
+      ? 12_000
+      : 30_000;
+    const visibilityMinGapMs = supabaseOnlineOpsActive ? 60_000 : 10_000;
 
-    const triggerPoll = () => {
+    const triggerPoll = (fromVisibility = false) => {
       if (document.visibilityState !== 'visible') return;
       if (
         activeMutationCountRef.current > 0 ||
@@ -3024,13 +3043,26 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       ) {
         return;
       }
-      void loadFromGoogleSheets(true, 'plan_only');
+      const hadPendingRealtime = pendingRealtimePlanRefreshRef.current;
+      const includeOpposite = pendingRealtimeOppositeRefreshRef.current;
+      if (
+        fromVisibility &&
+        !hadPendingRealtime &&
+        Date.now() - lastPlanSyncTsRef.current < visibilityMinGapMs
+      ) {
+        return;
+      }
+      pendingRealtimePlanRefreshRef.current = false;
+      pendingRealtimeOppositeRefreshRef.current = false;
+      void loadFromGoogleSheets(true, 'plan_only', {
+        skipOppositeTab: supabaseOnlineOpsActive ? !includeOpposite : false,
+      });
     };
 
-    const timer = window.setInterval(triggerPoll, intervalMs);
+    const timer = window.setInterval(() => triggerPoll(false), intervalMs);
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        triggerPoll();
+        triggerPoll(true);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -3040,6 +3072,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     };
   }, [
     canUseSheets,
+    supabaseOnlineOpsActive,
     urgentCancelledSummary.unackedCount,
     isSyncingInline,
     isSavingToSheets,
@@ -7585,19 +7618,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                 >
                   <Upload className="w-4 h-4" />
                   <span>เลือกไฟล์ BigSeller (.xlsx / .csv)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLoadSampleCsv}
-                  disabled={isLoadingFile}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  {isLoadingFile ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <BrandLogo brand="google-sheets" className="w-4 h-4" />
-                  )}
-                  <span>ทดลองโหลดไฟล์ BigSeller ตัวอย่าง</span>
                 </button>
               </>
             )}

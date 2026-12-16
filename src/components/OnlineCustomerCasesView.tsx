@@ -25,6 +25,7 @@ import {
 } from '../services/hiredTransferSlipPrint';
 import { hasPermission } from '../services/permissions';
 import { computeAuditDiff, logAuditEvent } from '../services/auditLogger';
+import { getTodayBangkokIso } from '../utils/commonHelpers';
 import {
   AlertCircle,
   ArrowRightCircle,
@@ -81,25 +82,6 @@ const CASE_TAB_LABELS: Record<OnlineCustomerCaseTabType, string> = {
 
 function hasCaseStatusColumn(tabType: OnlineCustomerCaseTabType): boolean {
   return tabType === 'pending_fix' || tabType === 'complaint';
-}
-
-function getTodayBangkokIso(): string {
-  try {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Bangkok',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(new Date());
-    const pick = (t: string) => parts.find((p) => p.type === t)?.value || '';
-    const y = pick('year');
-    const m = pick('month').padStart(2, '0');
-    const d = pick('day').padStart(2, '0');
-    if (y && m && d) return `${y}-${m}-${d}`;
-  } catch {
-    // fallback
-  }
-  return new Date().toISOString().slice(0, 10);
 }
 
 function createCaseRecordId(): string {

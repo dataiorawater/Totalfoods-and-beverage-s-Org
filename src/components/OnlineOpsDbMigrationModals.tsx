@@ -43,6 +43,7 @@ import {
   fetchOnlineTaxInvoicesFromSheet,
 } from '../services/googleSheets';
 import { logAuditEvent } from '../services/auditLogger';
+import { copyTextSafe } from '../utils/commonHelpers';
 
 const GROUP_LABELS: Record<OnlineOpsTableGroup, string> = {
   plan: 'แผนจัดส่ง & สายไปรษณีย์ (3 ตาราง)',
@@ -51,31 +52,6 @@ const GROUP_LABELS: Record<OnlineOpsTableGroup, string> = {
 };
 
 const GROUP_ORDER: OnlineOpsTableGroup[] = ['plan', 'driver', 'customer'];
-
-async function copyTextSafe(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below
-  }
-  try {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.left = '-9999px';
-    document.body.appendChild(textarea);
-    textarea.focus();
-    textarea.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(textarea);
-    return ok;
-  } catch {
-    return false;
-  }
-}
 
 /* ============================================================================
  * 1. One-Time SQL Setup Modal for Supabase Online Ops DB (8 Tables + Realtime)

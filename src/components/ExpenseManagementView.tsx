@@ -1,31 +1,24 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { StaffUser, Expense } from '../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Wallet,
-  Plus,
   Calendar,
+  Camera,
+  CheckCircle2,
+  Download,
   FileSpreadsheet,
   Filter,
-  CheckCircle2,
-  X,
-  Download,
-  Camera,
   Gauge,
-  Sparkles,
-  Loader2,
-  Eye,
-  AlertCircle,
-  ArrowRight,
-  Car,
-  Upload,
-  RotateCcw,
   Image as ImageIcon,
+  Loader2,
   Pencil,
+  Plus,
   Trash2,
+  Wallet,
+  X,
 } from 'lucide-react';
+import { Expense, StaffUser } from '../types';
 import { exportExpensesToExcel } from '../services/excelExport';
 import { compressImageFile } from '../utils/geoUtils';
-import { readOdometerFromImage } from '../services/geminiOcr';
+import { getTodayBangkokIso } from '../utils/commonHelpers';
 import {
   getDataScope,
   getUserSalesDivisionsLabel,
@@ -33,6 +26,14 @@ import {
   isOwnerInUserScope,
   matchesStaffRecordIdentity,
 } from '../services/permissions';
+import {
+  SALES_EXPENSE_CATEGORIES,
+  buildSalesDailyCombinedSummary,
+  computeMileageDistance,
+  formatThaiDateLabel,
+  hasMileageData,
+  isSalesExpenseBillRecord,
+} from '../utils/salesMileageUtils';
 
 interface ExpenseManagementViewProps {
   currentUser: StaffUser;
@@ -40,16 +41,9 @@ interface ExpenseManagementViewProps {
   onSaveExpense: (expense: Expense) => Promise<boolean>;
   onUpdateExpense?: (expense: Expense) => Promise<boolean>;
   onDeleteExpense?: (expense: Expense) => void;
+  onNavigateToMileage?: () => void;
   onShowToast: (type: 'success' | 'error', title: string, msg: string) => void;
 }
-
-const EXPENSE_TYPES = [
-  'ค่าน้ำมัน',
-  'ค่าทางด่วน',
-  'ค่าอาหาร',
-  'ค่าที่พัก',
-  'ค่าใช้จ่ายอื่นๆ',
-];
 
 export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
   currentUser,
@@ -57,49 +51,36 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
   onSaveExpense,
   onUpdateExpense,
   onDeleteExpense,
+  onNavigateToMileage,
   onShowToast,
 }) => {
+  const todayIso = getTodayBangkokIso();
+  const currentMonth = todayIso.slice(0, 7);
+
   const [activeTab, setActiveTab] = useState<'list' | 'export'>('list');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
 
-  // Form State
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [expenseType, setExpenseType] = useState(EXPENSE_TYPES[0]);
-  const [amount, setAmount] = useState('');
-  const [note, setNote] = useState('');
-  const [photoDataUrl, setPhotoDataUrl] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // Mileage States (ไมล์ไป & ไมล์กลับ)
-  const [startMileage, setStartMileage] = useState('');
-  const [endMileage, setEndMileage] = useState('');
-  const [startMileagePhoto, setStartMileagePhoto] = useState('');
-  const [endMileagePhoto, setEndMileagePhoto] = useState('');
-  const [isReadingStartMileage, setIsReadingStartMileage] = useState(false);
-  const [isReadingEndMileage, setIsReadingEndMileage] = useState(false);
-  const [startAiNote, setStartAiNote] = useState('');
-  const [endAiNote, setEndAiNote] = useState('');
-  const [startAiDetectedVal, setStartAiDetectedVal] = useState('');
-  const [endAiDetectedVal, setEndAiDetectedVal] = useState('');
-  const [isAutoFilledStart, setIsAutoFilledStart] = useState(false);
-  const [isAutoFilledEnd, setIsAutoFilledEnd] = useState(false);
+  // Daily Expense Form State (streamlined — no mileage clutter, optional receipt photo)
+  const [date, setDate] = useState<string>(todayIso);
+  const [expenseType, setExpenseType] = useState<string>(SALES_EXPENSE_CATEGORIES[0]);
+  const [amount, setAmount] = useState<string>('');
+  const [note, setNote] = useState<string>('');
+  const [photoDataUrl, setPhotoDataUrl] = useState<string>('');
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [isExporting, setIsExporting] = useState<boolean>(false);
 
   // Image zoom modal
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
 
   // File input refs
   const receiptCameraRef = useRef<HTMLInputElement>(null);
-  const startMileageCameraRef = useRef<HTMLInputElement>(null);
-  const startMileageGalleryRef = useRef<HTMLInputElement>(null);
-  const endMileageCameraRef = useRef<HTMLInputElement>(null);
-  const endMileageGalleryRef = useRef<HTMLInputElement>(null);
+  const receiptGalleryRef = useRef<HTMLInputElement>(null);
 
-  // List Filter State
-  const [filterMonth, setFilterMonth] = useState(new Date().toISOString().slice(0, 7));
-  const [filterType, setFilterType] = useState('all');
-  const [visibleExpenseCount, setVisibleExpenseCount] = useState(24);
-
+  // Filters
+  const [filterMonth, setFilterMonth] = useState<string>(currentMonth);
+  const [filterType, setFilterType] = useState<string>('all');
+  const [visibleExpenseCount, setVisibleExpenseCount] = useState<number>(24);
   const [ownerViewMode, setOwnerViewMode] = useState<'team' | 'mine'>('team');
 
   useEffect(() => {
@@ -114,7 +95,8 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
   const canEditExpense = hasPermission(currentUser, 'expenses:edit');
   const canDeleteExpense = hasPermission(currentUser, 'expenses:delete');
 
-  const scopeAuthorizedExpenses = useMemo(() => {
+  // All authorized records (both expenses + mileage, kept together for unified Excel export & linked mileage KPI)
+  const scopeAuthorizedAllRecords = useMemo(() => {
     if (expenseScope === 'all') return expenses;
     return expenses.filter((e) =>
       isOwnerInUserScope(currentUser, 'expenses', {
@@ -124,318 +106,321 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
     );
   }, [expenses, currentUser, expenseScope]);
 
-  const myOwnExpenses = useMemo(() => {
-    return scopeAuthorizedExpenses.filter((e) =>
+  const myOwnAllRecords = useMemo(() => {
+    return scopeAuthorizedAllRecords.filter((e) =>
       matchesStaffRecordIdentity(currentUser, {
         id: e.salespersonId,
         name: e.salespersonName,
       })
     );
-  }, [scopeAuthorizedExpenses, currentUser]);
+  }, [scopeAuthorizedAllRecords, currentUser]);
 
-  const uniqueMonths = Array.from(new Set(scopeAuthorizedExpenses.map((e) => e.date.slice(0, 7))))
-    .sort()
-    .reverse();
-  const currentMonth = new Date().toISOString().slice(0, 7);
-  if (!uniqueMonths.includes(currentMonth)) uniqueMonths.unshift(currentMonth);
-
-  const baseExpenses = useMemo(() => {
+  const baseAllRecords = useMemo(() => {
     if (isRestrictedRole || ownerViewMode === 'mine') {
-      return myOwnExpenses;
+      return myOwnAllRecords;
     }
-    return scopeAuthorizedExpenses;
-  }, [isRestrictedRole, ownerViewMode, myOwnExpenses, scopeAuthorizedExpenses]);
+    return scopeAuthorizedAllRecords;
+  }, [isRestrictedRole, ownerViewMode, myOwnAllRecords, scopeAuthorizedAllRecords]);
+
+  // Only monetary expense bills (excludes dedicated 0-baht mileage-only logs)
+  const baseExpenseBills = useMemo(
+    () => baseAllRecords.filter((e) => isSalesExpenseBillRecord(e)),
+    [baseAllRecords]
+  );
+
+  const uniqueMonths = useMemo(() => {
+    const months = Array.from(
+      new Set(scopeAuthorizedAllRecords.map((e) => String(e.date || '').slice(0, 7)).filter(Boolean))
+    )
+      .sort()
+      .reverse();
+    if (!months.includes(currentMonth)) months.unshift(currentMonth);
+    return months;
+  }, [scopeAuthorizedAllRecords, currentMonth]);
+
+  // All expense categories present (preset 7 categories + any custom legacy category)
+  const availableFilterCategories = useMemo(() => {
+    const set = new Set<string>(SALES_EXPENSE_CATEGORIES);
+    for (const rec of baseExpenseBills) {
+      if (rec.expenseType?.trim()) set.add(rec.expenseType.trim());
+    }
+    return Array.from(set);
+  }, [baseExpenseBills]);
 
   const filteredExpenses = useMemo(() => {
-    return baseExpenses
+    return baseExpenseBills
       .filter((e) => {
         if (filterMonth !== 'all' && !e.date.startsWith(filterMonth)) return false;
         if (filterType !== 'all' && e.expenseType !== filterType) return false;
         return true;
       })
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [baseExpenses, filterMonth, filterType]);
+      .sort(
+        (a, b) =>
+          b.date.localeCompare(a.date) ||
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+  }, [baseExpenseBills, filterMonth, filterType]);
 
-  const totalAmount = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
-  const totalDistance = filteredExpenses.reduce((sum, e) => sum + (e.distance || 0), 0);
-
-  // Calculated distance for active form
-  const startNum = startMileage !== '' ? parseFloat(startMileage.replace(/,/g, '')) : null;
-  const endNum = endMileage !== '' ? parseFloat(endMileage.replace(/,/g, '')) : null;
-  const calculatedDistance = useMemo(() => {
-    if (startNum !== null && endNum !== null && !isNaN(startNum) && !isNaN(endNum)) {
-      const diff = endNum - startNum;
-      return Math.round(diff * 100) / 100;
+  // Linked monthly mileage distance (from Sales Mileage records for same month & scope)
+  const linkedMileageSummary = useMemo(() => {
+    const monthMileage = baseAllRecords.filter(
+      (e) => hasMileageData(e) && (filterMonth === 'all' || e.date.startsWith(filterMonth))
+    );
+    let totalKm = 0;
+    for (const rec of monthMileage) {
+      const dist =
+        rec.distance !== undefined
+          ? rec.distance
+          : computeMileageDistance(rec.startMileage, rec.endMileage) || 0;
+      totalKm += dist;
     }
-    return null;
-  }, [startNum, endNum]);
+    return {
+      totalKm: Math.round(totalKm * 100) / 100,
+      dayCount: monthMileage.length,
+    };
+  }, [baseAllRecords, filterMonth]);
 
-  // Handle Receipt photo
+  // Category breakdown for current filtered bills
+  const categoryBreakdown = useMemo(() => {
+    let total = 0;
+    let fuel = 0;
+    let tollAndPass = 0;
+    let parking = 0;
+    let other = 0;
+    for (const e of filteredExpenses) {
+      const amt = Number(e.amount || 0);
+      total += amt;
+      if (e.expenseType === 'ค่าน้ำมัน') fuel += amt;
+      else if (e.expenseType === 'ค่าทางด่วน' || e.expenseType === 'ค่าผ่านทาง') tollAndPass += amt;
+      else if (e.expenseType === 'ค่าจอดรถ') parking += amt;
+      else other += amt;
+    }
+    return { total, fuel, tollAndPass, parking, other };
+  }, [filteredExpenses]);
+
+  // Combined daily summary preview for Export tab
+  const exportPreviewRows = useMemo(() => {
+    const scopedByMonth = baseAllRecords.filter(
+      (e) => filterMonth === 'all' || e.date.startsWith(filterMonth)
+    );
+    return buildSalesDailyCombinedSummary(scopedByMonth);
+  }, [baseAllRecords, filterMonth]);
+
   const handleReceiptPhotoCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     try {
       const compressed = await compressImageFile(file, 1024, 1024, 0.75);
       setPhotoDataUrl(compressed);
     } catch (err: any) {
       onShowToast('error', 'ประมวลผลรูปไม่สำเร็จ', err?.message || 'ไม่สามารถบีบอัดรูปภาพได้');
-    } finally {
-      e.target.value = '';
     }
-  };
-
-  // Helper to process Start Mileage from file or existing dataUrl
-  const processStartMileage = async (fileOrDataUrl: File | string) => {
-    try {
-      setIsReadingStartMileage(true);
-      setStartAiNote('');
-
-      let compressed = '';
-      if (typeof fileOrDataUrl === 'string') {
-        compressed = fileOrDataUrl;
-      } else {
-        compressed = await compressImageFile(fileOrDataUrl, 1280, 1280, 0.8);
-      }
-      setStartMileagePhoto(compressed);
-
-      const ocrRes = await readOdometerFromImage(compressed, 'start');
-      const detectedVal = ocrRes.mileageStr || (ocrRes.mileage !== undefined && ocrRes.mileage > 0 ? String(ocrRes.mileage) : '');
-      const cleanDigits = detectedVal.replace(/[^0-9.]/g, '');
-
-      if (ocrRes.success && cleanDigits && parseFloat(cleanDigits) > 0) {
-        setStartMileage(cleanDigits);
-        setStartAiDetectedVal(cleanDigits);
-        setIsAutoFilledStart(true);
-        setTimeout(() => setIsAutoFilledStart(false), 3500);
-
-        const numDisplay = parseFloat(cleanDigits).toLocaleString();
-        setStartAiNote(ocrRes.note || `AI ตรวจพบเลขไมล์ ${numDisplay} กม. (กรอกในช่องแล้ว)`);
-        onShowToast(
-          'success',
-          'อ่านเลขไมล์สำเร็จ!',
-          `ตรวจพบเลขไมล์ ${numDisplay} กม. และนำมากรอกในช่องให้เรียบร้อยแล้ว`
-        );
-      } else {
-        onShowToast(
-          'error',
-          'อ่านไมล์อัตโนมัติไม่ชัดเจน',
-          ocrRes.error || 'กรุณาตรวจสอบรูปถ่ายให้ชัดเจนขึ้น หรือพิมพ์ตัวเลขไมล์ด้วยตนเอง'
-        );
-      }
-    } catch (err: any) {
-      onShowToast('error', 'ข้อผิดพลาด', err?.message || 'ไม่สามารถวิเคราะห์รูปภาพได้');
-    } finally {
-      setIsReadingStartMileage(false);
-    }
-  };
-
-  // Helper to process End Mileage from file or existing dataUrl
-  const processEndMileage = async (fileOrDataUrl: File | string) => {
-    try {
-      setIsReadingEndMileage(true);
-      setEndAiNote('');
-
-      let compressed = '';
-      if (typeof fileOrDataUrl === 'string') {
-        compressed = fileOrDataUrl;
-      } else {
-        compressed = await compressImageFile(fileOrDataUrl, 1280, 1280, 0.8);
-      }
-      setEndMileagePhoto(compressed);
-
-      const ocrRes = await readOdometerFromImage(compressed, 'end');
-      const detectedVal = ocrRes.mileageStr || (ocrRes.mileage !== undefined && ocrRes.mileage > 0 ? String(ocrRes.mileage) : '');
-      const cleanDigits = detectedVal.replace(/[^0-9.]/g, '');
-
-      if (ocrRes.success && cleanDigits && parseFloat(cleanDigits) > 0) {
-        setEndMileage(cleanDigits);
-        setEndAiDetectedVal(cleanDigits);
-        setIsAutoFilledEnd(true);
-        setTimeout(() => setIsAutoFilledEnd(false), 3500);
-
-        const numDisplay = parseFloat(cleanDigits).toLocaleString();
-        setEndAiNote(ocrRes.note || `AI ตรวจพบเลขไมล์ ${numDisplay} กม. (กรอกในช่องแล้ว)`);
-        onShowToast(
-          'success',
-          'อ่านเลขไมล์สำเร็จ!',
-          `ตรวจพบเลขไมล์ ${numDisplay} กม. และนำมากรอกในช่องให้เรียบร้อยแล้ว`
-        );
-      } else {
-        onShowToast(
-          'error',
-          'อ่านไมล์อัตโนมัติไม่ชัดเจน',
-          ocrRes.error || 'กรุณาตรวจสอบรูปถ่ายให้ชัดเจนขึ้น หรือพิมพ์ตัวเลขไมล์ด้วยตนเอง'
-        );
-      }
-    } catch (err: any) {
-      onShowToast('error', 'ข้อผิดพลาด', err?.message || 'ไม่สามารถวิเคราะห์รูปภาพได้');
-    } finally {
-      setIsReadingEndMileage(false);
-    }
-  };
-
-  const handleStartMileageFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      await processStartMileage(file);
-    }
-    e.target.value = '';
-  };
-
-  const handleEndMileageFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      await processEndMileage(file);
-    }
-    e.target.value = '';
   };
 
   const handleResetForm = () => {
-    setDate(new Date().toISOString().slice(0, 10));
-    setExpenseType(EXPENSE_TYPES[0]);
+    setEditingExpense(null);
+    setDate(todayIso);
+    setExpenseType(SALES_EXPENSE_CATEGORIES[0]);
     setAmount('');
     setNote('');
     setPhotoDataUrl('');
-    setStartMileage('');
-    setEndMileage('');
-    setStartMileagePhoto('');
-    setEndMileagePhoto('');
-    setStartAiNote('');
-    setEndAiNote('');
-    setStartAiDetectedVal('');
-    setEndAiDetectedVal('');
-    setIsAutoFilledStart(false);
-    setIsAutoFilledEnd(false);
-    setEditingExpense(null);
   };
 
   const handleOpenEditModal = (exp: Expense) => {
     setEditingExpense(exp);
-    setDate(exp.date ? String(exp.date).slice(0, 10) : new Date().toISOString().slice(0, 10));
-    setExpenseType(exp.expenseType || EXPENSE_TYPES[0]);
+    setDate(exp.date ? String(exp.date).slice(0, 10) : todayIso);
+    setExpenseType(exp.expenseType || SALES_EXPENSE_CATEGORIES[0]);
     setAmount(String(exp.amount ?? ''));
     setNote(exp.note || '');
     setPhotoDataUrl(exp.receiptUrl || '');
-    setStartMileage(exp.startMileage !== undefined && exp.startMileage !== null ? String(exp.startMileage) : '');
-    setEndMileage(exp.endMileage !== undefined && exp.endMileage !== null ? String(exp.endMileage) : '');
-    setStartMileagePhoto(exp.startMileagePhoto || '');
-    setEndMileagePhoto(exp.endMileagePhoto || '');
-    setStartAiNote('');
-    setEndAiNote('');
-    setStartAiDetectedVal('');
-    setEndAiDetectedVal('');
-    setIsAutoFilledStart(false);
-    setIsAutoFilledEnd(false);
     setIsAddModalOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanAmount = amount.replace(/,/g, '').trim();
-    if (!cleanAmount || isNaN(Number(cleanAmount))) {
-      onShowToast('error', 'ข้อมูลไม่ถูกต้อง', 'กรุณาระบุจำนวนเงินที่ถูกต้อง');
+    const numAmount = Number(cleanAmount);
+    if (!cleanAmount || isNaN(numAmount) || numAmount <= 0) {
+      onShowToast('error', 'ข้อมูลไม่ถูกต้อง', 'กรุณาระบุจำนวนเงินที่มากกว่า 0 บาท');
       return;
     }
 
-    const cleanStart = startMileage.replace(/,/g, '').trim();
-    const cleanEnd = endMileage.replace(/,/g, '').trim();
-    const s = cleanStart !== '' && !isNaN(Number(cleanStart)) ? Number(cleanStart) : undefined;
-    const end = cleanEnd !== '' && !isNaN(Number(cleanEnd)) ? Number(cleanEnd) : undefined;
-    const dist = (s !== undefined && end !== undefined && end >= s) ? Math.round((end - s) * 100) / 100 : undefined;
-
     setIsSubmitting(true);
-    let success = false;
-    if (editingExpense && onUpdateExpense) {
-      const updatedExpense: Expense = {
-        ...editingExpense,
-        date,
-        expenseType,
-        amount: Number(cleanAmount),
-        note,
-        receiptUrl: photoDataUrl || undefined,
-        startMileage: s,
-        endMileage: end,
-        distance: dist,
-        startMileagePhoto: startMileagePhoto || undefined,
-        endMileagePhoto: endMileagePhoto || undefined,
-      };
-      success = await onUpdateExpense(updatedExpense);
-    } else {
-      const newExpense: Expense = {
-        id: `EXP-${Date.now()}`,
-        createdAt: new Date().toISOString(),
-        date,
-        salespersonId: currentUser.id,
-        salespersonName: currentUser.name,
-        expenseType,
-        amount: Number(cleanAmount),
-        note,
-        receiptUrl: photoDataUrl || undefined,
-        startMileage: s,
-        endMileage: end,
-        distance: dist,
-        startMileagePhoto: startMileagePhoto || undefined,
-        endMileagePhoto: endMileagePhoto || undefined,
-        status: 'pending',
-      };
-      success = await onSaveExpense(newExpense);
-    }
+    try {
+      let success = false;
+      if (editingExpense && onUpdateExpense) {
+        // Preserve any legacy mileage fields on old records without clobbering them
+        const updatedExpense: Expense = {
+          ...editingExpense,
+          date,
+          expenseType,
+          amount: numAmount,
+          note: note.trim() || undefined,
+          receiptUrl: photoDataUrl || undefined,
+        };
+        success = await onUpdateExpense(updatedExpense);
+      } else {
+        const newExpense: Expense = {
+          id: `EXP-${Date.now()}`,
+          createdAt: new Date().toISOString(),
+          date,
+          salespersonId: currentUser.id,
+          salespersonName: currentUser.name,
+          expenseType,
+          amount: numAmount,
+          note: note.trim() || undefined,
+          receiptUrl: photoDataUrl || undefined,
+          status: 'รออนุมัติ',
+        };
+        success = await onSaveExpense(newExpense);
+      }
 
-    setIsSubmitting(false);
-    if (success) {
-      setIsAddModalOpen(false);
-      handleResetForm();
+      if (success) {
+        setIsAddModalOpen(false);
+        handleResetForm();
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-  const handleExport = () => {
-    exportExpensesToExcel(filteredExpenses, { month: filterMonth });
+  const handleExport = async () => {
+    const recordsToExport =
+      filterMonth === 'all'
+        ? baseAllRecords
+        : baseAllRecords.filter((e) => e.date.startsWith(filterMonth));
+    if (recordsToExport.length === 0) {
+      onShowToast('error', 'ไม่พบข้อมูล', 'ไม่มีรายการค่าใช้จ่ายหรือเลขไมล์ในเดือนที่เลือก');
+      return;
+    }
+    setIsExporting(true);
+    try {
+      await exportExpensesToExcel(baseAllRecords, { month: filterMonth });
+      onShowToast(
+        'success',
+        'ส่งออกรายงาน Excel สำเร็จ',
+        'ดาวน์โหลดรายงานรวมเลขไมล์คู่กับค่าใช้จ่ายรายวัน (3 แผ่นงาน) เรียบร้อยแล้ว'
+      );
+    } catch (err: any) {
+      onShowToast('error', 'ส่งออกรายงานไม่สำเร็จ', err?.message || 'เกิดข้อผิดพลาดในการสร้างไฟล์');
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
-    <div id="expense-management-root" className="w-full space-y-5 pb-16 animate-in fade-in slide-in-from-bottom-4 duration-300">
-      {/* Page Header & Add Expense Button */}
+    <div
+      id="expense-management-root"
+      className="w-full space-y-5 pb-16 animate-in fade-in slide-in-from-bottom-4 duration-300"
+    >
+      {/* Page Header */}
       <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
             <Wallet className="w-5 h-5" />
           </div>
-          <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
               บันทึกค่าใช้จ่าย
-            </h2>
+            </h1>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {isRestrictedRole || ownerViewMode === 'mine'
-                ? `แสดง ${filteredExpenses.length.toLocaleString()} จาก ${baseExpenses.length.toLocaleString()} รายการเฉพาะของคุณ`
-                : isTeamScope
-                  ? `แสดง ${filteredExpenses.length.toLocaleString()} จาก ${baseExpenses.length.toLocaleString()} รายการทั้งหมดในทีม${divisionLabel ? ` ${divisionLabel}` : ''}`
-                  : `แสดง ${filteredExpenses.length.toLocaleString()} จาก ${baseExpenses.length.toLocaleString()} รายการทั้งหมดในระบบ`}
+              ค่าน้ำมัน · ทางด่วน · ค่าจอดรถ · ค่าผ่านทาง · อื่นๆ · แสดง{' '}
+              {filteredExpenses.length.toLocaleString()} จาก {baseExpenseBills.length.toLocaleString()}{' '}
+              รายการ
+              {!isRestrictedRole && ownerViewMode === 'team'
+                ? isTeamScope
+                  ? divisionLabel
+                    ? ` (ทีม ${divisionLabel})`
+                    : ' (ทีมของฉัน)'
+                  : ' (ทั้งบริษัท)'
+                : ' (ของฉัน)'}
             </p>
           </div>
         </div>
 
-        {canCreateExpense && (
-          <button
-            id="btn-open-add-expense"
-            type="button"
-            onClick={() => {
-              handleResetForm();
-              setIsAddModalOpen(true);
-            }}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold rounded-xl shadow-md shadow-blue-600/20 transition-all cursor-pointer shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>เพิ่มค่าใช้จ่าย</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onNavigateToMileage && (
+            <button
+              type="button"
+              onClick={onNavigateToMileage}
+              className="min-h-[44px] sm:min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Gauge className="w-4 h-4 text-blue-600" />
+              <span>บันทึกเลขไมล์</span>
+            </button>
+          )}
+          {canCreateExpense && (
+            <button
+              id="btn-open-add-expense"
+              type="button"
+              onClick={() => {
+                handleResetForm();
+                setIsAddModalOpen(true);
+              }}
+              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 px-4 bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white text-xs sm:text-sm font-bold rounded-xl shadow-sm shadow-blue-600/20 transition-all cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>เพิ่มค่าใช้จ่าย</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Main Container */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200/80 overflow-hidden">
-        {/* Navigation Tabs */}
+      {/* Summary Metrics Strip (Single-Elevation, Tabular Numerals, Linked Monthly Distance) */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 lg:divide-x lg:divide-slate-100 tabular-nums">
+          <div className="col-span-2 lg:col-span-1">
+            <p className="text-xs font-medium text-slate-500">ยอดค่าใช้จ่ายรวม</p>
+            <p className="text-2xl font-extrabold text-slate-900 mt-0.5">
+              ฿{categoryBreakdown.total.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {filteredExpenses.length.toLocaleString()} รายการ
+            </p>
+          </div>
+          <div className="lg:pl-4">
+            <p className="text-xs font-medium text-slate-500">ค่าน้ำมัน</p>
+            <p className="text-lg font-bold text-slate-900 mt-0.5">
+              ฿{categoryBreakdown.fuel.toLocaleString()}
+            </p>
+          </div>
+          <div className="lg:pl-4">
+            <p className="text-xs font-medium text-slate-500">ทางด่วน / ค่าผ่านทาง</p>
+            <p className="text-lg font-bold text-slate-900 mt-0.5">
+              ฿{categoryBreakdown.tollAndPass.toLocaleString()}
+            </p>
+          </div>
+          <div className="lg:pl-4">
+            <p className="text-xs font-medium text-slate-500">ค่าจอดรถ / อื่นๆ</p>
+            <p className="text-lg font-bold text-slate-900 mt-0.5">
+              ฿{(categoryBreakdown.parking + categoryBreakdown.other).toLocaleString()}
+            </p>
+            {categoryBreakdown.parking > 0 && (
+              <p className="text-[11px] text-slate-500">
+                จอดรถ ฿{categoryBreakdown.parking.toLocaleString()}
+              </p>
+            )}
+          </div>
+          <div className="col-span-2 lg:col-span-1 lg:pl-4">
+            <p className="text-xs font-medium text-slate-500">ระยะทางวิ่ง (เชื่อมจากเลขไมล์)</p>
+            <p className="text-lg font-extrabold text-emerald-700 mt-0.5">
+              {linkedMileageSummary.totalKm.toLocaleString()} กม.
+            </p>
+            <p className="text-[11px] text-slate-500">
+              บันทึกแล้ว {linkedMileageSummary.dayCount} รอบ
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content Container */}
+      <div className="bg-white rounded-2xl shadow-xs border border-slate-200/80 overflow-hidden">
+        {/* Sub-Tabs */}
         <div className="flex border-b border-slate-100 px-3 sm:px-4 pt-2 bg-slate-50/50 overflow-x-auto no-scrollbar">
           <button
             id="tab-expense-list"
+            type="button"
             onClick={() => setActiveTab('list')}
             className={`px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold border-b-2 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'list'
@@ -444,10 +429,11 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
             }`}
           >
             <Wallet className="w-4 h-4 shrink-0" />
-            <span>รายการค่าใช้จ่าย</span>
+            <span>รายการค่าใช้จ่ายรายวัน</span>
           </button>
           <button
             id="tab-expense-export"
+            type="button"
             onClick={() => setActiveTab('export')}
             className={`px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold border-b-2 transition-colors flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'export'
@@ -456,933 +442,664 @@ export const ExpenseManagementView: React.FC<ExpenseManagementViewProps> = ({
             }`}
           >
             <FileSpreadsheet className="w-4 h-4 shrink-0" />
-            <span>ส่งออกรายงาน</span>
+            <span>สรุปและส่งออก Excel (รวมเลขไมล์)</span>
           </button>
         </div>
 
+        {/* Tab 1: Expense List */}
         {activeTab === 'list' && (
           <div className="p-3.5 sm:p-5 space-y-4">
-            {/* My vs Team/All Switcher */}
-            {!isRestrictedRole && (
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                <div className="grid grid-cols-2 sm:inline-flex items-center p-1 bg-slate-100 rounded-xl gap-1 w-full sm:w-auto max-w-full">
+            {/* Filters Bar */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 h-10 text-xs font-semibold text-slate-700">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <select
+                    value={filterMonth}
+                    onChange={(e) => setFilterMonth(e.target.value)}
+                    aria-label="กรองตามเดือน"
+                    className="bg-transparent outline-none font-bold text-slate-800 cursor-pointer"
+                  >
+                    <option value="all">ทุกเดือน</option>
+                    {uniqueMonths.map((m) => (
+                      <option key={m} value={m}>
+                        เดือน {m}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 h-10 text-xs font-semibold text-slate-700">
+                  <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <select
+                    value={filterType}
+                    onChange={(e) => setFilterType(e.target.value)}
+                    aria-label="กรองตามประเภทค่าใช้จ่าย"
+                    className="bg-transparent outline-none font-bold text-slate-800 cursor-pointer"
+                  >
+                    <option value="all">ทุกประเภท</option>
+                    {availableFilterCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {!isRestrictedRole && (
+                <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl gap-1 self-start lg:self-auto">
                   <button
                     type="button"
                     onClick={() => setOwnerViewMode('team')}
-                    className={`min-w-0 flex-1 sm:flex-none px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer truncate ${
+                    className={`h-9 px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
                       ownerViewMode === 'team'
-                        ? 'bg-white text-blue-700 shadow-xs'
+                        ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
                     {isTeamScope
                       ? divisionLabel
-                        ? `ทีม ${divisionLabel} (${scopeAuthorizedExpenses.length})`
-                        : `ทั้งทีม (${scopeAuthorizedExpenses.length})`
-                      : `ทั้งหมด (${scopeAuthorizedExpenses.length})`}
+                        ? `ทีม (${divisionLabel})`
+                        : 'ทีมของฉัน'
+                      : 'ทั้งหมดในบริษัท'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setOwnerViewMode('mine')}
-                    className={`min-w-0 flex-1 sm:flex-none px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer truncate ${
+                    className={`h-9 px-3 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
                       ownerViewMode === 'mine'
-                        ? 'bg-white text-blue-700 shadow-xs'
+                        ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    เฉพาะของฉัน ({myOwnExpenses.length})
+                    เฉพาะของฉัน
                   </button>
-                </div>
-              </div>
-            )}
-
-            {/* Filter Bar */}
-            <div className="flex flex-col sm:flex-row gap-3">
-              <div className="flex-1 flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
-                <Calendar className="w-4 h-4 text-slate-400" />
-                <span className="text-xs font-semibold text-slate-500">เดือน:</span>
-                <select
-                  id="select-filter-month"
-                  value={filterMonth}
-                  onChange={(e) => setFilterMonth(e.target.value)}
-                  className="bg-transparent text-sm font-medium text-slate-700 focus:outline-none w-full"
-                >
-                  <option value="all">ทุกเดือน</option>
-                  {uniqueMonths.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex-1 flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
-                <Filter className="w-4 h-4 text-slate-400" />
-                <span className="text-xs font-semibold text-slate-500">ประเภท:</span>
-                <select
-                  id="select-filter-type"
-                  value={filterType}
-                  onChange={(e) => setFilterType(e.target.value)}
-                  className="bg-transparent text-sm font-medium text-slate-700 focus:outline-none w-full"
-                >
-                  <option value="all">ทุกประเภท</option>
-                  {EXPENSE_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Summary Stat Banner */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="bg-blue-50/80 p-4 rounded-xl border border-blue-100 flex items-center justify-between">
-                <div>
-                  <span className="text-xs font-bold text-blue-700 block">รวมค่าใช้จ่ายทั้งหมด</span>
-                  <span className="text-xs text-blue-600/80">({filteredExpenses.length} รายการ)</span>
-                </div>
-                <span className="text-xl font-black text-blue-800">฿{(totalAmount ?? 0).toLocaleString()}</span>
-              </div>
-              <div className="bg-emerald-50/80 p-4 rounded-xl border border-emerald-100 flex items-center justify-between">
-                <div>
-                  <span className="text-xs font-bold text-emerald-700 block flex items-center gap-1.5">
-                    <Car className="w-3.5 h-3.5 text-emerald-600" /> รวมระยะทางเดินทางสะสม
-                  </span>
-                  <span className="text-xs text-emerald-600/80">จากรายการบันทึกเลขไมล์</span>
-                </div>
-                <span className="text-xl font-black text-emerald-800">{(totalDistance ?? 0).toLocaleString()} กม.</span>
-              </div>
-            </div>
-
-            {/* Expense Cards Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-              {filteredExpenses.slice(0, visibleExpenseCount).map((exp) => {
-                const hasMileage =
-                  exp.distance !== undefined ||
-                  exp.startMileage !== undefined ||
-                  exp.endMileage !== undefined;
-
-                return (
-                  <div
-                    key={exp.id}
-                    id={`expense-card-${exp.id}`}
-                    className="content-auto-card bg-white border border-slate-200 rounded-2xl p-4 shadow-sm relative hover:border-blue-300 transition-colors flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex justify-between items-start mb-2">
-                        <span className="inline-block px-2.5 py-1 bg-slate-100 text-slate-700 rounded-lg text-xs font-bold">
-                          {exp.expenseType}
-                        </span>
-                        <span className="text-xs text-slate-400 font-medium">
-                          {new Date(exp.date).toLocaleDateString('th-TH')}
-                        </span>
-                      </div>
-
-                      <div className="text-2xl font-black text-slate-800 mb-1">
-                        ฿{(exp.amount ?? 0).toLocaleString()}
-                      </div>
-
-                      <div className="text-xs text-slate-600 font-medium mb-3 line-clamp-2">
-                        {exp.note || 'ไม่มีหมายเหตุ'}
-                      </div>
-
-                      {/* Mileage Info Box */}
-                      {hasMileage && (
-                        <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3 mb-3 space-y-2">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-bold text-slate-700 flex items-center gap-1.5">
-                              <Gauge className="w-3.5 h-3.5 text-blue-600" />
-                              <span>ระยะทางเดินทาง</span>
-                            </span>
-                            {exp.distance !== undefined && (
-                              <span className="font-black text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded-md">
-                                {(exp.distance ?? 0).toLocaleString()} กม.
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-600 pt-1 border-t border-slate-200/50">
-                            <div>
-                              <span className="text-slate-400 block text-[10px]">ไมล์ไป:</span>
-                              <span className="font-semibold text-slate-700">
-                                {exp.startMileage !== undefined ? `${exp.startMileage.toLocaleString()} กม.` : '-'}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-slate-400 block text-[10px]">ไมล์กลับ:</span>
-                              <span className="font-semibold text-slate-700">
-                                {exp.endMileage !== undefined ? `${exp.endMileage.toLocaleString()} กม.` : '-'}
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Mileage Photos Preview Buttons */}
-                          {(exp.startMileagePhoto || exp.endMileagePhoto) && (
-                            <div className="flex gap-2 pt-1">
-                              {exp.startMileagePhoto && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPreviewImage({
-                                      url: exp.startMileagePhoto!,
-                                      title: `รูปไมล์ไป (${exp.startMileage?.toLocaleString() || ''} กม.)`,
-                                    })
-                                  }
-                                  className="flex-1 flex items-center justify-center gap-1 py-1 px-1.5 bg-white border border-slate-200 hover:border-blue-400 rounded-lg text-[10px] font-semibold text-slate-700 transition-colors"
-                                >
-                                  <Eye className="w-3 h-3 text-blue-600" />
-                                  <span>รูปไมล์ไป</span>
-                                </button>
-                              )}
-                              {exp.endMileagePhoto && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPreviewImage({
-                                      url: exp.endMileagePhoto!,
-                                      title: `รูปไมล์กลับ (${exp.endMileage?.toLocaleString() || ''} กม.)`,
-                                    })
-                                  }
-                                  className="flex-1 flex items-center justify-center gap-1 py-1 px-1.5 bg-white border border-slate-200 hover:border-blue-400 rounded-lg text-[10px] font-semibold text-slate-700 transition-colors"
-                                >
-                                  <Eye className="w-3 h-3 text-blue-600" />
-                                  <span>รูปไมล์กลับ</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Receipt Image */}
-                      {exp.receiptUrl?.trim() && (
-                        <div className="mt-2 relative group">
-                          <img
-                            src={exp.receiptUrl.trim()}
-                            alt="Receipt"
-                            className="w-full h-28 object-cover rounded-xl border border-slate-200 cursor-pointer"
-                            onClick={() =>
-                              setPreviewImage({
-                                url: exp.receiptUrl!.trim(),
-                                title: `ใบเสร็จ - ${exp.expenseType} ฿${(exp.amount ?? 0).toLocaleString()}`,
-                              })
-                            }
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPreviewImage({
-                                url: exp.receiptUrl!,
-                                title: `ใบเสร็จ - ${exp.expenseType} ฿${(exp.amount ?? 0).toLocaleString()}`,
-                              })
-                            }
-                            className="absolute bottom-2 right-2 bg-slate-900/70 text-white text-[10px] px-2 py-1 rounded-md flex items-center gap-1 backdrop-blur-sm opacity-90 group-hover:opacity-100"
-                          >
-                            <Eye className="w-3 h-3" /> ดูใบเสร็จ
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    {!isRestrictedRole && (
-                      <div className="text-[11px] text-slate-400 border-t border-slate-100 pt-2 mt-3 flex justify-between">
-                        <span>พนักงาน:</span>
-                        <span className="font-semibold text-slate-600">{exp.salespersonName}</span>
-                      </div>
-                    )}
-
-                    {((canEditExpense && onUpdateExpense) || (canDeleteExpense && onDeleteExpense)) && (
-                      <div className="flex items-center justify-end gap-1.5 pt-2.5 mt-2.5 border-t border-slate-100">
-                        {canEditExpense && onUpdateExpense && (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditModal(exp)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[11px] font-bold transition-colors cursor-pointer"
-                          >
-                            <Pencil className="w-3 h-3" />
-                            <span>แก้ไข</span>
-                          </button>
-                        )}
-                        {canDeleteExpense && onDeleteExpense && (
-                          <button
-                            type="button"
-                            onClick={() => onDeleteExpense(exp)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>ลบ</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-
-              {filteredExpenses.length === 0 && (
-                <div className="col-span-full py-12 text-center text-slate-500 bg-slate-50/50 rounded-2xl border border-dashed border-slate-200">
-                  <Wallet className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-                  <p className="font-bold text-sm text-slate-700">ไม่พบรายการค่าใช้จ่าย</p>
-                  <p className="text-xs text-slate-400 mt-1">กดปุ่ม "เพิ่มค่าใช้จ่าย" เพื่อเริ่มบันทึกรายการ</p>
                 </div>
               )}
             </div>
 
-            {filteredExpenses.length > visibleExpenseCount && (
-              <button
-                type="button"
-                onClick={() => setVisibleExpenseCount((prev) => prev + 24)}
-                className="w-full py-3 px-4 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-bold rounded-xl text-xs sm:text-sm transition-colors shadow-2xs flex items-center justify-center gap-2 cursor-pointer mt-3"
-              >
-                <span>แสดงรายการเพิ่มเติม (+24 จากทั้งหมด {filteredExpenses.length} รายการ)</span>
-              </button>
+            {/* Expense Items */}
+            {filteredExpenses.length === 0 ? (
+              <div className="py-12 text-center space-y-2">
+                <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+                  <Wallet className="w-6 h-6" />
+                </div>
+                <p className="text-sm font-bold text-slate-800">
+                  ยังไม่มีรายการค่าใช้จ่ายในช่วงที่เลือก
+                </p>
+                <p className="text-xs text-slate-500">
+                  กดปุ่ม &ldquo;เพิ่มค่าใช้จ่าย&rdquo; เพื่อบันทึกค่าน้ำมัน ทางด่วน ค่าจอดรถ ค่าผ่านทาง หรือค่าใช้จ่ายอื่นๆ
+                </p>
+              </div>
+            ) : (
+              <>
+                {/* Mobile Card List */}
+                <div className="lg:hidden space-y-2.5">
+                  {filteredExpenses.slice(0, visibleExpenseCount).map((exp) => (
+                    <article
+                      key={exp.id}
+                      id={`expense-card-${exp.id}`}
+                      className="rounded-2xl border border-slate-200 bg-white p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 truncate">
+                            {exp.expenseType}
+                          </div>
+                          <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                            {formatThaiDateLabel(exp.date)} · {exp.salespersonName}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 tabular-nums">
+                          <div className="text-base font-extrabold text-slate-900">
+                            ฿{(exp.amount ?? 0).toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+
+                      {exp.note && (
+                        <p className="text-xs text-slate-600 leading-relaxed">{exp.note}</p>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                        <div>
+                          {exp.receiptUrl ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewImage({
+                                  url: exp.receiptUrl!,
+                                  title: `ใบเสร็จ - ${exp.expenseType} ฿${(exp.amount ?? 0).toLocaleString()}`,
+                                })
+                              }
+                              className="inline-flex items-center gap-2 text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                            >
+                              <img
+                                src={exp.receiptUrl}
+                                alt="ใบเสร็จ"
+                                referrerPolicy="no-referrer"
+                                className="w-8 h-8 rounded-md object-cover border border-slate-200"
+                              />
+                              <span>ดูรูปใบเสร็จ</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">ไม่มีรูปใบเสร็จ</span>
+                          )}
+                        </div>
+
+                        {(canEditExpense || canDeleteExpense) && (
+                          <div className="flex items-center gap-1.5">
+                            {canEditExpense && onUpdateExpense && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditModal(exp)}
+                                className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>แก้ไข</span>
+                              </button>
+                            )}
+                            {canDeleteExpense && onDeleteExpense && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteExpense(exp)}
+                                aria-label="ลบรายการ"
+                                className="min-h-[40px] min-w-[40px] rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-600 inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+
+                {/* Desktop High-Density Table */}
+                <div className="hidden lg:block overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
+                        <th className="py-3 px-4 whitespace-nowrap">วันที่</th>
+                        <th className="py-3 px-4 whitespace-nowrap">พนักงานขาย</th>
+                        <th className="py-3 px-4 whitespace-nowrap">ประเภทค่าใช้จ่าย</th>
+                        <th className="py-3 px-4">รายละเอียด / หมายเหตุ</th>
+                        <th className="py-3 px-4 whitespace-nowrap">ใบเสร็จ</th>
+                        <th className="py-3 px-4 text-right whitespace-nowrap">จำนวนเงิน (บาท)</th>
+                        {(canEditExpense || canDeleteExpense) && (
+                          <th className="py-3 px-4 text-right whitespace-nowrap">จัดการ</th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {filteredExpenses.slice(0, visibleExpenseCount).map((exp) => (
+                        <tr key={exp.id} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                            {formatThaiDateLabel(exp.date)}
+                          </td>
+                          <td className="py-3 px-4 text-slate-800 whitespace-nowrap">
+                            {exp.salespersonName}
+                          </td>
+                          <td className="py-3 px-4 font-bold text-slate-900 whitespace-nowrap">
+                            {exp.expenseType}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600 max-w-[260px] truncate">
+                            {exp.note || '-'}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {exp.receiptUrl ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewImage({
+                                    url: exp.receiptUrl!,
+                                    title: `ใบเสร็จ - ${exp.expenseType} ฿${(exp.amount ?? 0).toLocaleString()}`,
+                                  })
+                                }
+                                title="ดูรูปใบเสร็จ"
+                                className="w-8 h-8 rounded-md overflow-hidden border border-slate-200 hover:border-blue-500 cursor-pointer inline-block align-middle"
+                              >
+                                <img
+                                  src={exp.receiptUrl}
+                                  alt="ใบเสร็จ"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ) : (
+                              <span className="text-xs text-slate-400">-</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
+                            ฿{(exp.amount ?? 0).toLocaleString()}
+                          </td>
+                          {(canEditExpense || canDeleteExpense) && (
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                {canEditExpense && onUpdateExpense && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditModal(exp)}
+                                    title="แก้ไข"
+                                    className="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 inline-flex items-center justify-center cursor-pointer"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {canDeleteExpense && onDeleteExpense && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteExpense(exp)}
+                                    title="ลบรายการ"
+                                    className="w-8 h-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {filteredExpenses.length > visibleExpenseCount && (
+                  <div className="flex justify-center pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleExpenseCount((prev) => prev + 24)}
+                      className="min-h-[44px] px-5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                    >
+                      โหลดเพิ่มเติม ({filteredExpenses.length - visibleExpenseCount} รายการ)
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
 
-        {/* Export Tab */}
+        {/* Tab 2: Unified Daily Summary & Excel Export */}
         {activeTab === 'export' && (
-          <div className="p-8 text-center space-y-4 max-w-lg mx-auto">
-            <div className="w-14 h-14 bg-emerald-50 text-emerald-600 rounded-2xl flex items-center justify-center mx-auto mb-2 border border-emerald-100 shadow-sm">
-              <FileSpreadsheet className="w-7 h-7" />
+          <div className="p-4 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  ส่งออกรายงานสรุปรายวัน (เชื่อมเลขไมล์ + ค่าใช้จ่ายทุกหมวด)
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  ไฟล์ Excel ประกอบด้วย 3 แผ่นงาน: 1) สรุปรายวันรวมเลขไมล์และค่าใช้จ่าย 2) บันทึกเลขไมล์รายวัน 3) รายการค่าใช้จ่ายรายวัน
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <label className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 h-10 text-xs font-semibold text-slate-700">
+                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                  <select
+                    value={filterMonth}
+                    onChange={(e) => setFilterMonth(e.target.value)}
+                    className="bg-transparent outline-none font-bold text-slate-800 cursor-pointer"
+                  >
+                    <option value="all">ทุกเดือน</option>
+                    {uniqueMonths.map((m) => (
+                      <option key={m} value={m}>
+                        เดือน {m}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <button
+                  id="btn-download-expense-excel"
+                  type="button"
+                  onClick={() => void handleExport()}
+                  disabled={isExporting}
+                  className="min-h-[44px] sm:min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-sm shadow-emerald-600/20 cursor-pointer whitespace-nowrap"
+                >
+                  {isExporting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  <span>ดาวน์โหลด Excel (.xlsx)</span>
+                </button>
+              </div>
             </div>
-            <h3 className="text-lg font-bold text-slate-800">ส่งออกรายงานค่าใช้จ่าย</h3>
-            <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
-              สรุปรายการค่าใช้จ่ายทั้งหมด พร้อมรายละเอียดเลขไมล์ไป-กลับ ระยะทางคำนวณอัตโนมัติ และยอดรวมเงิน
-              ตามเงื่อนไขเดือนที่เลือก (เดือน:{' '}
-              <span className="font-bold text-slate-700">
-                {filterMonth === 'all' ? 'ทั้งหมด' : filterMonth}
-              </span>
-              )
-            </p>
-            <div className="pt-2">
-              <button
-                id="btn-download-expense-excel"
-                onClick={handleExport}
-                className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition-all cursor-pointer w-full sm:w-auto"
-              >
-                <Download className="w-5 h-5" />
-                <span>ดาวน์โหลดไฟล์ Excel (.xlsx)</span>
-              </button>
-            </div>
+
+            {/* Combined Daily Preview Table */}
+            {exportPreviewRows.length === 0 ? (
+              <p className="text-center text-sm text-slate-500 py-8">
+                ไม่พบข้อมูลเลขไมล์หรือค่าใช้จ่ายในเดือนที่เลือก
+              </p>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
+                      <th className="py-2.5 px-3 whitespace-nowrap">วันที่</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">พนักงานขาย</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">ไมล์ไป–กลับ</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">ระยะทาง (กม.)</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">ค่าน้ำมัน</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">ทางด่วน/ผ่านทาง</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">ค่าจอดรถ</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">อื่นๆ</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">รวมค่าใช้จ่าย</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs sm:text-sm tabular-nums">
+                    {exportPreviewRows.slice(0, 40).map((row) => (
+                      <tr key={row.key} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                          {formatThaiDateLabel(row.date)}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-800 whitespace-nowrap">
+                          {row.salespersonName}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-slate-700 whitespace-nowrap">
+                          {row.startMileage !== undefined || row.endMileage !== undefined
+                            ? `${row.startMileage?.toLocaleString() ?? '-'} → ${row.endMileage?.toLocaleString() ?? '-'}`
+                            : '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-bold text-emerald-700 whitespace-nowrap">
+                          {row.distanceKm > 0 ? `${row.distanceKm.toLocaleString()} กม.` : '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-slate-800 whitespace-nowrap">
+                          {row.fuelAmount > 0 ? `฿${row.fuelAmount.toLocaleString()}` : '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-slate-800 whitespace-nowrap">
+                          {row.tollAmount + row.passFeeAmount > 0
+                            ? `฿${(row.tollAmount + row.passFeeAmount).toLocaleString()}`
+                            : '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-slate-800 whitespace-nowrap">
+                          {row.parkingAmount > 0 ? `฿${row.parkingAmount.toLocaleString()}` : '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right text-slate-800 whitespace-nowrap">
+                          {row.foodAmount + row.lodgingAmount + row.otherAmount > 0
+                            ? `฿${(row.foodAmount + row.lodgingAmount + row.otherAmount).toLocaleString()}`
+                            : '-'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                          {row.totalExpenseAmount > 0
+                            ? `฿${row.totalExpenseAmount.toLocaleString()}`
+                            : '-'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* Add Expense Modal */}
+      {/* Add / Edit Daily Expense Modal */}
       {isAddModalOpen && (
         <div
           id="add-expense-modal-backdrop"
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/70 gpu-layer animate-in fade-in duration-200"
+          className="fixed inset-0 z-[105] bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="บันทึกค่าใช้จ่ายรายวัน"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSubmitting) {
+              setIsAddModalOpen(false);
+            }
+          }}
         >
-          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-xl overflow-hidden flex flex-col max-h-[92vh]">
-            {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white gpu-layer z-10">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
+          <form
+            onSubmit={handleSubmit}
+            className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in slide-in-from-bottom-4 duration-200"
+          >
+            {/* Mobile Grab Handle */}
+            <div className="sm:hidden pt-2.5 pb-1 flex justify-center shrink-0">
+              <div className="w-10 h-1.5 rounded-full bg-slate-300" />
+            </div>
+
+            {/* Header */}
+            <div className="px-5 pt-3 sm:pt-5 pb-4 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
                   <Wallet className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="text-base sm:text-lg font-bold text-slate-800">
-                    {editingExpense ? 'แก้ไขรายการค่าใช้จ่าย' : 'บันทึกค่าใช้จ่ายใหม่'}
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                    {editingExpense ? 'แก้ไขรายการค่าใช้จ่าย' : 'บันทึกค่าใช้จ่ายรายวัน'}
                   </h2>
-                  <p className="text-[11px] text-slate-400 font-medium">ค่าน้ำมันพร้อมอ่านไมล์รถ หรือค่าใช้จ่ายทั่วไป</p>
+                  <p className="text-xs text-slate-500">{currentUser.name}</p>
                 </div>
               </div>
               <button
                 id="btn-close-expense-modal"
                 type="button"
-                onClick={() => {
-                  setIsAddModalOpen(false);
-                  handleResetForm();
-                }}
-                className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-full transition-colors cursor-pointer"
+                onClick={() => !isSubmitting && setIsAddModalOpen(false)}
+                aria-label="ปิดหน้าต่าง"
+                className="min-w-[44px] min-h-[44px] -mr-2 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Modal Body */}
-            <div className="p-5 sm:p-6 overflow-y-auto space-y-5">
-              <form onSubmit={handleSubmit} className="space-y-4">
-                {/* Date & Type */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1.5">วันที่ทำรายการ</label>
-                    <input
-                      id="input-expense-date"
-                      type="date"
-                      value={date}
-                      onChange={(e) => setDate(e.target.value)}
-                      required
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:bg-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1.5">ประเภทค่าใช้จ่าย</label>
-                    <select
-                      id="select-expense-type"
-                      value={expenseType}
-                      onChange={(e) => setExpenseType(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:bg-white"
-                    >
-                      {EXPENSE_TYPES.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              {/* Date */}
+              <div>
+                <label
+                  htmlFor="input-expense-date"
+                  className="block text-xs font-bold text-slate-700 mb-1.5"
+                >
+                  วันที่ใช้จ่าย
+                </label>
+                <input
+                  id="input-expense-date"
+                  type="date"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                  required
+                  className="w-full h-11 px-3 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                />
+              </div>
+
+              {/* Quick Category Buttons */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  ประเภทค่าใช้จ่าย <span className="text-rose-600">*</span>
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {SALES_EXPENSE_CATEGORIES.map((cat) => {
+                    const active = expenseType === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setExpenseType(cat)}
+                        className={`min-h-[44px] px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
 
-                {/* Amount */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5">จำนวนเงิน (บาท)</label>
-                  <div className="relative">
-                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-bold text-blue-600 text-base">฿</span>
-                    <input
-                      id="input-expense-amount"
-                      type="number"
-                      step="0.01"
-                      value={amount}
-                      onChange={(e) => setAmount(e.target.value)}
-                      required
-                      placeholder="0.00"
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-4 py-2.5 text-lg font-black text-blue-700 focus:ring-2 focus:ring-blue-500 focus:bg-white"
-                    />
-                  </div>
+              {/* Amount */}
+              <div>
+                <label
+                  htmlFor="input-expense-amount"
+                  className="block text-xs font-bold text-slate-700 mb-1.5"
+                >
+                  จำนวนเงิน (บาท) <span className="text-rose-600">*</span>
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    id="input-expense-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, '').slice(0, 10))}
+                    placeholder="0.00"
+                    required
+                    className="w-full h-13 pl-4 pr-14 rounded-xl border border-slate-300 text-xl font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+                  />
+                  <span className="absolute right-4 text-xs font-bold text-slate-400">บาท</span>
                 </div>
+              </div>
 
-                {/* ======================================================== */}
-                {/* MILEAGE SECTION (ไมล์ไป - ไมล์กลับ - คำนวณระยะทางอัตโนมัติ) */}
-                {/* ======================================================== */}
-                <div className="bg-gradient-to-br from-slate-50 to-blue-50/40 border border-blue-100/80 rounded-2xl p-4 sm:p-4.5 space-y-3.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center">
-                        <Gauge className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <h4 className="text-xs sm:text-sm font-bold text-slate-800">
-                          บันทึกเลขไมล์เดินทาง (คำนวณระยะทาง)
-                        </h4>
-                        <p className="text-[10px] text-slate-500 font-medium">
-                          ถ่ายรูปหน้าปัดให้ AI ช่วยอ่าน หรือพิมพ์ตัวเลขไมล์ด้วยตนเอง
-                        </p>
-                      </div>
-                    </div>
-                  </div>
+              {/* Optional Receipt Photo */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-700">
+                  รูปใบเสร็จ / สลิป <span className="text-slate-400 font-normal">(ไม่บังคับ)</span>
+                </label>
+                <input
+                  ref={receiptCameraRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleReceiptPhotoCapture}
+                  className="hidden"
+                />
+                <input
+                  ref={receiptGalleryRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleReceiptPhotoCapture}
+                  className="hidden"
+                />
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {/* 1. START MILEAGE (ไมล์ไป) */}
-                    <div className="bg-white border border-slate-200/90 rounded-xl p-3 shadow-2xs space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                          <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                          ไมล์ไป (เริ่มต้น)
-                        </span>
-                        {isReadingStartMileage ? (
-                          <span className="text-[10px] font-bold text-blue-600 flex items-center gap-1 animate-pulse">
-                            <Loader2 className="w-3 h-3 animate-spin" /> AI กำลังอ่านตัวเลข...
-                          </span>
-                        ) : isAutoFilledStart ? (
-                          <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-full flex items-center gap-0.5 border border-emerald-200 animate-pulse">
-                            <CheckCircle2 className="w-3 h-3 text-emerald-500" /> กรอกลงช่องแล้ว
-                          </span>
-                        ) : null}
-                      </div>
-
-                      {/* Photo preview or Dual Capture buttons */}
-                      {!startMileagePhoto ? (
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            id="btn-scan-start-mileage-camera"
-                            disabled={isReadingStartMileage}
-                            onClick={() => startMileageCameraRef.current?.click()}
-                            className="py-2 px-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 border-dashed rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                            title="เปิดกล้องถ่ายภาพหน้าปัดไมล์ไป"
-                          >
-                            <Camera className="w-3.5 h-3.5 shrink-0" />
-                            <span>ถ่ายรูป (กล้อง)</span>
-                          </button>
-                          <button
-                            type="button"
-                            id="btn-scan-start-mileage-gallery"
-                            disabled={isReadingStartMileage}
-                            onClick={() => startMileageGalleryRef.current?.click()}
-                            className="py-2 px-2 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 border-dashed rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                            title="เลือกรูปภาพหน้าปัดจากอัลบั้มหรือในเครื่อง"
-                          >
-                            <ImageIcon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                            <span>เลือกจากอัลบั้ม</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="space-y-1.5">
-                          <div className="relative rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
-                            <img
-                              src={startMileagePhoto}
-                              alt="Start mileage dashboard"
-                              className="w-full h-24 object-cover"
-                            />
-                            <div className="absolute inset-0 bg-black/30 flex items-center justify-between px-2 opacity-0 hover:opacity-100 transition-opacity">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPreviewImage({ url: startMileagePhoto, title: 'รูปหน้าปัดไมล์ไป' })
-                                }
-                                className="p-1 bg-white/90 hover:bg-white text-slate-800 rounded-md text-[10px] font-bold flex items-center gap-1 cursor-pointer"
-                              >
-                                <Eye className="w-3 h-3" /> ดูรูป
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setStartMileagePhoto('');
-                                  setStartAiNote('');
-                                  setStartAiDetectedVal('');
-                                }}
-                                className="p-1 bg-red-600 hover:bg-red-700 text-white rounded-md text-[10px] font-bold cursor-pointer"
-                              >
-                                <X className="w-3 h-3" /> ลบรูป
-                              </button>
-                            </div>
-                            {isReadingStartMileage && (
-                              <div className="absolute inset-0 bg-blue-900/70 flex flex-col items-center justify-center text-white text-[11px] font-bold gap-1">
-                                <Loader2 className="w-5 h-5 animate-spin" />
-                                <span>AI กำลังอ่านตัวเลขบนหน้าปัด...</span>
-                              </div>
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between text-[10px]">
-                            <button
-                              type="button"
-                              disabled={isReadingStartMileage}
-                              onClick={() => processStartMileage(startMileagePhoto)}
-                              className="text-blue-600 hover:text-blue-800 font-bold flex items-center gap-1 cursor-pointer hover:underline"
-                            >
-                              <Sparkles className="w-3 h-3 text-amber-500" />
-                              <span>ให้ AI อ่านรูปนี้ซ้ำ</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => startMileageGalleryRef.current?.click()}
-                              className="text-slate-500 hover:text-slate-700 font-medium cursor-pointer"
-                            >
-                              เปลี่ยนรูป
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Camera input (forces camera on mobile) */}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        ref={startMileageCameraRef}
-                        onChange={handleStartMileageFileSelect}
-                        className="hidden"
-                      />
-                      {/* Gallery input (standard file picker) */}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        ref={startMileageGalleryRef}
-                        onChange={handleStartMileageFileSelect}
-                        className="hidden"
-                      />
-
-                      {/* Number Input with Autofill Glow */}
-                      <div className="relative">
-                        <input
-                          id="input-start-mileage"
-                          type="text"
-                          inputMode="decimal"
-                          pattern="[0-9.]*"
-                          value={startMileage}
-                          onChange={(e) => setStartMileage(e.target.value.replace(/[^0-9.]/g, ''))}
-                          placeholder="เช่น 45210"
-                          className={`w-full border rounded-lg px-3 py-2 text-sm font-bold text-slate-800 pr-10 transition-all ${
-                            isAutoFilledStart
-                              ? 'ring-2 ring-emerald-500 bg-emerald-50/80 border-emerald-400'
-                              : 'bg-slate-50 border-slate-200 focus:ring-2 focus:ring-blue-500 focus:bg-white'
-                          }`}
-                        />
-                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">
-                          กม.
-                        </span>
-                      </div>
-
-                      {/* Quick Apply Detected Value Bar if different */}
-                      {startAiDetectedVal && (
-                        <div className="flex items-center justify-between text-[11px] bg-blue-50/80 border border-blue-200/70 rounded-md px-2 py-1 text-blue-700">
-                          <span className="flex items-center gap-1 font-medium">
-                            <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
-                            AI อ่านได้: <strong className="font-bold">{parseFloat(startAiDetectedVal).toLocaleString()}</strong> กม.
-                          </span>
-                          {startMileage !== startAiDetectedVal && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setStartMileage(startAiDetectedVal);
-                                setIsAutoFilledStart(true);
-                                setTimeout(() => setIsAutoFilledStart(false), 2000);
-                              }}
-                              className="text-[10px] bg-blue-600 hover:bg-blue-700 text-white font-bold px-1.5 py-0.5 rounded cursor-pointer transition-colors shadow-2xs"
-                            >
-                              นำค่านี้มากรอก
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {startAiNote && !startAiDetectedVal && (
-                        <p className="text-[10px] text-blue-600 font-medium flex items-center gap-1">
-                          <CheckCircle2 className="w-3 h-3 text-blue-500 shrink-0" />
-                          <span>{startAiNote}</span>
-                        </p>
-                      )}
-                    </div>
-
-                    {/* 2. END MILEAGE (ไมล์กลับ) */}
-                    <div className="bg-white border border-slate-200/90 rounded-xl p-3 shadow-2xs space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                          ไมล์กลับ (สิ้นสุด)
-                        </span>
-                        {isReadingEndMileage ? (
-                          <span className="text-[10px] font-bold text-emerald-600 flex items-center gap-1 animate-pulse">
-                            <Loader2 className="w-3 h-3 animate-spin" /> AI กำลังอ่านตัวเลข...
-                          </span>
-                        ) : isAutoFilledEnd ? (
-                          <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-full flex items-center gap-0.5 border border-emerald-200 animate-pulse">
-                            <CheckCircle2 className="w-3 h-3 text-emerald-500" /> กรอกลงช่องแล้ว
-                          </span>
-                        ) : null}
-                      </div>
-
-                      {/* Photo preview or Dual Capture buttons */}
-                      {!endMileagePhoto ? (
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            id="btn-scan-end-mileage-camera"
-                            disabled={isReadingEndMileage}
-                            onClick={() => endMileageCameraRef.current?.click()}
-                            className="py-2 px-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 border-dashed rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                            title="เปิดกล้องถ่ายภาพหน้าปัดไมล์กลับ"
-                          >
-                            <Camera className="w-3.5 h-3.5 shrink-0" />
-                            <span>ถ่ายรูป (กล้อง)</span>
-                          </button>
-                          <button
-                            type="button"
-                            id="btn-scan-end-mileage-gallery"
-                            disabled={isReadingEndMileage}
-                            onClick={() => endMileageGalleryRef.current?.click()}
-                            className="py-2 px-2 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 border-dashed rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                            title="เลือกรูปภาพหน้าปัดจากอัลบั้มหรือในเครื่อง"
-                          >
-                            <ImageIcon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                            <span>เลือกจากอัลบั้ม</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="space-y-1.5">
-                          <div className="relative rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
-                            <img
-                              src={endMileagePhoto}
-                              alt="End mileage dashboard"
-                              className="w-full h-24 object-cover"
-                            />
-                            <div className="absolute inset-0 bg-black/30 flex items-center justify-between px-2 opacity-0 hover:opacity-100 transition-opacity">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPreviewImage({ url: endMileagePhoto, title: 'รูปหน้าปัดไมล์กลับ' })
-                                }
-                                className="p-1 bg-white/90 hover:bg-white text-slate-800 rounded-md text-[10px] font-bold flex items-center gap-1 cursor-pointer"
-                              >
-                                <Eye className="w-3 h-3" /> ดูรูป
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEndMileagePhoto('');
-                                  setEndAiNote('');
-                                  setEndAiDetectedVal('');
-                                }}
-                                className="p-1 bg-red-600 hover:bg-red-700 text-white rounded-md text-[10px] font-bold cursor-pointer"
-                              >
-                                <X className="w-3 h-3" /> ลบรูป
-                              </button>
-                            </div>
-                            {isReadingEndMileage && (
-                              <div className="absolute inset-0 bg-emerald-900/70 flex flex-col items-center justify-center text-white text-[11px] font-bold gap-1">
-                                <Loader2 className="w-5 h-5 animate-spin" />
-                                <span>AI กำลังอ่านตัวเลขบนหน้าปัด...</span>
-                              </div>
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between text-[10px]">
-                            <button
-                              type="button"
-                              disabled={isReadingEndMileage}
-                              onClick={() => processEndMileage(endMileagePhoto)}
-                              className="text-emerald-600 hover:text-emerald-800 font-bold flex items-center gap-1 cursor-pointer hover:underline"
-                            >
-                              <Sparkles className="w-3 h-3 text-amber-500" />
-                              <span>ให้ AI อ่านรูปนี้ซ้ำ</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => endMileageGalleryRef.current?.click()}
-                              className="text-slate-500 hover:text-slate-700 font-medium cursor-pointer"
-                            >
-                              เปลี่ยนรูป
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Camera input (forces camera on mobile) */}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        ref={endMileageCameraRef}
-                        onChange={handleEndMileageFileSelect}
-                        className="hidden"
-                      />
-                      {/* Gallery input (standard file picker) */}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        ref={endMileageGalleryRef}
-                        onChange={handleEndMileageFileSelect}
-                        className="hidden"
-                      />
-
-                      {/* Number Input with Autofill Glow */}
-                      <div className="relative">
-                        <input
-                          id="input-end-mileage"
-                          type="text"
-                          inputMode="decimal"
-                          pattern="[0-9.]*"
-                          value={endMileage}
-                          onChange={(e) => setEndMileage(e.target.value.replace(/[^0-9.]/g, ''))}
-                          placeholder="เช่น 45350"
-                          className={`w-full border rounded-lg px-3 py-2 text-sm font-bold text-slate-800 pr-10 transition-all ${
-                            isAutoFilledEnd
-                              ? 'ring-2 ring-emerald-500 bg-emerald-50/80 border-emerald-400'
-                              : 'bg-slate-50 border-slate-200 focus:ring-2 focus:ring-emerald-500 focus:bg-white'
-                          }`}
-                        />
-                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">
-                          กม.
-                        </span>
-                      </div>
-
-                      {/* Quick Apply Detected Value Bar if different */}
-                      {endAiDetectedVal && (
-                        <div className="flex items-center justify-between text-[11px] bg-emerald-50/80 border border-emerald-200/70 rounded-md px-2 py-1 text-emerald-800">
-                          <span className="flex items-center gap-1 font-medium">
-                            <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
-                            AI อ่านได้: <strong className="font-bold">{parseFloat(endAiDetectedVal).toLocaleString()}</strong> กม.
-                          </span>
-                          {endMileage !== endAiDetectedVal && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEndMileage(endAiDetectedVal);
-                                setIsAutoFilledEnd(true);
-                                setTimeout(() => setIsAutoFilledEnd(false), 2000);
-                              }}
-                              className="text-[10px] bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-1.5 py-0.5 rounded cursor-pointer transition-colors shadow-2xs"
-                            >
-                              นำค่านี้มากรอก
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {endAiNote && !endAiDetectedVal && (
-                        <p className="text-[10px] text-emerald-600 font-medium flex items-center gap-1">
-                          <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
-                          <span>{endAiNote}</span>
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Distance Auto Calculation Banner */}
-                  {startNum !== null && endNum !== null && !isNaN(startNum) && !isNaN(endNum) && (
-                    <div className="pt-1">
-                      {endNum >= startNum ? (
-                        <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center">
-                              <Car className="w-4 h-4" />
-                            </div>
-                            <div>
-                              <span className="text-xs font-bold text-emerald-800 block">
-                                รวมระยะทางที่เดินทางอัตโนมัติ
-                              </span>
-                              <span className="text-[11px] text-emerald-600 font-medium">
-                                ไมล์กลับ ({(endNum ?? 0).toLocaleString()}) - ไมล์ไป ({(startNum ?? 0).toLocaleString()})
-                              </span>
-                            </div>
-                          </div>
-                          <span className="text-lg font-black text-emerald-700">
-                            {(calculatedDistance ?? 0).toLocaleString()} กม.
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-center gap-2 text-amber-800 text-xs">
-                          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                          <span>
-                            คำเตือน: ไมล์กลับ ({(endNum ?? 0).toLocaleString()}) น้อยกว่าไมล์ไป ({(startNum ?? 0).toLocaleString()})
-                            โปรดตรวจสอบตัวเลข
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Receipt Upload */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    รูปใบเสร็จ / สลิป (ถ้ามี)
-                  </label>
-                  {!photoDataUrl ? (
+                {!photoDataUrl ? (
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      id="btn-upload-receipt"
                       onClick={() => receiptCameraRef.current?.click()}
-                      className="w-full py-2.5 px-3 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-semibold text-slate-600 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                      className="h-11 px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Camera className="w-4 h-4 text-slate-500" />
-                      <span>ถ่ายรูป / แนบไฟล์ใบเสร็จ</span>
+                      <Camera className="w-4 h-4 text-blue-600" />
+                      <span>ถ่ายรูปใบเสร็จ</span>
                     </button>
-                  ) : (
-                    <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
-                      <img src={photoDataUrl} alt="Receipt" className="w-full h-36 object-cover" />
-                      <div className="absolute top-2 right-2 flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewImage({ url: photoDataUrl, title: 'รูปใบเสร็จ / สลิป' })}
-                          className="bg-black/60 hover:bg-black/80 text-white p-1.5 rounded-full shadow cursor-pointer transition-colors"
-                          title="ดูรูปขนาดใหญ่"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPhotoDataUrl('')}
-                          className="bg-red-600 hover:bg-red-700 text-white p-1.5 rounded-full shadow cursor-pointer transition-colors"
-                          title="ลบรูป"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                      {expenseType === 'ค่าน้ำมัน' && !startMileagePhoto && (
-                        <div className="absolute bottom-2 left-2">
-                          <button
-                            type="button"
-                            onClick={() => processStartMileage(photoDataUrl)}
-                            className="bg-blue-600/90 hover:bg-blue-700 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg shadow-sm flex items-center gap-1 cursor-pointer transition-colors"
-                          >
-                            <Sparkles className="w-3 h-3 text-amber-300" />
-                            <span>ใช้รูปนี้เป็นไมล์ไป</span>
-                          </button>
-                        </div>
-                      )}
+                    <button
+                      type="button"
+                      onClick={() => receiptGalleryRef.current?.click()}
+                      className="h-11 px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ImageIcon className="w-4 h-4 text-slate-500" />
+                      <span>เลือกรูปจากเครื่อง</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-slate-200 bg-slate-50">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <img
+                        src={photoDataUrl}
+                        alt="รูปใบเสร็จ"
+                        referrerPolicy="no-referrer"
+                        className="w-12 h-12 rounded-lg object-cover border border-slate-200 shrink-0"
+                      />
+                      <span className="text-xs font-bold text-slate-800 truncate">
+                        แนบรูปใบเสร็จเรียบร้อยแล้ว
+                      </span>
                     </div>
-                  )}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    ref={receiptCameraRef}
-                    onChange={handleReceiptPhotoCapture}
-                    className="hidden"
-                  />
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => setPhotoDataUrl('')}
+                      className="min-w-[36px] min-h-[36px] rounded-lg text-rose-500 hover:bg-rose-50 inline-flex items-center justify-center cursor-pointer"
+                      title="ลบรูป"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
 
-                {/* Notes */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5">หมายเหตุ</label>
-                  <textarea
-                    id="textarea-expense-note"
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    rows={2}
-                    placeholder="เช่น เติมน้ำมัน ปตท. สาขาบางนา หรือรายละเอียดการเดินทาง..."
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:bg-white"
-                  />
-                </div>
-
-                {/* Submit button */}
-                <div className="pt-2">
-                  <button
-                    id="btn-submit-expense"
-                    type="submit"
-                    disabled={isSubmitting || isReadingStartMileage || isReadingEndMileage}
-                    className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3.5 rounded-xl transition-all shadow-md disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer text-sm"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>กำลังบันทึกข้อมูล...</span>
-                      </>
-                    ) : (
-                      <>
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>{editingExpense ? 'บันทึกการแก้ไขค่าใช้จ่าย' : 'บันทึกค่าใช้จ่าย'}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </form>
+              {/* Note */}
+              <div>
+                <label
+                  htmlFor="textarea-expense-note"
+                  className="block text-xs font-bold text-slate-700 mb-1.5"
+                >
+                  หมายเหตุ / รายละเอียดเพิ่มเติม (ไม่บังคับ)
+                </label>
+                <textarea
+                  id="textarea-expense-note"
+                  rows={2}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="เช่น ปั๊ม ปตท. บางนา, ด่านบางพลี, ค่าจอดอาคารสำนักงานลูกค้า"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 resize-none"
+                />
+              </div>
             </div>
-          </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-100 bg-white flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsAddModalOpen(false)}
+                disabled={isSubmitting}
+                className="min-h-[48px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-bold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                id="btn-submit-expense"
+                type="submit"
+                disabled={isSubmitting}
+                className="flex-1 min-h-[48px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>กำลังบันทึก...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{editingExpense ? 'บันทึกการแก้ไข' : 'บันทึกค่าใช้จ่าย'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
-      {/* Image Zoom Modal */}
+      {/* Receipt Lightbox */}
       {previewImage && (
         <div
-          className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/80 gpu-layer animate-in fade-in"
+          className="fixed inset-0 z-[120] bg-slate-950/85 backdrop-blur-xs flex flex-col items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
           onClick={() => setPreviewImage(null)}
         >
+          <button
+            type="button"
+            onClick={() => setPreviewImage(null)}
+            aria-label="ปิดรูปภาพ"
+            className="fixed top-4 right-4 min-h-[44px] min-w-[44px] rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-6 h-6" />
+          </button>
           <div
-            className="bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl"
+            className="max-w-3xl w-full flex flex-col items-center gap-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="p-4 flex items-center justify-between border-b border-slate-800 text-white">
-              <span className="text-sm font-bold">{previewImage.title}</span>
-              <button
-                type="button"
-                onClick={() => setPreviewImage(null)}
-                className="p-1 text-slate-400 hover:text-white rounded-full transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="p-4 flex justify-center bg-black/50 max-h-[75vh] overflow-auto">
-              {previewImage.url?.trim() && (
-                <img
-                  src={previewImage.url.trim()}
-                  alt={previewImage.title}
-                  className="max-h-[65vh] object-contain rounded-lg"
-                />
-              )}
-            </div>
+            <p className="text-xs sm:text-sm font-bold text-white text-center">
+              {previewImage.title}
+            </p>
+            <img
+              src={previewImage.url}
+              alt={previewImage.title}
+              referrerPolicy="no-referrer"
+              className="max-w-full max-h-[80vh] rounded-2xl shadow-2xl object-contain"
+            />
           </div>
         </div>
       )}
