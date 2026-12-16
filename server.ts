@@ -20,6 +20,7 @@ import youtubeSearchHandler from './api/chat/youtube-search.ts';
 import pushConfigHandler from './api/push/config.ts';
 import pushSendHandler from './api/push/send.ts';
 import voiceIceHandler from './api/chat/voice-ice.ts';
+import readSheetTabHandler from './api/sheets/read-tab.ts';
 
 const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
 const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
@@ -1441,6 +1442,15 @@ async function startServer() {
 
   app.post('/api/push/send', async (req, res) => {
     await pushSendHandler(req, res);
+  });
+
+  // Direct Google Sheets tab reader fallback (bypasses dead/deleted GAS deployments for read-only tabs)
+  app.get('/api/sheets/read-tab', async (req, res) => {
+    await readSheetTabHandler(req, res);
+  });
+
+  app.post('/api/sheets/read-tab', async (req, res) => {
+    await readSheetTabHandler(req, res);
   });
 
   // Ensure unmatched /api/* endpoints always return JSON instead of HTML

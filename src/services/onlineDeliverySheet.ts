@@ -695,7 +695,13 @@ function saveOnlineDeliveryCache(dataset: OnlineDeliveryDataset): void {
   }
 }
 
+// Track GAS URLs that recently failed with 404 / Failed to fetch / HTML so subsequent tab reads
+// go straight to the server-side Google Sheets CSV proxy without wasting roundtrips.
+const failedGasReadCooldown = new Map<string, number>();
+const FAILED_GAS_COOLDOWN_MS = 5 * 60 * 1000;
+
 export function clearOnlineDeliveryCache(spreadsheetId?: string): void {
+  failedGasReadCooldown.clear();
   if (spreadsheetId) {
     const targetId = extractGoogleSheetId(spreadsheetId);
     if (targetId) memoryCache.delete(targetId);
@@ -710,53 +716,121 @@ export function clearOnlineDeliveryCache(spreadsheetId?: string): void {
   }
 }
 
-async function fetchSingleOnlineTab(
+async function fetchSingleOnlineTabViaDirectProxy(
   spreadsheetId: string,
-  tabName: string,
-  gasUrlOverride?: string
-): Promise<{ tabName: string; values: any[][]; notFound?: boolean }> {
-  const targetGasUrl = resolveGasUrl(gasUrlOverride);
-  const res = await fetch(targetGasUrl, {
+  tabName: string
+): Promise<{ tabName: string; values: any[][]; notFound?: boolean; source: 'direct' }> {
+  const res = await fetch('/api/sheets/read-tab', {
     method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      action: 'getData',
       spreadsheetId,
       sheet: tabName,
     }),
   });
 
-  const text = await res.text();
-  if (text.includes('<!DOCTYPE html>') || text.includes('<html')) {
+  const json = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok || !json?.success) {
+    if (json?.notFound) {
+      return { tabName, values: [], notFound: true, source: 'direct' };
+    }
     throw new Error(
-      'Google Apps Script ส่งคืนหน้าเว็บล็อกอิน กรุณาตรวจสอบว่าตั้งค่าสิทธิ์ Anyone (ทุกคน) และแชร์ไฟล์ Google Sheet งานออนไลน์ให้บัญชีเจ้าของ Apps Script แล้ว'
+      String(
+        json?.error ||
+          `ไม่สามารถอ่านแท็บ ${tabName} จาก Google Sheets โดยตรงได้ (HTTP ${res.status})`
+      )
     );
-  }
-
-  let json: Record<string, any>;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(`การตอบกลับจาก Google Sheets ไม่ถูกต้อง (${res.status})`);
-  }
-
-  if (json?.error) {
-    const errMsg = String(json.error);
-    if (errMsg.toLowerCase().includes('sheet not found')) {
-      return { tabName, values: [], notFound: true };
-    }
-    if (errMsg.toLowerCase().includes('permission') || errMsg.toLowerCase().includes('access')) {
-      throw new Error(
-        `ไม่สามารถเข้าถึงไฟล์ Google Sheet งานออนไลน์ได้ กรุณาแชร์สิทธิ์ไฟล์ให้บัญชีเจ้าของ Apps Script (${errMsg})`
-      );
-    }
-    throw new Error(errMsg);
   }
 
   return {
     tabName,
-    values: Array.isArray(json?.values) ? json.values : [],
+    values: Array.isArray(json.values) ? json.values : [],
+    source: 'direct',
   };
+}
+
+async function fetchSingleOnlineTab(
+  spreadsheetId: string,
+  tabName: string,
+  gasUrlOverride?: string
+): Promise<{ tabName: string; values: any[][]; notFound?: boolean; source?: 'gas' | 'direct' }> {
+  const targetGasUrl = resolveGasUrl(gasUrlOverride);
+  const cooldownUntil = failedGasReadCooldown.get(targetGasUrl) || 0;
+  const shouldTryGas = Boolean(targetGasUrl) && Date.now() >= cooldownUntil;
+
+  let gasError: Error | null = null;
+
+  if (shouldTryGas) {
+    try {
+      const res = await fetch(targetGasUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'getData',
+          spreadsheetId,
+          sheet: tabName,
+        }),
+      });
+
+      const text = await res.text();
+      if (!res.ok || text.includes('<!DOCTYPE html>') || text.includes('<html')) {
+        failedGasReadCooldown.set(targetGasUrl, Date.now() + FAILED_GAS_COOLDOWN_MS);
+        gasError = new Error(
+          'Google Apps Script ไม่พร้อมใช้งานหรือถูกลบไปแล้ว (กำลังสลับไปอ่านจาก Google Sheet โดยตรง)'
+        );
+      } else {
+        let json: Record<string, any>;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          failedGasReadCooldown.set(targetGasUrl, Date.now() + FAILED_GAS_COOLDOWN_MS);
+          gasError = new Error(`การตอบกลับจาก Google Sheets ไม่ถูกต้อง (${res.status})`);
+          json = {};
+        }
+
+        if (!gasError) {
+          if (json?.error) {
+            const errMsg = String(json.error);
+            if (errMsg.toLowerCase().includes('sheet not found')) {
+              return { tabName, values: [], notFound: true, source: 'gas' };
+            }
+            gasError = new Error(errMsg);
+          } else {
+            return {
+              tabName,
+              values: Array.isArray(json?.values) ? json.values : [],
+              source: 'gas',
+            };
+          }
+        }
+      }
+    } catch (err: any) {
+      // Browser throws TypeError: Failed to fetch when GAS returns 404 / CORS error
+      failedGasReadCooldown.set(targetGasUrl, Date.now() + FAILED_GAS_COOLDOWN_MS);
+      gasError = err instanceof Error ? err : new Error(String(err || 'Failed to fetch'));
+    }
+  }
+
+  // Automatic fallback: read directly from Google Sheets via server-side gviz CSV proxy
+  try {
+    return await fetchSingleOnlineTabViaDirectProxy(spreadsheetId, tabName);
+  } catch (proxyErr: any) {
+    if (proxyErr instanceof Error) {
+      throw proxyErr;
+    }
+    throw gasError || new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลงานออนไลน์ได้');
+  }
+}
+
+function looksLikeDriversHeader(values: any[][]): boolean {
+  if (!Array.isArray(values) || values.length === 0 || !Array.isArray(values[0])) return false;
+  const headers = values[0].map(normalizeHeaderKey);
+  const hasDriverCols =
+    findColumnIndex(headers, ['driver id', 'driverid', 'รหัสคนขับ']) >= 0 ||
+    findColumnIndex(headers, ['driver name', 'drivername', 'ชื่อคนขับ']) >= 0 ||
+    findColumnIndex(headers, ['vehicle plate', 'ทะเบียนรถ']) >= 0;
+  const hasJobCols = findColumnIndex(headers, ['job id', 'jobid', 'order id']) >= 0;
+  return hasDriverCols && !hasJobCols;
 }
 
 async function fetchTargetOnlineTabs(
@@ -776,6 +850,7 @@ async function fetchTargetOnlineTabs(
       tabName: ONLINE_DELIVERY_DRIVERS_TAB,
       values: [],
       notFound: true,
+      source: 'direct' as const,
     })),
   ]);
 
@@ -786,11 +861,32 @@ async function fetchTargetOnlineTabs(
     );
   }
 
+  // Guard against Google gviz silently returning the 1st sheet if a requested tab doesn't exist
+  const validTabs: Array<{ tabName: string; values: any[][] }> = [];
+  const seenSignatures = new Set<string>();
+  for (const res of deliveryResults) {
+    if (res.notFound) continue;
+    const rows = Array.isArray(res.values) ? res.values : [];
+    const sig =
+      rows.length > 0
+        ? `${rows.length}::${JSON.stringify(rows[0] || [])}::${JSON.stringify(rows[1] || [])}`
+        : '';
+    if (res.source === 'direct' && sig && seenSignatures.has(sig)) {
+      continue;
+    }
+    if (sig) seenSignatures.add(sig);
+    validTabs.push({ tabName: res.tabName, values: rows });
+  }
+
+  const validDriverRows =
+    !driversResult.notFound &&
+    (driversResult.source !== 'direct' || looksLikeDriversHeader(driversResult.values))
+      ? driversResult.values
+      : [];
+
   return {
-    tabsData: deliveryResults
-      .filter((r) => !r.notFound)
-      .map((r) => ({ tabName: r.tabName, values: r.values })),
-    driverRows: !driversResult.notFound ? driversResult.values : [],
+    tabsData: validTabs,
+    driverRows: validDriverRows,
   };
 }
 
@@ -1936,9 +2032,15 @@ export async function updateOnlineDeliveryCheckedStatus(
       updatedRowIndex,
     };
   } catch (err: any) {
+    const rawMsg = String(err?.message || '');
+    const isNetworkOrDeadGas =
+      rawMsg === 'Failed to fetch' || rawMsg.toLowerCase().includes('network');
     return {
       success: false,
-      error: err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อ Google Sheets',
+      needsGasUpdate: isNetworkOrDeadGas,
+      error: isNetworkOrDeadGas
+        ? 'ไม่สามารถบันทึกสถานะลง Google Sheet ได้ เนื่องจาก Google Apps Script URL เดิมถูกลบหรือไม่ตอบสนอง — กรุณา Deploy Apps Script ใหม่บนไฟล์ Google Sheet ที่ใช้งานอยู่แล้วอัปเดต URL ในหน้าตั้งค่าระบบ'
+        : rawMsg || 'เกิดข้อผิดพลาดในการเชื่อมต่อ Google Sheets',
     };
   }
 }
@@ -2187,9 +2289,14 @@ export async function syncDriverPodToCompletedJobsSheet(
       rowIndex: finalRowIndex,
     };
   } catch (err: any) {
+    const rawMsg = String(err?.message || '');
+    const isNetworkOrDeadGas =
+      rawMsg === 'Failed to fetch' || rawMsg.toLowerCase().includes('network');
     return {
       success: false,
-      error: err?.message || 'เกิดข้อผิดพลาดขณะซิงก์ข้อมูลเข้า Completed_Jobs',
+      error: isNetworkOrDeadGas
+        ? 'Google Apps Script URL เดิมไม่ตอบสนอง (404) — กรุณาอัปเดต GAS URL ใหม่ในหน้าตั้งค่าระบบเพื่อให้ซิงก์เข้า Completed_Jobs ได้'
+        : rawMsg || 'เกิดข้อผิดพลาดขณะซิงก์ข้อมูลเข้า Completed_Jobs',
     };
   }
 }

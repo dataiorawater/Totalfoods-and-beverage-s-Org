@@ -149,6 +149,87 @@ function resolveDefaultGasUrl(): string {
   return validateGasUrl(process.env.GAS_URL) || DEFAULT_GAS_URL;
 }
 
+const gasGetDataUnsupportedUntil = new Map<string, number>();
+
+function parseGvizCsvRows(csvText: string): string[][] {
+  const text = csvText.charCodeAt(0) === 0xfeff ? csvText.slice(1) : csvText;
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < text.length && text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r') {
+      row.push(field);
+      field = '';
+      rows.push(row);
+      row = [];
+      if (i + 1 < text.length && text[i + 1] === '\n') i++;
+    } else if (ch === '\n') {
+      row.push(field);
+      field = '';
+      rows.push(row);
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+async function fetchSheetValuesViaGvizFallback(
+  spreadsheetId: string,
+  sheetName: string
+): Promise<any[][]> {
+  try {
+    const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+      spreadsheetId
+    )}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}&headers=1`;
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(25000),
+      headers: { Accept: 'text/csv,text/plain,*/*' },
+    });
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const text = await res.text();
+    if (
+      !res.ok ||
+      contentType.includes('text/html') ||
+      text.trimStart().startsWith('<!DOCTYPE html') ||
+      text.trimStart().startsWith('<html')
+    ) {
+      return [];
+    }
+    return parseGvizCsvRows(text);
+  } catch {
+    return [];
+  }
+}
+
 async function fetchSheetValues(
   gasUrl: string,
   spreadsheetId: string,
@@ -170,25 +251,39 @@ async function fetchSheetValues(
 
   const fetchPromise = (async () => {
     try {
-      const res = await fetch(gasUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'getData',
-          spreadsheetId,
-          sheet: sheetName,
-        }),
-        signal: AbortSignal.timeout(25000),
-      });
-      const text = await res.text();
-      if (text.includes('<!DOCTYPE html>') || text.includes('<html')) {
-        return [];
+      let values: any[][] | null = null;
+      const gasCooldownUntil = gasGetDataUnsupportedUntil.get(gasUrl) || 0;
+
+      if (gasUrl && Date.now() >= gasCooldownUntil) {
+        try {
+          const res = await fetch(gasUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'getData',
+              spreadsheetId,
+              sheet: sheetName,
+            }),
+            signal: AbortSignal.timeout(25000),
+          });
+          const text = await res.text();
+          if (!res.ok || text.includes('<!DOCTYPE html>') || text.includes('<html')) {
+            gasGetDataUnsupportedUntil.set(gasUrl, Date.now() + 5 * 60 * 1000);
+          } else {
+            const json = JSON.parse(text);
+            if (!json?.error && Array.isArray(json?.values)) {
+              values = json.values;
+            }
+          }
+        } catch {
+          gasGetDataUnsupportedUntil.set(gasUrl, Date.now() + 5 * 60 * 1000);
+        }
       }
-      const json = JSON.parse(text);
-      if (json?.error) {
-        return [];
+
+      if (values === null) {
+        values = await fetchSheetValuesViaGvizFallback(spreadsheetId, sheetName);
       }
-      const values = Array.isArray(json?.values) ? json.values : [];
+
       if (sheetCache.size >= 40) {
         const firstKey = sheetCache.keys().next().value;
         if (firstKey) sheetCache.delete(firstKey);
