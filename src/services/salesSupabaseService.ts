@@ -508,6 +508,44 @@ export async function fetchOrdersFromSupabase(): Promise<Order[]> {
   return collected;
 }
 
+/**
+ * Lightweight targeted fetch of specific sales orders by order_number (for Driver Jobs mobile view)
+ */
+export async function fetchOrdersByOrderNumbersFromSupabase(
+  orderNumbers: string[]
+): Promise<Order[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const uniqueKeys = Array.from(
+    new Set(
+      orderNumbers
+        .map((n) => String(n || '').trim())
+        .filter(Boolean)
+        .flatMap((n) => [n, n.toUpperCase()])
+    )
+  );
+  if (uniqueKeys.length === 0) return [];
+
+  const collected: Order[] = [];
+  const chunkSize = 100;
+  for (let i = 0; i < uniqueKeys.length; i += chunkSize) {
+    const batch = uniqueKeys.slice(i, i + chunkSize);
+    const { data, error } = await supabase
+      .from('sales_orders')
+      .select('*')
+      .in('order_number', batch);
+    if (error) {
+      throw new Error(error.message || 'ไม่สามารถดึงข้อมูลออเดอร์ที่เกี่ยวข้องจาก Supabase ได้');
+    }
+    for (const row of (data || []) as Record<string, any>[]) {
+      collected.push(mapRowToOrder(row));
+    }
+  }
+
+  return collected;
+}
+
 export async function upsertOrderToSupabase(order: Order): Promise<Order> {
   const supabase = getSupabaseClient();
   if (!supabase) {
@@ -720,6 +758,40 @@ export async function fetchCustomersFromSupabase(): Promise<Customer[]> {
 
     if (error) {
       throw new Error(error.message || 'ไม่สามารถดึงข้อมูลลูกค้าจาก Supabase ได้');
+    }
+
+    const rows = data || [];
+    for (const row of rows as Record<string, any>[]) {
+      collected.push(mapRowToCustomer(row));
+    }
+    if (rows.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return collected;
+}
+
+/**
+ * Lightweight fetch of customer location fields only (skips photo_urls/notes)
+ * used by Driver Jobs when resolving latest store pins for Pre-Order & Motocycle orders.
+ */
+export async function fetchCustomerLocationsFromSupabase(): Promise<Customer[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const collected: Customer[] = [];
+  const pageSize = 1000;
+  let offset = 0;
+
+  while (offset < 30000) {
+    const { data, error } = await supabase
+      .from('sales_customers')
+      .select('id, name, phone, address, maps_url, latitude, longitude, updated_at')
+      .order('name', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+
+    if (error) {
+      throw new Error(error.message || 'ไม่สามารถดึงพิกัดลูกค้าจาก Supabase ได้');
     }
 
     const rows = data || [];

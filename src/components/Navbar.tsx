@@ -33,6 +33,7 @@ import {
   Moon,
   Sun,
   Radio,
+  Briefcase,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, RoleDefinition } from '../types';
 import {
@@ -56,6 +57,8 @@ export type NavTabId =
   | 'new_order'
   | 'logistics_dashboard'
   | 'logistics'
+  | 'logistics_sales'
+  | 'logistics_online'
   | 'driver_jobs'
   | 'driver_map'
   | 'driver_summary'
@@ -296,15 +299,23 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         label: 'ภาพรวมการจัดส่ง',
       },
       {
-        key: 'logistics',
-        sidebarId: 'sidebar-tab-logistics',
-        tab: 'logistics',
-        icon: Truck,
-        title: deliveryCount > 0 ? `จัดการแผนงานจัดส่ง (${deliveryCount})` : 'จัดการแผนงานจัดส่ง',
-        label: 'แผนงานจัดส่ง',
+        key: 'logistics_sales',
+        sidebarId: 'sidebar-tab-logistics-sales',
+        tab: 'logistics_sales',
+        icon: Briefcase,
+        title: deliveryCount > 0 ? `แผนจัดส่งงานเซลล์ (${deliveryCount})` : 'แผนจัดส่งงานเซลล์',
+        label: 'แผนจัดส่งงานเซลล์',
         countText: deliveryCount > 0 ? deliveryCount.toLocaleString() : undefined,
         badgeCount: deliveryCount,
         alertTone: deliveryCount > 0 ? 'amber' : 'neutral',
+      },
+      {
+        key: 'logistics_online',
+        sidebarId: 'sidebar-tab-logistics-online',
+        tab: 'logistics_online',
+        icon: Truck,
+        title: 'แผนจัดส่งออนไลน์',
+        label: 'แผนจัดส่งออนไลน์',
       },
       {
         key: 'fleet_vehicles',

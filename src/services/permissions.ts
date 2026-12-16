@@ -99,7 +99,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
   {
     id: 'logistics',
     title: '2. เมนูโลจิสติกส์ (Logistics)',
-    description: 'ภาพรวมการจัดส่ง แผนงานจัดส่ง จัดการรถขนส่ง และบำรุงรักษารถ',
+    description: 'ภาพรวมการจัดส่ง แผนจัดส่งงานเซลล์ แผนจัดส่งออนไลน์ จัดการรถขนส่ง และบำรุงรักษารถ',
     rows: [
       {
         id: 'logistics_dashboard',
@@ -110,7 +110,7 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
       },
       {
         id: 'logistics',
-        label: 'แผนงานจัดส่ง',
+        label: 'แผนจัดส่งงานเซลล์ / แผนจัดส่งออนไลน์',
         description: 'จัดสายรถ มอบหมายคนขับ เพิ่มหมายเหตุ พิมพ์ใบเบิกสินค้า และอัปเดตสถานะจัดส่ง',
         viewKey: 'logistics:view',
         actions: [
@@ -1952,6 +1952,8 @@ export type AppNavTabId =
   | 'new_order'
   | 'logistics_dashboard'
   | 'logistics'
+  | 'logistics_sales'
+  | 'logistics_online'
   | 'driver_jobs'
   | 'driver_map'
   | 'driver_summary'
@@ -1985,6 +1987,8 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   expenses: 'expenses:view',
   logistics_dashboard: 'logistics_dashboard:view',
   logistics: 'logistics:view',
+  logistics_sales: 'logistics:view',
+  logistics_online: 'logistics:view',
   online_delivery: 'online_delivery:view',
   online_customer_cases: 'online_customer_cases:view',
   driver_jobs: 'driver_jobs:view',
@@ -2025,6 +2029,8 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'orders',
   'sales_billing',
   'customer_receivables',
+  'logistics_sales',
+  'logistics_online',
   'logistics',
   'customers',
   'checkin',

@@ -351,6 +351,8 @@ type AppTab =
   | 'new_order'
   | 'logistics_dashboard'
   | 'logistics'
+  | 'logistics_sales'
+  | 'logistics_online'
   | 'driver_jobs'
   | 'driver_map'
   | 'driver_summary'
@@ -389,6 +391,8 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'new_order',
   'logistics_dashboard',
   'logistics',
+  'logistics_sales',
+  'logistics_online',
   'driver_jobs',
   'driver_map',
   'driver_summary',
@@ -1009,7 +1013,8 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
     try {
-      const saved = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as AppTab | null;
+      const rawSaved = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as AppTab | null;
+      const saved: AppTab | null = rawSaved === 'logistics' ? 'logistics_sales' : rawSaved;
       if (saved && VALID_APP_TABS.includes(saved) && canAccessTab(currentUser, saved, roleList)) {
         return saved;
       }
@@ -1036,13 +1041,14 @@ export default function App() {
 
   const handleSelectTab = useCallback(
     (tab: AppTab) => {
-      if (!canAccessTab(currentUser, tab, roleList)) {
+      const resolvedTab: AppTab = tab === 'logistics' ? 'logistics_sales' : tab;
+      if (!canAccessTab(currentUser, resolvedTab, roleList)) {
         return;
       }
-      if (tab === 'checkin') {
+      if (resolvedTab === 'checkin') {
         setCheckInEntryCount((prev) => prev + 1);
       }
-      setActiveTab(tab);
+      setActiveTab(resolvedTab);
       scrollViewportToTop();
     },
     [currentUser, roleList, scrollViewportToTop]
@@ -3476,7 +3482,11 @@ export default function App() {
 
     setIsNewOrderOpen(false);
     setEditingOrder(null);
-    if (activeTab !== 'logistics') {
+    if (
+      activeTab !== 'logistics' &&
+      activeTab !== 'logistics_sales' &&
+      activeTab !== 'logistics_online'
+    ) {
       setSelectedOrderForDetail(updatedOrder);
     }
 
@@ -6160,7 +6170,9 @@ export default function App() {
             sales_mileage: 'บันทึกเลขไมล์',
             expenses: 'บันทึกค่าใช้จ่าย',
             logistics_dashboard: 'สรุปจัดส่ง',
-            logistics: 'แผนจัดส่ง',
+            logistics: 'แผนจัดส่งงานเซลล์',
+            logistics_sales: 'แผนจัดส่งงานเซลล์',
+            logistics_online: 'แผนจัดส่งออนไลน์',
             driver_jobs: 'งานจัดส่งของฉัน',
             driver_map: 'แผนที่ลูกค้า',
             driver_summary: 'สรุปผลการจัดส่ง',
@@ -6301,8 +6313,8 @@ export default function App() {
               onRefresh={() => void refreshSalesOrdersFromOnlineOps()}
               onSelectOrder={(ord) => setSelectedOrderForDetail(ord)}
               onNavigateToLogistics={
-                canAccessTab(currentUser, 'logistics', roleList)
-                  ? () => handleSelectTab('logistics')
+                canAccessTab(currentUser, 'logistics_sales', roleList)
+                  ? () => handleSelectTab('logistics_sales')
                   : undefined
               }
               onSaveBillNumber={handleSaveOrderBillNumber}
@@ -6419,14 +6431,17 @@ export default function App() {
               partnerDepositDeductions={partnerDepositDeductions}
               partnerDepositWithdrawals={partnerDepositWithdrawals}
               fleetVehicles={fleetVehicles}
-              onNavigateToLogistics={() => handleSelectTab('logistics')}
+              onNavigateToLogistics={() => handleSelectTab('logistics_sales')}
               onNavigateToMaintenance={() => handleSelectTab('maintenance')}
               onNavigateToHiredVehicles={() => handleSelectTab('hired_vehicles')}
               onNavigateToDeposits={() => handleSelectTab('deposits')}
               onNavigateToFleet={() => handleSelectTab('fleet_vehicles')}
             />
-          ) : activeTab === 'logistics' ? (
+          ) : activeTab === 'logistics_sales' ||
+            activeTab === 'logistics_online' ||
+            activeTab === 'logistics' ? (
             <LogisticsManagementView
+              planMode={activeTab === 'logistics_online' ? 'online' : 'sales'}
               products={products}
               salesOrders={orders}
               currentUser={currentUser}
@@ -6570,6 +6585,7 @@ export default function App() {
               fleetVehicles={fleetVehicles}
               products={products}
               orders={orders}
+              customers={customers}
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
@@ -6750,7 +6766,7 @@ export default function App() {
               staffList={staffList}
               currentUser={currentUser}
               onOpenNewOrder={() => { setEditingOrder(null); setPreselectedCustomerForOrder(null); handleSelectTab('new_order'); }}
-              onNavigateToLogistics={() => handleSelectTab('logistics')}
+              onNavigateToLogistics={() => handleSelectTab('logistics_sales')}
               onNavigateToCustomers={() => handleSelectTab('customers')}
             />
           )}

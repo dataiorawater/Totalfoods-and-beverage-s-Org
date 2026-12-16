@@ -1,4 +1,8 @@
-import { Customer } from '../types';
+import { Customer, Order } from '../types';
+import {
+  normalizeCustomerNameKey,
+  normalizeCustomerPhoneKey,
+} from './customerDuplicateUtils';
 
 /**
  * Calculates great-circle distance between two points in meters using Haversine formula
@@ -37,47 +41,324 @@ export function formatDistance(meters?: number): string {
   return `${km < 10 ? km.toFixed(1) : Math.round(km)} กม.`;
 }
 
+export function isValidGeoCoords(lat?: number, lng?: number): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    !(lat === 0 && lng === 0) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+/**
+ * Extracts latitude and longitude from a Google Maps URL or raw "lat,lng" string.
+ * Prioritizes exact place pins (!3d/!4d) and query/destination params over map viewport (@lat,lng).
+ */
+export function extractCoordsFromMapsUrl(
+  rawUrl?: string | null
+): { lat: number; lng: number } | null {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    decoded = trimmed;
+  }
+
+  // 1) Google Maps exact place pin: !3d{lat}!4d{lng} (use last match if multiple exist)
+  const bangMatches = Array.from(
+    decoded.matchAll(/!3d([+-]?\d+(?:\.\d+)?)!4d([+-]?\d+(?:\.\d+)?)/g)
+  );
+  for (let i = bangMatches.length - 1; i >= 0; i--) {
+    const lat = parseFloat(bangMatches[i][1]);
+    const lng = parseFloat(bangMatches[i][2]);
+    if (isValidGeoCoords(lat, lng)) return { lat, lng };
+  }
+
+  // 2) Query parameters: ?q=, ?query=, ?ll=, ?destination=, ?daddr=, ?sll= (with optional loc:)
+  const qMatch = decoded.match(
+    /[?&](?:q|query|ll|destination|daddr|sll)=(?:loc:)?([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)/i
+  );
+  if (qMatch) {
+    const lat = parseFloat(qMatch[1]);
+    const lng = parseFloat(qMatch[2]);
+    if (isValidGeoCoords(lat, lng)) return { lat, lng };
+  }
+
+  // 3) Viewport center: @lat,lng
+  const atMatch = decoded.match(/@([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)/);
+  if (atMatch) {
+    const lat = parseFloat(atMatch[1]);
+    const lng = parseFloat(atMatch[2]);
+    if (isValidGeoCoords(lat, lng)) return { lat, lng };
+  }
+
+  // 4) Raw coordinates in string like "13.7153, 100.5925"
+  const rawMatch = decoded.match(/([+-]?\d{1,2}\.\d+)\s*,\s*([+-]?\d{1,3}\.\d+)/);
+  if (rawMatch) {
+    const lat = parseFloat(rawMatch[1]);
+    const lng = parseFloat(rawMatch[2]);
+    if (isValidGeoCoords(lat, lng)) return { lat, lng };
+  }
+
+  return null;
+}
+
+export function extractCoordsFromFields(
+  latitude?: number,
+  longitude?: number,
+  mapsUrl?: string | null
+): { lat: number; lng: number } | null {
+  if (isValidGeoCoords(latitude, longitude)) {
+    return { lat: latitude!, lng: longitude! };
+  }
+  return extractCoordsFromMapsUrl(mapsUrl);
+}
+
 /**
  * Extracts latitude and longitude from a customer object or their Google Maps URL
  */
 export function extractCustomerCoords(customer: Customer): { lat: number; lng: number } | null {
-  if (
-    customer.latitude !== undefined &&
-    customer.longitude !== undefined &&
-    !isNaN(customer.latitude) &&
-    !isNaN(customer.longitude) &&
-    customer.latitude !== 0 &&
-    customer.longitude !== 0
-  ) {
-    return { lat: customer.latitude, lng: customer.longitude };
+  return extractCoordsFromFields(customer.latitude, customer.longitude, customer.mapsUrl);
+}
+
+export function sanitizeSafeHttpUrl(rawUrl?: string | null): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return trimmed;
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+/**
+ * Builds a Google Maps navigation link from numeric coordinates (Directions mode)
+ * or falls back directly to a safe Google Maps URL (e.g. maps.app.goo.gl short link).
+ */
+export function buildGoogleMapsNavigationHref(
+  latitude?: number,
+  longitude?: number,
+  mapsUrl?: string | null
+): string {
+  const coords = extractCoordsFromFields(latitude, longitude, mapsUrl);
+  if (coords) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${coords.lat},${coords.lng}`;
+  }
+  return sanitizeSafeHttpUrl(mapsUrl);
+}
+
+export interface SalesCustomerLocationIndex {
+  byName: Map<string, Customer[]>;
+  byPhone: Map<string, Customer[]>;
+}
+
+export function buildSalesCustomerLocationIndex(
+  customers: Customer[]
+): SalesCustomerLocationIndex {
+  const byName = new Map<string, Customer[]>();
+  const byPhone = new Map<string, Customer[]>();
+
+  for (const c of customers) {
+    const nameKey = normalizeCustomerNameKey(c.name);
+    if (nameKey) {
+      const list = byName.get(nameKey);
+      if (list) list.push(c);
+      else byName.set(nameKey, [c]);
+    }
+    const phoneKey = normalizeCustomerPhoneKey(c.phone);
+    if (phoneKey) {
+      const list = byPhone.get(phoneKey);
+      if (list) list.push(c);
+      else byPhone.set(phoneKey, [c]);
+    }
   }
 
-  if (!customer.mapsUrl) return null;
+  return { byName, byPhone };
+}
 
-  // Try matching ?q=lat,lng or @lat,lng or ll=lat,lng
-  const qMatch = customer.mapsUrl.match(/[?&](?:q|ll)=([+-]?\d+(?:\.\d+)?),([+-]?\d+(?:\.\d+)?)/i);
-  if (qMatch) {
-    const lat = parseFloat(qMatch[1]);
-    const lng = parseFloat(qMatch[2]);
-    if (!isNaN(lat) && !isNaN(lng)) return { lat, lng };
+function parseTimestampMs(raw?: string): number {
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function findBestMatchingCustomer(
+  index: SalesCustomerLocationIndex,
+  name?: string,
+  phone?: string
+): Customer | undefined {
+  const nameKey = normalizeCustomerNameKey(name);
+  const phoneKey = normalizeCustomerPhoneKey(phone);
+  if (!nameKey && !phoneKey) return undefined;
+
+  const candidates = new Set<Customer>();
+  if (nameKey) {
+    index.byName.get(nameKey)?.forEach((c) => candidates.add(c));
+  }
+  if (phoneKey) {
+    index.byPhone.get(phoneKey)?.forEach((c) => candidates.add(c));
+  }
+  if (candidates.size === 0) return undefined;
+
+  let best: Customer | undefined;
+  let bestScore = -1;
+  let bestUpdatedMs = -1;
+
+  for (const c of candidates) {
+    const cNameKey = normalizeCustomerNameKey(c.name);
+    const cPhoneKey = normalizeCustomerPhoneKey(c.phone);
+    const nameMatched = Boolean(nameKey && cNameKey && cNameKey === nameKey);
+    const phoneMatched = Boolean(phoneKey && cPhoneKey && cPhoneKey === phoneKey);
+
+    let score = 0;
+    if (nameMatched && phoneMatched) score = 300;
+    else if (nameMatched) score = 200;
+    else if (phoneMatched) score = 100;
+
+    if (score === 0) continue;
+
+    // Within the same match tier (e.g. duplicate rows of the same store), prefer the record with a saved pin/Maps link
+    if (buildGoogleMapsNavigationHref(c.latitude, c.longitude, c.mapsUrl)) {
+      score += 50;
+    }
+
+    const updatedMs = parseTimestampMs(c.updatedAt);
+    if (score > bestScore || (score === bestScore && updatedMs > bestUpdatedMs)) {
+      best = c;
+      bestScore = score;
+      bestUpdatedMs = updatedMs;
+    }
   }
 
-  const atMatch = customer.mapsUrl.match(/@([+-]?\d+(?:\.\d+)?),([+-]?\d+(?:\.\d+)?)/);
-  if (atMatch) {
-    const lat = parseFloat(atMatch[1]);
-    const lng = parseFloat(atMatch[2]);
-    if (!isNaN(lat) && !isNaN(lng)) return { lat, lng };
+  return best;
+}
+
+export interface SalesStopNavInput {
+  orderNumber: string;
+  recipientName?: string;
+  phone?: string;
+  address?: string;
+  city?: string;
+  postalCode?: string;
+}
+
+/**
+ * Resolves the navigation URL for Sales Pre-Order / Sales Motocycle stops in Driver Jobs:
+ * 1) Latest Customer Master DB (coords -> Directions, else Maps URL)
+ * 2) Order / Multi-Drop Stop location (coords -> Directions, else Maps URL)
+ * 3) Customer Address Search fallback
+ */
+export function resolveSalesCustomerNavigationHref(
+  stop: SalesStopNavInput,
+  customerIndex: SalesCustomerLocationIndex,
+  orderByNumberMap: Map<string, Order>
+): string {
+  const rawOrderNo = String(stop.orderNumber || '').trim().toUpperCase();
+  const multiDropMatch = rawOrderNo.match(/^(.*)-D(\d+)$/i);
+  const isMultiDropStop = Boolean(multiDropMatch);
+  const parentOrderNo = multiDropMatch ? multiDropMatch[1].trim() : rawOrderNo;
+  const stopNumber = multiDropMatch ? Number(multiDropMatch[2]) : undefined;
+
+  const matchedOrder =
+    orderByNumberMap.get(parentOrderNo) || orderByNumberMap.get(rawOrderNo);
+  const matchedDeliveryStop =
+    isMultiDropStop && matchedOrder?.deliveryStops?.length
+      ? matchedOrder.deliveryStops.find(
+          (s) =>
+            (s.stopOrderNumber &&
+              String(s.stopOrderNumber).trim().toUpperCase() === rawOrderNo) ||
+            (stopNumber !== undefined && s.stopNumber === stopNumber)
+        )
+      : undefined;
+
+  // 1) Customer Master DB (latest)
+  const stopCustomer =
+    findBestMatchingCustomer(customerIndex, stop.recipientName, stop.phone) ||
+    (matchedDeliveryStop
+      ? findBestMatchingCustomer(
+          customerIndex,
+          matchedDeliveryStop.recipientName,
+          matchedDeliveryStop.recipientPhone
+        )
+      : undefined);
+
+  if (stopCustomer) {
+    const href = buildGoogleMapsNavigationHref(
+      stopCustomer.latitude,
+      stopCustomer.longitude,
+      stopCustomer.mapsUrl
+    );
+    if (href) return href;
   }
 
-  // Try matching raw coordinates in string like 13.7153,100.5925
-  const rawMatch = customer.mapsUrl.match(/([+-]?\d{1,2}\.\d+),\s*([+-]?\d{1,3}\.\d+)/);
-  if (rawMatch) {
-    const lat = parseFloat(rawMatch[1]);
-    const lng = parseFloat(rawMatch[2]);
-    if (!isNaN(lat) && !isNaN(lng)) return { lat, lng };
+  const orderCustomer =
+    !isMultiDropStop && matchedOrder
+      ? findBestMatchingCustomer(
+          customerIndex,
+          matchedOrder.customerName,
+          matchedOrder.customerPhone
+        )
+      : undefined;
+
+  if (orderCustomer) {
+    const href = buildGoogleMapsNavigationHref(
+      orderCustomer.latitude,
+      orderCustomer.longitude,
+      orderCustomer.mapsUrl
+    );
+    if (href) return href;
   }
 
-  return null;
+  // 2) Order / Multi-Drop Stop location
+  if (matchedDeliveryStop) {
+    const href = buildGoogleMapsNavigationHref(
+      matchedDeliveryStop.latitude,
+      matchedDeliveryStop.longitude,
+      matchedDeliveryStop.mapsUrl
+    );
+    if (href) return href;
+  }
+
+  if (!isMultiDropStop && matchedOrder?.location) {
+    const href = buildGoogleMapsNavigationHref(
+      matchedOrder.location.latitude,
+      matchedOrder.location.longitude,
+      matchedOrder.location.mapsUrl
+    );
+    if (href) return href;
+  }
+
+  // 3) Address search fallback
+  const fallbackAddress =
+    String(stop.address || '').trim() ||
+    String(matchedDeliveryStop?.address || '').trim() ||
+    String(stopCustomer?.address || '').trim() ||
+    (!isMultiDropStop
+      ? String(orderCustomer?.address || matchedOrder?.location?.address || '').trim()
+      : '');
+  const queryText = [
+    fallbackAddress,
+    String(stop.city || '').trim(),
+    stop.postalCode && stop.postalCode !== 'MASKED' ? String(stop.postalCode).trim() : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+    queryText || String(stop.recipientName || '').trim()
+  )}`;
 }
 
 /**

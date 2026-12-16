@@ -30,6 +30,7 @@ import {
   Gauge,
 } from 'lucide-react';
 import {
+  Customer,
   DriverDailyExpenseLogRecord,
   FleetVehicle,
   OnlineDeliveryPodRecord,
@@ -43,9 +44,11 @@ import {
 import {
   SALES_DELIVERY_PLAN_TAB_NAME,
   fetchAllDeliveryPlansFromSheet,
+  fetchCustomersFromSheet,
   fetchDriverDailyExpenseLogsFromSheet,
   fetchOnlineDeliveryPodsFromSheet,
   fetchOnlineTaxInvoicesFromSheet,
+  fetchOrdersFromSheet,
   fetchProductsFromSheet,
   loadLocalDriverDailyExpenseLogs,
   loadLocalOnlineDeliveryPods,
@@ -66,6 +69,11 @@ import {
   isSupabaseOnlineOpsPrimaryActive,
   subscribeOnlineOpsRealtime,
 } from '../services/onlineOpsSupabaseService';
+import {
+  fetchCustomerLocationsFromSupabase,
+  fetchOrdersByOrderNumbersFromSupabase,
+  isSupabaseSalesPrimaryActive,
+} from '../services/salesSupabaseService';
 import {
   DEFAULT_ONLINE_PHOTO_FOLDER_ID,
   getDriveImageDisplayUrl,
@@ -111,7 +119,9 @@ import {
   normalizeShopeeOrderNumber,
 } from '../utils/shopeeTaxInvoice';
 import {
+  buildSalesCustomerLocationIndex,
   compressImageFile,
+  resolveSalesCustomerNavigationHref,
   reverseGeocodeThaiCoords,
   stampDeliveryPhotoWatermark,
 } from '../utils/geoUtils';
@@ -152,6 +162,7 @@ interface DriverOnlineDeliveryViewProps {
   fleetVehicles: FleetVehicle[];
   products?: Product[];
   orders?: Order[];
+  customers?: Customer[];
   sheetsConfig: SheetsConfig;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
@@ -319,6 +330,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   fleetVehicles,
   products = [],
   orders = [],
+  customers = [],
   sheetsConfig,
   sheetsConnected,
   onShowToast,
@@ -434,9 +446,49 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   >('idle');
   const rawPaymentProofPhotoRef = useRef<string>('');
 
+  const [fetchedSalesCustomers, setFetchedSalesCustomers] = useState<Customer[]>([]);
+  const [fetchedSalesOrders, setFetchedSalesOrders] = useState<Order[]>([]);
+  const [salesLocationRefreshTick, setSalesLocationRefreshTick] = useState<number>(0);
+  const salesCustomersLoadedRef = useRef<boolean>(false);
+  const loadedSalesOrderNumbersRef = useRef<Set<string>>(new Set());
+
+  const effectiveCustomers = useMemo(
+    () => (customers.length > 0 ? customers : fetchedSalesCustomers),
+    [customers, fetchedSalesCustomers]
+  );
+
+  const effectiveOrders = useMemo(() => {
+    if (orders.length === 0) return fetchedSalesOrders;
+    if (fetchedSalesOrders.length === 0) return orders;
+    const merged = new Map<string, Order>();
+    for (const o of fetchedSalesOrders) {
+      const k = String(o.orderNumber || '').trim().toUpperCase();
+      if (k) merged.set(k, o);
+    }
+    for (const o of orders) {
+      const k = String(o.orderNumber || '').trim().toUpperCase();
+      if (k) merged.set(k, o);
+    }
+    return Array.from(merged.values());
+  }, [orders, fetchedSalesOrders]);
+
+  const salesCustomerLocationIndex = useMemo(
+    () => buildSalesCustomerLocationIndex(effectiveCustomers),
+    [effectiveCustomers]
+  );
+
+  const salesOrderByNumberMap = useMemo(() => {
+    const map = new Map<string, Order>();
+    for (const o of effectiveOrders) {
+      const key = String(o.orderNumber || '').trim().toUpperCase();
+      if (key) map.set(key, o);
+    }
+    return map;
+  }, [effectiveOrders]);
+
   const activeOrderPaymentHint = useMemo(
-    () => (activeOrder ? extractSalesOrderPaymentHint(activeOrder, orders) : null),
-    [activeOrder, orders]
+    () => (activeOrder ? extractSalesOrderPaymentHint(activeOrder, effectiveOrders) : null),
+    [activeOrder, effectiveOrders]
   );
 
   // Instant-save background sync queue (optimistic UI + parallel cloud sync + safe retry)
@@ -552,6 +604,124 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     () => resolveDomainSpreadsheetId(sheetsConfig, 'core'),
     [sheetsConfig]
   );
+  const salesSpreadsheetId = useMemo(
+    () => resolveDomainSpreadsheetId(sheetsConfig, 'sales'),
+    [sheetsConfig]
+  );
+
+  // Extract unique parent order numbers for Pre-Order & Motocycle rows in the current plan
+  const salesParentOrderNumbers = useMemo(() => {
+    const keys = new Set<string>();
+    for (const row of allPlanRows) {
+      if (!isPiggybackSalesRow(row)) continue;
+      const clean = String(row.orderNumber || '').trim().toUpperCase();
+      if (!clean) continue;
+      keys.add(clean.replace(/-D\d+$/i, '').trim());
+    }
+    return Array.from(keys).sort();
+  }, [allPlanRows]);
+
+  // Background lightweight loader for Driver accounts where App.tsx does not pre-load sales tables
+  useEffect(() => {
+    if (salesParentOrderNumbers.length === 0) return;
+
+    const needCustomers = customers.length === 0 && !salesCustomersLoadedRef.current;
+    const missingOrderNumbers = salesParentOrderNumbers.filter(
+      (ordNo) =>
+        !salesOrderByNumberMap.has(ordNo) && !loadedSalesOrderNumbersRef.current.has(ordNo)
+    );
+    if (!needCustomers && missingOrderNumbers.length === 0) return;
+
+    let cancelled = false;
+    let committedCustomers = false;
+    let committedOrders = false;
+    if (needCustomers) salesCustomersLoadedRef.current = true;
+    missingOrderNumbers.forEach((n) => loadedSalesOrderNumbersRef.current.add(n));
+
+    void (async () => {
+      try {
+        const useSupabaseSales = await isSupabaseSalesPrimaryActive();
+        const tasks: Promise<void>[] = [];
+
+        if (needCustomers) {
+          tasks.push(
+            (async () => {
+              try {
+                const list = useSupabaseSales
+                  ? await fetchCustomerLocationsFromSupabase()
+                  : salesSpreadsheetId
+                  ? await fetchCustomersFromSheet(salesSpreadsheetId)
+                  : [];
+                if (!cancelled) {
+                  committedCustomers = true;
+                  if (list.length > 0) {
+                    setFetchedSalesCustomers(list);
+                  }
+                }
+              } catch {
+                salesCustomersLoadedRef.current = false;
+              }
+            })()
+          );
+        }
+
+        if (missingOrderNumbers.length > 0) {
+          tasks.push(
+            (async () => {
+              try {
+                const list = useSupabaseSales
+                  ? await fetchOrdersByOrderNumbersFromSupabase(missingOrderNumbers)
+                  : salesSpreadsheetId
+                  ? await fetchOrdersFromSheet(sheetsConfig)
+                  : [];
+                if (!cancelled) {
+                  committedOrders = true;
+                  if (list.length > 0) {
+                    setFetchedSalesOrders((prev) => {
+                      const map = new Map<string, Order>();
+                      for (const o of prev) {
+                        const k = String(o.orderNumber || '').trim().toUpperCase();
+                        if (k) map.set(k, o);
+                      }
+                      for (const o of list) {
+                        const k = String(o.orderNumber || '').trim().toUpperCase();
+                        if (k) map.set(k, o);
+                      }
+                      return Array.from(map.values());
+                    });
+                  }
+                }
+              } catch {
+                missingOrderNumbers.forEach((n) => loadedSalesOrderNumbersRef.current.delete(n));
+              }
+            })()
+          );
+        }
+
+        await Promise.all(tasks);
+      } catch {
+        if (needCustomers) salesCustomersLoadedRef.current = false;
+        missingOrderNumbers.forEach((n) => loadedSalesOrderNumbersRef.current.delete(n));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (needCustomers && !committedCustomers) {
+        salesCustomersLoadedRef.current = false;
+      }
+      if (missingOrderNumbers.length > 0 && !committedOrders) {
+        missingOrderNumbers.forEach((n) => loadedSalesOrderNumbersRef.current.delete(n));
+      }
+    };
+  }, [
+    salesParentOrderNumbers,
+    customers.length,
+    salesOrderByNumberMap,
+    salesSpreadsheetId,
+    sheetsConfig,
+    salesLocationRefreshTick,
+  ]);
 
   const productsLoadedRef = useRef<boolean>(false);
   const [supabaseRealtimeActive, setSupabaseRealtimeActive] = useState<boolean>(false);
@@ -560,6 +730,11 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   // Load plan + PODs + tax invoices + catalog Products from Total_DB_Main
   const loadData = useCallback(
     async (silent = false) => {
+      if (!silent) {
+        salesCustomersLoadedRef.current = false;
+        loadedSalesOrderNumbersRef.current.clear();
+        setSalesLocationRefreshTick((t) => t + 1);
+      }
       const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
       if (useSupabase) setSupabaseRealtimeActive(true);
       if (!onlineOpsSpreadsheetId && !useSupabase) {
@@ -1589,7 +1764,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         return;
       }
       const existingPod = podByOrderKey.get(ord.orderNumber.trim().toUpperCase());
-      const paymentHint = extractSalesOrderPaymentHint(ord, orders);
+      const paymentHint = extractSalesOrderPaymentHint(ord, effectiveOrders);
       rawPhotoDraftsRef.current = { product: '', receipt: '', location: '' };
       rawPaymentProofPhotoRef.current = '';
       gpsLocationNameRef.current = '';
@@ -1643,7 +1818,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       }
       setSubmitStepLabel('');
     },
-    [getEffectiveStatus, onShowToast, podByOrderKey, captureCurrentGps, orders]
+    [getEffectiveStatus, onShowToast, podByOrderKey, captureCurrentGps, effectiveOrders]
   );
 
   // Resolve vehicle plate & phone for an order being submitted
@@ -1889,7 +2064,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       return;
     }
 
-    const paymentHintSnapshot = extractSalesOrderPaymentHint(activeOrder, orders);
+    const paymentHintSnapshot = extractSalesOrderPaymentHint(activeOrder, effectiveOrders);
     const requiresSalesPayment =
       podStatus === 'completed' &&
       paymentHintSnapshot.isSalesOrder &&
@@ -3093,12 +3268,17 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
             const matchedTax = taxInvoiceMap.get(normalizeShopeeOrderNumber(ord.orderNumber));
             const needsTax = Boolean(matchedTax || ord.noteFlags?.needsTaxInvoice);
             const telHref = ord.phone && !ord.phone.includes('*') ? toTelHref(ord.phone) : '';
-            const mapsQuery = encodeURIComponent(
-              [ord.address, ord.city, ord.postalCode !== 'MASKED' ? ord.postalCode : '']
-                .filter(Boolean)
-                .join(' ')
-            );
-            const mapsHref = `https://www.google.com/maps/search/?api=1&query=${mapsQuery}`;
+            const mapsHref = isPiggybackSalesRow(ord)
+              ? resolveSalesCustomerNavigationHref(
+                  ord,
+                  salesCustomerLocationIndex,
+                  salesOrderByNumberMap
+                )
+              : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                  [ord.address, ord.city, ord.postalCode !== 'MASKED' ? ord.postalCode : '']
+                    .filter(Boolean)
+                    .join(' ')
+                )}`;
             const photos = [
               { label: 'ใบส่งของ', url: pod?.photoReceiptUrl || '' },
               { label: 'สินค้า', url: pod?.photoProductUrl || '' },
