@@ -348,17 +348,17 @@ export const SalesBillingQueueView: React.FC<SalesBillingQueueViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Top Workspace Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-start gap-3 min-w-0">
+      {/* Top Workspace Header Card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
             <Receipt className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight leading-snug">
+            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight leading-snug truncate">
               ออเดอร์ที่ต้องเปิดบิลรายวัน
             </h2>
-            <p className="text-xs sm:text-[13px] text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5 truncate">
               แสดงเฉพาะงานเซลล์และงานพ่วงที่จัดลงรถแล้วแยกตามแต่ละวัน พร้อมแจ้งเตือนขอใบกำกับภาษี
             </p>
           </div>

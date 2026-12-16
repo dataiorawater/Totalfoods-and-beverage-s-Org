@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { TotalEmblem } from './TotalLogo';
 import {
   Plus,
@@ -209,9 +209,18 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     }
   });
 
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.sidebarCollapsed = isSidebarCollapsed ? 'true' : 'false';
+    }
+  }, [isSidebarCollapsed]);
+
   const toggleSidebarCollapsed = () => {
     setIsSidebarCollapsed((prev) => {
       const next = !prev;
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.sidebarCollapsed = next ? 'true' : 'false';
+      }
       try {
         localStorage.setItem('iora_sidebar_collapsed', String(next));
       } catch {
@@ -737,7 +746,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           isDarkMode
             ? 'bg-[#0A1A32] border-[#1B3152]'
             : 'bg-[#12376A] border-[#0C2952]'
-        } text-slate-200 border-r flex-col shrink-0 z-[5000] select-none transition-[width,background-color] duration-200 ease-in-out`}
+        } text-slate-200 border-r flex-col shrink-0 z-40 select-none transition-[width,background-color] duration-200 ease-in-out`}
       >
         {/* Collapse / Expand Toggle */}
         <button
@@ -747,7 +756,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           title={isSidebarCollapsed ? 'แสดงแถบเมนูเต็ม' : 'ย่อแถบเมนู'}
           aria-label={isSidebarCollapsed ? 'แสดงแถบเมนูเต็ม' : 'ย่อแถบเมนู'}
           aria-expanded={!isSidebarCollapsed}
-          className="absolute -right-3 top-7 z-[5001] w-6 h-6 rounded-full bg-[#12376A] border border-[#C98A2E]/60 shadow-sm text-blue-100 hover:text-white hover:bg-[#C98A2E] hover:border-[#C98A2E] active:scale-95 flex items-center justify-center transition-all cursor-pointer"
+          className="absolute -right-3 top-7 z-[41] w-6 h-6 rounded-full bg-[#12376A] border border-[#C98A2E]/60 shadow-sm text-blue-100 hover:text-white hover:bg-[#C98A2E] hover:border-[#C98A2E] active:scale-95 flex items-center justify-center transition-all cursor-pointer"
         >
           {isSidebarCollapsed ? (
             <ChevronRight className="w-3.5 h-3.5" />
@@ -903,6 +912,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
       {/* MOBILE SIDEBAR MENU: Backdrop + Smooth Slide-Out Left Drawer with Edge Pull-Tab ("ติ่งขอบจอ") */}
       <div
+        data-mobile-sidebar="true"
         aria-hidden={!isMobileMenuOpen}
         onClick={() => setIsMobileMenuOpen(false)}
         className={`lg:hidden fixed inset-0 h-[100dvh] z-[5000] bg-slate-950/60 backdrop-blur-[1px] transition-opacity duration-300 ${
@@ -920,7 +930,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         onTouchStart={handleDrawerTouchStart}
         onTouchEnd={handleDrawerTouchEnd}
         className={`lg:hidden fixed top-0 bottom-0 left-0 h-[100dvh] min-h-[100dvh] w-fit min-w-[216px] max-w-[78vw] transition-transform duration-300 ease-out will-change-transform ${
-          isMobileMenuOpen ? 'z-[5010] translate-x-0' : 'z-[4990] -translate-x-full'
+          isMobileMenuOpen ? 'z-[5010] translate-x-0' : 'z-30 -translate-x-full'
         }`}
       >
         {/* Protruding Left-Edge Pull Tab ("ติ่งขอบจอ") */}

@@ -1136,21 +1136,18 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
   );
 
   return (
-    <div className="w-full max-w-[1440px] mx-auto space-y-4 pb-8">
+    <div className="w-full space-y-4 pb-8">
       {/* Operational Header Bar */}
-      <div className="bg-white rounded-2xl sm:rounded-xl border border-slate-200 px-3.5 py-3 sm:px-4 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center justify-between gap-2.5 min-w-0">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
               <Wallet className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="hidden lg:block text-lg font-bold text-slate-900 leading-tight truncate">
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
                 บันทึกค่าใช้จ่ายและใบตรวจสอบรับ-ส่งสินค้าประจำวัน
               </h1>
-              <p className="text-xs sm:text-sm lg:hidden font-bold text-slate-900 leading-tight truncate">
-                ใบตรวจสอบรับ-ส่งสินค้าประจำวัน
-              </p>
               <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
                 <span className="hidden sm:inline">ฐานข้อมูล Total_DB_Online · ชีท DriverDailyExpenseLog · </span>
                 {existingSavedLog ? `บันทึกล่าสุด ${existingSavedLog.updatedBy || '-'}` : 'ยังไม่บันทึกวันนี้'}

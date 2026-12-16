@@ -1501,7 +1501,7 @@ export const OrderFormModal: React.FC<OrderFormModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div id="new-order-page-card" className="w-full max-w-5xl mx-auto pb-10 animate-in fade-in slide-in-from-bottom-4 duration-300">
+    <div id="new-order-page-card" className="w-full pb-10 animate-in fade-in slide-in-from-bottom-4 duration-300">
       <form onSubmit={handlePreSubmit} className="space-y-4">
         {/* Top Standalone Header Card */}
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs px-4 py-3.5 sm:px-5 sm:py-4 flex items-center justify-between gap-3">

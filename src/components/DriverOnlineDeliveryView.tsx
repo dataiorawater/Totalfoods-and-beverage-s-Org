@@ -2701,19 +2701,19 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
   };
 
   return (
-    <div id="driver-online-delivery-root" className="max-w-7xl mx-auto space-y-4 pb-10">
+    <div id="driver-online-delivery-root" className="w-full space-y-4 pb-10">
       {/* Top Operational Header Card */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-3.5 sm:p-5 space-y-3">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl page-header-icon flex items-center justify-center shadow-sm shrink-0">
               <Truck className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="hidden lg:block text-lg font-extrabold text-slate-900 leading-tight truncate">
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
                 งานจัดส่งของฉัน (ออนไลน์)
               </h1>
-              <p className="text-xs sm:text-sm lg:text-xs font-bold lg:font-normal text-slate-900 lg:text-slate-500 lg:mt-0.5 truncate">
+              <p className="text-xs text-slate-500 mt-0.5 truncate">
                 {canViewAllDrivers
                   ? `ผู้ตรวจสอบ: ${currentUser.name}`
                   : `${currentUser.name}${

@@ -1500,6 +1500,9 @@ export default function App() {
   }, [currentUser, isLoggedIn]);
 
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.appLoggedIn = isLoggedIn ? 'true' : 'false';
+    }
     if (!hasMountedRef.current) return;
     safeSave('iora_logged_in', isLoggedIn ? 'true' : 'false');
   }, [isLoggedIn]);
@@ -6287,10 +6290,10 @@ export default function App() {
           ref={mainContentRef}
           className={
             isFullViewportMapTab
-              ? 'flex-1 min-w-0 min-h-0 flex flex-col w-full max-w-[1600px] mx-auto px-2 sm:px-4 lg:px-6 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:py-2.5 overflow-hidden'
+              ? 'flex-1 min-w-0 min-h-0 flex flex-col w-full max-w-none px-3 sm:px-5 lg:px-6 pt-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:py-3 overflow-hidden'
               : isFullViewportChatTab
-              ? 'flex-1 min-w-0 min-h-0 flex flex-col w-full max-w-[1440px] mx-auto px-1.5 sm:px-4 lg:px-8 py-1.5 sm:py-4 lg:py-5 pb-[max(0.5rem,env(safe-area-inset-bottom))] overflow-hidden'
-              : 'flex-1 min-w-0 w-full max-w-[1360px] mx-auto px-2.5 sm:px-6 lg:px-8 pt-3 sm:pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] lg:pb-8 overflow-x-clip'
+              ? 'flex-1 min-w-0 min-h-0 flex flex-col w-full max-w-none px-3 sm:px-5 lg:px-6 py-2.5 sm:py-4 lg:py-5 pb-[max(0.5rem,env(safe-area-inset-bottom))] overflow-hidden'
+              : 'flex-1 min-w-0 w-full max-w-none px-3 sm:px-5 lg:px-6 pt-3 sm:pt-5 lg:pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] lg:pb-8 overflow-x-clip'
           }
         >
           <Suspense fallback={<ViewLoadingFallback />}>
@@ -6482,40 +6485,40 @@ export default function App() {
             />
           ) : activeTab === 'partner_trip_fees' ? (
             <div className="space-y-4">
-              <div className="flex items-center gap-3">
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
                   <Truck className="w-5 h-5" />
                 </div>
-                <div>
-                  <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
                     ค่าเที่ยวรถร่วม
                   </h2>
-                  <p className="text-xs sm:text-[13px] text-slate-500 mt-0.5">
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
                     เมนูการเงิน-ค่าใช้จ่าย
                   </p>
                 </div>
               </div>
-              <div className="bg-white rounded-2xl border border-slate-200 min-h-[320px] flex flex-col items-center justify-center px-6 py-16 text-center">
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs min-h-[320px] flex flex-col items-center justify-center px-6 py-16 text-center">
                 <p className="text-sm font-semibold text-slate-700">ค่าเที่ยวรถร่วม</p>
                 <p className="text-xs text-slate-400 mt-1">พื้นที่ว่างรอพัฒนาฟังก์ชันเพิ่มเติม</p>
               </div>
             </div>
           ) : activeTab === 'company_trip_fees' ? (
             <div className="space-y-4">
-              <div className="flex items-center gap-3">
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
                   <Truck className="w-5 h-5" />
                 </div>
-                <div>
-                  <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
+                <div className="min-w-0">
+                  <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
                     ค่าเที่ยวรถบริษัท
                   </h2>
-                  <p className="text-xs sm:text-[13px] text-slate-500 mt-0.5">
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
                     เมนูการเงิน-ค่าใช้จ่าย
                   </p>
                 </div>
               </div>
-              <div className="bg-white rounded-2xl border border-slate-200 min-h-[320px] flex flex-col items-center justify-center px-6 py-16 text-center">
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs min-h-[320px] flex flex-col items-center justify-center px-6 py-16 text-center">
                 <p className="text-sm font-semibold text-slate-700">ค่าเที่ยวรถบริษัท</p>
                 <p className="text-xs text-slate-400 mt-1">พื้นที่ว่างรอพัฒนาฟังก์ชันเพิ่มเติม</p>
               </div>

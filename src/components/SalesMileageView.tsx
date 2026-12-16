@@ -467,21 +467,23 @@ export const SalesMileageView: React.FC<SalesMileageViewProps> = ({
       id="sales-mileage-root"
       className="w-full space-y-5 pb-16 animate-in fade-in slide-in-from-bottom-4 duration-300"
     >
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shadow-sm shrink-0">
-              <Gauge className="w-5 h-5" />
-            </div>
-            <span>บันทึกเลขไมล์</span>
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            บันทึกเลขไมล์ไปเมื่อเริ่มงาน และเลขไมล์กลับเมื่อกลับถึงบริษัท สำหรับสรุปค่าใช้จ่ายประจำเดือน
-          </p>
+      {/* Top Header Card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shadow-sm shrink-0">
+            <Gauge className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight truncate">
+              บันทึกเลขไมล์
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5 truncate">
+              บันทึกเลขไมล์ไปเมื่อเริ่มงาน และเลขไมล์กลับเมื่อกลับถึงบริษัท สำหรับสรุปค่าใช้จ่ายประจำเดือน
+            </p>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {canCreate && (
             <button
               type="button"

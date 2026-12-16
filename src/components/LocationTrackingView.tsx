@@ -861,27 +861,32 @@ export const LocationTrackingView: React.FC<LocationTrackingViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Top Header & Workspace Toolbar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-xs p-4 sm:p-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
-          <div className="min-w-0">
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight">
-              ติดตามโลเคชั่นพนักงาน
-            </h1>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    isRealtimeConnected ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                  }`}
-                />
-                {isRealtimeConnected ? 'เชื่อมต่อ Realtime แล้ว' : 'กำลังเชื่อม Realtime'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>ออนไลน์ {onlineTotalCount} คน</span>
-              <span aria-hidden="true">·</span>
-              <span>มีพิกัดล่าสุด {locatedTotalCount} คน</span>
-              <span aria-hidden="true">·</span>
-              <span>กลุ่มเป้าหมายทั้งหมด {fullTrackedRoster.length} คน</span>
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
+              <MapPin className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
+                ติดตามโลเคชั่นพนักงาน
+              </h1>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      isRealtimeConnected ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  />
+                  {isRealtimeConnected ? 'เชื่อมต่อ Realtime แล้ว' : 'กำลังเชื่อม Realtime'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>ออนไลน์ {onlineTotalCount} คน</span>
+                <span aria-hidden="true">·</span>
+                <span>มีพิกัดล่าสุด {locatedTotalCount} คน</span>
+                <span aria-hidden="true">·</span>
+                <span>กลุ่มเป้าหมายทั้งหมด {fullTrackedRoster.length} คน</span>
+              </div>
             </div>
           </div>
 

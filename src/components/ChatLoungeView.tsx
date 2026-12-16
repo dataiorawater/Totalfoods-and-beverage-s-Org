@@ -816,8 +816,8 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   // =========================================================================
   if (!isSupabaseConfigured || schemaMissing) {
     return (
-      <div className="h-full overflow-y-auto touch-scroll py-2 sm:py-4">
-        <div className="max-w-4xl mx-auto space-y-6 pb-4">
+      <div className="h-full overflow-y-auto touch-scroll py-1">
+        <div className="w-full space-y-5 pb-4">
           <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-8 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
             <div className="space-y-1">
@@ -916,8 +916,8 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
 
     return (
       <div className="h-full overflow-y-auto touch-scroll">
-        <div className="max-w-3xl mx-auto py-3 sm:py-8 pb-6">
-          <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        <div className="w-full pb-6">
+          <div className="bg-white border border-slate-200/80 shadow-xs rounded-2xl overflow-hidden">
             <div className="bg-[#12376A] text-white p-5 sm:p-8">
             <div className="flex items-center gap-2 text-xs text-[#C7D9EE] mb-3">
               <span>ศูนย์สื่อสารทีมองค์กร</span>
@@ -1054,7 +1054,25 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   // 3. Active Main Lounge (3-Column: Rooms/DMs | Active Room & Voice | Queue/Members)
   // =========================================================================
   return (
-    <div className="flex flex-col flex-1 min-h-0 h-full w-full lg:max-h-[960px] bg-white border border-slate-200 rounded-xl sm:rounded-2xl overflow-hidden">
+    <div className="flex flex-col flex-1 min-h-0 h-full w-full gap-2.5 overflow-hidden">
+      {/* Compact Unified Menu Title Card */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs px-4 py-2.5 sm:px-5 sm:py-3 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl page-header-icon flex items-center justify-center shrink-0">
+            <Music2 className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight truncate">
+              ห้องแชทและเพลง
+            </h1>
+            <p className="text-[11px] sm:text-xs text-slate-500 truncate tabular-nums">
+              ออนไลน์ {onlineMembers.length} คน · ห้องสาธารณะ {publicRooms.length} ห้อง
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col flex-1 min-h-0 w-full bg-white border border-slate-200/80 shadow-xs rounded-2xl overflow-hidden">
       {/* TOP: Music Stage Header (Heritage Navy #12376A — Ultra-compact collapsible on mobile) */}
       <div className="bg-[#12376A] text-white border-b border-[#1D5297]/60 shrink-0">
         {/* Compact Single-Row Mobile Bar (Visible < lg when collapsed) */}
@@ -3977,6 +3995,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
           />
         </div>
       )}
+      </div>
     </div>
   );
 };

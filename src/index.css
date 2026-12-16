@@ -484,23 +484,63 @@ html.theme-dark .text-white {
   }
 }
 
-/* Mobile & tablet viewport-fit containment across every view */
+/* Dynamic Desktop Sidebar Width Tracking (synced via html[data-sidebar-collapsed]) */
+:root {
+  --app-sidebar-width: 0px;
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --app-sidebar-width: 240px;
+  }
+  html[data-sidebar-collapsed="true"] {
+    --app-sidebar-width: 76px;
+  }
+}
+
+@media (min-width: 1280px) {
+  :root {
+    --app-sidebar-width: 252px;
+  }
+  html[data-sidebar-collapsed="true"] {
+    --app-sidebar-width: 76px;
+  }
+}
+
+/* Uniform Full-Width Flexible Containment Across Every Menu & Viewport */
+main {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+
+main > * {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.overflow-x-auto {
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Desktop Popup Containment: Popups & Overlays Stay Inside Workspace Area and Never Overlap Sidebar */
+@media (min-width: 1024px) {
+  html[data-app-logged-in="true"] .fixed.inset-0:not([data-fullscreen-overlay="true"]):not([data-mobile-sidebar="true"]) {
+    left: var(--app-sidebar-width, 240px) !important;
+    right: 0 !important;
+    width: calc(100vw - var(--app-sidebar-width, 240px)) !important;
+    transition: left 200ms ease-in-out, width 200ms ease-in-out;
+  }
+
+  html[data-app-logged-in="true"] .fixed.inset-0:not([data-fullscreen-overlay="true"]):not([data-mobile-sidebar="true"]) > :not(.inset-0) {
+    max-width: min(100%, calc(100vw - var(--app-sidebar-width, 240px) - 2rem));
+  }
+}
+
+/* Mobile & tablet modal viewport containment */
 @media (max-width: 1023px) {
-  main {
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  main > * {
-    max-width: 100%;
-    min-width: 0;
-  }
-
-  .overflow-x-auto {
-    max-width: 100%;
-    -webkit-overflow-scrolling: touch;
-  }
-
   [role="dialog"]:not([data-mobile-sidebar="true"]) {
     max-width: calc(100vw - 1rem);
     max-height: calc(100dvh - 1.5rem);

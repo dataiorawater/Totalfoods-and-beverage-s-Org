@@ -614,22 +614,27 @@ export const CustomerReceivablesView: React.FC<CustomerReceivablesViewProps> = (
 
   return (
     <div className="space-y-5 pb-10">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            ยอดค้างชำระลูกค้า
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            ติดตามการเก็บเงินและยอดค้างชำระจากออเดอร์เซลล์ Pre-Order และ Motocycle · รองรับรับชำระย้อนหลังทีละงวด
-          </p>
+      {/* Page Header Card */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
+            <Banknote className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
+              ยอดค้างชำระลูกค้า
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+              ติดตามการเก็บเงินและยอดค้างชำระจากออเดอร์เซลล์ Pre-Order และ Motocycle · รองรับรับชำระย้อนหลังทีละงวด
+            </p>
+          </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={handleExportExcel}
             disabled={filteredReceivables.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <Download className="w-4 h-4" />
             <span>ส่งออก Excel</span>
@@ -638,7 +643,7 @@ export const CustomerReceivablesView: React.FC<CustomerReceivablesViewProps> = (
             type="button"
             onClick={() => void loadData(false)}
             disabled={isLoading}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
             <span>รีเฟรช</span>

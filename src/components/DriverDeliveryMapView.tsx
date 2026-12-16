@@ -1802,18 +1802,18 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
       className="w-full h-full min-h-0 flex flex-col gap-2 overflow-hidden"
     >
       {/* Ultra-Compact Top Operational Control Bar */}
-      <div className="bg-white rounded-2xl sm:rounded-xl border border-slate-200/80 shadow-xs px-2.5 py-2 sm:px-3 sm:py-2 flex flex-col lg:flex-row lg:items-center justify-between gap-2 shrink-0">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs px-3 py-2.5 sm:px-4 sm:py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2 shrink-0">
         {/* Row 1 on mobile: Status Summary + Touch-Friendly Quick Actions */}
         <div className="flex items-center justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-lg page-header-icon flex items-center justify-center shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl page-header-icon flex items-center justify-center shrink-0">
               <MapIcon className="w-4 h-4" />
             </div>
-            <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5 min-w-0">
-              <h1 className="hidden lg:block text-sm font-extrabold text-slate-900 leading-none whitespace-nowrap">
+            <div className="flex flex-col sm:flex-row sm:items-baseline sm:gap-2 min-w-0">
+              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 leading-tight whitespace-nowrap">
                 แผนที่จัดส่ง
               </h1>
-              <span className="text-xs sm:text-[11px] font-bold lg:font-normal text-slate-900 lg:text-slate-500 truncate tabular-nums">
+              <span className="text-[11px] sm:text-xs text-slate-500 truncate tabular-nums">
                 เหลือ {counts.pending}/{counts.total} จุด
               </span>
             </div>

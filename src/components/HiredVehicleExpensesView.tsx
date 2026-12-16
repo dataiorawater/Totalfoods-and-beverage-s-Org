@@ -930,39 +930,49 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
 
   return (
     <div className="space-y-5 pb-20">
-      {/* Top-Level 2-Tab Workspace Switcher */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 print:hidden">
-        <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl w-full sm:w-auto">
+      {/* Top-Level Unified Menu Header Card & 2-Tab Workspace Switcher */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
+            <CircleDollarSign className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
+              ค่าใช้จ่ายรถเงินสด
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5 truncate">
+              {activeWorkspaceTab === 'completed_jobs'
+                ? 'โหมดคำนวณค่าขนส่งต่อแพ็ค 14 คอลัมน์จากชีท Completed_Jobs'
+                : 'โหมดบันทึกรอบวิ่งรถจ้างรายเที่ยว (ค่าเที่ยว · ค่าจุดส่ง · ค่าคอมถัง)'}
+            </p>
+          </div>
+        </div>
+        <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl w-full lg:w-auto shrink-0">
           <button
             type="button"
             onClick={() => setActiveWorkspaceTab('completed_jobs')}
-            className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+            className={`flex-1 lg:flex-initial px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               activeWorkspaceTab === 'completed_jobs'
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <FileSpreadsheet className="w-4 h-4" />
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
             <span>คำนวณจาก Completed_Jobs</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveWorkspaceTab('legacy_trips')}
-            className={`flex-1 sm:flex-initial px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+            className={`flex-1 lg:flex-initial px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
               activeWorkspaceTab === 'legacy_trips'
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Truck className="w-4 h-4" />
+            <Truck className="w-4 h-4 shrink-0" />
             <span>บันทึกรอบรถจ้างแบบเดิม ({trips.length})</span>
           </button>
         </div>
-        <span className="text-[11px] font-medium text-slate-500 px-2 hidden md:inline">
-          {activeWorkspaceTab === 'completed_jobs'
-            ? 'โหมดคำนวณค่าขนส่งต่อแพ็ค 14 คอลัมน์จากชีท Completed_Jobs'
-            : 'โหมดบันทึกรอบวิ่งรถจ้างรายเที่ยว (ค่าเที่ยว · ค่าจุดส่ง · ค่าคอมถัง)'}
-        </span>
       </div>
 
       {activeWorkspaceTab === 'completed_jobs' ? (
