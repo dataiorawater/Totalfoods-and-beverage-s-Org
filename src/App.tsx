@@ -6,7 +6,6 @@ import {
   Product,
   Customer,
   SheetsConfig,
-  LineSettings,
   StoreCheckIn,
   Route,
   Expense,
@@ -47,7 +46,6 @@ import {
   INITIAL_PRODUCTS,
   INITIAL_CUSTOMERS,
   DEFAULT_SHEETS_CONFIG,
-  DEFAULT_LINE_SETTINGS,
   INITIAL_HIRED_VEHICLES,
   INITIAL_MAINTENANCE_RECORDS,
   INITIAL_FLEET_VEHICLES,
@@ -192,7 +190,6 @@ import {
   subscribeLogisticsRealtime,
 } from './services/logisticsSupabaseService';
 import { isSupabaseOnlineOpsPrimaryActive } from './services/onlineOpsSupabaseService';
-import { sendLineNotification } from './services/lineNotify';
 import { playNotificationChime } from './utils/audio';
 import { extractCustomerCoords } from './utils/geoUtils';
 import {
@@ -1105,19 +1102,6 @@ export default function App() {
     return DEFAULT_SHEETS_CONFIG;
   });
 
-  const [lineSettings, setLineSettings] = useState<LineSettings>(() => {
-    const saved = localStorage.getItem('iora_line_settings');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          return { ...DEFAULT_LINE_SETTINGS, ...parsed };
-        }
-      } catch (e) {}
-    }
-    return DEFAULT_LINE_SETTINGS;
-  });
-
   // 3. Google Authentication
   
   
@@ -1504,11 +1488,6 @@ export default function App() {
     safeSave('iora_sheets_config', sheetsConfig);
   }, [sheetsConfig]);
 
-  useEffect(() => {
-    if (!hasMountedRef.current) return;
-    safeSave('iora_line_settings', lineSettings);
-  }, [lineSettings]);
-
   // Keep central Audit Logger bound to the active Audit Log Google Sheet and signed-in user
   useEffect(() => {
     configureAuditLogger({
@@ -1520,9 +1499,8 @@ export default function App() {
   const syncedConfigSpreadsheetRef = useRef<string>('');
 
   const syncSharedConfigFromCloud = useCallback(async (config: SheetsConfig) => {
-    if (!config?.spreadsheetId) return;
     try {
-      const cloud = await fetchSharedSystemConfig(config.spreadsheetId, config.gasUrl);
+      const cloud = await fetchSharedSystemConfig(config?.spreadsheetId || '', config?.gasUrl);
       if (
         cloud &&
         (cloud.gasUrl ||
@@ -1652,13 +1630,12 @@ export default function App() {
     }
   }, []);
 
-  // Auto-sync shared GAS URL & Drive folders with Google Sheets on startup
+  // Auto-sync shared GAS URL & Drive folders with Supabase / Cloud on startup
   useEffect(() => {
     if (publicTrackingState.active && !isLoggedIn) return;
-    const sid = sheetsConfig?.spreadsheetId;
-    if (!sid) return;
-    if (syncedConfigSpreadsheetRef.current === sid) return;
-    syncedConfigSpreadsheetRef.current = sid;
+    const syncKey = sheetsConfig?.spreadsheetId || '__supabase_system_config__';
+    if (syncedConfigSpreadsheetRef.current === syncKey) return;
+    syncedConfigSpreadsheetRef.current = syncKey;
     syncSharedConfigFromCloud(sheetsConfig);
   }, [sheetsConfig, syncSharedConfigFromCloud, publicTrackingState.active, isLoggedIn]);
 
@@ -1720,35 +1697,33 @@ export default function App() {
       });
       return updated;
     });
-    if (updated?.spreadsheetId) {
-      saveSharedSystemConfig(
-        updated.spreadsheetId,
-        {
-          gasUrl: updated.gasUrl,
-          onlineSpreadsheetId: updated.onlineSpreadsheetId,
-          salesSpreadsheetId: updated.salesSpreadsheetId ?? '',
-          logisticsSpreadsheetId: updated.logisticsSpreadsheetId ?? '',
-          onlineOpsSpreadsheetId: updated.onlineOpsSpreadsheetId ?? '',
-          auditLogSpreadsheetId: updated.auditLogSpreadsheetId ?? '',
-          onlinePhotoFolderId: updated.onlinePhotoFolderId,
-          storePhotoFolderId: updated.storePhotoFolderId,
-          checkInPhotoFolderId: updated.checkInPhotoFolderId,
-          publicTrackingBaseUrl: updated.publicTrackingBaseUrl ?? '',
-          requireDriverDailyMileage: updated.requireDriverDailyMileage ?? true,
-        },
-        updated.gasUrl
-      )
-        .then((ok) => {
-          if (ok) {
-            showToast(
-              'success',
-              'ซิงค์การตั้งค่าไปทุกเครื่องแล้ว',
-              'บันทึกฐานข้อมูลตามแผนก ลิงก์ Apps Script และโฟลเดอร์ Google Drive ลง Google Sheets เรียบร้อย เครื่องอื่นจะได้รับค่าล่าสุดอัตโนมัติ'
-            );
-          }
-        })
-        .catch((err) => console.warn('[handleUpdateSheetsConfig] Cloud sync error:', err));
-    }
+    saveSharedSystemConfig(
+      updated?.spreadsheetId || '',
+      {
+        gasUrl: updated.gasUrl,
+        onlineSpreadsheetId: updated.onlineSpreadsheetId,
+        salesSpreadsheetId: updated.salesSpreadsheetId ?? '',
+        logisticsSpreadsheetId: updated.logisticsSpreadsheetId ?? '',
+        onlineOpsSpreadsheetId: updated.onlineOpsSpreadsheetId ?? '',
+        auditLogSpreadsheetId: updated.auditLogSpreadsheetId ?? '',
+        onlinePhotoFolderId: updated.onlinePhotoFolderId,
+        storePhotoFolderId: updated.storePhotoFolderId,
+        checkInPhotoFolderId: updated.checkInPhotoFolderId,
+        publicTrackingBaseUrl: updated.publicTrackingBaseUrl ?? '',
+        requireDriverDailyMileage: updated.requireDriverDailyMileage ?? true,
+      },
+      updated.gasUrl
+    )
+      .then((ok) => {
+        if (ok) {
+          showToast(
+            'success',
+            'ซิงค์การตั้งค่าไปทุกเครื่องแล้ว',
+            'บันทึกการตั้งค่าระบบ ลิงก์ Apps Script และโฟลเดอร์ Google Drive ลงฐานข้อมูลเรียบร้อย เครื่องอื่นจะได้รับค่าล่าสุดอัตโนมัติ'
+          );
+        }
+      })
+      .catch((err) => console.warn('[handleUpdateSheetsConfig] Cloud sync error:', err));
   }, [showToast]);
 
   // Live refs so sync callbacks stay stable across user/data updates without triggering duplicate syncs
@@ -3421,19 +3396,6 @@ export default function App() {
           'กรุณาตั้งค่า Spreadsheet ID ของงานจัดส่งออนไลน์ในเมนูตั้งค่าระบบก่อนลงออเดอร์'
         );
       }
-    }
-
-    // Asynchronously send LINE Notification
-    if (lineSettings?.enabled && (lineSettings?.token || lineSettings?.webhookUrl)) {
-      sendLineNotification(newOrder, lineSettings.token, lineSettings.webhookUrl)
-        .then((res) => {
-          if (res.success) {
-            console.log('LINE notification sent successfully');
-          }
-        })
-        .catch((err) => {
-          console.warn('LINE notify failed:', err);
-        });
     }
   };
 
@@ -6136,7 +6098,6 @@ export default function App() {
         onOpenSettings={handleOpenSettingsModal}
         onLogout={handleLogout}
         sheetsConfig={sheetsConfig}
-        lineSettings={lineSettings}
         orderCount={ordersScopedForNavbar.length}
         pendingBillingCount={todayPendingBillingCount}
         customerCount={customers.length}
@@ -6690,20 +6651,7 @@ export default function App() {
             <SettingsModal
               isOpen={true}
               sheetsConfig={sheetsConfig}
-              lineSettings={lineSettings}
               onUpdateSheetsConfig={handleUpdateSheetsConfig}
-              onUpdateLineSettings={(nextLine) => {
-                setLineSettings(nextLine);
-                logAuditEvent({
-                  module: 'system',
-                  action: 'SETTING',
-                  entityType: 'line_settings',
-                  entityId: 'line_notify',
-                  entityLabel: 'ตั้งค่าแจ้งเตือน LINE',
-                  summary: `อัปเดตการตั้งค่าแจ้งเตือน LINE (${nextLine.enabled ? 'เปิดใช้งาน' : 'ปิดใช้งาน'})`,
-                  source: 'SettingsModal',
-                });
-              }}
               onRefreshFromSheets={handleRefreshFromSheets}
               onShowToast={showToast}
             />

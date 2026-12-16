@@ -7,7 +7,6 @@ import {
   lookupPublicTracking,
   lookupPublicTrackingPhotos,
 } from './src/utils/publicTrackingCore.ts';
-import lineNotifyHandler from './api/line-notify.ts';
 import geminiHandler from './api/gemini.ts';
 import mapsHandler from './api/maps.ts';
 import chatHandler from './api/chat.ts';
@@ -407,6 +406,14 @@ async function startServer() {
         signal: AbortSignal.timeout(25000),
       });
 
+      if (gasRes.status === 404) {
+        return res.status(200).json({
+          success: false,
+          error:
+            'ไม่พบลิงก์ Google Apps Script นี้ (HTTP 404) — สคริปต์เดิมอาจถูกลบไปพร้อมกับ Google Sheet เดิม กรุณาสร้าง Standalone Apps Script ใหม่ที่ script.google.com แล้วนำลิงก์ /exec ใหม่มาวางในหน้าตั้งค่า > Google Drive รูปภาพ',
+        });
+      }
+
       const rawText = await gasRes.text();
       if (rawText.includes('<!DOCTYPE html>') || rawText.includes('<html')) {
         return res.status(200).json({
@@ -527,6 +534,14 @@ async function startServer() {
         }),
         signal: AbortSignal.timeout(15000),
       });
+
+      if (gasRes.status === 404) {
+        return res.status(200).json({
+          success: false,
+          error:
+            'ไม่พบลิงก์ Google Apps Script นี้ (HTTP 404) — สคริปต์เดิมถูกลบไปพร้อมกับ Google Sheet เดิม กรุณาสร้าง Standalone Apps Script ใหม่ที่ script.google.com แล้ววางลิงก์ /exec ใหม่ด้านบน',
+        });
+      }
 
       const rawText = await gasRes.text();
       if (rawText.includes('<!DOCTYPE html>') || rawText.includes('<html')) {
@@ -1183,11 +1198,6 @@ async function startServer() {
         error: err?.message || 'เกิดข้อผิดพลาดในการลบไฟล์บน Google Drive',
       });
     }
-  });
-
-  // LINE Notification Proxy endpoint (supports LINE Messaging API, Webhooks, and legacy Notify handling)
-  app.post('/api/line-notify', async (req, res) => {
-    await lineNotifyHandler(req, res);
   });
 
   // Unified Gemini OCR endpoint (shared with Vercel /api/gemini?action=read-odometer|read-maintenance-quote)

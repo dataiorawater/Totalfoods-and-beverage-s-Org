@@ -33,7 +33,7 @@ import {
   Moon,
   Sun,
 } from 'lucide-react';
-import { StaffUser, SheetsConfig, LineSettings, RoleDefinition } from '../types';
+import { StaffUser, SheetsConfig, RoleDefinition } from '../types';
 import {
   canAccessTab,
   getActiveRolesRegistry,
@@ -86,7 +86,6 @@ interface NavbarProps {
   onOpenRouteManagement?: () => void;
   onLogout?: () => void;
   sheetsConfig?: SheetsConfig;
-  lineSettings?: LineSettings;
   orderCount?: number;
   pendingBillingCount?: number;
   customerCount?: number;

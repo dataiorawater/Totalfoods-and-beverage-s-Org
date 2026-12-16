@@ -303,6 +303,17 @@ export const ORDER_HEADERS_CANONICAL = [
 export const LEGACY_DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbzfqWujgz3EhJJ4fJ6DEf6J6RibJvyp_b8QA2OwVAhN1WG4gVEr2OnrOXtqvJnJqMU9/exec';
 export const DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbzlUqmp9Qf4MT4t_m74j26IEU_wOMv3t41mVIJp3ZL8-4e4KqZgjOPE1rucgi6Feg/exec';
 
+export const KNOWN_DEAD_GAS_URLS = new Set<string>([
+  LEGACY_DEFAULT_GAS_URL,
+  DEFAULT_GAS_URL,
+]);
+
+export const isKnownDeadGasUrl = (url?: string): boolean => {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return false;
+  return KNOWN_DEAD_GAS_URLS.has(trimmed);
+};
+
 export const normalizeGasUrl = (url?: string): string => {
   const trimmed = String(url || '').trim();
   if (!trimmed || trimmed === LEGACY_DEFAULT_GAS_URL) {
@@ -313,7 +324,7 @@ export const normalizeGasUrl = (url?: string): string => {
 
 export const testGasConnection = async (
   testUrl?: string
-): Promise<{ success: boolean; message: string; isHtml?: boolean }> => {
+): Promise<{ success: boolean; message: string; isHtml?: boolean; isNotFound?: boolean }> => {
   let url = testUrl;
   if (!url) {
     try {
@@ -328,12 +339,21 @@ export const testGasConnection = async (
   if (!url || !url.trim()) {
     return { success: false, message: 'ยังไม่ได้ระบุ Google Apps Script URL' };
   }
+  const cleanUrl = url.trim();
   try {
-    const res = await fetch(url.trim(), {
+    const res = await fetch(cleanUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify({ action: 'ping' }),
     });
+    if (res.status === 404) {
+      return {
+        success: false,
+        isNotFound: true,
+        message:
+          'ไม่พบลิงก์ Google Apps Script นี้ (HTTP 404) — สคริปต์เดิมถูกลบไปแล้ว (มักเกิดจากการลบ Google Sheet ที่ผูกสคริปต์ไว้) กรุณาสร้าง Standalone Apps Script ใหม่ที่ script.google.com แล้วนำลิงก์ /exec ใหม่มาวาง',
+      };
+    }
     const text = await res.text();
     if (text.includes('<!DOCTYPE html>') || text.includes('<html')) {
       return {
@@ -357,9 +377,25 @@ export const testGasConnection = async (
     }
     return { success: true, message: 'เชื่อมต่อกับ Google Apps Script สำเร็จเรียบร้อย!' };
   } catch (err: any) {
+    if (isKnownDeadGasUrl(cleanUrl)) {
+      return {
+        success: false,
+        isNotFound: true,
+        message:
+          'ลิงก์ Apps Script เดิมนี้ใช้งานไม่ได้แล้ว (HTTP 404) เนื่องจากไฟล์ Google Sheet เดิมที่ผูกสคริปต์ไว้ถูกลบ — กรุณาสร้าง Standalone Apps Script ใหม่ที่ script.google.com (ไม่ต้องผูกกับ Google Sheet) แล้วนำลิงก์ /exec ใหม่มาวางด้านบน',
+      };
+    }
+    const rawMsg = String(err?.message || '');
+    if (rawMsg === 'Failed to fetch' || err?.name === 'TypeError') {
+      return {
+        success: false,
+        message:
+          'ไม่สามารถติดต่อ Google Apps Script URL นี้ได้ (Failed to fetch) — อาจเกิดจากลิงก์ถูกลบ (404), URL ไม่ถูกต้อง (ต้องลงท้ายด้วย /exec) หรือตอน Deploy ยังไม่ได้ตั้ง Who has access = Anyone',
+      };
+    }
     return {
       success: false,
-      message: err.message || 'ไม่สามารถติดต่อ Google Apps Script ได้ โปรดตรวจสอบ URL',
+      message: rawMsg || 'ไม่สามารถติดต่อ Google Apps Script ได้ โปรดตรวจสอบ URL',
     };
   }
 };

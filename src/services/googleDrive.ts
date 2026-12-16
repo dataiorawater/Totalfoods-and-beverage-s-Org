@@ -3,6 +3,7 @@ import {
   DEFAULT_GAS_URL as SHEETS_DEFAULT_GAS_URL,
   LEGACY_DEFAULT_GAS_URL,
   fetchSharedSystemConfig,
+  isKnownDeadGasUrl,
 } from './googleSheets';
 
 export const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
@@ -227,11 +228,34 @@ async function postDirectToGas(
   gasPayload: Record<string, any>
 ): Promise<Record<string, any>> {
   const targetUrl = isValidGasUrl(gasUrl) ? gasUrl!.trim() : DEFAULT_GAS_URL;
-  const res = await fetch(targetUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(gasPayload),
-  });
+  let res: Response;
+  try {
+    res = await fetch(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(gasPayload),
+    });
+  } catch (err: any) {
+    if (isKnownDeadGasUrl(targetUrl)) {
+      return {
+        success: false,
+        error:
+          'ลิงก์ Google Apps Script เดิมถูกลบไปแล้ว (HTTP 404) เนื่องจากไฟล์ Google Sheet เดิมถูกลบ — กรุณาสร้าง Standalone Apps Script ใหม่ที่ script.google.com แล้ววางลิงก์ /exec ใหม่ในหน้าตั้งค่า > Google Drive รูปภาพ',
+      };
+    }
+    return {
+      success: false,
+      error:
+        'ไม่สามารถติดต่อ Google Apps Script URL นี้ได้ (Failed to fetch) — กรุณาตรวจสอบว่า URL ถูกต้อง (ลงท้ายด้วย /exec) และ Deploy ตั้งค่า Who has access = Anyone แล้ว',
+    };
+  }
+  if (res.status === 404) {
+    return {
+      success: false,
+      error:
+        'ไม่พบลิงก์ Google Apps Script นี้ (HTTP 404) — สคริปต์เดิมอาจถูกลบไปพร้อมกับ Google Sheet เดิม กรุณาสร้าง Standalone Apps Script ใหม่ที่ script.google.com แล้วนำลิงก์ /exec ใหม่มาวาง',
+    };
+  }
   const text = await res.text();
   if (text.includes('<!DOCTYPE html>') || text.includes('<html')) {
     return {

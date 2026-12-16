@@ -13,12 +13,16 @@ export const GOOGLE_APPS_SCRIPT_MANIFEST = `{
   }
 }`;
 
-export const GOOGLE_APPS_SCRIPT_CODE = `// กดปุ่ม "เรียกใช้ (Run)" ที่ฟังก์ชันนี้ 1 ครั้ง เพื่อกดอนุญาตสิทธิ์ Google Drive & Sheets
+export const GOOGLE_APPS_SCRIPT_CODE = `// กดปุ่ม "เรียกใช้ (Run)" ที่ฟังก์ชันนี้ 1 ครั้ง เพื่อกดอนุญาตสิทธิ์ Google Drive (รองรับแบบ Standalone ไม่ต้องผูกกับ Google Sheet)
 function authorizeDrive() {
   const rootName = DriveApp.getRootFolder().getName();
-  const ssName = SpreadsheetApp.getActiveSpreadsheet() ? SpreadsheetApp.getActiveSpreadsheet().getName() : "OK";
-  Logger.log("Permission granted! Drive Root: " + rootName + " | Sheet: " + ssName);
-  return { driveRoot: rootName, sheet: ssName };
+  let mode = "Standalone (Drive Ready)";
+  try {
+    const activeSs = SpreadsheetApp.getActiveSpreadsheet();
+    if (activeSs) mode = "Bound Sheet: " + activeSs.getName();
+  } catch (e) {}
+  Logger.log("Permission granted! Drive Root: " + rootName + " | " + mode);
+  return { driveRoot: rootName, mode: mode };
 }
 
 function doPost(e) {
