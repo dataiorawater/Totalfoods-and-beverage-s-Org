@@ -37,6 +37,8 @@ export const DEFAULT_COMPANY_TRIP_FEE_CONFIG: CompanyTripFeeConfig = {
   helperMultiplier: 0.3,
   minPacksForClosing100: 1,
   closing100Tiers: DEFAULT_CLOSING_100_TIERS,
+  phoneAllowance: 0,
+  diligenceBonus: 0,
 };
 
 export const COMPANY_TRIP_FEES_SUPABASE_SQL = `-- สร้างตารางสำหรับเมนู ค่าเที่ยวรถบริษัท (Company Trip Fees)
@@ -162,6 +164,8 @@ export function sanitizeCompanyTripFeeConfig(raw: Partial<CompanyTripFeeConfig> 
       Math.round(Number(src.minPacksForClosing100 ?? DEFAULT_COMPANY_TRIP_FEE_CONFIG.minPacksForClosing100))
     ),
     closing100Tiers: cleanedTiers.length > 0 ? cleanedTiers : DEFAULT_CLOSING_100_TIERS,
+    phoneAllowance: clampNonNeg(src.phoneAllowance, DEFAULT_COMPANY_TRIP_FEE_CONFIG.phoneAllowance),
+    diligenceBonus: clampNonNeg(src.diligenceBonus, DEFAULT_COMPANY_TRIP_FEE_CONFIG.diligenceBonus),
     updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : undefined,
     updatedBy: typeof src.updatedBy === 'string' ? src.updatedBy : undefined,
   };

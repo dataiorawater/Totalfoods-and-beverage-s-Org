@@ -429,22 +429,6 @@ interface DayDriverBucket {
   expenseLog?: DriverDailyExpenseLogRecord;
 }
 
-function countNonSundayDays(startDate: string, endDate: string): number {
-  if (!startDate || !endDate || startDate > endDate) return 0;
-  const start = new Date(`${startDate}T00:00:00Z`);
-  const end = new Date(`${endDate}T00:00:00Z`);
-  if (isNaN(start.getTime()) || isNaN(end.getTime())) return 0;
-  let count = 0;
-  const cur = new Date(start);
-  let guard = 0;
-  while (cur <= end && guard < 366) {
-    if (cur.getUTCDay() !== 0) count += 1;
-    cur.setUTCDate(cur.getUTCDate() + 1);
-    guard += 1;
-  }
-  return count;
-}
-
 export function calculateCompanyTripLedger(params: {
   startDate: string;
   endDate: string;
@@ -1311,8 +1295,8 @@ export function calculateCompanyTripLedger(params: {
     avgCostPerPack: avgPositive(activeRows, (r) => r.avgCostPerPack),
   };
 
-  const baseNonSundayDays = countNonSundayDays(startDate, endDate);
-  const defaultWorkingDays = Math.max(activeCount, baseNonSundayDays - dayOffRows.length);
+  // จำนวนวันทำงาน นับจากวันที่มีประวัติการวิ่งงานจริงบนตาราง (ไม่รวมแถววันหยุด)
+  const defaultWorkingDays = new Set(activeRows.map((r) => r.tripDate)).size;
 
   return {
     rows: calculatedRows,

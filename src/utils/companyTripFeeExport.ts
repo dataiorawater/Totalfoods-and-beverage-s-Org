@@ -9,15 +9,19 @@ import {
   formatDateDDMMYYYY,
   formatThaiInt,
   formatThaiNumeric,
+  round2,
 } from './companyTripFeeCalculator';
 
 export interface CompanyTripExportMeta {
-  periodLabel: string; // e.g. 'วิคที่ 1 วันที่ 11/11/2026 - 25/11/2026'
+  periodLabel: string; // e.g. 'วิคที่ 1 วันที่ 26/11/2026 - 10/12/2026'
   startDate: string;
   endDate: string;
   jobFilter: CompanyTripJobFilter;
   travelerTitle: string; // e.g. 'สุรเชษฐ์' หรือ 'พนักงานขับรถทุกคน'
   workingDays: number;
+  isWeek2?: boolean;
+  phoneAllowance?: number;
+  diligenceBonus?: number;
   extraFooterNote?: string;
 }
 
@@ -246,6 +250,12 @@ export function exportCompanyTripFeesToExcel(
     ledger.summary.dayOffNotes,
     meta.extraFooterNote
   );
+  const phoneAllowanceVal = meta.isWeek2 ? round2(meta.phoneAllowance ?? 0) : 0;
+  const diligenceBonusVal = meta.isWeek2 ? round2(meta.diligenceBonus ?? 0) : 0;
+  const summaryGrandTotal = round2(
+    ledger.summary.totalRewardPayable + phoneAllowanceVal + diligenceBonusVal
+  );
+
   aoa.push([]);
   aoa.push([]);
   aoa.push(['', 'สรุปค่าใช้จ่ายเดินทาง และวันทำงาน', '', '', '', footerNoteText]);
@@ -253,7 +263,16 @@ export function exportCompanyTripFeesToExcel(
   aoa.push(['', 'เที่ยววิ่งทั้งหมด', ledger.summary.totalTrips, 'เที่ยว']);
   aoa.push(['', 'เฉลี่ยวิ่ง / เที่ยว', ledger.summary.avgRoundsPerTrip, 'รอบ']);
   aoa.push(['', 'ค่าเบี้ยเลี้ยง', ledger.summary.totalRewardPayable, 'บาท']);
-  aoa.push(['', 'รวม', ledger.summary.totalRewardPayable, 'บาท']);
+  if (meta.isWeek2) {
+    aoa.push(['', 'ค่าโทรศัพท์', phoneAllowanceVal, 'บาท']);
+    aoa.push([
+      '',
+      ledger.totals.dayOffCount > 0 ? 'เบี้ยขยัน (มีวันลา/หยุด)' : 'เบี้ยขยัน',
+      diligenceBonusVal,
+      'บาท',
+    ]);
+  }
+  aoa.push(['', 'รวม', summaryGrandTotal, 'บาท']);
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!merges'] = [
@@ -313,6 +332,8 @@ export function exportCompanyTripFeesToExcel(
     ['ขั้นต่ำยอดส่งรับ Incentive (ฝั่งเด็กรถ)', config.helperMinPacksForIncentive, 'แพ็ค'],
     ['ตัวคูณฝั่งเด็กรถ', config.helperMultiplier, 'บาท/แพ็ค'],
     ['ขั้นต่ำยอดส่งรับค่าปิด 100%', config.minPacksForClosing100, 'แพ็ค'],
+    ['ค่าโทรศัพท์ (วิคที่ 2)', config.phoneAllowance, 'บาท'],
+    ['เบี้ยขยัน (วิคที่ 2 - ไม่มีวันลา/หยุด)', config.diligenceBonus, 'บาท'],
     [],
     ['ตารางขั้นบันไดค่าปิด 100%'],
     ['จำนวนแพ็คขั้นต่ำ', 'ค่าปิด 100% (บาท)', 'หมายเหตุ'],
@@ -451,32 +472,100 @@ export function printCompanyTripFees(
   });
 
   const leftBrand = createDocEl(doc, 'div', { display: 'flex', alignItems: 'center', gap: '12px' });
-  const logoBadge = createDocEl(
-    doc,
-    'div',
-    {
-      width: '52px',
-      height: '52px',
-      borderRadius: '10px',
-      backgroundColor: '#1E3A8A',
-      color: '#FFFFFF',
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      justifyContent: 'center',
-      fontWeight: '800',
-      letterSpacing: '0.4px',
-      flexShrink: '0',
-    },
-    [
-      createDocEl(doc, 'div', { fontSize: '14px', lineHeight: '1.1' }, 'TOTAL'),
-      createDocEl(
-        doc,
-        'div',
-        { fontSize: '7px', fontWeight: '500', opacity: '0.92', marginTop: '2px' },
-        'Foods & Beverage'
-      ),
-    ]
+
+  // Exact system company emblem SVG (matching TotalEmblem in src/components/TotalLogo.tsx)
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const createSvgEl = (tag: string, attrs: Record<string, string>) => {
+    const node = doc.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      node.setAttribute(k, v);
+    }
+    return node;
+  };
+  const emblemSvg = createSvgEl('svg', {
+    viewBox: '14 14 228 228',
+    width: '42',
+    height: '42',
+    fill: 'none',
+    'aria-label': 'TOTAL Foods & Beverage Logo',
+  });
+  const defs = createSvgEl('defs', {});
+  const clipPath = createSvgEl('clipPath', { id: 'printTotalEmblemClip' });
+  clipPath.appendChild(createSvgEl('circle', { cx: '128', cy: '128', r: '95' }));
+  defs.appendChild(clipPath);
+  emblemSvg.appendChild(defs);
+  emblemSvg.appendChild(
+    createSvgEl('circle', {
+      cx: '128',
+      cy: '128',
+      r: '102',
+      fill: '#ffffff',
+      stroke: '#1D5297',
+      'stroke-width': '17',
+    })
+  );
+  const innerGroup = createSvgEl('g', { 'clip-path': 'url(#printTotalEmblemClip)' });
+  innerGroup.appendChild(
+    createSvgEl('rect', { x: '0', y: '0', width: '256', height: '256', fill: '#ffffff' })
+  );
+  innerGroup.appendChild(createSvgEl('circle', { cx: '104', cy: '85', r: '14', fill: '#5A88B7' }));
+  innerGroup.appendChild(
+    createSvgEl('path', {
+      d: 'M 110 100 C 136 68, 174 76, 193 103 C 208 123, 204 156, 189 176 C 174 196, 136 198, 113 186 C 90 175, 94 122, 110 100 Z',
+      fill: '#1B75BC',
+    })
+  );
+  innerGroup.appendChild(
+    createSvgEl('path', {
+      d: 'M 48 110 C 63 99, 86 103, 105 122 C 132 149, 170 145, 185 176 C 166 206, 120 218, 86 210 C 55 202, 40 167, 44 133 C 46 122, 47 114, 48 110 Z',
+      fill: '#12376A',
+    })
+  );
+  innerGroup.appendChild(
+    createSvgEl('path', {
+      d: 'M 105 122 C 124 110, 151 114, 166 133 C 180 151, 185 176, 166 195 C 147 210, 116 206, 105 191 C 86 166, 91 136, 105 122 Z',
+      fill: '#174E93',
+      opacity: '0.85',
+    })
+  );
+  emblemSvg.appendChild(innerGroup);
+
+  const logoBadge = createDocEl(doc, 'div', {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: '0',
+    minWidth: '58px',
+  });
+  logoBadge.appendChild(emblemSvg);
+  logoBadge.appendChild(
+    createDocEl(
+      doc,
+      'div',
+      {
+        fontSize: '12px',
+        fontWeight: '800',
+        color: '#1D5297',
+        letterSpacing: '0.8px',
+        lineHeight: '1.05',
+        marginTop: '2px',
+      },
+      'TOTAL'
+    )
+  );
+  logoBadge.appendChild(
+    createDocEl(
+      doc,
+      'div',
+      {
+        fontSize: '6.5px',
+        fontWeight: '600',
+        color: '#1D5297',
+        lineHeight: '1.1',
+      },
+      'Foods & Beverage'
+    )
   );
 
   const companyInfo = createDocEl(doc, 'div', {}, [
@@ -811,6 +900,12 @@ export function printCompanyTripFees(
   sumHeadCell.colSpan = 3;
   summaryTable.appendChild(createDocEl(doc, 'tr', {}, [sumHeadCell]));
 
+  const phoneAllowanceVal = meta.isWeek2 ? round2(meta.phoneAllowance ?? 0) : 0;
+  const diligenceBonusVal = meta.isWeek2 ? round2(meta.diligenceBonus ?? 0) : 0;
+  const summaryGrandTotal = round2(
+    ledger.summary.totalRewardPayable + phoneAllowanceVal + diligenceBonusVal
+  );
+
   const summaryRows: Array<[string, string, string, boolean?]> = [
     ['จำนวนวันทำงาน', formatThaiInt(meta.workingDays), 'วัน'],
     ['เที่ยววิ่งทั้งหมด', formatThaiInt(ledger.summary.totalTrips), 'เที่ยว'],
@@ -823,7 +918,17 @@ export function printCompanyTripFees(
       'รอบ',
     ],
     ['ค่าเบี้ยเลี้ยง', formatThaiNumeric(ledger.summary.totalRewardPayable), 'บาท'],
-    ['รวม', formatThaiNumeric(ledger.summary.totalRewardPayable), 'บาท', true],
+    ...(meta.isWeek2
+      ? ([
+          ['ค่าโทรศัพท์', formatThaiNumeric(phoneAllowanceVal), 'บาท'],
+          [
+            ledger.totals.dayOffCount > 0 ? 'เบี้ยขยัน (มีวันลา/หยุด)' : 'เบี้ยขยัน',
+            formatThaiNumeric(diligenceBonusVal),
+            'บาท',
+          ],
+        ] as Array<[string, string, string, boolean?]>)
+      : []),
+    ['รวม', formatThaiNumeric(summaryGrandTotal), 'บาท', true],
   ];
 
   for (const [label, val, unit, isBold] of summaryRows) {

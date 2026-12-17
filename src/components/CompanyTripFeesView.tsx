@@ -92,15 +92,62 @@ interface CompanyTripFeesViewProps {
 type ActiveSubTab = 'ledger' | 'settings';
 type PersonViewMode = 'driver' | 'helper' | 'all_drivers';
 
+type PeriodCycleType = 'week1' | 'week2' | 'custom';
+
+function shiftYearMonth(y: number, m: number, deltaMonths: number): { y: number; m: number } {
+  const zeroBased = y * 12 + (m - 1) + deltaMonths;
+  const newY = Math.floor(zeroBased / 12);
+  const newM = ((zeroBased % 12) + 12) % 12 + 1;
+  return { y: newY, m: newM };
+}
+
 function getMonthRangeDefaults(todayIso: string): { start: string; end: string } {
   const [y, m, d] = todayIso.split('-').map(Number);
   if (!y || !m || !d) return { start: todayIso, end: todayIso };
   const pad = (n: number) => String(n).padStart(2, '0');
-  if (d <= 15) {
-    return { start: `${y}-${pad(m)}-01`, end: `${y}-${pad(m)}-15` };
+  // วิคที่ 2: วันที่ 11 - 25 ของเดือนปัจจุบัน
+  if (d >= 11 && d <= 25) {
+    return { start: `${y}-${pad(m)}-11`, end: `${y}-${pad(m)}-25` };
   }
-  const lastDay = new Date(y, m, 0).getDate();
-  return { start: `${y}-${pad(m)}-16`, end: `${y}-${pad(m)}-${pad(lastDay)}` };
+  // วิคที่ 1: วันที่ 26 ของเดือนก่อนหน้า ถึง วันที่ 10 ของเดือนปัจจุบัน
+  if (d <= 10) {
+    const prev = shiftYearMonth(y, m, -1);
+    return { start: `${prev.y}-${pad(prev.m)}-26`, end: `${y}-${pad(m)}-10` };
+  }
+  // วันที่ 26 ขึ้นไป: วิคที่ 1 รอบใหม่ (26 เดือนนี้ ถึง 10 เดือนถัดไป)
+  const next = shiftYearMonth(y, m, 1);
+  return { start: `${y}-${pad(m)}-26`, end: `${next.y}-${pad(next.m)}-10` };
+}
+
+function detectPeriodCycle(startIso: string, endIso: string): PeriodCycleType {
+  const sm = startIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const em = endIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!sm || !em) return 'custom';
+  const sy = Number(sm[1]);
+  const sMonth = Number(sm[2]);
+  const sd = Number(sm[3]);
+  const ey = Number(em[1]);
+  const eMonth = Number(em[2]);
+  const ed = Number(em[3]);
+
+  if (sd === 11 && ed === 25 && sy === ey && sMonth === eMonth) {
+    return 'week2';
+  }
+  if (sd === 26 && ed === 10) {
+    const expectedEnd = shiftYearMonth(sy, sMonth, 1);
+    if (expectedEnd.y === ey && expectedEnd.m === eMonth) {
+      return 'week1';
+    }
+  }
+  return 'custom';
+}
+
+function buildAutoPeriodLabel(startIso: string, endIso: string): string {
+  const cycle = detectPeriodCycle(startIso, endIso);
+  const rangeStr = `${formatDateDDMMYYYY(startIso)} - ${formatDateDDMMYYYY(endIso)}`;
+  if (cycle === 'week1') return `วิคที่ 1 วันที่ ${rangeStr}`;
+  if (cycle === 'week2') return `วิคที่ 2 วันที่ ${rangeStr}`;
+  return `วันที่ ${rangeStr}`;
 }
 
 function shiftDaysIso(baseIso: string, deltaDays: number): string {
@@ -141,13 +188,12 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<ActiveSubTab>('ledger');
   const [startDate, setStartDate] = useState<string>(initialRange.start);
   const [endDate, setEndDate] = useState<string>(initialRange.end);
-  const [periodLabel, setPeriodLabel] = useState<string>(
-    `วันที่ ${formatDateDDMMYYYY(initialRange.start)} - ${formatDateDDMMYYYY(initialRange.end)}`
+  const [periodLabel, setPeriodLabel] = useState<string>(() =>
+    buildAutoPeriodLabel(initialRange.start, initialRange.end)
   );
   const [personMode, setPersonMode] = useState<PersonViewMode>('all_drivers');
   const [selectedPersonName, setSelectedPersonName] = useState<string>('');
   const [jobFilter, setJobFilter] = useState<CompanyTripJobFilter>('all');
-  const [customWorkingDays, setCustomWorkingDays] = useState<string>('');
   const [extraFooterNote, setExtraFooterNote] = useState<string>('');
 
   // Persisted Trip Fee Config, Fuel Prices, Overrides
@@ -351,11 +397,16 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
     }
   }, [personMode, travelerDirectory, selectedPersonName]);
 
-  // Reset custom working days when date range changes
+  // Keep document period label synced automatically when date range changes
   useEffect(() => {
-    setCustomWorkingDays('');
-    setPeriodLabel(`วันที่ ${formatDateDDMMYYYY(startDate)} - ${formatDateDDMMYYYY(endDate)}`);
+    setPeriodLabel(buildAutoPeriodLabel(startDate, endDate));
   }, [startDate, endDate]);
+
+  const detectedCycle = useMemo(
+    () => detectPeriodCycle(startDate, endDate),
+    [startDate, endDate]
+  );
+  const isWeek2 = detectedCycle === 'week2';
 
   // Main 28-column calculation ledger
   const ledger = useMemo(
@@ -394,13 +445,28 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
     ]
   );
 
-  const effectiveWorkingDays = useMemo(() => {
-    if (customWorkingDays.trim() !== '') {
-      const parsed = Number(customWorkingDays);
-      if (Number.isFinite(parsed) && parsed >= 0) return Math.round(parsed);
-    }
-    return ledger.summary.defaultWorkingDays;
-  }, [customWorkingDays, ledger.summary.defaultWorkingDays]);
+  // จำนวนวันทำงาน นับจากวันที่มีประวัติการวิ่งงานจริงบนตาราง
+  const effectiveWorkingDays = ledger.summary.defaultWorkingDays;
+
+  // สวัสดิการเพิ่มเติมวิคที่ 2: ค่าโทรศัพท์ และ เบี้ยขยัน (กรณีไม่มีวันลาหรือหยุดงานเลย)
+  const week2PhoneAllowance = useMemo(() => {
+    if (!isWeek2 || effectiveWorkingDays <= 0) return 0;
+    return Math.round((config.phoneAllowance || 0) * 100) / 100;
+  }, [isWeek2, effectiveWorkingDays, config.phoneAllowance]);
+
+  const week2DiligenceBonus = useMemo(() => {
+    if (!isWeek2 || effectiveWorkingDays <= 0) return 0;
+    if (ledger.totals.dayOffCount > 0) return 0;
+    return Math.round((config.diligenceBonus || 0) * 100) / 100;
+  }, [isWeek2, effectiveWorkingDays, ledger.totals.dayOffCount, config.diligenceBonus]);
+
+  const summaryGrandTotal = useMemo(
+    () =>
+      Math.round(
+        (ledger.summary.totalRewardPayable + week2PhoneAllowance + week2DiligenceBonus) * 100
+      ) / 100,
+    [ledger.summary.totalRewardPayable, week2PhoneAllowance, week2DiligenceBonus]
+  );
 
   const todayFuelRecord = useMemo(
     () => fuelPrices.find((f) => f.priceDate === todayIso) || fuelPrices[0] || null,
@@ -415,34 +481,31 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
     return selectedPersonName || 'พนักงานขับรถ';
   }, [personMode, selectedPersonName]);
 
-  // Quick date presets
+  // Quick date presets (วิคที่ 1: 26-10 / วิคที่ 2: 11-25)
   const applyDatePreset = (preset: 'week1' | 'week2' | 'month' | 'last15') => {
-    const [y, m] = todayIso.split('-').map(Number);
+    const [y, m, d] = todayIso.split('-').map(Number);
     const pad = (n: number) => String(n).padStart(2, '0');
     const lastDay = new Date(y, m, 0).getDate();
     if (preset === 'week1') {
-      const s = `${y}-${pad(m)}-01`;
-      const e = `${y}-${pad(m)}-15`;
-      setStartDate(s);
-      setEndDate(e);
-      setPeriodLabel(`วิคที่ 1 วันที่ ${formatDateDDMMYYYY(s)} - ${formatDateDDMMYYYY(e)}`);
+      if (d >= 26) {
+        const next = shiftYearMonth(y, m, 1);
+        setStartDate(`${y}-${pad(m)}-26`);
+        setEndDate(`${next.y}-${pad(next.m)}-10`);
+      } else {
+        const prev = shiftYearMonth(y, m, -1);
+        setStartDate(`${prev.y}-${pad(prev.m)}-26`);
+        setEndDate(`${y}-${pad(m)}-10`);
+      }
     } else if (preset === 'week2') {
-      const s = `${y}-${pad(m)}-16`;
-      const e = `${y}-${pad(m)}-${pad(lastDay)}`;
-      setStartDate(s);
-      setEndDate(e);
-      setPeriodLabel(`วิคที่ 2 วันที่ ${formatDateDDMMYYYY(s)} - ${formatDateDDMMYYYY(e)}`);
+      setStartDate(`${y}-${pad(m)}-11`);
+      setEndDate(`${y}-${pad(m)}-25`);
     } else if (preset === 'month') {
-      const s = `${y}-${pad(m)}-01`;
-      const e = `${y}-${pad(m)}-${pad(lastDay)}`;
-      setStartDate(s);
-      setEndDate(e);
-      setPeriodLabel(`ประจำเดือน ${pad(m)}/${y} (${formatDateDDMMYYYY(s)} - ${formatDateDDMMYYYY(e)})`);
+      setStartDate(`${y}-${pad(m)}-01`);
+      setEndDate(`${y}-${pad(m)}-${pad(lastDay)}`);
     } else {
       const s = shiftDaysIso(todayIso, -14);
       setStartDate(s);
       setEndDate(todayIso);
-      setPeriodLabel(`วันที่ ${formatDateDDMMYYYY(s)} - ${formatDateDDMMYYYY(todayIso)}`);
     }
   };
 
@@ -711,6 +774,9 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
       jobFilter,
       travelerTitle: travelerDisplayTitle,
       workingDays: effectiveWorkingDays,
+      isWeek2,
+      phoneAllowance: week2PhoneAllowance,
+      diligenceBonus: week2DiligenceBonus,
       extraFooterNote,
     });
     onShowToast?.('success', 'ส่งออกไฟล์ Excel เรียบร้อย', 'ดาวน์โหลดไฟล์ตารางค่าเที่ยวรถบริษัทแล้ว');
@@ -724,6 +790,9 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
       jobFilter,
       travelerTitle: travelerDisplayTitle,
       workingDays: effectiveWorkingDays,
+      isWeek2,
+      phoneAllowance: week2PhoneAllowance,
+      diligenceBonus: week2DiligenceBonus,
       extraFooterNote,
     });
   };
@@ -989,16 +1058,20 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex flex-wrap items-center gap-1">
                   {[
-                    { id: 'week1' as const, label: 'วิคที่ 1 (1–15)' },
-                    { id: 'week2' as const, label: 'วิคที่ 2 (16–สิ้นเดือน)' },
-                    { id: 'month' as const, label: 'ทั้งเดือนนี้' },
-                    { id: 'last15' as const, label: '15 วันล่าสุด' },
+                    { id: 'week1' as const, label: 'วิคที่ 1 (26–10)', active: detectedCycle === 'week1' },
+                    { id: 'week2' as const, label: 'วิคที่ 2 (11–25)', active: detectedCycle === 'week2' },
+                    { id: 'month' as const, label: 'ทั้งเดือนนี้', active: false },
+                    { id: 'last15' as const, label: '15 วันล่าสุด', active: false },
                   ].map((p) => (
                     <button
                       key={p.id}
                       type="button"
                       onClick={() => applyDatePreset(p.id)}
-                      className="h-8 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold transition"
+                      className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold transition ${
+                        p.active
+                          ? 'bg-blue-600 text-white shadow-xs'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
                     >
                       {p.label}
                     </button>
@@ -1844,22 +1917,26 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
           {/* Bottom Summary Box matching Reference Image 1 */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-              <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 text-xs font-extrabold text-slate-900">
-                สรุปค่าใช้จ่ายเดินทาง และวันทำงาน
+              <div className="px-4 py-2.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-slate-900">
+                  สรุปค่าใช้จ่ายเดินทาง และวันทำงาน
+                </span>
+                {isWeek2 && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-100 text-blue-800">
+                    วิคที่ 2 (11–25)
+                  </span>
+                )}
               </div>
               <div className="divide-y divide-slate-100 text-xs tabular-nums">
                 <div className="px-4 py-2.5 flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-700">จำนวนวันทำงาน</span>
+                  <div>
+                    <span className="font-semibold text-slate-700">จำนวนวันทำงาน</span>
+                    <span className="text-[10px] text-slate-400 ml-1.5">(นับจากวันวิ่งงานจริง)</span>
+                  </div>
                   <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={0}
-                      max={366}
-                      value={customWorkingDays === '' ? effectiveWorkingDays : customWorkingDays}
-                      onChange={(e) => setCustomWorkingDays(e.target.value)}
-                      disabled={!canEdit}
-                      className="w-20 text-right px-2 py-1 text-xs font-extrabold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500 disabled:bg-transparent disabled:border-transparent"
-                    />
+                    <span className="font-extrabold text-slate-900">
+                      {formatThaiInt(effectiveWorkingDays)}
+                    </span>
                     <span className="text-slate-500 w-9">วัน</span>
                   </div>
                 </div>
@@ -1893,11 +1970,48 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
                     <span className="text-slate-500 w-9">บาท</span>
                   </div>
                 </div>
+                {isWeek2 && (
+                  <>
+                    <div className="px-4 py-2.5 flex items-center justify-between">
+                      <span className="font-semibold text-slate-700">ค่าโทรศัพท์</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-extrabold text-slate-900">
+                          {formatThaiNumeric(week2PhoneAllowance)}
+                        </span>
+                        <span className="text-slate-500 w-9">บาท</span>
+                      </div>
+                    </div>
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-slate-700">เบี้ยขยัน</span>
+                        {ledger.totals.dayOffCount > 0 ? (
+                          <span className="text-[10px] font-semibold text-rose-600">
+                            (มีวันลา/หยุด {ledger.totals.dayOffCount} วัน)
+                          </span>
+                        ) : effectiveWorkingDays > 0 ? (
+                          <span className="text-[10px] font-semibold text-emerald-600">
+                            (ไม่มีวันลา/หยุด)
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`font-extrabold ${
+                            week2DiligenceBonus > 0 ? 'text-emerald-700' : 'text-slate-400'
+                          }`}
+                        >
+                          {formatThaiNumeric(week2DiligenceBonus)}
+                        </span>
+                        <span className="text-slate-500 w-9">บาท</span>
+                      </div>
+                    </div>
+                  </>
+                )}
                 <div className="px-4 py-3 flex items-center justify-between bg-emerald-50/50">
                   <span className="font-extrabold text-slate-900">รวม</span>
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-extrabold text-emerald-700">
-                      {formatThaiNumeric(ledger.summary.totalRewardPayable)}
+                      {formatThaiNumeric(summaryGrandTotal)}
                     </span>
                     <span className="text-slate-700 font-bold w-9">บาท</span>
                   </div>
@@ -1943,7 +2057,7 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
               </div>
               <div className="text-[11px] text-slate-400 flex items-center justify-between pt-2 border-t border-slate-100">
                 <span>
-                  เกณฑ์ปัจจุบัน: ค่าแรงคนขับ {config.driverDailyWage} / เด็กรถ {config.helperDailyWage} / ต้นทุนรถ {config.vehicleDailyCost} บ. • ตัวคูณเดี่ยว {config.soloDriverMultiplier} / คู่ {config.withHelperDriverMultiplier}
+                  เกณฑ์ปัจจุบัน: ค่าแรงคนขับ {config.driverDailyWage} / เด็กรถ {config.helperDailyWage} / ต้นทุนรถ {config.vehicleDailyCost} บ. • วิคที่ 2 ค่าโทรศัพท์ {config.phoneAllowance} / เบี้ยขยัน {config.diligenceBonus} บ.
                 </span>
                 <button
                   type="button"
@@ -2048,6 +2162,55 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
                   />
                 </div>
               ))}
+            </div>
+
+            {/* Week 2 Allowances: Phone Allowance & Diligence Bonus */}
+            <div className="pt-3 border-t border-slate-100 space-y-2.5">
+              <div>
+                <h4 className="text-xs font-extrabold text-slate-800">
+                  เกณฑ์สวัสดิการเพิ่มเติมประจำวิคที่ 2 (วันที่ 11–25)
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  ดึงไปแสดงและรวมยอดในตารางสรุปด้านล่างโดยอัตโนมัติเมื่อเลือกวิคที่ 2 (เบี้ยขยันจ่ายเฉพาะรอบที่ไม่มีวันลาหรือหยุดงาน)
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                {[
+                  {
+                    label: 'ค่าโทรศัพท์ วิคที่ 2 (บาท)',
+                    key: 'phoneAllowance' as const,
+                    step: '1',
+                  },
+                  {
+                    label: 'เบี้ยขยัน วิคที่ 2 ไม่มีวันลา/หยุด (บาท)',
+                    key: 'diligenceBonus' as const,
+                    step: '1',
+                  },
+                ].map((field) => (
+                  <div
+                    key={field.key}
+                    className="bg-blue-50/40 rounded-xl p-3 border border-blue-200/60"
+                  >
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
+                      {field.label}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={field.step}
+                      disabled={!canEdit}
+                      value={draftConfig[field.key]}
+                      onChange={(e) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          [field.key]: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="w-full px-3 py-2 text-sm font-extrabold text-slate-900 bg-white border border-slate-200 rounded-lg tabular-nums focus:outline-none focus:border-blue-500 disabled:bg-slate-100"
+                    />
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 

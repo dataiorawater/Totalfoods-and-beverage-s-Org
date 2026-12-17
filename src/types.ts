@@ -1116,6 +1116,9 @@ export interface CompanyTripFeeConfig {
   // เกณฑ์ค่าปิด 100%
   minPacksForClosing100: number; // ยอดส่งขั้นต่ำเพื่อรับค่าปิด 100% เช่น 1 หรือ 200
   closing100Tiers: CompanyTripClosing100Tier[];
+  // เกณฑ์สวัสดิการเพิ่มเติมวิคที่ 2 (วันที่ 11-25)
+  phoneAllowance: number; // ค่าโทรศัพท์ ประจำวิคที่ 2 (บาท)
+  diligenceBonus: number; // เบี้ยขยัน ประจำวิคที่ 2 กรณีไม่มีวันลาหรือหยุดงาน (บาท)
   updatedAt?: string;
   updatedBy?: string;
 }
