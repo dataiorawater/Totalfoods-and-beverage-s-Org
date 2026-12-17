@@ -238,18 +238,220 @@ export function isRemoteSessionNewer(
   return false;
 }
 
-export function saveActiveSession(session: ActiveLoginSession): void {
+/**
+ * Large non-essential data cache keys that can safely be evicted from localStorage
+ * when storage quota (~5MB) is full, guaranteeing tiny critical auth/session keys
+ * ALWAYS persist across page refreshes.
+ */
+const EVICTABLE_CACHE_KEYS: readonly string[] = [
+  'iora_online_delivery_cache',
+  'iora_online_delivery_cache_v2',
+  'iora_online_delivery_cache_v3',
+  'iora_orders',
+  'iora_customers',
+  'iora_checkins',
+  'iora_route_schedule_history',
+  'iora_water_paper_purchases_v1',
+  'iora_online_customer_cases_v1',
+  'iora_hired_transfer_slips_v1',
+  'iora_sales_receivables_cache_v1',
+  'iora_online_delivery_pod_v1',
+  'iora_shopee_tax_invoices_v1',
+  'iora_driver_daily_expense_logs_v1',
+  'iora_daily_stock_counts_v1',
+  'iora_warehouse_counter_sales_v1',
+  'iora_expenses',
+  'iora_vehicle_maintenance',
+  'iora_hired_vehicles',
+  'iora_call_plan_daily_schedule',
+  'iora_deposits',
+  'iora_partner_deposit_deductions',
+  'iora_partner_deposit_withdrawals',
+  'iora_fleet_vehicles',
+  'iora_routes',
+  'iora_products',
+  'iora_staff_list',
+];
+
+const PROTECTED_AUTH_KEYS = new Set<string>([
+  DAILY_SESSION_STORAGE_KEY,
+  LOGGED_IN_STORAGE_KEY,
+  CURRENT_USER_STORAGE_KEY,
+  'iora_sheets_config',
+  'iora_active_tab',
+  'iora_role_list',
+]);
+
+/**
+ * Durably writes a tiny critical auth/session key to BOTH sessionStorage (survives page
+ * refresh even if localStorage is restricted) and localStorage (survives browser restart).
+ * If localStorage throws QuotaExceededError because large data caches filled the 5MB budget,
+ * automatically evicts non-essential caches largest-first and retries.
+ */
+export function setCriticalStorageItem(key: string, value: string): boolean {
+  let wroteSession = false;
   try {
-    localStorage.setItem(DAILY_SESSION_STORAGE_KEY, JSON.stringify(session));
-    localStorage.setItem(LOGGED_IN_STORAGE_KEY, 'true');
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(key, value);
+      wroteSession = true;
+    }
   } catch {
-    // Ignore storage quota errors
+    // Ignore sessionStorage restrictions
   }
+
+  if (typeof localStorage === 'undefined') {
+    return wroteSession;
+  }
+
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    // Attempt targeted eviction of known large non-essential caches first
+    for (const cacheKey of EVICTABLE_CACHE_KEYS) {
+      if (PROTECTED_AUTH_KEYS.has(cacheKey) || cacheKey === key) continue;
+      try {
+        if (localStorage.getItem(cacheKey) !== null) {
+          localStorage.removeItem(cacheKey);
+          localStorage.setItem(key, value);
+          return true;
+        }
+      } catch {
+        // Continue evicting next cache key
+      }
+    }
+
+    // Last-resort eviction: remove largest non-protected keys in localStorage until auth write succeeds
+    try {
+      const candidates: Array<{ k: string; len: number }> = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k || PROTECTED_AUTH_KEYS.has(k) || k === key) continue;
+        const v = localStorage.getItem(k);
+        candidates.push({ k, len: v ? v.length : 0 });
+      }
+      candidates.sort((a, b) => b.len - a.len);
+      for (const item of candidates) {
+        try {
+          localStorage.removeItem(item.k);
+          localStorage.setItem(key, value);
+          return true;
+        } catch {
+          // Continue evicting
+        }
+      }
+    } catch {
+      // Ignore enumeration errors
+    }
+  }
+
+  return wroteSession;
+}
+
+/**
+ * Reads a critical auth/session key from localStorage first, falling back to sessionStorage
+ * (and backfilling localStorage when available).
+ */
+export function getCriticalStorageItem(key: string): string | null {
+  let localVal: string | null = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localVal = localStorage.getItem(key);
+    }
+  } catch {
+    localVal = null;
+  }
+  if (localVal !== null) {
+    // Keep sessionStorage mirror warm so rapid refresh never loses it
+    try {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(key) !== localVal) {
+        sessionStorage.setItem(key, localVal);
+      }
+    } catch {
+      // Ignore
+    }
+    return localVal;
+  }
+
+  let sessionVal: string | null = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionVal = sessionStorage.getItem(key);
+    }
+  } catch {
+    sessionVal = null;
+  }
+
+  if (sessionVal !== null) {
+    setCriticalStorageItem(key, sessionVal);
+  }
+  return sessionVal;
+}
+
+export function removeCriticalStorageItem(key: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Creates a compact, password-free snapshot of the signed-in user for auth persistence.
+ * Strips password (never persist credentials) and strips oversized inline base64 avatar
+ * blobs (> 16 KB) so the user record stays tiny and never triggers QuotaExceededError.
+ */
+export function buildPersistableUserSnapshot<T extends Record<string, any>>(user: T): Omit<T, 'password'> {
+  const { password: _omitPassword, ...rest } = user;
+  const copy: Record<string, any> = { ...rest };
+  if (
+    typeof copy.avatar === 'string' &&
+    copy.avatar.startsWith('data:') &&
+    copy.avatar.length > 16_384
+  ) {
+    copy.avatar = '';
+  }
+  return copy as Omit<T, 'password'>;
+}
+
+export function savePersistedAuthUser<T extends Record<string, any>>(user: T): boolean {
+  try {
+    const compact = buildPersistableUserSnapshot(user);
+    return setCriticalStorageItem(CURRENT_USER_STORAGE_KEY, JSON.stringify(compact));
+  } catch {
+    return false;
+  }
+}
+
+export function readPersistedAuthUser<T = Record<string, any>>(): T | null {
+  try {
+    const raw = getCriticalStorageItem(CURRENT_USER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as T;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveSession(session: ActiveLoginSession): void {
+  setCriticalStorageItem(DAILY_SESSION_STORAGE_KEY, JSON.stringify(session));
+  setCriticalStorageItem(LOGGED_IN_STORAGE_KEY, 'true');
 }
 
 export function readActiveSession(): ActiveLoginSession | null {
   try {
-    const raw = localStorage.getItem(DAILY_SESSION_STORAGE_KEY);
+    const raw = getCriticalStorageItem(DAILY_SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
@@ -280,13 +482,9 @@ export function readActiveSession(): ActiveLoginSession | null {
 }
 
 export function clearActiveSessionStorage(): void {
-  try {
-    localStorage.removeItem(DAILY_SESSION_STORAGE_KEY);
-    localStorage.removeItem(CURRENT_USER_STORAGE_KEY);
-    localStorage.setItem(LOGGED_IN_STORAGE_KEY, 'false');
-  } catch {
-    // Ignore storage errors
-  }
+  removeCriticalStorageItem(DAILY_SESSION_STORAGE_KEY);
+  removeCriticalStorageItem(CURRENT_USER_STORAGE_KEY);
+  setCriticalStorageItem(LOGGED_IN_STORAGE_KEY, 'false');
 }
 
 /**
@@ -300,11 +498,7 @@ export function validateActiveSession(options?: {
 }): ActiveSessionValidationResult {
   let loggedInFlag = true;
   if (options?.requireLoggedInFlag !== false) {
-    try {
-      loggedInFlag = localStorage.getItem(LOGGED_IN_STORAGE_KEY) === 'true';
-    } catch {
-      loggedInFlag = false;
-    }
+    loggedInFlag = getCriticalStorageItem(LOGGED_IN_STORAGE_KEY) === 'true';
   }
 
   const session =

@@ -77,10 +77,15 @@ import {
   clearActiveSessionStorage,
   createActiveSessionRecord,
   fetchAuthoritativeServerTime,
+  getCriticalStorageItem,
   mergeActiveSessionTokens,
   parseActiveSessionTokens,
   readActiveSession,
+  readPersistedAuthUser,
+  removeCriticalStorageItem,
   saveActiveSession,
+  savePersistedAuthUser,
+  setCriticalStorageItem,
   validateActiveSession,
 } from './utils/dailySession';
 import {
@@ -610,21 +615,25 @@ export default function App() {
   });
 
   const [currentUser, setCurrentUser] = useState<StaffUser>(() => {
-    const saved = localStorage.getItem('iora_current_user');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        const mockEmails = [
-          'somchai.sales@iorawater.com',
-          'naphaporn.sales@iorawater.com',
-          'surachai.manager@iorawater.com',
-          'wichai.delivery@iorawater.com',
-          'auditor.view@iorawater.com',
-        ];
-        if (parsed && !mockEmails.includes(parsed.email?.toLowerCase())) {
-          return parsed;
-        }
-      } catch (e) {}
+    const mockEmails = [
+      'somchai.sales@iorawater.com',
+      'naphaporn.sales@iorawater.com',
+      'surachai.manager@iorawater.com',
+      'wichai.delivery@iorawater.com',
+      'auditor.view@iorawater.com',
+    ];
+    const savedUser = readPersistedAuthUser<StaffUser>();
+    if (savedUser?.email && !mockEmails.includes(String(savedUser.email).trim().toLowerCase())) {
+      return savedUser;
+    }
+    const existingSession = readActiveSession();
+    if (existingSession?.email) {
+      const matchedFromStaff = staffList.find(
+        (u) => String(u?.email || '').trim().toLowerCase() === existingSession.email
+      );
+      if (matchedFromStaff) {
+        return matchedFromStaff;
+      }
     }
     return INITIAL_STAFF_USERS[0];
   });
@@ -690,30 +699,38 @@ export default function App() {
     notice: string | null;
     session: ActiveLoginSession | null;
   }>(() => {
-    let wasLoggedIn = false;
-    let hasSavedUser = false;
-    try {
-      wasLoggedIn = localStorage.getItem(LOGGED_IN_STORAGE_KEY) === 'true';
-      hasSavedUser = Boolean(localStorage.getItem('iora_current_user'));
-    } catch {
-      wasLoggedIn = false;
-      hasSavedUser = false;
-    }
-
-    if (!wasLoggedIn || !hasSavedUser) {
+    const loggedInRaw = getCriticalStorageItem(LOGGED_IN_STORAGE_KEY);
+    if (loggedInRaw === 'false') {
       return { loggedIn: false, notice: null, session: null };
     }
 
-    // Seamlessly keep existing logged-in sessions active (including legacy v1 sessions without midnight expiry)
+    const wasLoggedIn = loggedInRaw === 'true';
     const existingSession = readActiveSession();
+    const persistedUser = readPersistedAuthUser<StaffUser>();
+    const hasSavedUser = Boolean(
+      persistedUser?.email ||
+        (existingSession?.email &&
+          currentUser?.email &&
+          String(currentUser.email).trim().toLowerCase() === existingSession.email)
+    );
+
+    if ((!wasLoggedIn && !existingSession) || !hasSavedUser) {
+      return { loggedIn: false, notice: null, session: null };
+    }
+
+    // Seamlessly keep existing logged-in sessions active across page refreshes
     if (existingSession) {
       saveActiveSession(existingSession);
+      if (currentUser?.email) {
+        savePersistedAuthUser(currentUser);
+      }
       return { loggedIn: true, notice: null, session: existingSession };
     }
 
     if (currentUser?.email) {
       const upgradedSession = createActiveSessionRecord(currentUser, Date.now());
       saveActiveSession(upgradedSession);
+      savePersistedAuthUser(currentUser);
       return { loggedIn: true, notice: null, session: upgradedSession };
     }
 
@@ -1013,7 +1030,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
     try {
-      const rawSaved = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as AppTab | null;
+      const rawSaved = getCriticalStorageItem(ACTIVE_TAB_STORAGE_KEY) as AppTab | null;
       const saved: AppTab | null = rawSaved === 'logistics' ? 'logistics_sales' : rawSaved;
       if (saved && VALID_APP_TABS.includes(saved) && canAccessTab(currentUser, saved, roleList)) {
         return saved;
@@ -1056,7 +1073,7 @@ export default function App() {
 
   // Persist last active menu across page refreshes
   useEffect(() => {
-    safeSave(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    setCriticalStorageItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
   }, [activeTab]);
 
   // Always reset viewport scroll to top whenever the active menu changes
@@ -1484,18 +1501,13 @@ export default function App() {
     scheduleStorageSave('iora_route_schedule_history', routeScheduleHistory);
   }, [routeScheduleHistory]);
 
-  // Immediate persistence for tiny critical auth/config keys
+  // Immediate quota-resilient persistence for tiny critical auth/config keys
   useEffect(() => {
     if (!hasMountedRef.current) return;
     if (isLoggedIn && currentUser) {
-      const { password: _omitPassword, ...publicUser } = currentUser;
-      safeSave('iora_current_user', publicUser);
-    } else if (!isLoggedIn) {
-      try {
-        localStorage.removeItem('iora_current_user');
-      } catch {
-        // Ignore storage errors
-      }
+      savePersistedAuthUser(currentUser);
+    } else if (!isLoggedIn && !pendingLoginUserRef.current) {
+      removeCriticalStorageItem('iora_current_user');
     }
   }, [currentUser, isLoggedIn]);
 
@@ -1504,7 +1516,8 @@ export default function App() {
       document.documentElement.dataset.appLoggedIn = isLoggedIn ? 'true' : 'false';
     }
     if (!hasMountedRef.current) return;
-    safeSave('iora_logged_in', isLoggedIn ? 'true' : 'false');
+    if (!isLoggedIn && pendingLoginSessionRef.current) return;
+    setCriticalStorageItem(LOGGED_IN_STORAGE_KEY, isLoggedIn ? 'true' : 'false');
   }, [isLoggedIn]);
 
   useEffect(() => {
@@ -3107,11 +3120,7 @@ export default function App() {
     pendingLoginUserRef.current = null;
     pendingLoginSessionRef.current = null;
     clearActiveSessionStorage();
-    try {
-      localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
+    removeCriticalStorageItem(ACTIVE_TAB_STORAGE_KEY);
     setActiveSession(null);
     setSessionNotice(null);
     setIsLoggedIn(false);
@@ -3147,11 +3156,7 @@ export default function App() {
         (!storedNow || !activeSession?.sessionId || storedNow.sessionId === activeSession.sessionId);
       if (shouldClearSharedStorage) {
         clearActiveSessionStorage();
-        try {
-          localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
-        } catch {
-          // Ignore storage errors
-        }
+        removeCriticalStorageItem(ACTIVE_TAB_STORAGE_KEY);
       }
       setActiveSession(null);
       setSessionNotice(
@@ -6056,6 +6061,7 @@ export default function App() {
             const nextSession =
               pendingLoginSessionRef.current ||
               createActiveSessionRecord(signedInUser, authoritativeNowMs);
+            savePersistedAuthUser(signedInUser);
             saveActiveSession(nextSession);
             setActiveSession(nextSession);
             concurrentLogoutInProgressRef.current = false;
