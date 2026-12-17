@@ -12,6 +12,7 @@ import mapsHandler from './api/maps.ts';
 import chatHandler from './api/chat.ts';
 import pushHandler from './api/push.ts';
 import readSheetTabHandler from './api/sheets/read-tab.ts';
+import fuelPriceHandler from './api/fuel-price.ts';
 
 const PARENT_DRIVE_FOLDER_ID = '1OMgGdY7DM78UviFNLJ-Wi_t_ayjsH5V4';
 const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
@@ -1294,6 +1295,11 @@ async function startServer() {
 
   app.post('/api/sheets/read-tab', async (req, res) => {
     await readSheetTabHandler(req, res);
+  });
+
+  // Daily PTT Diesel retail price proxy (hardcoded allowlisted upstream sources)
+  app.get('/api/fuel-price', async (req, res) => {
+    await fuelPriceHandler(req, res);
   });
 
   // Ensure unmatched /api/* endpoints always return JSON instead of HTML

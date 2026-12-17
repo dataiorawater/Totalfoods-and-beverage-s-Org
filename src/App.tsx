@@ -286,6 +286,7 @@ const UserManagementView = lazyWithRetry(() => import('./components/UserManageme
 const LogisticsDashboardView = lazyWithRetry(() => import('./components/LogisticsDashboardView').then((m) => ({ default: m.LogisticsDashboardView })), 'LogisticsDashboardView');
 const LogisticsManagementView = lazyWithRetry(() => import('./components/LogisticsManagementView').then((m) => ({ default: m.LogisticsManagementView })), 'LogisticsManagementView');
 const DepositManagementView = lazyWithRetry(() => import('./components/DepositManagementView').then((m) => ({ default: m.DepositManagementView })), 'DepositManagementView');
+const CompanyTripFeesView = lazyWithRetry(() => import('./components/CompanyTripFeesView').then((m) => ({ default: m.CompanyTripFeesView })), 'CompanyTripFeesView');
 const HiredVehicleExpensesView = lazyWithRetry(() => import('./components/HiredVehicleExpensesView').then((m) => ({ default: m.HiredVehicleExpensesView })), 'HiredVehicleExpensesView');
 const HiredTransferSlipsView = lazyWithRetry(() => import('./components/HiredTransferSlipsView').then((m) => ({ default: m.HiredTransferSlipsView })), 'HiredTransferSlipsView');
 const FleetManagementView = lazyWithRetry(() => import('./components/FleetManagementView').then((m) => ({ default: m.FleetManagementView })), 'FleetManagementView');
@@ -6890,25 +6891,15 @@ export default function App() {
               </div>
             </div>
           ) : activeTab === 'company_trip_fees' ? (
-            <div className="space-y-4">
-              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
-                  <Truck className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
-                    ค่าเที่ยวรถบริษัท
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5 truncate">
-                    เมนูการเงิน-ค่าใช้จ่าย
-                  </p>
-                </div>
-              </div>
-              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs min-h-[320px] flex flex-col items-center justify-center px-6 py-16 text-center">
-                <p className="text-sm font-semibold text-slate-700">ค่าเที่ยวรถบริษัท</p>
-                <p className="text-xs text-slate-400 mt-1">พื้นที่ว่างรอพัฒนาฟังก์ชันเพิ่มเติม</p>
-              </div>
-            </div>
+            <CompanyTripFeesView
+              currentUser={currentUser}
+              roleList={roleList}
+              fleetVehicles={fleetVehicles}
+              staffList={staffList}
+              orders={orders}
+              sheetsConfig={sheetsConfig}
+              onShowToast={showToast}
+            />
           ) : activeTab === 'hired_vehicles' ? (
             <HiredVehicleExpensesView
               trips={hiredVehicles}

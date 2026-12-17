@@ -1086,4 +1086,114 @@ export interface AuditLogEntry {
   device: 'Mobile' | 'Desktop';
 }
 
+// ============================================================================
+// Company Vehicle Trip Fees (ค่าเที่ยวรถบริษัท)
+// ============================================================================
 
+export type CompanyTripPersonRole = 'driver' | 'helper';
+export type CompanyTripJobFilter = 'all' | 'online' | 'sales';
+
+export interface CompanyTripClosing100Tier {
+  id: string;
+  minPacks: number;
+  bonus: number;
+  note?: string;
+}
+
+export interface CompanyTripFeeConfig {
+  driverDailyWage: number; // ค่าแรงคนขับ (บาท/วัน) เช่น 420
+  helperDailyWage: number; // ค่าแรงเด็กรถ (บาท/วัน) เช่น 372
+  vehicleDailyCost: number; // ต้นทุนรถ (บาท/วัน) เช่น 372
+  fuelConsumptionKmPerLiter: number; // อัตราสิ้นเปลือง (กม./ลิตร) เช่น 9.00
+  fallbackFuelPrice: number; // ราคาน้ำมันสำรองกรณีวันในอดีตยังไม่มีราคาบันทึก เช่น 36.69
+  // เกณฑ์ Incentive แยกกรณีไม่มีเด็กรถ / มีเด็กรถ / ฝั่งเด็กรถ
+  soloMinPacksForIncentive: number; // ขั้นต่ำยอดส่งเมื่อวิ่งคนเดียว เช่น 250
+  soloDriverMultiplier: number; // ตัวคูณเมื่อวิ่งคนเดียว เช่น 0.60
+  withHelperMinPacksForIncentive: number; // ขั้นต่ำยอดส่งเมื่อมีเด็กรถ เช่น 250
+  withHelperDriverMultiplier: number; // ตัวคูณคนขับเมื่อมีเด็กรถ เช่น 0.30
+  helperMinPacksForIncentive: number; // ขั้นต่ำยอดส่งฝั่งเด็กรถ เช่น 250
+  helperMultiplier: number; // ตัวคูณฝั่งเด็กรถ เช่น 0.30
+  // เกณฑ์ค่าปิด 100%
+  minPacksForClosing100: number; // ยอดส่งขั้นต่ำเพื่อรับค่าปิด 100% เช่น 1 หรือ 200
+  closing100Tiers: CompanyTripClosing100Tier[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface DailyFuelPriceRecord {
+  priceDate: string; // YYYY-MM-DD
+  fuelType: string; // e.g. 'ดีเซล (ปตท.)'
+  pricePerLiter: number; // บาท/ลิตร
+  source: string; // e.g. 'ปตท. (PTT Retail Oil Price)' | 'แก้ไขด้วยตนเอง'
+  isManualOverride: boolean;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface CompanyTripDayOverride {
+  overrideId: string; // `${tripDate}__${personRole}__${normalizedPersonName}`
+  tripDate: string; // YYYY-MM-DD
+  personName: string;
+  personRole: CompanyTripPersonRole;
+  isDayOff: boolean; // ไฮไลท์สีดำทั้งแถว
+  dayOffReason?: string; // เช่น ลาป่วย, หยุดประจำสัปดาห์
+  note?: string; // หมายเหตุช่องคอลัมน์ 7
+  manualRounds?: number | null;
+  manualVehiclePlate?: string | null;
+  manualLocation?: string | null;
+  manualStopCount?: number | null;
+  manualStartMileage?: number | null;
+  manualEndMileage?: number | null;
+  manualTollFee?: number | null;
+  manualParkingFee?: number | null;
+  manualAllowanceFee?: number | null;
+  manualAcceptedPacks?: number | null;
+  manualDeliveredPacks?: number | null;
+  hasHelperOverride?: boolean | null; // null = ใช้ตามบันทึกจริง, true/false = บังคับมี/ไม่มีเด็กรถ
+  helperNameOverride?: string | null;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface CompanyTripCalculatedRow {
+  rowKey: string;
+  rowIndex: number; // 1. ลำดับ
+  tripDate: string; // 2. วันที่ (YYYY-MM-DD)
+  travelerName: string; // 3. ผู้เดินทาง
+  travelerRole: CompanyTripPersonRole;
+  rounds: number; // 4. รอบ
+  vehiclePlate: string; // 5. ทะเบียนรถ
+  location: string; // 6. สถานที่
+  note: string; // 7. หมายเหตุ
+  isDayOff: boolean; // ไฮไลท์สีดำทั้งแถว
+  dayOffReason: string;
+  stopCount: number; // 8. จำนวนจุด
+  startMileage: number | null; // 9. ไมล์ไป
+  endMileage: number | null; // 10. ไมล์กลับ
+  distanceKm: number; // 11. ระยะทาง
+  fuelPriceUsed: number; // ราคาน้ำมันที่ใช้คำนวณของวันนั้น
+  fuelPriceIsFallback: boolean;
+  fuelCost: number; // 12. ค่าน้ำมัน
+  tollFee: number; // 13. ค่าทางด่วน
+  parkingFee: number; // 14. ค่าจอดรถ
+  driverWage: number; // 15. ค่าแรง คนขับ
+  helperWage: number; // 16. ค่าแรง เด็กรถ
+  vehicleCost: number; // 17. ต้นทุนรถ
+  subtotalVehicleCost: number; // 18. รวม (12..17)
+  acceptedPacks: number; // 19. ยอดรับ
+  deliveredPacks: number; // 20. ยอดส่ง
+  deliveryPercent: number; // 21. % จัดส่ง (0..100)
+  multiplier: number | null; // 22. ตัวคูณ
+  allowanceFee: number; // 23. เบี้ยเลี้ยง
+  incentiveAmount: number; // 24. Incentive
+  closing100Bonus: number; // 25. ปิด 100%
+  subtotalReward: number; // 26. รวม (23..25)
+  grandTotalExpense: number; // 27. รวมค่าใช้จ่าย (18 + 26)
+  avgCostPerPack: number; // 28. เฉลี่ย/แพค (27 / 20)
+  hasHelper: boolean;
+  helperName: string;
+  driverName: string;
+  jobCategories: Array<'online' | 'sales'>;
+  hasOverride: boolean;
+  override?: CompanyTripDayOverride;
+}
