@@ -1394,6 +1394,42 @@ create table if not exists public.partner_deposit_withdrawals (
 
 create index if not exists idx_partner_dep_withdrawals_vehicle on public.partner_deposit_withdrawals (vehicle_id, withdrawal_date desc);
 
+-- 8b. Partner Company Loans (PartnerCompanyLoans)
+create table if not exists public.partner_company_loans (
+  loan_id text primary key check (char_length(trim(loan_id)) between 1 and 120),
+  vehicle_id text not null default '',
+  loan_date date not null,
+  principal_amount numeric(14, 2) not null default 0,
+  interest_amount numeric(14, 2) not null default 0,
+  total_repayable numeric(14, 2) not null default 0,
+  monthly_installment numeric(14, 2),
+  reason text not null default '',
+  status text not null default 'กำลังผ่อนชำระ',
+  notes text not null default '',
+  created_by text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_partner_company_loans_vehicle on public.partner_company_loans (vehicle_id, loan_date asc);
+create index if not exists idx_partner_company_loans_status on public.partner_company_loans (status);
+
+-- 8c. Partner Loan Repayments (PartnerLoanRepayments)
+create table if not exists public.partner_loan_repayments (
+  repayment_id text primary key check (char_length(trim(repayment_id)) between 1 and 120),
+  loan_id text not null default '',
+  vehicle_id text not null default '',
+  month_year text not null default '',
+  repayment_date date not null,
+  amount numeric(14, 2) not null default 0,
+  linked_deduction_id text not null default '',
+  notes text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_partner_loan_repayments_loan on public.partner_loan_repayments (loan_id, repayment_date desc);
+create index if not exists idx_partner_loan_repayments_vehicle on public.partner_loan_repayments (vehicle_id, repayment_date desc);
+
 -- 9. Daily Route Schedules (DailyRouteSchedules)
 create table if not exists public.daily_route_schedules (
   schedule_date text primary key check (schedule_date ~ '^\\d{4}-\\d{2}-\\d{2}$'),
@@ -1425,7 +1461,7 @@ create table if not exists public.route_schedule_history (
 create index if not exists idx_route_schedule_history_changed_desc on public.route_schedule_history (changed_at desc);
 create index if not exists idx_route_schedule_history_target_date on public.route_schedule_history (target_date);
 
--- Row Level Security & Realtime Replica Identity for all 10 Logistics tables
+-- Row Level Security & Realtime Replica Identity for all 12 Logistics tables
 do $$
 declare
   tbl text;
@@ -1439,9 +1475,73 @@ begin
     'partner_deposit_vehicles',
     'partner_deposit_deductions',
     'partner_deposit_withdrawals',
+    'partner_company_loans',
+    'partner_loan_repayments',
     'daily_route_schedules',
     'route_schedule_history'
   ] loop
+    execute format('alter table public.%I enable row level security;', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_select_all', tbl);
+    execute format('create policy %I on public.%I for select using (true);', tbl || '_select_all', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_insert_all', tbl);
+    execute format('create policy %I on public.%I for insert with check (true);', tbl || '_insert_all', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_update_all', tbl);
+    execute format('create policy %I on public.%I for update using (true) with check (true);', tbl || '_update_all', tbl);
+    execute format('drop policy if exists %I on public.%I;', tbl || '_delete_all', tbl);
+    execute format('create policy %I on public.%I for delete using (true);', tbl || '_delete_all', tbl);
+    execute format('alter table public.%I replica identity full;', tbl);
+
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = tbl
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I;', tbl);
+    end if;
+  end loop;
+end $$;`;
+
+export const PARTNER_LOANS_SQL_MIGRATION = `-- สร้างตารางเงินกู้ยืมบริษัทสำหรับรถร่วม (ปลอดภัย สามารถรันซ้ำได้)
+create table if not exists public.partner_company_loans (
+  loan_id text primary key check (char_length(trim(loan_id)) between 1 and 120),
+  vehicle_id text not null default '',
+  loan_date date not null,
+  principal_amount numeric(14, 2) not null default 0,
+  interest_amount numeric(14, 2) not null default 0,
+  total_repayable numeric(14, 2) not null default 0,
+  monthly_installment numeric(14, 2),
+  reason text not null default '',
+  status text not null default 'กำลังผ่อนชำระ',
+  notes text not null default '',
+  created_by text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_partner_company_loans_vehicle on public.partner_company_loans (vehicle_id, loan_date asc);
+create index if not exists idx_partner_company_loans_status on public.partner_company_loans (status);
+
+create table if not exists public.partner_loan_repayments (
+  repayment_id text primary key check (char_length(trim(repayment_id)) between 1 and 120),
+  loan_id text not null default '',
+  vehicle_id text not null default '',
+  month_year text not null default '',
+  repayment_date date not null,
+  amount numeric(14, 2) not null default 0,
+  linked_deduction_id text not null default '',
+  notes text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_partner_loan_repayments_loan on public.partner_loan_repayments (loan_id, repayment_date desc);
+create index if not exists idx_partner_loan_repayments_vehicle on public.partner_loan_repayments (vehicle_id, repayment_date desc);
+
+do $$
+declare
+  tbl text;
+begin
+  foreach tbl in array array['partner_company_loans', 'partner_loan_repayments'] loop
     execute format('alter table public.%I enable row level security;', tbl);
     execute format('drop policy if exists %I on public.%I;', tbl || '_select_all', tbl);
     execute format('create policy %I on public.%I for select using (true);', tbl || '_select_all', tbl);

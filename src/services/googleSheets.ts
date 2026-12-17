@@ -1,4 +1,4 @@
-import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, HiredTransferSlipCategory, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem, DriverDailyDeliveryRow, DriverDailyExpenseLogRecord, WaterPaperPurchaseRecord, AuditLogEntry, AuditLogModule, AuditLogAction } from '../types';
+import { Order, OrderItem, FreebieItem, Route, StaffUser, Product, Customer, StoreCheckIn, Expense, DepositRecord, HiredVehicleTripRecord, VehicleMaintenanceRecord, FleetVehicle, DailyRouteSchedule, RouteScheduleHistoryEntry, RouteScheduleActionType, PartnerDepositVehicle, PartnerDepositDeduction, PartnerDepositWithdrawal, PartnerDepositStatus, PartnerCompanyLoan, PartnerCompanyLoanStatus, PartnerLoanRepayment, RoleDefinition, CompletedJobsRateConfig, CompletedJobWhtPercent, HiredTransferSlip, HiredTransferSlipCategory, OnlineCustomerCase, OnlineCustomerCasePlatform, OnlineCustomerCaseStatus, OnlineCustomerCaseTabType, OnlineDeliveryPodRecord, OnlineDeliveryPodStatus, DailyStockCountRecord, WarehouseSaleRecord, WarehouseSaleItem, DriverDailyDeliveryRow, DriverDailyExpenseLogRecord, WaterPaperPurchaseRecord, AuditLogEntry, AuditLogModule, AuditLogAction } from '../types';
 import { normalizeThaiPhone, formatPhoneForGoogleSheets } from '../utils/phoneUtils';
 import { getThailandDateIso, getTodayThailandDateIso, parseDateRobust } from '../utils/dateUtils';
 import {
@@ -117,10 +117,12 @@ import {
   deleteHiredTransferSlipFromSupabase,
   deleteHiredVehicleTripFromSupabase,
   deleteMaintenanceFromSupabase,
+  deletePartnerCompanyLoanFromSupabase,
   deletePartnerDepositDeductionFromSupabase,
   deletePartnerDepositHistoryForVehicleFromSupabase,
   deletePartnerDepositVehicleFromSupabase,
   deletePartnerDepositWithdrawalFromSupabase,
+  deletePartnerLoanRepaymentFromSupabase,
   fetchDailyRouteSchedulesFromSupabase,
   fetchFleetVehiclesFromSupabase,
   fetchHiredRateConfigFromSupabase,
@@ -138,9 +140,11 @@ import {
   upsertHiredTransferSlipsBatchToSupabase,
   upsertHiredVehicleTripToSupabase,
   upsertMaintenanceToSupabase,
+  upsertPartnerCompanyLoanToSupabase,
   upsertPartnerDepositDeductionToSupabase,
   upsertPartnerDepositVehicleToSupabase,
   upsertPartnerDepositWithdrawalToSupabase,
+  upsertPartnerLoanRepaymentsBatchToSupabase,
 } from './logisticsSupabaseService';
 import {
   deleteDeliveryPlanRowsByIdsFromSupabase,
@@ -178,6 +182,8 @@ export const DEPOSITS_TAB_NAME = 'Deposits';
 export const PARTNER_DEPOSIT_VEHICLES_TAB_NAME = 'PartnerDepositVehicles';
 export const PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME = 'PartnerDepositDeductions';
 export const PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME = 'PartnerDepositWithdrawals';
+export const PARTNER_COMPANY_LOANS_TAB_NAME = 'PartnerCompanyLoans';
+export const PARTNER_LOAN_REPAYMENTS_TAB_NAME = 'PartnerLoanRepayments';
 export const HIRED_VEHICLES_TAB_NAME = 'HiredVehicles';
 export const HIRED_RATE_CONFIG_TAB_NAME = 'HiredRateConfig';
 export const HIRED_TRANSFER_SLIPS_TAB_NAME = 'HiredTransferSlips';
@@ -6048,6 +6054,71 @@ export const parsePartnerDepositWithdrawals = (values: any[]): PartnerDepositWit
   return list;
 };
 
+const normalizePartnerLoanStatus = (raw: any): PartnerCompanyLoanStatus => {
+  const s = String(raw || '').trim();
+  if (s === 'ชำระครบแล้ว' || s === 'ยกเลิก') return s;
+  return 'กำลังผ่อนชำระ';
+};
+
+export const parsePartnerCompanyLoans = (values: any[]): PartnerCompanyLoan[] => {
+  if (!values || values.length <= 1) return [];
+  const list: PartnerCompanyLoan[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    if (!row || row.length === 0) continue;
+    const loanId = String(row[0] ?? '').trim();
+    const vehicleId = String(row[1] ?? '').trim();
+    if (!loanId && !vehicleId) continue;
+    const principalAmount = parseFloat(String(row[3] ?? '0').replace(/,/g, '')) || 0;
+    const interestAmount = parseFloat(String(row[4] ?? '0').replace(/,/g, '')) || 0;
+    const totalRaw = parseFloat(String(row[5] ?? '0').replace(/,/g, ''));
+    const monthlyRaw = parseFloat(String(row[6] ?? '').replace(/,/g, ''));
+    list.push({
+      loanId: loanId || `L${String(i).padStart(4, '0')}`,
+      vehicleId,
+      loanDate: normalizePartnerDepositDateCell(row[2]),
+      principalAmount,
+      interestAmount,
+      totalRepayable: Number.isFinite(totalRaw) && totalRaw > 0 ? totalRaw : principalAmount + interestAmount,
+      monthlyInstallment: Number.isFinite(monthlyRaw) && monthlyRaw > 0 ? monthlyRaw : undefined,
+      reason: String(row[7] ?? '').trim(),
+      status: normalizePartnerLoanStatus(row[8]),
+      notes: String(row[9] ?? '').trim() || undefined,
+      createdBy: String(row[10] ?? '').trim() || undefined,
+      createdAt: String(row[11] ?? '').trim() || undefined,
+      syncedToSheets: true,
+      sheetsRowIndex: i + 1,
+    });
+  }
+  return list;
+};
+
+export const parsePartnerLoanRepayments = (values: any[]): PartnerLoanRepayment[] => {
+  if (!values || values.length <= 1) return [];
+  const list: PartnerLoanRepayment[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    if (!row || row.length === 0) continue;
+    const repaymentId = String(row[0] ?? '').trim();
+    const loanId = String(row[1] ?? '').trim();
+    const vehicleId = String(row[2] ?? '').trim();
+    if (!repaymentId && !loanId && !vehicleId) continue;
+    list.push({
+      repaymentId: repaymentId || `LR${String(i).padStart(4, '0')}`,
+      loanId,
+      vehicleId,
+      monthYear: String(row[3] ?? '').trim(),
+      date: normalizePartnerDepositDateCell(row[4]),
+      amount: parseFloat(String(row[5] ?? '0').replace(/,/g, '')) || 0,
+      linkedDeductionId: String(row[6] ?? '').trim() || undefined,
+      notes: String(row[7] ?? '').trim() || undefined,
+      syncedToSheets: true,
+      sheetsRowIndex: i + 1,
+    });
+  }
+  return list;
+};
+
 export const fetchPartnerDepositDataFromSheet = async (
   spreadsheetId: string,
   options?: { forceSheets?: boolean; includeVehiclesTab?: boolean }
@@ -6055,6 +6126,9 @@ export const fetchPartnerDepositDataFromSheet = async (
   vehicles: PartnerDepositVehicle[];
   deductions: PartnerDepositDeduction[];
   withdrawals: PartnerDepositWithdrawal[];
+  loans: PartnerCompanyLoan[];
+  loanRepayments: PartnerLoanRepayment[];
+  loanTablesMissing?: boolean;
 }> => {
   if (!options?.forceSheets && (await isSupabaseLogisticsPrimaryActive())) {
     return fetchPartnerDepositDataFromSupabase();
@@ -6070,16 +6144,20 @@ export const fetchPartnerDepositDataFromSheet = async (
     }
   };
 
-  const [vRows, dRows, wRows] = await Promise.all([
+  const [vRows, dRows, wRows, lRows, lrRows] = await Promise.all([
     options?.includeVehiclesTab ? safeGet(PARTNER_DEPOSIT_VEHICLES_TAB_NAME) : Promise.resolve([]),
     safeGet(PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME),
     safeGet(PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME),
+    safeGet(PARTNER_COMPANY_LOANS_TAB_NAME),
+    safeGet(PARTNER_LOAN_REPAYMENTS_TAB_NAME),
   ]);
 
   return {
     vehicles: options?.includeVehiclesTab ? parsePartnerDepositVehicles(vRows) : [],
     deductions: parsePartnerDepositDeductions(dRows),
     withdrawals: parsePartnerDepositWithdrawals(wRows),
+    loans: parsePartnerCompanyLoans(lRows),
+    loanRepayments: parsePartnerLoanRepayments(lrRows),
   };
 };
 
@@ -6111,6 +6189,8 @@ export const deletePartnerDepositHistoryForVehicleFromSheet = async (
 
   await deleteMatchingRows(PARTNER_DEPOSIT_DEDUCTIONS_TAB_NAME, 1);
   await deleteMatchingRows(PARTNER_DEPOSIT_WITHDRAWALS_TAB_NAME, 1);
+  await deleteMatchingRows(PARTNER_COMPANY_LOANS_TAB_NAME, 1);
+  await deleteMatchingRows(PARTNER_LOAN_REPAYMENTS_TAB_NAME, 2);
 };
 
 export const appendPartnerDepositDeductionToSheet = async (
@@ -6185,6 +6265,119 @@ export const deletePartnerDepositWithdrawalFromSheet = async (
       break;
     }
   }
+};
+
+export const savePartnerCompanyLoanToSheet = async (
+  spreadsheetId: string,
+  loan: PartnerCompanyLoan
+): Promise<{ tableMissing?: boolean }> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    return upsertPartnerCompanyLoanToSupabase(loan);
+  }
+  if (!spreadsheetId) return {};
+  const rowData = [
+    loan.loanId,
+    loan.vehicleId,
+    formatSheetsTextCell(loan.loanDate),
+    Number(loan.principalAmount) || 0,
+    Number(loan.interestAmount) || 0,
+    Number(loan.totalRepayable) || 0,
+    loan.monthlyInstallment ?? '',
+    loan.reason || '',
+    loan.status || 'กำลังผ่อนชำระ',
+    loan.notes || '',
+    loan.createdBy || '',
+    loan.createdAt || new Date().toISOString(),
+  ];
+  try {
+    const res = await gasRequest(spreadsheetId, 'getData', PARTNER_COMPANY_LOANS_TAB_NAME);
+    const rows: any[][] = res?.values || [];
+    for (let i = 1; i < rows.length; i++) {
+      if (String(rows[i]?.[0] ?? '').trim() === loan.loanId) {
+        await gasRequest(spreadsheetId, 'updateRow', PARTNER_COMPANY_LOANS_TAB_NAME, i + 1, rowData);
+        return {};
+      }
+    }
+  } catch {
+    // fallback to append
+  }
+  await gasRequest(spreadsheetId, 'appendRow', PARTNER_COMPANY_LOANS_TAB_NAME, undefined, rowData);
+  return {};
+};
+
+export const deletePartnerCompanyLoanFromSheet = async (
+  spreadsheetId: string,
+  loanId: string
+): Promise<{ tableMissing?: boolean }> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    return deletePartnerCompanyLoanFromSupabase(loanId);
+  }
+  if (!spreadsheetId) return {};
+  try {
+    const repRes = await gasRequest(spreadsheetId, 'getData', PARTNER_LOAN_REPAYMENTS_TAB_NAME);
+    const repRows: any[][] = repRes?.values || [];
+    for (let i = repRows.length - 1; i >= 1; i--) {
+      if (String(repRows[i]?.[1] ?? '').trim() === loanId) {
+        await gasRequest(spreadsheetId, 'deleteRow', PARTNER_LOAN_REPAYMENTS_TAB_NAME, i + 1);
+      }
+    }
+  } catch {
+    // ignore if tab missing
+  }
+  const res = await gasRequest(spreadsheetId, 'getData', PARTNER_COMPANY_LOANS_TAB_NAME);
+  const rows: any[][] = res?.values || [];
+  for (let i = rows.length - 1; i >= 1; i--) {
+    if (String(rows[i]?.[0] ?? '').trim() === loanId) {
+      await gasRequest(spreadsheetId, 'deleteRow', PARTNER_COMPANY_LOANS_TAB_NAME, i + 1);
+      break;
+    }
+  }
+  return {};
+};
+
+export const appendPartnerLoanRepaymentsBatchToSheet = async (
+  spreadsheetId: string,
+  repayments: PartnerLoanRepayment[]
+): Promise<{ tableMissing?: boolean }> => {
+  if (repayments.length === 0) return {};
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    const res = await upsertPartnerLoanRepaymentsBatchToSupabase(repayments);
+    return { tableMissing: res.tableMissing };
+  }
+  if (!spreadsheetId) return {};
+  for (const r of repayments) {
+    const rowData = [
+      r.repaymentId,
+      r.loanId,
+      r.vehicleId,
+      formatSheetsTextCell(r.monthYear),
+      formatSheetsTextCell(r.date),
+      Number(r.amount) || 0,
+      r.linkedDeductionId || '',
+      r.notes || '',
+    ];
+    await gasRequest(spreadsheetId, 'appendRow', PARTNER_LOAN_REPAYMENTS_TAB_NAME, undefined, rowData);
+  }
+  return {};
+};
+
+export const deletePartnerLoanRepaymentFromSheet = async (
+  spreadsheetId: string,
+  repaymentId: string
+): Promise<{ tableMissing?: boolean }> => {
+  if (await isSupabaseLogisticsPrimaryActive()) {
+    return deletePartnerLoanRepaymentFromSupabase(repaymentId);
+  }
+  if (!spreadsheetId) return {};
+  const res = await gasRequest(spreadsheetId, 'getData', PARTNER_LOAN_REPAYMENTS_TAB_NAME);
+  const rows: any[][] = res?.values || [];
+  for (let i = rows.length - 1; i >= 1; i--) {
+    if (String(rows[i]?.[0] ?? '').trim() === repaymentId) {
+      await gasRequest(spreadsheetId, 'deleteRow', PARTNER_LOAN_REPAYMENTS_TAB_NAME, i + 1);
+      break;
+    }
+  }
+  return {};
 };
 
 // ============================================================================

@@ -1,10 +1,17 @@
 import * as XLSX from 'xlsx';
 import {
+  PartnerCompanyLoan,
+  PartnerCompanyLoanStatus,
+  PartnerCompanyLoanSummary,
   PartnerDepositVehicle,
   PartnerDepositDeduction,
   PartnerDepositWithdrawal,
   PartnerDepositVehicleSummary,
+  PartnerLoanOverflowMode,
+  PartnerLoanRepayment,
 } from '../types';
+
+const roundCurrency = (val: number): number => Math.round((Number(val) || 0) * 100) / 100;
 
 export const formatCurrencyTHB = (amount: number): string => {
   const num = Number.isFinite(amount) ? amount : 0;
@@ -62,33 +69,120 @@ export const getNextSequentialId = (
   return `${prefix}${String(maxNum + 1).padStart(padLength, '0')}`;
 };
 
+export const computePartnerLoanSummaries = (
+  loans: PartnerCompanyLoan[],
+  loanRepayments: PartnerLoanRepayment[]
+): PartnerCompanyLoanSummary[] => {
+  const repaidByLoan = new Map<string, number>();
+  for (const r of loanRepayments) {
+    const key = r.loanId;
+    repaidByLoan.set(key, roundCurrency((repaidByLoan.get(key) || 0) + (Number(r.amount) || 0)));
+  }
+
+  return loans
+    .map((loan) => {
+      const principalAmount = Math.max(0, roundCurrency(Number(loan.principalAmount) || 0));
+      const interestAmount = Math.max(0, roundCurrency(Number(loan.interestAmount) || 0));
+      const totalRepayable = Math.max(
+        principalAmount,
+        roundCurrency(Number(loan.totalRepayable) || principalAmount + interestAmount)
+      );
+      const totalRepaid = repaidByLoan.get(loan.loanId) || 0;
+      const remainingBalance =
+        loan.status === 'ยกเลิก' ? 0 : Math.max(0, roundCurrency(totalRepayable - totalRepaid));
+      const repaymentPercentage =
+        loan.status === 'ยกเลิก'
+          ? 0
+          : totalRepayable > 0
+            ? Math.max(0, Math.min(100, Math.round((totalRepaid / totalRepayable) * 100)))
+            : 100;
+      const effectiveStatus: PartnerCompanyLoanStatus =
+        loan.status === 'ยกเลิก'
+          ? 'ยกเลิก'
+          : remainingBalance <= 0.005
+            ? 'ชำระครบแล้ว'
+            : 'กำลังผ่อนชำระ';
+
+      return {
+        ...loan,
+        principalAmount,
+        interestAmount,
+        totalRepayable,
+        totalRepaid,
+        remainingBalance,
+        repaymentPercentage,
+        effectiveStatus,
+      };
+    })
+    .sort(
+      (a, b) =>
+        (a.loanDate || '').localeCompare(b.loanDate || '') ||
+        a.loanId.localeCompare(b.loanId)
+    );
+};
+
 export const computePartnerDepositSummaries = (
   vehicles: PartnerDepositVehicle[],
   deductions: PartnerDepositDeduction[],
-  withdrawals: PartnerDepositWithdrawal[]
+  withdrawals: PartnerDepositWithdrawal[],
+  loans: PartnerCompanyLoan[] = [],
+  loanRepayments: PartnerLoanRepayment[] = []
 ): PartnerDepositVehicleSummary[] => {
   const dedByVehicle = new Map<string, number>();
   for (const d of deductions) {
     const key = d.vehicleId;
-    dedByVehicle.set(key, (dedByVehicle.get(key) || 0) + (Number(d.amount) || 0));
+    dedByVehicle.set(key, roundCurrency((dedByVehicle.get(key) || 0) + (Number(d.amount) || 0)));
   }
 
   const wdByVehicle = new Map<string, number>();
   for (const w of withdrawals) {
     const key = w.vehicleId;
-    wdByVehicle.set(key, (wdByVehicle.get(key) || 0) + (Number(w.amount) || 0));
+    wdByVehicle.set(key, roundCurrency((wdByVehicle.get(key) || 0) + (Number(w.amount) || 0)));
+  }
+
+  const allLoanSummaries = computePartnerLoanSummaries(loans, loanRepayments);
+  const loansByVehicle = new Map<string, PartnerCompanyLoanSummary[]>();
+  for (const ls of allLoanSummaries) {
+    const arr = loansByVehicle.get(ls.vehicleId) || [];
+    arr.push(ls);
+    loansByVehicle.set(ls.vehicleId, arr);
   }
 
   return vehicles.map((v) => {
     const totalDeductions = dedByVehicle.get(v.vehicleId) || 0;
     const totalWithdrawals = wdByVehicle.get(v.vehicleId) || 0;
-    const currentBalance = totalDeductions - totalWithdrawals;
+    const currentBalance = roundCurrency(totalDeductions - totalWithdrawals);
     const target = Number(v.targetAmount) || 0;
-    const remainingAmount = Math.max(0, target - currentBalance);
+    const remainingAmount = Math.max(0, roundCurrency(target - currentBalance));
     const deductionPercentage =
       target > 0
         ? Math.max(0, Math.min(100, Math.round((currentBalance / target) * 100)))
         : 100;
+
+    const vehicleLoans = loansByVehicle.get(v.vehicleId) || [];
+    const nonCancelledLoans = vehicleLoans.filter((l) => l.effectiveStatus !== 'ยกเลิก');
+    const activeLoans = nonCancelledLoans.filter(
+      (l) => l.effectiveStatus === 'กำลังผ่อนชำระ' && l.remainingBalance > 0.005
+    );
+    const totalLoanPrincipal = roundCurrency(
+      nonCancelledLoans.reduce((sum, l) => sum + l.principalAmount, 0)
+    );
+    const totalLoanInterest = roundCurrency(
+      nonCancelledLoans.reduce((sum, l) => sum + l.interestAmount, 0)
+    );
+    const totalLoanRepayable = roundCurrency(
+      nonCancelledLoans.reduce((sum, l) => sum + l.totalRepayable, 0)
+    );
+    const totalLoanRepaid = roundCurrency(
+      nonCancelledLoans.reduce((sum, l) => sum + l.totalRepaid, 0)
+    );
+    const remainingLoanBalance = roundCurrency(
+      activeLoans.reduce((sum, l) => sum + l.remainingBalance, 0)
+    );
+    const loanRepaymentPercentage =
+      totalLoanRepayable > 0
+        ? Math.max(0, Math.min(100, Math.round((totalLoanRepaid / totalLoanRepayable) * 100)))
+        : 0;
 
     return {
       ...v,
@@ -97,8 +191,102 @@ export const computePartnerDepositSummaries = (
       currentBalance,
       remainingAmount,
       deductionPercentage,
+      loans: vehicleLoans,
+      activeLoansCount: activeLoans.length,
+      totalLoanPrincipal,
+      totalLoanInterest,
+      totalLoanRepayable,
+      totalLoanRepaid,
+      remainingLoanBalance,
+      loanRepaymentPercentage,
     };
   });
+};
+
+export interface LoanAllocationItem {
+  loanId: string;
+  loanDate: string;
+  reason: string;
+  remainingBefore: number;
+  amountToPay: number;
+  remainingAfter: number;
+  willCloseLoan: boolean;
+}
+
+export interface PeriodicDeductionAllocation {
+  hasActiveLoan: boolean;
+  totalRemainingLoanBefore: number;
+  isOverflow: boolean;
+  effectiveTotalDeducted: number;
+  loanAllocations: LoanAllocationItem[];
+  totalLoanPaid: number;
+  depositAmount: number;
+  remainingLoanAfter: number;
+  projectedDepositBalance: number;
+  willCompleteDepositTarget: boolean;
+}
+
+export const calculatePeriodicDeductionAllocation = (
+  vehicleSummary: PartnerDepositVehicleSummary,
+  enteredAmount: number,
+  overflowMode: PartnerLoanOverflowMode
+): PeriodicDeductionAllocation => {
+  const safeEntered = Math.max(0, roundCurrency(Number(enteredAmount) || 0));
+  const activeLoans = (vehicleSummary.loans || []).filter(
+    (l) => l.effectiveStatus === 'กำลังผ่อนชำระ' && l.remainingBalance > 0.005
+  );
+  const totalRemainingLoanBefore = roundCurrency(
+    activeLoans.reduce((s, l) => s + l.remainingBalance, 0)
+  );
+  const hasActiveLoan = totalRemainingLoanBefore > 0.005;
+  const isOverflow = hasActiveLoan && safeEntered > totalRemainingLoanBefore + 0.005;
+
+  const effectiveTotalDeducted =
+    isOverflow && overflowMode === 'loan_only' ? totalRemainingLoanBefore : safeEntered;
+
+  let leftover = effectiveTotalDeducted;
+  const loanAllocations: LoanAllocationItem[] = [];
+
+  for (const loan of activeLoans) {
+    if (leftover <= 0.005) break;
+    const pay = roundCurrency(Math.min(leftover, loan.remainingBalance));
+    if (pay <= 0) continue;
+    const remAfter = Math.max(0, roundCurrency(loan.remainingBalance - pay));
+    loanAllocations.push({
+      loanId: loan.loanId,
+      loanDate: loan.loanDate,
+      reason: loan.reason,
+      remainingBefore: loan.remainingBalance,
+      amountToPay: pay,
+      remainingAfter: remAfter,
+      willCloseLoan: remAfter <= 0.005,
+    });
+    leftover = Math.max(0, roundCurrency(leftover - pay));
+  }
+
+  const totalLoanPaid = roundCurrency(loanAllocations.reduce((s, a) => s + a.amountToPay, 0));
+  const depositAmount =
+    hasActiveLoan && overflowMode === 'loan_only' ? 0 : Math.max(0, roundCurrency(leftover));
+  const remainingLoanAfter = Math.max(0, roundCurrency(totalRemainingLoanBefore - totalLoanPaid));
+  const projectedDepositBalance = roundCurrency(vehicleSummary.currentBalance + depositAmount);
+  const willCompleteDepositTarget =
+    depositAmount > 0 &&
+    vehicleSummary.status === 'กำลังหักเงิน' &&
+    vehicleSummary.targetAmount > 0 &&
+    projectedDepositBalance >= vehicleSummary.targetAmount;
+
+  return {
+    hasActiveLoan,
+    totalRemainingLoanBefore,
+    isOverflow,
+    effectiveTotalDeducted,
+    loanAllocations,
+    totalLoanPaid,
+    depositAmount,
+    remainingLoanAfter,
+    projectedDepositBalance,
+    willCompleteDepositTarget,
+  };
 };
 
 // Safe DOM builder helper (no innerHTML injection)
@@ -123,6 +311,8 @@ export interface PartnerDepositExportParams {
   vehicles: PartnerDepositVehicleSummary[];
   deductions: PartnerDepositDeduction[];
   withdrawals: PartnerDepositWithdrawal[];
+  loans?: PartnerCompanyLoan[];
+  loanRepayments?: PartnerLoanRepayment[];
   selectedVehicleId?: string; // 'ALL' or specific vehicleId
   organizationName?: string;
   preparedBy?: string;
@@ -132,8 +322,10 @@ export const exportPartnerDepositPdf = async ({
   vehicles,
   deductions,
   withdrawals,
+  loans = [],
+  loanRepayments = [],
   selectedVehicleId = 'ALL',
-  organizationName = 'ระบบจัดการกองทุนเงินประกันรถร่วมขนส่ง',
+  organizationName = 'ระบบจัดการกองทุนเงินประกันและเงินกู้ยืมรถร่วมขนส่ง',
   preparedBy,
 }: PartnerDepositExportParams): Promise<void> => {
   const isSingle = selectedVehicleId !== 'ALL';
@@ -161,9 +353,31 @@ export const exportPartnerDepositPdf = async ({
     .slice()
     .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.withdrawalId.localeCompare(a.withdrawalId));
 
+  const allLoanSummaries = computePartnerLoanSummaries(loans, loanRepayments);
+  const scopedLoans = (
+    targetVehicle
+      ? allLoanSummaries.filter((l) => l.vehicleId === targetVehicle.vehicleId)
+      : allLoanSummaries
+  )
+    .slice()
+    .sort((a, b) => (b.loanDate || '').localeCompare(a.loanDate || '') || b.loanId.localeCompare(a.loanId));
+
+  const scopedLoanRepayments = (
+    targetVehicle
+      ? loanRepayments.filter((r) => r.vehicleId === targetVehicle.vehicleId)
+      : loanRepayments
+  )
+    .slice()
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.repaymentId.localeCompare(a.repaymentId));
+
   const totalDeductions = scopedDeductions.reduce((s, d) => s + (Number(d.amount) || 0), 0);
   const totalWithdrawals = scopedWithdrawals.reduce((s, w) => s + (Number(w.amount) || 0), 0);
   const netBalance = totalDeductions - totalWithdrawals;
+  const activeScopedLoans = scopedLoans.filter((l) => l.effectiveStatus !== 'ยกเลิก');
+  const totalLoanRepayable = activeScopedLoans.reduce((s, l) => s + l.totalRepayable, 0);
+  const totalLoanRepaid = activeScopedLoans.reduce((s, l) => s + l.totalRepaid, 0);
+  const totalLoanRemaining = activeScopedLoans.reduce((s, l) => s + l.remainingBalance, 0);
+  const vehiclesWithActiveLoanCount = scopedVehicles.filter((v) => v.remainingLoanBalance > 0.005).length;
 
   const now = new Date();
   const printDateStr = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear() + 543} เวลา ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} น.`;
@@ -176,7 +390,7 @@ export const exportPartnerDepositPdf = async ({
     width: '794px',
     backgroundColor: '#FFFFFF',
     color: '#0F172A',
-    padding: '36px 40px 44px 40px',
+    padding: '34px 36px 42px 36px',
     boxSizing: 'border-box',
     fontFamily: "'Noto Sans Thai', 'Sarabun', 'Plus Jakarta Sans', sans-serif",
     fontSize: '12px',
@@ -193,18 +407,18 @@ export const exportPartnerDepositPdf = async ({
       alignItems: 'flex-start',
       borderBottom: '2px solid #0F172A',
       paddingBottom: '14px',
-      marginBottom: '18px',
+      marginBottom: '16px',
     },
     [
       createEl('div', {}, [
         createEl(
           'div',
-          { fontSize: '19px', fontWeight: '800', color: '#0F172A', letterSpacing: '-0.2px' },
-          'รายงานสรุปกองทุนเงินประกันรถร่วมขนส่ง'
+          { fontSize: '18px', fontWeight: '800', color: '#0F172A', letterSpacing: '-0.2px' },
+          'รายงานสรุปกองทุนเงินประกันและเงินกู้ยืมรถร่วมขนส่ง'
         ),
         createEl(
           'div',
-          { fontSize: '12px', color: '#475569', marginTop: '3px', fontWeight: '600' },
+          { fontSize: '11.5px', color: '#475569', marginTop: '3px', fontWeight: '600' },
           organizationName
         ),
       ]),
@@ -227,7 +441,7 @@ export const exportPartnerDepositPdf = async ({
       border: '1px solid #CBD5E1',
       borderRadius: '8px',
       padding: '12px 16px',
-      marginBottom: '18px',
+      marginBottom: '16px',
     },
     targetVehicle
       ? [
@@ -250,13 +464,17 @@ export const exportPartnerDepositPdf = async ({
                   border: '1px solid #CBD5E1',
                   backgroundColor: '#FFFFFF',
                   color:
-                    targetVehicle.status === 'ครบกำหนดหักแล้ว'
-                      ? '#15803D'
-                      : targetVehicle.status === 'หยุดวิ่งงาน'
-                      ? '#B91C1C'
-                      : '#1D4ED8',
+                    targetVehicle.remainingLoanBalance > 0.005
+                      ? '#B45309'
+                      : targetVehicle.status === 'ครบกำหนดหักแล้ว'
+                        ? '#15803D'
+                        : targetVehicle.status === 'หยุดวิ่งงาน'
+                          ? '#B91C1C'
+                          : '#1D4ED8',
                 },
-                `สถานะ: ${targetVehicle.status}`
+                targetVehicle.remainingLoanBalance > 0.005
+                  ? `หักชำระเงินกู้ก่อน • ${targetVehicle.status}`
+                  : `สถานะ: ${targetVehicle.status}`
               ),
             ]
           ),
@@ -265,8 +483,8 @@ export const exportPartnerDepositPdf = async ({
             {
               display: 'grid',
               gridTemplateColumns: '1fr 1fr 1fr',
-              gap: '8px',
-              fontSize: '11.5px',
+              gap: '6px 10px',
+              fontSize: '11px',
               color: '#334155',
             },
             [
@@ -274,8 +492,11 @@ export const exportPartnerDepositPdf = async ({
               createEl('div', {}, `เบอร์โทรศัพท์: ${targetVehicle.phone || '-'}`),
               createEl('div', {}, `วันที่เริ่มสะสม: ${formatThaiDateBE(targetVehicle.startDate)}`),
               createEl('div', {}, `อัตราหัก/เดือน: ${formatCurrencyTHB(targetVehicle.monthlyDeduction)}`),
-              createEl('div', {}, `วงเงินเป้าหมาย: ${formatCurrencyTHB(targetVehicle.targetAmount)}`),
-              createEl('div', {}, `ความคืบหน้า: ${targetVehicle.deductionPercentage}% (คงเหลือต้องหัก ${formatCurrencyTHB(targetVehicle.remainingAmount)})`),
+              createEl('div', {}, `วงเงินประกันเป้าหมาย: ${formatCurrencyTHB(targetVehicle.targetAmount)}`),
+              createEl('div', {}, `ความคืบหน้าประกัน: ${targetVehicle.deductionPercentage}% (ขาด ${formatCurrencyTHB(targetVehicle.remainingAmount)})`),
+              createEl('div', {}, `สัญญาเงินกู้ทั้งหมด: ${targetVehicle.loans.filter((l) => l.effectiveStatus !== 'ยกเลิก').length} ฉบับ (ค้าง ${targetVehicle.activeLoansCount})`),
+              createEl('div', {}, `ชำระเงินกู้แล้ว: ${formatCurrencyTHB(targetVehicle.totalLoanRepaid)}`),
+              createEl('div', { fontWeight: '700', color: targetVehicle.remainingLoanBalance > 0 ? '#B45309' : '#15803D' }, `เงินกู้คงเหลือ: ${formatCurrencyTHB(targetVehicle.remainingLoanBalance)}`),
             ]
           ),
         ]
@@ -287,21 +508,21 @@ export const exportPartnerDepositPdf = async ({
           ),
           createEl(
             'div',
-            { fontSize: '11.5px', color: '#475569', marginTop: '4px' },
-            `กำลังหักเงิน ${scopedVehicles.filter((v) => v.status === 'กำลังหักเงิน').length} คัน  •  ครบกำหนดหักแล้ว ${scopedVehicles.filter((v) => v.status === 'ครบกำหนดหักแล้ว').length} คัน  •  หยุดวิ่งงาน ${scopedVehicles.filter((v) => v.status === 'หยุดวิ่งงาน').length} คัน`
+            { fontSize: '11px', color: '#475569', marginTop: '4px' },
+            `กำลังหักเงิน ${scopedVehicles.filter((v) => v.status === 'กำลังหักเงิน').length} คัน  •  ครบกำหนดหักแล้ว ${scopedVehicles.filter((v) => v.status === 'ครบกำหนดหักแล้ว').length} คัน  •  หยุดวิ่งงาน ${scopedVehicles.filter((v) => v.status === 'หยุดวิ่งงาน').length} คัน  •  มีเงินกู้ค้างชำระ ${vehiclesWithActiveLoanCount} คัน`
           ),
         ]
   );
   container.appendChild(scopeBox);
 
-  // 3. Three Financial Summary Boxes
+  // 3. Four Financial Summary Boxes (Deposits + Company Loans)
   const summaryGrid = createEl(
     'div',
     {
       display: 'grid',
-      gridTemplateColumns: '1fr 1fr 1fr',
-      gap: '12px',
-      marginBottom: '20px',
+      gridTemplateColumns: '1fr 1fr 1fr 1fr',
+      gap: '10px',
+      marginBottom: '18px',
     },
     [
       createEl(
@@ -310,16 +531,16 @@ export const exportPartnerDepositPdf = async ({
           border: '1px solid #BBF7D0',
           backgroundColor: '#F0FDF4',
           borderRadius: '8px',
-          padding: '12px 14px',
+          padding: '10px 12px',
         },
         [
-          createEl('div', { fontSize: '11px', color: '#166534', fontWeight: '700' }, 'ยอดหักสมทบสะสมรวม'),
+          createEl('div', { fontSize: '10.5px', color: '#166534', fontWeight: '700' }, 'หักสมทบประกันรวม'),
           createEl(
             'div',
-            { fontSize: '18px', fontWeight: '800', color: '#15803D', marginTop: '4px', fontVariantNumeric: 'tabular-nums' },
+            { fontSize: '16px', fontWeight: '800', color: '#15803D', marginTop: '4px', fontVariantNumeric: 'tabular-nums' },
             formatCurrencyTHB(totalDeductions)
           ),
-          createEl('div', { fontSize: '10.5px', color: '#166534', marginTop: '2px' }, `จำนวน ${scopedDeductions.length} รายการ`),
+          createEl('div', { fontSize: '10px', color: '#166534', marginTop: '2px' }, `จำนวน ${scopedDeductions.length} รายการ`),
         ]
       ),
       createEl(
@@ -328,16 +549,16 @@ export const exportPartnerDepositPdf = async ({
           border: '1px solid #FECACA',
           backgroundColor: '#FEF2F2',
           borderRadius: '8px',
-          padding: '12px 14px',
+          padding: '10px 12px',
         },
         [
-          createEl('div', { fontSize: '11px', color: '#991B1B', fontWeight: '700' }, 'ยอดเบิกจ่ายออกรวม'),
+          createEl('div', { fontSize: '10.5px', color: '#991B1B', fontWeight: '700' }, 'เบิกจ่ายประกันรวม'),
           createEl(
             'div',
-            { fontSize: '18px', fontWeight: '800', color: '#DC2626', marginTop: '4px', fontVariantNumeric: 'tabular-nums' },
+            { fontSize: '16px', fontWeight: '800', color: '#DC2626', marginTop: '4px', fontVariantNumeric: 'tabular-nums' },
             formatCurrencyTHB(totalWithdrawals)
           ),
-          createEl('div', { fontSize: '10.5px', color: '#991B1B', marginTop: '2px' }, `จำนวน ${scopedWithdrawals.length} รายการ`),
+          createEl('div', { fontSize: '10px', color: '#991B1B', marginTop: '2px' }, `จำนวน ${scopedWithdrawals.length} รายการ`),
         ]
       ),
       createEl(
@@ -346,16 +567,38 @@ export const exportPartnerDepositPdf = async ({
           border: '1px solid #BFDBFE',
           backgroundColor: '#EFF6FF',
           borderRadius: '8px',
-          padding: '12px 14px',
+          padding: '10px 12px',
         },
         [
-          createEl('div', { fontSize: '11px', color: '#1E40AF', fontWeight: '700' }, 'กองทุนคงเหลือสุทธิ'),
+          createEl('div', { fontSize: '10.5px', color: '#1E40AF', fontWeight: '700' }, 'เงินประกันคงเหลือสุทธิ'),
           createEl(
             'div',
-            { fontSize: '18px', fontWeight: '800', color: '#1D4ED8', marginTop: '4px', fontVariantNumeric: 'tabular-nums' },
+            { fontSize: '16px', fontWeight: '800', color: '#1D4ED8', marginTop: '4px', fontVariantNumeric: 'tabular-nums' },
             formatCurrencyTHB(netBalance)
           ),
-          createEl('div', { fontSize: '10.5px', color: '#1E40AF', marginTop: '2px' }, 'ยอดหักสะสม − ยอดเบิกจ่าย'),
+          createEl('div', { fontSize: '10px', color: '#1E40AF', marginTop: '2px' }, 'หักสะสม − เบิกจ่าย'),
+        ]
+      ),
+      createEl(
+        'div',
+        {
+          border: '1px solid #FDE68A',
+          backgroundColor: '#FFFBEB',
+          borderRadius: '8px',
+          padding: '10px 12px',
+        },
+        [
+          createEl('div', { fontSize: '10.5px', color: '#92400E', fontWeight: '700' }, 'เงินกู้ยืมคงเหลือรวม'),
+          createEl(
+            'div',
+            { fontSize: '16px', fontWeight: '800', color: '#B45309', marginTop: '4px', fontVariantNumeric: 'tabular-nums' },
+            formatCurrencyTHB(totalLoanRemaining)
+          ),
+          createEl(
+            'div',
+            { fontSize: '9.5px', color: '#92400E', marginTop: '2px' },
+            `คืนแล้ว ${formatCurrencyTHB(totalLoanRepaid)} / ${formatCurrencyTHB(totalLoanRepayable)}`
+          ),
         ]
       ),
     ]
@@ -365,20 +608,21 @@ export const exportPartnerDepositPdf = async ({
   // Table builder helper
   const buildTable = (
     title: string,
+    accentColor: string,
     headers: { label: string; align?: 'left' | 'right' | 'center'; width?: string }[],
     rows: { cells: string[]; isTotal?: boolean }[],
     emptyText: string
   ) => {
-    const section = createEl('div', { marginBottom: '20px' });
+    const section = createEl('div', { marginBottom: '18px' });
     section.appendChild(
       createEl(
         'div',
         {
-          fontSize: '13px',
+          fontSize: '12.5px',
           fontWeight: '800',
           color: '#0F172A',
-          marginBottom: '8px',
-          borderLeft: '3px solid #1D4ED8',
+          marginBottom: '7px',
+          borderLeft: `3px solid ${accentColor}`,
           paddingLeft: '8px',
         },
         title
@@ -388,7 +632,7 @@ export const exportPartnerDepositPdf = async ({
     const table = createEl('table', {
       width: '100%',
       borderCollapse: 'collapse',
-      fontSize: '11px',
+      fontSize: '10.5px',
       fontVariantNumeric: 'tabular-nums',
     });
 
@@ -400,7 +644,7 @@ export const exportPartnerDepositPdf = async ({
           'th',
           {
             border: '1px solid #CBD5E1',
-            padding: '6px 8px',
+            padding: '5px 6px',
             textAlign: h.align || 'left',
             fontWeight: '700',
             color: '#0F172A',
@@ -420,7 +664,7 @@ export const exportPartnerDepositPdf = async ({
         'td',
         {
           border: '1px solid #CBD5E1',
-          padding: '12px',
+          padding: '10px',
           textAlign: 'center',
           color: '#64748B',
         },
@@ -442,7 +686,7 @@ export const exportPartnerDepositPdf = async ({
               'td',
               {
                 border: '1px solid #CBD5E1',
-                padding: '6px 8px',
+                padding: '5px 6px',
                 textAlign: align,
                 color: '#0F172A',
                 wordBreak: 'break-word',
@@ -462,30 +706,44 @@ export const exportPartnerDepositPdf = async ({
 
   // 4. Overall Vehicle Summary Table (only when ALL vehicles selected)
   if (!targetVehicle && scopedVehicles.length > 0) {
-    const vehicleRows = scopedVehicles.map((v) => ({
+    const vehicleRows: { cells: string[]; isTotal?: boolean }[] = scopedVehicles.map((v) => ({
       cells: [
         v.vehicleId,
         v.licensePlate,
-        v.driverName,
-        formatCurrencyTHB(v.targetAmount),
+        v.driverName || '-',
         formatCurrencyTHB(v.totalDeductions),
         formatCurrencyTHB(v.totalWithdrawals),
         formatCurrencyTHB(v.currentBalance),
-        v.status,
+        formatCurrencyTHB(v.remainingLoanBalance),
+        v.remainingLoanBalance > 0.005 ? 'หักเงินกู้ก่อน' : v.status,
       ],
     }));
+    vehicleRows.push({
+      isTotal: true,
+      cells: [
+        '',
+        '',
+        `รวมทั้งหมด (${scopedVehicles.length} คัน)`,
+        formatCurrencyTHB(totalDeductions),
+        formatCurrencyTHB(totalWithdrawals),
+        formatCurrencyTHB(netBalance),
+        formatCurrencyTHB(totalLoanRemaining),
+        '',
+      ],
+    });
     container.appendChild(
       buildTable(
-        `สรุปสถานะกองทุนรายคัน (${scopedVehicles.length} คัน)`,
+        `สรุปสถานะกองทุนเงินประกันและเงินกู้รายคัน (${scopedVehicles.length} คัน)`,
+        '#1D4ED8',
         [
-          { label: 'รหัส', width: '56px' },
-          { label: 'ทะเบียนรถ', width: '92px' },
+          { label: 'รหัส', width: '50px' },
+          { label: 'ทะเบียนรถ', width: '86px' },
           { label: 'พนักงานขับรถ' },
-          { label: 'เป้าหมาย', align: 'right', width: '80px' },
-          { label: 'หักสะสม', align: 'right', width: '80px' },
-          { label: 'เบิกออก', align: 'right', width: '76px' },
-          { label: 'คงเหลือ', align: 'right', width: '82px' },
-          { label: 'สถานะ', align: 'center', width: '94px' },
+          { label: 'หักประกัน', align: 'right', width: '74px' },
+          { label: 'เบิกออก', align: 'right', width: '70px' },
+          { label: 'ประกันสุทธิ', align: 'right', width: '78px' },
+          { label: 'เงินกู้คงเหลือ', align: 'right', width: '82px' },
+          { label: 'ลำดับ/สถานะ', align: 'center', width: '88px' },
         ],
         vehicleRows,
         'ยังไม่มีข้อมูลรถร่วม'
@@ -515,17 +773,18 @@ export const exportPartnerDepositPdf = async ({
   }
   container.appendChild(
     buildTable(
-      `1. ประวัติการหักสมทบสะสม (${scopedDeductions.length} รายการ)`,
+      `1. ประวัติการหักสมทบเงินประกัน (${scopedDeductions.length} รายการ)`,
+      '#16A34A',
       [
-        { label: 'รหัส', width: '64px' },
-        { label: 'วันที่บันทึก', width: '84px' },
-        { label: 'งวดเดือน/ปี', align: 'center', width: '78px' },
+        { label: 'รหัส', width: '60px' },
+        { label: 'วันที่บันทึก', width: '78px' },
+        { label: 'งวดเดือน/ปี', align: 'center', width: '72px' },
         { label: 'รถร่วม / พนักงานขับรถ' },
-        { label: 'ยอดหัก (บาท)', align: 'right', width: '90px' },
+        { label: 'ยอดหัก (บาท)', align: 'right', width: '86px' },
         { label: 'หมายเหตุ', width: '130px' },
       ],
       dedRows,
-      'ไม่มีประวัติการหักสมทบสะสม'
+      'ไม่มีประวัติการหักสมทบเงินประกัน'
     )
   );
 
@@ -551,13 +810,14 @@ export const exportPartnerDepositPdf = async ({
   }
   container.appendChild(
     buildTable(
-      `2. ประวัติการเบิกถอนออก (${scopedWithdrawals.length} รายการ)`,
+      `2. ประวัติการเบิกถอนเงินประกัน (${scopedWithdrawals.length} รายการ)`,
+      '#DC2626',
       [
-        { label: 'รหัส', width: '64px' },
-        { label: 'วันที่เบิก', width: '84px' },
+        { label: 'รหัส', width: '60px' },
+        { label: 'วันที่เบิก', width: '78px' },
         { label: 'รถร่วม / พนักงานขับรถ' },
         { label: 'สาเหตุที่เบิก', width: '140px' },
-        { label: 'ยอดเบิก (บาท)', align: 'right', width: '90px' },
+        { label: 'ยอดเบิก (บาท)', align: 'right', width: '86px' },
         { label: 'หมายเหตุ', width: '110px' },
       ],
       wdRows,
@@ -565,14 +825,123 @@ export const exportPartnerDepositPdf = async ({
     )
   );
 
-  // 7. Official Dual Signature Block
+  // 7. Company Loans Contracts Table
+  const loanRows: { cells: string[]; isTotal?: boolean }[] = scopedLoans.map((l) => {
+    const v = vehicleMap.get(l.vehicleId);
+    return {
+      cells: [
+        l.loanId,
+        formatThaiDateBE(l.loanDate),
+        v ? `${v.licensePlate} (${v.driverName})` : l.vehicleId,
+        l.reason || '-',
+        formatCurrencyTHB(l.principalAmount),
+        formatCurrencyTHB(l.interestAmount),
+        formatCurrencyTHB(l.totalRepayable),
+        formatCurrencyTHB(l.totalRepaid),
+        formatCurrencyTHB(l.remainingBalance),
+        l.effectiveStatus,
+      ],
+    };
+  });
+  if (loanRows.length > 0) {
+    const totalPrincipal = activeScopedLoans.reduce((s, l) => s + l.principalAmount, 0);
+    const totalInterest = activeScopedLoans.reduce((s, l) => s + l.interestAmount, 0);
+    loanRows.push({
+      isTotal: true,
+      cells: [
+        '',
+        '',
+        '',
+        `รวมสัญญาที่ใช้งาน (${activeScopedLoans.length} ฉบับ)`,
+        formatCurrencyTHB(totalPrincipal),
+        formatCurrencyTHB(totalInterest),
+        formatCurrencyTHB(totalLoanRepayable),
+        formatCurrencyTHB(totalLoanRepaid),
+        formatCurrencyTHB(totalLoanRemaining),
+        '',
+      ],
+    });
+  }
+  container.appendChild(
+    buildTable(
+      `3. รายการสัญญาเงินกู้ยืมบริษัท (${scopedLoans.length} สัญญา)`,
+      '#D97706',
+      [
+        { label: 'รหัส', width: '50px' },
+        { label: 'วันที่กู้', width: '68px' },
+        { label: 'รถร่วม / คนขับ' },
+        { label: 'เหตุผล', width: '92px' },
+        { label: 'เงินต้น', align: 'right', width: '66px' },
+        { label: 'ดอกเบี้ย', align: 'right', width: '56px' },
+        { label: 'คืนรวม', align: 'right', width: '68px' },
+        { label: 'ชำระแล้ว', align: 'right', width: '66px' },
+        { label: 'คงเหลือ', align: 'right', width: '68px' },
+        { label: 'สถานะ', align: 'center', width: '68px' },
+      ],
+      loanRows,
+      'ไม่มีรายการสัญญาเงินกู้ยืมบริษัท'
+    )
+  );
+
+  // 8. Loan Repayments History Table
+  const repRows: { cells: string[]; isTotal?: boolean }[] = scopedLoanRepayments.map((r) => {
+    const v = vehicleMap.get(r.vehicleId);
+    const noteDisplay = r.linkedDeductionId
+      ? `${r.notes ? `${r.notes} ` : ''}[แบ่งงวดร่วมกับ ${r.linkedDeductionId}]`
+      : r.notes || '-';
+    return {
+      cells: [
+        r.repaymentId,
+        formatThaiDateBE(r.date),
+        r.monthYear || '-',
+        r.loanId,
+        v ? `${v.licensePlate} (${v.driverName})` : r.vehicleId,
+        formatCurrencyTHB(r.amount),
+        noteDisplay,
+      ],
+    };
+  });
+  if (repRows.length > 0) {
+    const sumRep = scopedLoanRepayments.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    repRows.push({
+      isTotal: true,
+      cells: [
+        '',
+        '',
+        '',
+        '',
+        `รวมยอดหักชำระเงินกู้ (${scopedLoanRepayments.length} รายการ)`,
+        formatCurrencyTHB(sumRep),
+        '',
+      ],
+    });
+  }
+  container.appendChild(
+    buildTable(
+      `4. ประวัติการหักชำระเงินกู้ยืม (${scopedLoanRepayments.length} รายการ)`,
+      '#B45309',
+      [
+        { label: 'รหัส', width: '58px' },
+        { label: 'วันที่หัก', width: '74px' },
+        { label: 'งวด', align: 'center', width: '64px' },
+        { label: 'รหัสสัญญา', width: '64px' },
+        { label: 'รถร่วม / พนักงานขับรถ' },
+        { label: 'ยอดชำระ (บาท)', align: 'right', width: '84px' },
+        { label: 'หมายเหตุ', width: '132px' },
+      ],
+      repRows,
+      'ไม่มีประวัติการหักชำระเงินกู้ยืม'
+    )
+  );
+
+  // 9. Official Dual Signature Block
   const signatureSection = createEl(
     'div',
     {
       display: 'grid',
       gridTemplateColumns: '1fr 1fr',
       gap: '40px',
-      marginTop: '36px',
+      marginTop: '32px',
       paddingTop: '16px',
       borderTop: '1px dashed #CBD5E1',
       textAlign: 'center',
@@ -606,7 +975,6 @@ export const exportPartnerDepositPdf = async ({
 
   document.body.appendChild(container);
   try {
-    // Wait a tick for web fonts to settle
     if (document.fonts?.ready) {
       await document.fonts.ready;
     }
@@ -648,7 +1016,7 @@ export const exportPartnerDepositPdf = async ({
       ? `${targetVehicle.vehicleId}_${targetVehicle.licensePlate.replace(/[^\wก-๙-]/g, '')}`
       : 'ALL';
     const fileDate = getTodayISODate();
-    pdf.save(`รายงานเงินประกันรถร่วม_${safeScope}_${fileDate}.pdf`);
+    pdf.save(`รายงานเงินประกันและเงินกู้รถร่วม_${safeScope}_${fileDate}.pdf`);
   } finally {
     if (container.parentNode) {
       container.parentNode.removeChild(container);
@@ -660,6 +1028,8 @@ export const exportPartnerDepositExcel = ({
   vehicles,
   deductions,
   withdrawals,
+  loans = [],
+  loanRepayments = [],
   selectedVehicleId = 'ALL',
 }: PartnerDepositExportParams): void => {
   const isSingle = selectedVehicleId !== 'ALL';
@@ -687,9 +1057,26 @@ export const exportPartnerDepositExcel = ({
     .slice()
     .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.withdrawalId.localeCompare(a.withdrawalId));
 
+  const allLoanSummaries = computePartnerLoanSummaries(loans, loanRepayments);
+  const scopedLoans = (
+    targetVehicle
+      ? allLoanSummaries.filter((l) => l.vehicleId === targetVehicle.vehicleId)
+      : allLoanSummaries
+  )
+    .slice()
+    .sort((a, b) => (b.loanDate || '').localeCompare(a.loanDate || '') || b.loanId.localeCompare(a.loanId));
+
+  const scopedLoanRepayments = (
+    targetVehicle
+      ? loanRepayments.filter((r) => r.vehicleId === targetVehicle.vehicleId)
+      : loanRepayments
+  )
+    .slice()
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.repaymentId.localeCompare(a.repaymentId));
+
   const wb = XLSX.utils.book_new();
 
-  // Sheet 1: Summary
+  // Sheet 1: Summary (Deposit + Loan)
   const summaryRows = scopedVehicles.map((v) => ({
     'รหัสรถ': v.vehicleId,
     'ทะเบียนรถร่วม': v.licensePlate,
@@ -697,13 +1084,25 @@ export const exportPartnerDepositExcel = ({
     'เบอร์โทรศัพท์': v.phone || '',
     'วันที่เริ่มสะสม': v.startDate || '',
     'หักสะสม/เดือน (บาท)': v.monthlyDeduction,
-    'เป้าหมายสะสม (บาท)': v.targetAmount,
-    'หักสมทบรวม (บาท)': v.totalDeductions,
-    'เบิกถอนรวม (บาท)': v.totalWithdrawals,
-    'คงเหลือสุทธิ (บาท)': v.currentBalance,
-    'คงเหลือต้องหักเพิ่ม (บาท)': v.remainingAmount,
-    'ความคืบหน้า (%)': v.deductionPercentage,
-    'สถานะ': v.status,
+    'เป้าหมายประกัน (บาท)': v.targetAmount,
+    'หักสมทบประกันรวม (บาท)': v.totalDeductions,
+    'เบิกถอนประกันรวม (บาท)': v.totalWithdrawals,
+    'เงินประกันคงเหลือสุทธิ (บาท)': v.currentBalance,
+    'ประกันคงเหลือต้องหักเพิ่ม (บาท)': v.remainingAmount,
+    'ความคืบหน้าประกัน (%)': v.deductionPercentage,
+    'สัญญาเงินกู้ค้าง (ฉบับ)': v.activeLoansCount,
+    'ยอดเงินกู้ต้องคืนรวม (บาท)': v.totalLoanRepayable,
+    'ชำระเงินกู้แล้ว (บาท)': v.totalLoanRepaid,
+    'เงินกู้คงเหลือ (บาท)': v.remainingLoanBalance,
+    'ลำดับการหักปัจจุบัน':
+      v.remainingLoanBalance > 0.005
+        ? 'หักชำระเงินกู้ก่อน'
+        : v.status === 'หยุดวิ่งงาน'
+          ? 'หยุดวิ่งงาน'
+          : v.status === 'ครบกำหนดหักแล้ว'
+            ? 'ครบกำหนดแล้ว'
+            : 'หักสมทบเงินประกัน',
+    'สถานะกองทุน': v.status,
     'หมายเหตุ': v.notes || '',
   }));
   const wsSummary = XLSX.utils.json_to_sheet(
@@ -719,15 +1118,20 @@ export const exportPartnerDepositExcel = ({
     { wch: 14 },
     { wch: 18 },
     { wch: 18 },
+    { wch: 20 },
     { wch: 18 },
+    { wch: 22 },
+    { wch: 24 },
     { wch: 16 },
     { wch: 18 },
     { wch: 22 },
-    { wch: 14 },
     { wch: 18 },
+    { wch: 18 },
+    { wch: 20 },
+    { wch: 16 },
     { wch: 28 },
   ];
-  XLSX.utils.book_append_sheet(wb, wsSummary, 'สรุปเงินประกันรถร่วม');
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'สรุปประกันและเงินกู้');
 
   // Sheet 2: Deductions
   const deductionRows = scopedDeductions.map((d) => {
@@ -791,9 +1195,91 @@ export const exportPartnerDepositExcel = ({
   ];
   XLSX.utils.book_append_sheet(wb, wsWithdrawals, 'ประวัติเบิกถอนออก');
 
+  // Sheet 4: Company Loan Contracts
+  const loanContractRows = scopedLoans.map((l) => {
+    const v = vehicleMap.get(l.vehicleId);
+    return {
+      'รหัสสัญญา': l.loanId,
+      'รหัสรถ': l.vehicleId,
+      'ทะเบียนรถ': v?.licensePlate || '',
+      'ชื่อคนขับ': v?.driverName || '',
+      'วันที่กู้ยืม': l.loanDate || '',
+      'เงินต้น (บาท)': l.principalAmount,
+      'ดอกเบี้ยรวม (บาท)': l.interestAmount,
+      'ยอดต้องคืนรวม (บาท)': l.totalRepayable,
+      'ยอดชำระคืนแล้ว (บาท)': l.totalRepaid,
+      'เงินกู้คงเหลือ (บาท)': l.remainingBalance,
+      'ความคืบหน้า (%)': l.repaymentPercentage,
+      'ยอดหักแนะนำ/งวด (บาท)': l.monthlyInstallment ?? '',
+      'เหตุผลการกู้': l.reason || '',
+      'สถานะสัญญา': l.effectiveStatus,
+      'ผู้บันทึก': l.createdBy || '',
+      'หมายเหตุ': l.notes || '',
+    };
+  });
+  const wsLoans = XLSX.utils.json_to_sheet(
+    loanContractRows.length > 0
+      ? loanContractRows
+      : [{ 'รหัสสัญญา': '', 'หมายเหตุ': 'ไม่มีสัญญาเงินกู้ยืมบริษัท' }]
+  );
+  wsLoans['!cols'] = [
+    { wch: 12 },
+    { wch: 10 },
+    { wch: 16 },
+    { wch: 24 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 24 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 28 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsLoans, 'สัญญาเงินกู้รถร่วม');
+
+  // Sheet 5: Loan Repayments History
+  const loanRepaymentRows = scopedLoanRepayments.map((r) => {
+    const v = vehicleMap.get(r.vehicleId);
+    return {
+      'รหัสรายการ': r.repaymentId,
+      'รหัสสัญญาเงินกู้': r.loanId,
+      'รหัสรถ': r.vehicleId,
+      'ทะเบียนรถ': v?.licensePlate || '',
+      'ชื่อคนขับ': v?.driverName || '',
+      'งวดเดือน/ปี': r.monthYear || '',
+      'วันที่หักชำระ': r.date || '',
+      'จำนวนเงินชำระ (บาท)': r.amount,
+      'อ้างอิงหักประกัน (งวดแบ่งยอด)': r.linkedDeductionId || '',
+      'หมายเหตุ': r.notes || '',
+    };
+  });
+  const wsLoanRepayments = XLSX.utils.json_to_sheet(
+    loanRepaymentRows.length > 0
+      ? loanRepaymentRows
+      : [{ 'รหัสรายการ': '', 'หมายเหตุ': 'ไม่มีประวัติการหักชำระเงินกู้ยืม' }]
+  );
+  wsLoanRepayments['!cols'] = [
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 16 },
+    { wch: 24 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 18 },
+    { wch: 24 },
+    { wch: 30 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsLoanRepayments, 'ประวัติหักชำระเงินกู้');
+
   const safeScope = targetVehicle
     ? `${targetVehicle.vehicleId}_${targetVehicle.licensePlate.replace(/[^\wก-๙-]/g, '')}`
     : 'ALL';
   const fileDate = getTodayISODate();
-  XLSX.writeFile(wb, `เงินประกันรถร่วม_${safeScope}_${fileDate}.xlsx`);
+  XLSX.writeFile(wb, `เงินประกันและเงินกู้รถร่วม_${safeScope}_${fileDate}.xlsx`);
 };

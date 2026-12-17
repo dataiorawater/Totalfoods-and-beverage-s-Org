@@ -11,10 +11,13 @@ import type {
   MaintenanceCategory,
   MaintenancePartItem,
   MaintenanceStatus,
+  PartnerCompanyLoan,
+  PartnerCompanyLoanStatus,
   PartnerDepositDeduction,
   PartnerDepositStatus,
   PartnerDepositVehicle,
   PartnerDepositWithdrawal,
+  PartnerLoanRepayment,
   PayoutStatus,
   RouteScheduleActionType,
   RouteScheduleHistoryEntry,
@@ -1118,15 +1121,101 @@ function toPartnerDepositWithdrawalRow(
   };
 }
 
+function toSafePartnerLoanStatus(raw: unknown): PartnerCompanyLoanStatus {
+  const s = String(raw || '').trim();
+  if (s === 'ชำระครบแล้ว' || s === 'ยกเลิก') return s;
+  return 'กำลังผ่อนชำระ';
+}
+
+export function mapRowToPartnerCompanyLoan(row: Record<string, any>): PartnerCompanyLoan {
+  const principalAmount = toSafeNumber(row.principal_amount, 0);
+  const interestAmount = toSafeNumber(row.interest_amount, 0);
+  const rawTotal = toSafeNumber(row.total_repayable, principalAmount + interestAmount);
+  return {
+    loanId: String(row.loan_id || ''),
+    vehicleId: String(row.vehicle_id || ''),
+    loanDate: String(row.loan_date || ''),
+    principalAmount,
+    interestAmount,
+    totalRepayable: rawTotal > 0 ? rawTotal : principalAmount + interestAmount,
+    monthlyInstallment: toSafeOptionalNumber(row.monthly_installment),
+    reason: String(row.reason || ''),
+    status: toSafePartnerLoanStatus(row.status),
+    notes: String(row.notes || '') || undefined,
+    createdBy: String(row.created_by || '') || undefined,
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+    syncedToSheets: true,
+  };
+}
+
+function toPartnerCompanyLoanRow(l: PartnerCompanyLoan, index = 0): Record<string, any> {
+  const id = String(l.loanId || '').trim() || `L-${Date.now()}-${index + 1}`;
+  const principal = Math.max(0, toSafeNumber(l.principalAmount, 0));
+  const interest = Math.max(0, toSafeNumber(l.interestAmount, 0));
+  const totalRepayable = Math.max(principal, toSafeNumber(l.totalRepayable, principal + interest));
+  return {
+    loan_id: id.slice(0, 120),
+    vehicle_id: String(l.vehicleId || '').trim(),
+    loan_date: toSafeDateYmd(l.loanDate),
+    principal_amount: principal,
+    interest_amount: interest,
+    total_repayable: totalRepayable,
+    monthly_installment:
+      l.monthlyInstallment !== undefined && l.monthlyInstallment !== null && Number.isFinite(Number(l.monthlyInstallment))
+        ? Math.max(0, Number(l.monthlyInstallment))
+        : null,
+    reason: String(l.reason || '').trim(),
+    status: toSafePartnerLoanStatus(l.status),
+    notes: String(l.notes || ''),
+    created_by: String(l.createdBy || ''),
+    created_at: toSafeIso(l.createdAt) || new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export function mapRowToPartnerLoanRepayment(row: Record<string, any>): PartnerLoanRepayment {
+  return {
+    repaymentId: String(row.repayment_id || ''),
+    loanId: String(row.loan_id || ''),
+    vehicleId: String(row.vehicle_id || ''),
+    monthYear: String(row.month_year || ''),
+    date: String(row.repayment_date || ''),
+    amount: toSafeNumber(row.amount, 0),
+    linkedDeductionId: String(row.linked_deduction_id || '') || undefined,
+    notes: String(row.notes || '') || undefined,
+    syncedToSheets: true,
+  };
+}
+
+function toPartnerLoanRepaymentRow(r: PartnerLoanRepayment, index = 0): Record<string, any> {
+  const id = String(r.repaymentId || '').trim() || `LR-${Date.now()}-${index + 1}`;
+  return {
+    repayment_id: id.slice(0, 120),
+    loan_id: String(r.loanId || '').trim(),
+    vehicle_id: String(r.vehicleId || '').trim(),
+    month_year: String(r.monthYear || '').trim(),
+    repayment_date: toSafeDateYmd(r.date),
+    amount: Math.max(0, toSafeNumber(r.amount, 0)),
+    linked_deduction_id: String(r.linkedDeductionId || '').trim(),
+    notes: String(r.notes || ''),
+    updated_at: new Date().toISOString(),
+  };
+}
+
 export async function fetchPartnerDepositDataFromSupabase(): Promise<{
   vehicles: PartnerDepositVehicle[];
   deductions: PartnerDepositDeduction[];
   withdrawals: PartnerDepositWithdrawal[];
+  loans: PartnerCompanyLoan[];
+  loanRepayments: PartnerLoanRepayment[];
+  loanTablesMissing?: boolean;
 }> {
   const supabase = getSupabaseClient();
-  if (!supabase) return { vehicles: [], deductions: [], withdrawals: [] };
+  if (!supabase) {
+    return { vehicles: [], deductions: [], withdrawals: [], loans: [], loanRepayments: [] };
+  }
 
-  const [vRes, dRes, wRes] = await Promise.all([
+  const [vRes, dRes, wRes, lRes, lrRes] = await Promise.all([
     supabase.from('partner_deposit_vehicles').select('*').order('vehicle_id', { ascending: true }),
     supabase
       .from('partner_deposit_deductions')
@@ -1136,16 +1225,41 @@ export async function fetchPartnerDepositDataFromSupabase(): Promise<{
       .from('partner_deposit_withdrawals')
       .select('*')
       .order('withdrawal_date', { ascending: false }),
+    supabase
+      .from('partner_company_loans')
+      .select('*')
+      .order('loan_date', { ascending: true }),
+    supabase
+      .from('partner_loan_repayments')
+      .select('*')
+      .order('repayment_date', { ascending: false }),
   ]);
 
   if (vRes.error) throw new Error(vRes.error.message || 'ไม่สามารถดึงทะเบียนเงินประกันรถร่วมได้');
   if (dRes.error) throw new Error(dRes.error.message || 'ไม่สามารถดึงประวัติหักเงินประกันรถร่วมได้');
   if (wRes.error) throw new Error(wRes.error.message || 'ไม่สามารถดึงประวัติเบิกเงินประกันรถร่วมได้');
 
+  const loanTablesMissing =
+    (lRes.error && isMissingTableError(lRes.error)) ||
+    (lrRes.error && isMissingTableError(lrRes.error)) ||
+    false;
+
+  const loans =
+    !lRes.error && Array.isArray(lRes.data)
+      ? lRes.data.map((r: Record<string, any>) => mapRowToPartnerCompanyLoan(r))
+      : [];
+  const loanRepayments =
+    !lrRes.error && Array.isArray(lrRes.data)
+      ? lrRes.data.map((r: Record<string, any>) => mapRowToPartnerLoanRepayment(r))
+      : [];
+
   return {
     vehicles: (vRes.data || []).map((r: Record<string, any>) => mapRowToPartnerDepositVehicle(r)),
     deductions: (dRes.data || []).map((r: Record<string, any>) => mapRowToPartnerDepositDeduction(r)),
     withdrawals: (wRes.data || []).map((r: Record<string, any>) => mapRowToPartnerDepositWithdrawal(r)),
+    loans,
+    loanRepayments,
+    loanTablesMissing,
   };
 }
 
@@ -1200,12 +1314,20 @@ export async function deletePartnerDepositHistoryForVehicleFromSupabase(
   if (!cleanId) return;
   const supabase = getSupabaseClient();
   if (!supabase) return;
-  const [dRes, wRes] = await Promise.all([
+  const [dRes, wRes, lRes, lrRes] = await Promise.all([
     supabase.from('partner_deposit_deductions').delete().eq('vehicle_id', cleanId),
     supabase.from('partner_deposit_withdrawals').delete().eq('vehicle_id', cleanId),
+    supabase.from('partner_company_loans').delete().eq('vehicle_id', cleanId),
+    supabase.from('partner_loan_repayments').delete().eq('vehicle_id', cleanId),
   ]);
   if (dRes.error) throw new Error(dRes.error.message || 'ไม่สามารถลบประวัติหักเงินประกันรถร่วมได้');
   if (wRes.error) throw new Error(wRes.error.message || 'ไม่สามารถลบประวัติเบิกเงินประกันรถร่วมได้');
+  if (lRes.error && !isMissingTableError(lRes.error)) {
+    throw new Error(lRes.error.message || 'ไม่สามารถลบประวัติสัญญาเงินกู้รถร่วมได้');
+  }
+  if (lrRes.error && !isMissingTableError(lrRes.error)) {
+    throw new Error(lrRes.error.message || 'ไม่สามารถลบประวัติชำระเงินกู้รถร่วมได้');
+  }
 }
 
 export async function upsertPartnerDepositDeductionToSupabase(
@@ -1296,6 +1418,77 @@ export async function deletePartnerDepositWithdrawalFromSupabase(
     .delete()
     .eq('withdrawal_id', cleanId);
   if (error) throw new Error(error.message || 'ไม่สามารถลบรายการเบิกเงินประกันรถร่วมได้');
+}
+
+export async function upsertPartnerCompanyLoanToSupabase(
+  loan: PartnerCompanyLoan
+): Promise<{ tableMissing?: boolean }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return {};
+  const { error } = await supabase
+    .from('partner_company_loans')
+    .upsert(toPartnerCompanyLoanRow(loan), { onConflict: 'loan_id' });
+  if (error) {
+    if (isMissingTableError(error)) return { tableMissing: true };
+    throw new Error(error.message || 'ไม่สามารถบันทึกสัญญาเงินกู้รถร่วมลง Supabase ได้');
+  }
+  return {};
+}
+
+export async function deletePartnerCompanyLoanFromSupabase(
+  loanId: string
+): Promise<{ tableMissing?: boolean }> {
+  const cleanId = String(loanId || '').trim();
+  if (!cleanId) return {};
+  const supabase = getSupabaseClient();
+  if (!supabase) return {};
+  const [repRes, loanRes] = await Promise.all([
+    supabase.from('partner_loan_repayments').delete().eq('loan_id', cleanId),
+    supabase.from('partner_company_loans').delete().eq('loan_id', cleanId),
+  ]);
+  if (
+    (repRes.error && isMissingTableError(repRes.error)) ||
+    (loanRes.error && isMissingTableError(loanRes.error))
+  ) {
+    return { tableMissing: true };
+  }
+  if (repRes.error) throw new Error(repRes.error.message || 'ไม่สามารถลบประวัติชำระของสัญญาเงินกู้ได้');
+  if (loanRes.error) throw new Error(loanRes.error.message || 'ไม่สามารถลบสัญญาเงินกู้รถร่วมได้');
+  return {};
+}
+
+export async function upsertPartnerLoanRepaymentsBatchToSupabase(
+  repayments: PartnerLoanRepayment[]
+): Promise<{ count: number; tableMissing?: boolean }> {
+  const supabase = getSupabaseClient();
+  if (!supabase || repayments.length === 0) return { count: 0 };
+  const rows = repayments.map((r, i) => toPartnerLoanRepaymentRow(r, i));
+  const { error } = await supabase
+    .from('partner_loan_repayments')
+    .upsert(rows, { onConflict: 'repayment_id' });
+  if (error) {
+    if (isMissingTableError(error)) return { count: 0, tableMissing: true };
+    throw new Error(error.message || 'ไม่สามารถบันทึกรายการชำระเงินกู้รถร่วมลง Supabase ได้');
+  }
+  return { count: rows.length };
+}
+
+export async function deletePartnerLoanRepaymentFromSupabase(
+  repaymentId: string
+): Promise<{ tableMissing?: boolean }> {
+  const cleanId = String(repaymentId || '').trim();
+  if (!cleanId) return {};
+  const supabase = getSupabaseClient();
+  if (!supabase) return {};
+  const { error } = await supabase
+    .from('partner_loan_repayments')
+    .delete()
+    .eq('repayment_id', cleanId);
+  if (error) {
+    if (isMissingTableError(error)) return { tableMissing: true };
+    throw new Error(error.message || 'ไม่สามารถลบรายการชำระเงินกู้รถร่วมได้');
+  }
+  return {};
 }
 
 /* ============================================================================
@@ -1537,6 +1730,16 @@ export interface LogisticsRealtimeCallbacks {
     withdrawal?: PartnerDepositWithdrawal,
     deletedId?: string
   ) => void;
+  onPartnerLoanEvent?: (
+    type: LogisticsRealtimeEventType,
+    loan?: PartnerCompanyLoan,
+    deletedId?: string
+  ) => void;
+  onPartnerLoanRepaymentEvent?: (
+    type: LogisticsRealtimeEventType,
+    repayment?: PartnerLoanRepayment,
+    deletedId?: string
+  ) => void;
   onDailyScheduleEvent?: (
     type: LogisticsRealtimeEventType,
     schedule?: DailyRouteSchedule,
@@ -1638,6 +1841,40 @@ export function subscribeLogisticsRealtime(callbacks: LogisticsRealtimeCallbacks
           callbacks.onPartnerWithdrawalEvent(
             type,
             mapRowToPartnerDepositWithdrawal(payload.new as Record<string, any>)
+          );
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'partner_company_loans' },
+      (payload) => {
+        if (disposed || !callbacks.onPartnerLoanEvent) return;
+        const type = payload.eventType as LogisticsRealtimeEventType;
+        if (type === 'DELETE') {
+          const id = String((payload.old as Record<string, any>)?.loan_id || '').trim();
+          if (id) callbacks.onPartnerLoanEvent('DELETE', undefined, id);
+        } else if (payload.new && typeof payload.new === 'object') {
+          callbacks.onPartnerLoanEvent(
+            type,
+            mapRowToPartnerCompanyLoan(payload.new as Record<string, any>)
+          );
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'partner_loan_repayments' },
+      (payload) => {
+        if (disposed || !callbacks.onPartnerLoanRepaymentEvent) return;
+        const type = payload.eventType as LogisticsRealtimeEventType;
+        if (type === 'DELETE') {
+          const id = String((payload.old as Record<string, any>)?.repayment_id || '').trim();
+          if (id) callbacks.onPartnerLoanRepaymentEvent('DELETE', undefined, id);
+        } else if (payload.new && typeof payload.new === 'object') {
+          callbacks.onPartnerLoanRepaymentEvent(
+            type,
+            mapRowToPartnerLoanRepayment(payload.new as Record<string, any>)
           );
         }
       }

@@ -20,6 +20,8 @@ import {
   PartnerDepositDeduction,
   PartnerDepositWithdrawal,
   PartnerDepositStatus,
+  PartnerCompanyLoan,
+  PartnerLoanRepayment,
   RoleDefinition,
 } from './types';
 import {
@@ -157,6 +159,10 @@ import {
   deletePartnerDepositDeductionFromSheet,
   appendPartnerDepositWithdrawalToSheet,
   deletePartnerDepositWithdrawalFromSheet,
+  savePartnerCompanyLoanToSheet,
+  deletePartnerCompanyLoanFromSheet,
+  appendPartnerLoanRepaymentsBatchToSheet,
+  deletePartnerLoanRepaymentFromSheet,
   resolveDomainSpreadsheetId,
 } from './services/googleSheets';
 import {
@@ -970,6 +976,30 @@ export default function App() {
     return [];
   });
 
+  const [partnerCompanyLoans, setPartnerCompanyLoans] = useState<PartnerCompanyLoan[]>(() => {
+    const saved = localStorage.getItem('iora_partner_company_loans');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch (e) {}
+    }
+    return [];
+  });
+
+  const [partnerLoanRepayments, setPartnerLoanRepayments] = useState<PartnerLoanRepayment[]>(() => {
+    const saved = localStorage.getItem('iora_partner_loan_repayments');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch (e) {}
+    }
+    return [];
+  });
+
+  const [partnerLoanTablesMissing, setPartnerLoanTablesMissing] = useState<boolean>(false);
+
   const [hiredVehicles, setHiredVehicles] = useState<HiredVehicleTripRecord[]>(() => {
     const saved = localStorage.getItem('iora_hired_vehicles');
     if (saved) {
@@ -1473,6 +1503,16 @@ export default function App() {
 
   useEffect(() => {
     if (!hasMountedRef.current) return;
+    scheduleStorageSave('iora_partner_company_loans', partnerCompanyLoans);
+  }, [partnerCompanyLoans]);
+
+  useEffect(() => {
+    if (!hasMountedRef.current) return;
+    scheduleStorageSave('iora_partner_loan_repayments', partnerLoanRepayments);
+  }, [partnerLoanRepayments]);
+
+  useEffect(() => {
+    if (!hasMountedRef.current) return;
     scheduleStorageSave('iora_hired_vehicles', hiredVehicles);
   }, [hiredVehicles]);
 
@@ -1904,6 +1944,9 @@ export default function App() {
         let sheetRouteHistory: RouteScheduleHistoryEntry[] | null = null;
         let sheetPartnerDepositDeductions: PartnerDepositDeduction[] | null = null;
         let sheetPartnerDepositWithdrawals: PartnerDepositWithdrawal[] | null = null;
+        let sheetPartnerCompanyLoans: PartnerCompanyLoan[] | null = null;
+        let sheetPartnerLoanRepayments: PartnerLoanRepayment[] | null = null;
+        let sheetPartnerLoanTablesMissing = false;
         let sheetOnlinePlanRows: any[] | null = null;
 
         let useSupabaseOnlineOps = false;
@@ -2092,6 +2135,11 @@ export default function App() {
             if (sbPartnerDepositsRes.status === 'fulfilled' && sbPartnerDepositsRes.value) {
               sheetPartnerDepositDeductions = sbPartnerDepositsRes.value.deductions;
               sheetPartnerDepositWithdrawals = sbPartnerDepositsRes.value.withdrawals;
+              sheetPartnerLoanTablesMissing = Boolean(sbPartnerDepositsRes.value.loanTablesMissing);
+              if (!sbPartnerDepositsRes.value.loanTablesMissing) {
+                sheetPartnerCompanyLoans = sbPartnerDepositsRes.value.loans || [];
+                sheetPartnerLoanRepayments = sbPartnerDepositsRes.value.loanRepayments || [];
+              }
             }
             if (
               sbDailySchedulesRes.status === 'fulfilled' &&
@@ -2211,6 +2259,9 @@ export default function App() {
                 vehicles: [],
                 deductions: sheetPartnerDepositDeductions || [],
                 withdrawals: sheetPartnerDepositWithdrawals || [],
+                loans: sheetPartnerCompanyLoans,
+                loanRepayments: sheetPartnerLoanRepayments,
+                loanTablesMissing: sheetPartnerLoanTablesMissing,
               }),
         ]);
 
@@ -2328,6 +2379,15 @@ export default function App() {
           }
           if (Array.isArray(partnerDepositsRes.value.withdrawals)) {
             setPartnerDepositWithdrawals(partnerDepositsRes.value.withdrawals);
+          }
+          setPartnerLoanTablesMissing(Boolean(partnerDepositsRes.value.loanTablesMissing));
+          if (!partnerDepositsRes.value.loanTablesMissing) {
+            if (Array.isArray(partnerDepositsRes.value.loans)) {
+              setPartnerCompanyLoans(partnerDepositsRes.value.loans);
+            }
+            if (Array.isArray(partnerDepositsRes.value.loanRepayments)) {
+              setPartnerLoanRepayments(partnerDepositsRes.value.loanRepayments);
+            }
           }
         }
 
@@ -2629,6 +2689,46 @@ export default function App() {
             return next;
           }
           return [incomingWithdrawal, ...prev];
+        });
+      },
+      onPartnerLoanEvent: (type, incomingLoan, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setPartnerCompanyLoans((prev) =>
+            prev.filter((l) => String(l.loanId || '') !== deletedId)
+          );
+          return;
+        }
+        if (!incomingLoan) return;
+        setPartnerCompanyLoans((prev) => {
+          const idx = prev.findIndex(
+            (l) => String(l.loanId || '') === String(incomingLoan.loanId || '')
+          );
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingLoan;
+            return next;
+          }
+          return [incomingLoan, ...prev];
+        });
+      },
+      onPartnerLoanRepaymentEvent: (type, incomingRepayment, deletedId) => {
+        if (type === 'DELETE' && deletedId) {
+          setPartnerLoanRepayments((prev) =>
+            prev.filter((r) => String(r.repaymentId || '') !== deletedId)
+          );
+          return;
+        }
+        if (!incomingRepayment) return;
+        setPartnerLoanRepayments((prev) => {
+          const idx = prev.findIndex(
+            (r) => String(r.repaymentId || '') === String(incomingRepayment.repaymentId || '')
+          );
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incomingRepayment;
+            return next;
+          }
+          return [incomingRepayment, ...prev];
         });
       },
       onDailyScheduleEvent: (type, incomingSchedule, deletedDate) => {
@@ -4462,6 +4562,9 @@ export default function App() {
       let fetchedHist: RouteScheduleHistoryEntry[] | null = null;
       let fetchedPartnerDeductions: PartnerDepositDeduction[] | null = null;
       let fetchedPartnerWithdrawals: PartnerDepositWithdrawal[] | null = null;
+      let fetchedPartnerLoans: PartnerCompanyLoan[] | null = null;
+      let fetchedPartnerLoanRepayments: PartnerLoanRepayment[] | null = null;
+      let fetchedPartnerLoanTablesMissing = false;
 
       let useSupabaseOnlineOpsRefresh = false;
 
@@ -4624,6 +4727,11 @@ export default function App() {
           if (sbPartnerDeposits) {
             fetchedPartnerDeductions = sbPartnerDeposits.deductions;
             fetchedPartnerWithdrawals = sbPartnerDeposits.withdrawals;
+            fetchedPartnerLoanTablesMissing = Boolean(sbPartnerDeposits.loanTablesMissing);
+            if (!sbPartnerDeposits.loanTablesMissing) {
+              fetchedPartnerLoans = sbPartnerDeposits.loans || [];
+              fetchedPartnerLoanRepayments = sbPartnerDeposits.loanRepayments || [];
+            }
           }
           if (sbDailySchedules && typeof sbDailySchedules === 'object') {
             fetchedDaily = sbDailySchedules;
@@ -4719,6 +4827,9 @@ export default function App() {
               vehicles: [],
               deductions: fetchedPartnerDeductions || [],
               withdrawals: fetchedPartnerWithdrawals || [],
+              loans: fetchedPartnerLoans,
+              loanRepayments: fetchedPartnerLoanRepayments,
+              loanTablesMissing: fetchedPartnerLoanTablesMissing,
             }),
         canAccessLogisticsTables && !fetchedHired ? fetchHiredVehicleTripsFromSheet(logisticsId) : Promise.resolve(fetchedHired),
         canAccessLogisticsTables && !fetchedMaintenance ? fetchMaintenanceFromSheet(logisticsId) : Promise.resolve(fetchedMaintenance),
@@ -4773,6 +4884,15 @@ export default function App() {
         }
         if (Array.isArray(partnerDepositsRes.value.withdrawals)) {
           setPartnerDepositWithdrawals(partnerDepositsRes.value.withdrawals);
+        }
+        setPartnerLoanTablesMissing(Boolean(partnerDepositsRes.value.loanTablesMissing));
+        if (!partnerDepositsRes.value.loanTablesMissing) {
+          if (Array.isArray(partnerDepositsRes.value.loans)) {
+            setPartnerCompanyLoans(partnerDepositsRes.value.loans);
+          }
+          if (Array.isArray(partnerDepositsRes.value.loanRepayments)) {
+            setPartnerLoanRepayments(partnerDepositsRes.value.loanRepayments);
+          }
         }
       }
       if (hiredRes.status === 'fulfilled' && Array.isArray(hiredRes.value)) {
@@ -5500,6 +5620,8 @@ export default function App() {
 
     setPartnerDepositDeductions((prev) => prev.filter((d) => d.vehicleId !== depositCode));
     setPartnerDepositWithdrawals((prev) => prev.filter((w) => w.vehicleId !== depositCode));
+    setPartnerCompanyLoans((prev) => prev.filter((l) => l.vehicleId !== depositCode));
+    setPartnerLoanRepayments((prev) => prev.filter((r) => r.vehicleId !== depositCode));
     showToast(
       'success',
       'ถอดออกจากกองทุนแล้ว',
@@ -5671,6 +5793,257 @@ export default function App() {
     if (logisticsSpreadsheetId) {
       deletePartnerDepositWithdrawalFromSheet(logisticsSpreadsheetId, withdrawalId).catch((e) => {
         console.warn('Delete partner deposit withdrawal error:', e);
+      });
+    }
+  };
+
+  const handleSavePartnerCompanyLoan = async (loan: PartnerCompanyLoan, isEdit: boolean) => {
+    if (!hasPermission(currentUser, 'deposits:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์บันทึกหรือแก้ไขเงินกู้รถร่วม');
+      return;
+    }
+    setPartnerCompanyLoans((prev) => {
+      const idx = prev.findIndex((l) => l.loanId === loan.loanId);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = loan;
+        return next;
+      }
+      return [loan, ...prev];
+    });
+    showToast(
+      'success',
+      isEdit ? 'แก้ไขสัญญาเงินกู้สำเร็จ' : 'บันทึกสัญญาเงินกู้สำเร็จ',
+      `${isEdit ? 'อัปเดต' : 'บันทึก'}สัญญา ${loan.loanId} (ยอดต้องคืนรวม ฿${loan.totalRepayable.toLocaleString()}) เรียบร้อยแล้ว`
+    );
+    logAuditEvent({
+      module: 'logistics',
+      action: isEdit ? 'UPDATE' : 'CREATE',
+      entityType: 'partner_company_loan',
+      entityId: loan.loanId,
+      entityLabel: `${loan.vehicleId} · ${loan.loanId}`,
+      summary: `${isEdit ? 'แก้ไข' : 'สร้าง'}สัญญาเงินกู้รถร่วม ${loan.loanId} รถ ${loan.vehicleId} เงินต้น ฿${loan.principalAmount.toLocaleString()} ดอกเบี้ย ฿${loan.interestAmount.toLocaleString()} ยอดคืนรวม ฿${loan.totalRepayable.toLocaleString()}`,
+      source: 'DepositManagementView',
+    });
+
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    savePartnerCompanyLoanToSheet(logisticsSpreadsheetId, loan)
+      .then((res) => {
+        if (res?.tableMissing) setPartnerLoanTablesMissing(true);
+      })
+      .catch((e) => {
+        console.warn('Save partner company loan error:', e);
+      });
+  };
+
+  const handleDeletePartnerCompanyLoan = async (loanId: string) => {
+    if (!hasPermission(currentUser, 'deposits:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบสัญญาเงินกู้รถร่วม');
+      return;
+    }
+    setPartnerCompanyLoans((prev) => prev.filter((l) => l.loanId !== loanId));
+    setPartnerLoanRepayments((prev) => prev.filter((r) => r.loanId !== loanId));
+    showToast('success', 'ลบสัญญาเงินกู้สำเร็จ', `ลบสัญญา ${loanId} และประวัติชำระที่เกี่ยวข้องเรียบร้อยแล้ว`);
+    logAuditEvent({
+      module: 'logistics',
+      action: 'DELETE',
+      entityType: 'partner_company_loan',
+      entityId: loanId,
+      entityLabel: loanId,
+      summary: `ลบสัญญาเงินกู้รถร่วม ${loanId}`,
+      source: 'DepositManagementView',
+    });
+
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    deletePartnerCompanyLoanFromSheet(logisticsSpreadsheetId, loanId)
+      .then((res) => {
+        if (res?.tableMissing) setPartnerLoanTablesMissing(true);
+      })
+      .catch((e) => {
+        console.warn('Delete partner company loan error:', e);
+      });
+  };
+
+  const handleDeletePartnerLoanRepayment = async (repaymentId: string) => {
+    if (!hasPermission(currentUser, 'deposits:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์ลบรายการชำระเงินกู้');
+      return;
+    }
+    const targetRepayment = partnerLoanRepayments.find((r) => r.repaymentId === repaymentId);
+    const nextRepayments = partnerLoanRepayments.filter((r) => r.repaymentId !== repaymentId);
+    setPartnerLoanRepayments(nextRepayments);
+
+    let reopenedLoan: PartnerCompanyLoan | null = null;
+    if (targetRepayment) {
+      const parentLoan = partnerCompanyLoans.find((l) => l.loanId === targetRepayment.loanId);
+      if (parentLoan && parentLoan.status === 'ชำระครบแล้ว') {
+        const remainingPaid = nextRepayments
+          .filter((r) => r.loanId === parentLoan.loanId)
+          .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        if (remainingPaid < parentLoan.totalRepayable - 0.005) {
+          reopenedLoan = { ...parentLoan, status: 'กำลังผ่อนชำระ' };
+          setPartnerCompanyLoans((prev) =>
+            prev.map((l) => (l.loanId === reopenedLoan!.loanId ? reopenedLoan! : l))
+          );
+        }
+      }
+    }
+
+    showToast(
+      'success',
+      'ลบรายการชำระเงินกู้สำเร็จ',
+      reopenedLoan
+        ? `ลบรายการ ${repaymentId} และปรับสถานะสัญญา ${reopenedLoan.loanId} กลับเป็น "กำลังผ่อนชำระ" อัตโนมัติ`
+        : `ลบรายการชำระเงินกู้ ${repaymentId} เรียบร้อยแล้ว`
+    );
+    logAuditEvent({
+      module: 'logistics',
+      action: 'DELETE',
+      entityType: 'partner_loan_repayment',
+      entityId: repaymentId,
+      entityLabel: targetRepayment ? `${targetRepayment.loanId} · ${repaymentId}` : repaymentId,
+      summary: `ลบรายการชำระเงินกู้ ${repaymentId}`,
+      source: 'DepositManagementView',
+    });
+
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    deletePartnerLoanRepaymentFromSheet(logisticsSpreadsheetId, repaymentId)
+      .then((res) => {
+        if (res?.tableMissing) setPartnerLoanTablesMissing(true);
+      })
+      .catch((e) => {
+        console.warn('Delete partner loan repayment error:', e);
+      });
+    if (reopenedLoan) {
+      savePartnerCompanyLoanToSheet(logisticsSpreadsheetId, reopenedLoan).catch((e) => {
+        console.warn('Reopen parent loan status error:', e);
+      });
+    }
+  };
+
+  const handleRecordUnifiedPeriodicDeduction = async (payload: {
+    repayments: PartnerLoanRepayment[];
+    closedLoanIds: string[];
+    deduction?: PartnerDepositDeduction;
+    autoDepositStatusUpdate?: { fleetVehicleId: string; status: PartnerDepositStatus };
+  }) => {
+    if (!hasPermission(currentUser, 'deposits:edit', roleList)) {
+      showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์บันทึกหักเงินรถร่วม');
+      return;
+    }
+
+    const { repayments, closedLoanIds, deduction, autoDepositStatusUpdate } = payload;
+    const totalLoanPaid = repayments.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const depositAmount = deduction ? Number(deduction.amount) || 0 : 0;
+
+    if (repayments.length > 0) {
+      setPartnerLoanRepayments((prev) => [...repayments, ...prev]);
+    }
+
+    const updatedClosedLoans: PartnerCompanyLoan[] = [];
+    if (closedLoanIds.length > 0) {
+      setPartnerCompanyLoans((prev) =>
+        prev.map((l) => {
+          if (closedLoanIds.includes(l.loanId) && l.status !== 'ชำระครบแล้ว') {
+            const closed: PartnerCompanyLoan = { ...l, status: 'ชำระครบแล้ว' };
+            updatedClosedLoans.push(closed);
+            return closed;
+          }
+          return l;
+        })
+      );
+    }
+
+    if (deduction) {
+      setPartnerDepositDeductions((prev) => [deduction, ...prev]);
+    }
+
+    let updatedFleetForSheet: FleetVehicle | null = null;
+    if (autoDepositStatusUpdate) {
+      const existing = fleetVehicles.find((fv) => fv.id === autoDepositStatusUpdate.fleetVehicleId);
+      if (existing) {
+        updatedFleetForSheet = {
+          ...existing,
+          depositStatus: autoDepositStatusUpdate.status,
+          updatedAt: new Date().toISOString(),
+        };
+        setFleetVehicles((prev) =>
+          prev.map((fv) =>
+            fv.id === autoDepositStatusUpdate.fleetVehicleId ? updatedFleetForSheet! : fv
+          )
+        );
+      }
+    }
+
+    // Contextual Toast feedback
+    if (totalLoanPaid > 0 && depositAmount > 0) {
+      showToast(
+        'success',
+        'ปิดยอดเงินกู้และสมทบเงินประกันสำเร็จ!',
+        `หักปิดเงินกู้ ฿${totalLoanPaid.toLocaleString()} และนำส่วนต่าง ฿${depositAmount.toLocaleString()} เข้าเงินประกัน (${deduction?.deductionId}) เรียบร้อยแล้ว`
+      );
+    } else if (totalLoanPaid > 0) {
+      showToast(
+        'success',
+        closedLoanIds.length > 0 ? 'ชำระปิดสัญญาเงินกู้สำเร็จ!' : 'บันทึกหักชำระเงินกู้สำเร็จ',
+        `ตัดชำระเงินกู้รวม ฿${totalLoanPaid.toLocaleString()} (${repayments.map((r) => r.loanId).join(', ')}) เรียบร้อยแล้ว`
+      );
+    } else if (deduction) {
+      showToast(
+        'success',
+        autoDepositStatusUpdate ? 'สะสมเงินประกันครบเป้าหมายแล้ว!' : 'บันทึกยอดหักสะสมสำเร็จ',
+        `บันทึกรายการ ${deduction.deductionId} จำนวน ฿${deduction.amount.toLocaleString()} เรียบร้อยแล้ว`
+      );
+    }
+
+    const primaryEntityId = deduction?.deductionId || repayments[0]?.repaymentId || 'DED';
+    const primaryVehicleId = deduction?.vehicleId || repayments[0]?.vehicleId || '';
+    logAuditEvent({
+      module: 'logistics',
+      action: 'CREATE',
+      entityType: totalLoanPaid > 0 ? 'partner_loan_repayment' : 'deposit_deduction',
+      entityId: primaryEntityId,
+      entityLabel: `${primaryVehicleId} · ${primaryEntityId}`,
+      summary:
+        totalLoanPaid > 0 && depositAmount > 0
+          ? `หักงวดแบบแบ่งยอด รถ ${primaryVehicleId}: ชำระเงินกู้ ฿${totalLoanPaid.toLocaleString()} + สมทบประกัน ฿${depositAmount.toLocaleString()}`
+          : totalLoanPaid > 0
+            ? `หักชำระเงินกู้ รถ ${primaryVehicleId}: ฿${totalLoanPaid.toLocaleString()} (${repayments.map((r) => r.loanId).join(', ')})`
+            : `หักสมทบเงินประกัน รถ ${primaryVehicleId}: ฿${depositAmount.toLocaleString()}`,
+      source: 'DepositManagementView',
+    });
+
+    const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
+    if (repayments.length > 0) {
+      appendPartnerLoanRepaymentsBatchToSheet(logisticsSpreadsheetId, repayments)
+        .then((res) => {
+          if (res?.tableMissing) setPartnerLoanTablesMissing(true);
+        })
+        .catch((e) => {
+          console.warn('Append partner loan repayments error:', e);
+        });
+    }
+    for (const closedLoan of updatedClosedLoans) {
+      savePartnerCompanyLoanToSheet(logisticsSpreadsheetId, closedLoan)
+        .then((res) => {
+          if (res?.tableMissing) setPartnerLoanTablesMissing(true);
+        })
+        .catch((e) => {
+          console.warn('Update closed loan status error:', e);
+        });
+    }
+    if (deduction && logisticsSpreadsheetId) {
+      appendPartnerDepositDeductionToSheet(logisticsSpreadsheetId, deduction).catch((e) => {
+        console.warn('Append partner deposit deduction error:', e);
+      });
+    } else if (deduction) {
+      appendPartnerDepositDeductionToSheet('', deduction).catch((e) => {
+        console.warn('Append partner deposit deduction error:', e);
+      });
+    }
+    if (updatedFleetForSheet && logisticsSpreadsheetId) {
+      updateFleetVehicleInSheet(logisticsSpreadsheetId, updatedFleetForSheet).catch((e) => {
+        console.warn('Auto-update fleet deposit status error:', e);
       });
     }
   };
@@ -6475,6 +6848,9 @@ export default function App() {
               vehicles={partnerDepositVehicles}
               deductions={partnerDepositDeductions}
               withdrawals={partnerDepositWithdrawals}
+              loans={partnerCompanyLoans}
+              loanRepayments={partnerLoanRepayments}
+              loanTablesMissing={partnerLoanTablesMissing}
               fleetVehicles={fleetVehicles}
               currentUser={currentUser}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
@@ -6487,6 +6863,10 @@ export default function App() {
               onDeleteDeduction={handleDeletePartnerDepositDeduction}
               onAddWithdrawal={handleAddPartnerDepositWithdrawal}
               onDeleteWithdrawal={handleDeletePartnerDepositWithdrawal}
+              onSaveLoan={handleSavePartnerCompanyLoan}
+              onDeleteLoan={handleDeletePartnerCompanyLoan}
+              onDeleteLoanRepayment={handleDeletePartnerLoanRepayment}
+              onRecordPeriodicDeduction={handleRecordUnifiedPeriodicDeduction}
               onShowToast={showToast}
             />
           ) : activeTab === 'partner_trip_fees' ? (

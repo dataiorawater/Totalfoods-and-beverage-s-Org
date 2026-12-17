@@ -632,12 +632,61 @@ export interface PartnerDepositWithdrawal {
   sheetsRowIndex?: number;
 }
 
+export type PartnerCompanyLoanStatus = 'กำลังผ่อนชำระ' | 'ชำระครบแล้ว' | 'ยกเลิก';
+
+export type PartnerLoanOverflowMode = 'split_to_deposit' | 'loan_only';
+
+export interface PartnerCompanyLoan {
+  loanId: string;                 // รหัสสัญญาเงินกู้ เช่น L0001
+  vehicleId: string;              // อ้างอิง PartnerDepositVehicle.vehicleId
+  loanDate: string;               // วันที่กู้ยืม (YYYY-MM-DD)
+  principalAmount: number;        // เงินต้นที่กู้ (บาท)
+  interestAmount: number;         // ดอกเบี้ยรวม (บาท)
+  totalRepayable: number;         // ยอดต้องคืนรวมทั้งหมด (principalAmount + interestAmount)
+  monthlyInstallment?: number;    // ยอดหักแนะนำต่องวด (บาท)
+  reason: string;                 // เหตุผลการกู้ เช่น ซ่อมบำรุงรถใหญ่, ต่อประกัน
+  status: PartnerCompanyLoanStatus; // สถานะสัญญา
+  notes?: string;                 // หมายเหตุเพิ่มเติม
+  createdBy?: string;             // ผู้บันทึกสัญญา
+  createdAt?: string;             // วันเวลาที่สร้าง (ISO)
+  syncedToSheets?: boolean;
+  sheetsRowIndex?: number;
+}
+
+export interface PartnerLoanRepayment {
+  repaymentId: string;            // รหัสรายการชำระ เช่น LR0001
+  loanId: string;                 // อ้างอิง PartnerCompanyLoan.loanId
+  vehicleId: string;              // อ้างอิง PartnerDepositVehicle.vehicleId
+  monthYear: string;              // งวดเดือน/ปี เช่น 07/2026
+  date: string;                   // วันที่หักชำระ (YYYY-MM-DD)
+  amount: number;                 // จำนวนเงินที่ตัดชำระเงินกู้ (บาท)
+  linkedDeductionId?: string;     // รหัสรายการหักประกันที่เชื่อมโยง (กรณีแบ่งยอดงวดปิดหนี้)
+  notes?: string;                 // หมายเหตุเพิ่มเติม
+  syncedToSheets?: boolean;
+  sheetsRowIndex?: number;
+}
+
+export interface PartnerCompanyLoanSummary extends PartnerCompanyLoan {
+  totalRepaid: number;            // ยอดชำระคืนแล้วสะสม
+  remainingBalance: number;       // ยอดเงินกู้คงเหลือของสัญญานี้
+  repaymentPercentage: number;    // เปอร์เซ็นต์การชำระคืน (0 - 100)
+  effectiveStatus: PartnerCompanyLoanStatus; // สถานะจริงคำนวณจากยอดคงเหลือ
+}
+
 export interface PartnerDepositVehicleSummary extends PartnerDepositVehicle {
   totalDeductions: number;        // ยอดหักสมทบสะสมรวม
   totalWithdrawals: number;       // ยอดเบิกจ่ายรวม
   currentBalance: number;         // ยอดคงเหลือสุทธิ (totalDeductions - totalWithdrawals)
   remainingAmount: number;        // ยอดที่ยังต้องหักเพิ่มเพื่อให้ครบเป้าหมาย
   deductionPercentage: number;    // เปอร์เซ็นต์ความคืบหน้า (0 - 100)
+  loans: PartnerCompanyLoanSummary[]; // รายการสัญญาเงินกู้ทั้งหมดของรถคันนี้ (เรียง FIFO เก่า -> ใหม่)
+  activeLoansCount: number;       // จำนวนสัญญาเงินกู้ที่ยังผ่อนชำระค้างอยู่
+  totalLoanPrincipal: number;     // เงินต้นกู้รวมทั้งหมด (ไม่รวมสัญญาที่ยกเลิก)
+  totalLoanInterest: number;      // ดอกเบี้ยรวมทั้งหมด (ไม่รวมสัญญาที่ยกเลิก)
+  totalLoanRepayable: number;     // ยอดต้องคืนรวมทั้งหมด (ไม่รวมสัญญาที่ยกเลิก)
+  totalLoanRepaid: number;        // ยอดชำระคืนเงินกู้รวมทั้งหมด
+  remainingLoanBalance: number;   // ยอดหนี้เงินกู้คงเหลือรวมทั้งหมด
+  loanRepaymentPercentage: number; // เปอร์เซ็นต์การชำระคืนเงินกู้รวม (0 - 100)
 }
 
 export interface OnlineDeliveryRecord {
