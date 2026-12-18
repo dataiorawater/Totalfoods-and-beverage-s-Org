@@ -6686,6 +6686,9 @@ export default function App() {
               onOpenNewOrder={() => { setEditingOrder(null); setPreselectedCustomerForOrder(null); handleSelectTab('new_order'); }}
               onOpenBillingQueue={() => handleOpenSalesBillingQueue(getTodayThailandDateIso())}
               pendingBillCount={todayPendingBillingCount}
+              roleList={roleList}
+              sheetsConfig={sheetsConfig}
+              onShowToast={showToast}
             />
           ) : activeTab === 'sales_billing' ? (
             <SalesBillingQueueView

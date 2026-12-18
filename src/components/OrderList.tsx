@@ -1,5 +1,12 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import { OnlineDeliveryPodRecord, Order, OrderStatus, StaffUser } from '../types';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import {
+  OnlineDeliveryPodRecord,
+  Order,
+  OrderStatus,
+  RoleDefinition,
+  SheetsConfig,
+  StaffUser,
+} from '../types';
 import {
   formatThaiDateShort,
   getOffsetThailandDateIso,
@@ -16,13 +23,19 @@ import {
 } from '../services/permissions';
 import {
   SalesOrderReceivable,
+  SalesPaymentMethod,
   extractParentOrderNumber,
   fetchAllReceivables,
   loadLocalReceivablesCache,
   normalizeReceivableOrderKey,
+  recordDriverPodPaymentOutcome,
+  recordReceivableSettlement,
   subscribeReceivablesRealtime,
 } from '../services/salesReceivablesService';
 import { loadLocalOnlineDeliveryPods } from '../services/googleSheets';
+import { resolvePaymentProofPhotoUrl } from '../services/googleDrive';
+import { compressImageFile } from '../utils/geoUtils';
+import { logAuditEvent } from '../services/auditLogger';
 import {
   AlertCircle,
   Search,
@@ -42,6 +55,11 @@ import {
   ChevronRight,
   Receipt,
   ListOrdered,
+  Camera,
+  Landmark,
+  Loader2,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 
@@ -53,6 +71,9 @@ interface OrderListProps {
   onOpenNewOrder: () => void;
   onOpenBillingQueue?: () => void;
   pendingBillCount?: number;
+  roleList?: RoleDefinition[];
+  sheetsConfig?: SheetsConfig;
+  onShowToast?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
 
 
@@ -64,10 +85,17 @@ interface DeliveredOrderPaymentSummary {
   remainingAmount: number;
   unpaidReason: string;
   lastPaymentMethod: '' | 'cash' | 'transfer';
+  openReceivables: SalesOrderReceivable[];
 }
 
 const roundCurrency = (val: number): number =>
   Math.round((Number.isFinite(val) ? val : 0) * 100) / 100;
+
+const formatBaht = (amount: number): string =>
+  `฿${Number(amount || 0).toLocaleString('th-TH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 
 export const OrderList: React.FC<OrderListProps> = React.memo(({
   orders,
@@ -76,6 +104,9 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   onOpenNewOrder,
   onOpenBillingQueue,
   pendingBillCount,
+  roleList,
+  sheetsConfig,
+  onShowToast,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -89,6 +120,21 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   const [localPods] = useState<OnlineDeliveryPodRecord[]>(() =>
     loadLocalOnlineDeliveryPods()
   );
+
+  // Direct settlement modal state (for unpaid delivered order cards)
+  const [settleOrder, setSettleOrder] = useState<Order | null>(null);
+  const [settleSummary, setSettleSummary] = useState<DeliveredOrderPaymentSummary | null>(null);
+  const [settleMultiMode, setSettleMultiMode] = useState<'single' | 'all'>('single');
+  const [settleSelectedOrderKey, setSettleSelectedOrderKey] = useState<string>('');
+  const [settleAmountInput, setSettleAmountInput] = useState<string>('');
+  const [settleMethod, setSettleMethod] = useState<SalesPaymentMethod>('transfer');
+  const [settlePhotoDataUrl, setSettlePhotoDataUrl] = useState<string>('');
+  const [settleNote, setSettleNote] = useState<string>('');
+  const [settleErrorMsg, setSettleErrorMsg] = useState<string>('');
+  const [isSubmittingSettle, setIsSubmittingSettle] = useState<boolean>(false);
+  const [settleLightboxUrl, setSettleLightboxUrl] = useState<string | null>(null);
+  const settleCameraRef = useRef<HTMLInputElement>(null);
+  const settleGalleryRef = useRef<HTMLInputElement>(null);
 
   // Load & subscribe to real-time payment receivables for delivered sales orders
   const loadReceivables = useCallback(async () => {
@@ -248,6 +294,15 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
           matchedRecs.map((r) => r.lastPaymentMethod).find((m) => m === 'cash' || m === 'transfer') ||
           '';
 
+        const openReceivables = matchedRecs
+          .filter(
+            (r) =>
+              r.paymentStatus === 'unpaid' ||
+              r.paymentStatus === 'partial' ||
+              Number(r.remainingAmount || 0) > 0.005
+          )
+          .sort((a, b) => a.orderKey.localeCompare(b.orderKey, 'th', { numeric: true }));
+
         map.set(ord.id, {
           bucket: hasUnpaid ? 'unpaid' : 'paid',
           subStatus: hasUnpaid ? (paidAmount > 0.005 ? 'partial' : 'unpaid') : 'paid',
@@ -256,6 +311,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
           remainingAmount: hasUnpaid ? remainingAmount : 0,
           unpaidReason,
           lastPaymentMethod,
+          openReceivables,
         });
         continue;
       }
@@ -279,6 +335,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
             remainingAmount: netAmt,
             unpaidReason: String(unpaidPod.paymentUnpaidReason || '').trim(),
             lastPaymentMethod: '',
+            openReceivables: [],
           });
         } else {
           const collectedPod = matchedPods.find((p) => p.paymentCollectionStatus === 'collected');
@@ -294,6 +351,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
               collectedPod?.paymentCollectedMethod === 'transfer'
                 ? collectedPod.paymentCollectedMethod
                 : '',
+            openReceivables: [],
           });
         }
       }
@@ -301,6 +359,332 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
 
     return map;
   }, [receivables, localPods, scopeAuthorizedOrders]);
+
+  // Permission: salesperson can immediately settle their own unpaid delivered orders,
+  // and users with `customer_receivables:collect` permission can settle any visible order.
+  const canCollectReceivablesGlobal = useMemo(
+    () => hasPermission(currentUser, 'customer_receivables:collect', roleList),
+    [currentUser, roleList]
+  );
+
+  const canSettleOrder = useCallback(
+    (order: Order): boolean => {
+      if (canCollectReceivablesGlobal) return true;
+      return matchesStaffRecordIdentity(currentUser, {
+        id: order.salespersonId,
+        name: order.salespersonName,
+        email: order.salespersonEmail,
+      });
+    },
+    [canCollectReceivablesGlobal, currentUser]
+  );
+
+  const closeSettleModal = useCallback(() => {
+    if (isSubmittingSettle) return;
+    setSettleOrder(null);
+    setSettleSummary(null);
+    setSettleSelectedOrderKey('');
+    setSettleAmountInput('');
+    setSettlePhotoDataUrl('');
+    setSettleNote('');
+    setSettleErrorMsg('');
+  }, [isSubmittingSettle]);
+
+  const openSettleModal = useCallback(
+    (order: Order, summary: DeliveredOrderPaymentSummary) => {
+      const openRecs = summary.openReceivables || [];
+      setSettleOrder(order);
+      setSettleSummary(summary);
+      setSettleErrorMsg('');
+      setSettlePhotoDataUrl('');
+      setSettleNote('');
+
+      if (openRecs.length > 0) {
+        const first = openRecs[0];
+        setSettleMultiMode('single');
+        setSettleSelectedOrderKey(first.orderKey);
+        setSettleAmountInput(first.remainingAmount > 0 ? String(first.remainingAmount) : '');
+        setSettleMethod(first.lastPaymentMethod || summary.lastPaymentMethod || 'transfer');
+      } else {
+        setSettleMultiMode('single');
+        setSettleSelectedOrderKey('');
+        setSettleAmountInput(summary.remainingAmount > 0 ? String(summary.remainingAmount) : '');
+        setSettleMethod(summary.lastPaymentMethod || 'transfer');
+      }
+    },
+    []
+  );
+
+  const activeSettleOpenReceivables = useMemo(
+    () => settleSummary?.openReceivables || [],
+    [settleSummary]
+  );
+
+  const activeSingleReceivable = useMemo(() => {
+    if (activeSettleOpenReceivables.length === 0) return null;
+    return (
+      activeSettleOpenReceivables.find((r) => r.orderKey === settleSelectedOrderKey) ||
+      activeSettleOpenReceivables[0]
+    );
+  }, [activeSettleOpenReceivables, settleSelectedOrderKey]);
+
+  const handleSelectSettleStop = useCallback((rec: SalesOrderReceivable) => {
+    setSettleSelectedOrderKey(rec.orderKey);
+    setSettleAmountInput(rec.remainingAmount > 0 ? String(rec.remainingAmount) : '');
+    setSettleErrorMsg('');
+  }, []);
+
+  const handleSelectSettlePhoto = useCallback(
+    async (file?: File | null) => {
+      if (!file) return;
+      try {
+        const compressed = await compressImageFile(file, 1100, 1100, 0.8);
+        setSettlePhotoDataUrl(compressed);
+        setSettleErrorMsg('');
+      } catch {
+        const msg = 'กรุณาลองเลือกรูปใหม่อีกครั้ง';
+        setSettleErrorMsg(`อ่านไฟล์รูปไม่สำเร็จ: ${msg}`);
+        onShowToast?.('error', 'อ่านไฟล์รูปไม่สำเร็จ', msg);
+      }
+    },
+    [onShowToast]
+  );
+
+  const handleSubmitSettlement = useCallback(async () => {
+    if (!settleOrder || !settleSummary || isSubmittingSettle) return;
+    if (!canSettleOrder(settleOrder)) {
+      const msg = 'คุณสามารถกดรับชำระได้เฉพาะออเดอร์ของตนเองหรือผู้มีสิทธิ์รับชำระเท่านั้น';
+      setSettleErrorMsg(msg);
+      onShowToast?.('error', 'ไม่มีสิทธิ์รับชำระเงิน', msg);
+      return;
+    }
+
+    const openRecs = settleSummary.openReceivables || [];
+    const isBulkAll = openRecs.length > 1 && settleMultiMode === 'all';
+
+    if (!settlePhotoDataUrl) {
+      const msg = 'บังคับแนบรูปสลิปโอนหรือหลักฐานรับเงินสด 1 รูปทุกครั้งเพื่อการตรวจสอบบัญชี';
+      setSettleErrorMsg(msg);
+      onShowToast?.('error', 'กรุณาแนบรูปหลักฐานการรับเงิน 1 รูป', msg);
+      return;
+    }
+
+    const parsedAmount = Number(String(settleAmountInput || '').replace(/,/g, ''));
+    if (!isBulkAll && (!Number.isFinite(parsedAmount) || parsedAmount <= 0)) {
+      const msg = 'จำนวนเงินที่รับชำระต้องมากกว่า 0 บาท';
+      setSettleErrorMsg(msg);
+      onShowToast?.('error', 'กรุณาระบุยอดเงินที่รับชำระ', msg);
+      return;
+    }
+
+    setSettleErrorMsg('');
+    setIsSubmittingSettle(true);
+    try {
+      const todayIso = getTodayThailandDateIso();
+      const methodLabel = settleMethod === 'transfer' ? 'โอนเงิน' : 'เงินสด';
+
+      if (isBulkAll) {
+        const totalBulkAmount = roundCurrency(
+          openRecs.reduce((sum, r) => sum + Number(r.remainingAmount || 0), 0)
+        );
+        const uploadedPhotoUrl = await resolvePaymentProofPhotoUrl(settlePhotoDataUrl, {
+          orderNumber: settleOrder.orderNumber,
+          dateIso: todayIso,
+          paymentMethod: settleMethod,
+          stage: 'settlement',
+          collectorName: currentUser.name,
+          customFolderId: sheetsConfig?.paymentProofPhotoFolderId || undefined,
+        });
+
+        let successCount = 0;
+        let settledTotal = 0;
+        const failedKeys: string[] = [];
+
+        for (const rec of openRecs) {
+          const recAmount = roundCurrency(rec.remainingAmount);
+          if (recAmount <= 0) continue;
+          const res = await recordReceivableSettlement({
+            receivable: rec,
+            amount: recAmount,
+            paymentMethod: settleMethod,
+            proofPhotoUrl: uploadedPhotoUrl,
+            collectedById: currentUser.id,
+            collectedByName: currentUser.name,
+            collectedByRole: currentUser.role,
+            note: settleNote.trim(),
+          });
+          if (res.success) {
+            successCount += 1;
+            settledTotal = roundCurrency(settledTotal + recAmount);
+            logAuditEvent({
+              module: 'sales',
+              action: 'UPDATE',
+              entityType: 'sales_receivable_settlement',
+              entityId: rec.orderKey,
+              entityLabel: `#${rec.orderKey} · ${rec.customerName}`,
+              summary: `รับชำระยอดค้างแบบปิดทุกจุด #${rec.orderKey} (${methodLabel}) ${formatBaht(recAmount)}`,
+              source: 'OrderList',
+            });
+          } else {
+            failedKeys.push(`${rec.orderKey}${res.error ? ` (${res.error})` : ''}`);
+          }
+        }
+
+        await loadReceivables();
+
+        if (failedKeys.length > 0) {
+          const errDetail = `บันทึกสำเร็จ ${successCount}/${openRecs.length} จุด · ไม่สำเร็จ: ${failedKeys.join(', ')}`;
+          setSettleErrorMsg(errDetail);
+          onShowToast?.('error', 'บันทึกรับชำระได้บางส่วน', errDetail);
+          return;
+        }
+
+        onShowToast?.(
+          'success',
+          'ปิดยอดค้างทุกจุดเรียบร้อย',
+          `#${settleOrder.orderNumber} (${successCount} จุด) · รับชำระรวม ${formatBaht(settledTotal || totalBulkAmount)} (${methodLabel})`
+        );
+        setSettleOrder(null);
+        setSettleSummary(null);
+        return;
+      }
+
+      // Single open receivable in Supabase
+      if (activeSingleReceivable) {
+        const uploadedPhotoUrl = await resolvePaymentProofPhotoUrl(settlePhotoDataUrl, {
+          orderNumber: activeSingleReceivable.orderKey,
+          dateIso: todayIso,
+          paymentMethod: settleMethod,
+          stage: 'settlement',
+          collectorName: currentUser.name,
+          customFolderId: sheetsConfig?.paymentProofPhotoFolderId || undefined,
+        });
+
+        const res = await recordReceivableSettlement({
+          receivable: activeSingleReceivable,
+          amount: parsedAmount,
+          paymentMethod: settleMethod,
+          proofPhotoUrl: uploadedPhotoUrl,
+          collectedById: currentUser.id,
+          collectedByName: currentUser.name,
+          collectedByRole: currentUser.role,
+          note: settleNote.trim(),
+        });
+
+        if (!res.success) {
+          setSettleErrorMsg(res.error || 'บันทึกรับชำระไม่สำเร็จ');
+          onShowToast?.('error', 'บันทึกรับชำระไม่สำเร็จ', res.error || '');
+          return;
+        }
+
+        logAuditEvent({
+          module: 'sales',
+          action: 'UPDATE',
+          entityType: 'sales_receivable_settlement',
+          entityId: activeSingleReceivable.orderKey,
+          entityLabel: `#${activeSingleReceivable.orderKey} · ${activeSingleReceivable.customerName}`,
+          summary: `รับชำระยอดค้าง #${activeSingleReceivable.orderKey} (${methodLabel}) ${formatBaht(parsedAmount)}`,
+          source: 'OrderList',
+        });
+
+        onShowToast?.(
+          'success',
+          'บันทึกรับชำระเงินเรียบร้อย',
+          `#${activeSingleReceivable.orderKey} · รับชำระ ${formatBaht(parsedAmount)} (${methodLabel})`
+        );
+        setSettleOrder(null);
+        setSettleSummary(null);
+        await loadReceivables();
+        return;
+      }
+
+      // Fallback when unpaid delivered order came only from local POD (no receivable row yet)
+      const orderKey = normalizeReceivableOrderKey(settleOrder.orderNumber || settleOrder.id);
+      const parentOrderNumber = extractParentOrderNumber(settleOrder.orderNumber || settleOrder.id);
+      const resolvedChannel =
+        settleOrder.salesChannel === 'motorcycle' || settleOrder.salesChannel === 'preorder'
+          ? settleOrder.salesChannel
+          : userHasSalesDivision(currentUser, 'motorcycle') &&
+              !userHasSalesDivision(currentUser, 'preorder')
+            ? 'motorcycle'
+            : 'preorder';
+
+      const uploadedPhotoUrl = await resolvePaymentProofPhotoUrl(settlePhotoDataUrl, {
+        orderNumber: orderKey,
+        dateIso: todayIso,
+        paymentMethod: settleMethod,
+        stage: 'settlement',
+        collectorName: currentUser.name,
+        customFolderId: sheetsConfig?.paymentProofPhotoFolderId || undefined,
+      });
+
+      const podRes = await recordDriverPodPaymentOutcome({
+        orderKey,
+        parentOrderNumber,
+        salesChannel: resolvedChannel,
+        customerName: settleOrder.customerName,
+        customerPhone: settleOrder.customerPhone || '',
+        salespersonId: settleOrder.salespersonId || currentUser.id,
+        salespersonName: settleOrder.salespersonName || currentUser.name,
+        deliveryDate: settleOrder.deliveryDate || todayIso,
+        driverId: currentUser.id,
+        driverName: currentUser.name,
+        driverRole: currentUser.role,
+        expectedAmount: settleSummary.expectedAmount,
+        collectionStatus: 'collected',
+        collectedAmount: parsedAmount,
+        paymentMethod: settleMethod,
+        proofPhotoUrl: uploadedPhotoUrl,
+        note: settleNote.trim(),
+      });
+
+      if (!podRes.success) {
+        setSettleErrorMsg(podRes.error || 'บันทึกรับชำระไม่สำเร็จ');
+        onShowToast?.('error', 'บันทึกรับชำระไม่สำเร็จ', podRes.error || '');
+        return;
+      }
+
+      logAuditEvent({
+        module: 'sales',
+        action: 'UPDATE',
+        entityType: 'sales_receivable_settlement',
+        entityId: orderKey,
+        entityLabel: `#${orderKey} · ${settleOrder.customerName}`,
+        summary: `รับชำระยอดค้าง #${orderKey} (${methodLabel}) ${formatBaht(parsedAmount)}`,
+        source: 'OrderList',
+      });
+
+      onShowToast?.(
+        'success',
+        'บันทึกรับชำระเงินเรียบร้อย',
+        `#${orderKey} · รับชำระ ${formatBaht(parsedAmount)} (${methodLabel})`
+      );
+      setSettleOrder(null);
+      setSettleSummary(null);
+      await loadReceivables();
+    } catch (err: any) {
+      const msg = err?.message || 'กรุณาลองใหม่อีกครั้ง';
+      setSettleErrorMsg(msg);
+      onShowToast?.('error', 'บันทึกรับชำระไม่สำเร็จ', msg);
+    } finally {
+      setIsSubmittingSettle(false);
+    }
+  }, [
+    settleOrder,
+    settleSummary,
+    isSubmittingSettle,
+    canSettleOrder,
+    settleMultiMode,
+    settlePhotoDataUrl,
+    settleAmountInput,
+    settleMethod,
+    settleNote,
+    currentUser,
+    sheetsConfig?.paymentProofPhotoFolderId,
+    activeSingleReceivable,
+    loadReceivables,
+    onShowToast,
+  ]);
 
   // Extract distinct salespersons strictly within authorized scope
   const distinctSalespersons = useMemo(() => {
@@ -1038,8 +1422,8 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
                   </div>
                 </div>
 
-                {/* Right: Delivery status badge, Payment status badge, Net amount & Chevron */}
-                <div className="flex items-center justify-between sm:justify-end gap-3 sm:gap-4 shrink-0 pt-2 sm:pt-0 border-t border-slate-100 sm:border-t-0">
+                {/* Right: Delivery status badge, Payment status badge, Settle action, Net amount & Chevron */}
+                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2.5 sm:gap-3.5 shrink-0 pt-2 sm:pt-0 border-t border-slate-100 sm:border-t-0">
                   <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                     {getStatusBadge(order.status, 'sm')}
                     {paymentInfo && (
@@ -1077,29 +1461,46 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
                     )}
                   </div>
 
-                  <div className="text-right shrink-0">
-                    <span className="text-[10px] text-slate-400 block leading-tight">
-                      {statusFilter === 'payment_unpaid' && paymentInfo
-                        ? 'ยอดค้างชำระ'
-                        : 'ยอดสุทธิ'}
-                    </span>
-                    <span
-                      className={`text-base sm:text-lg font-extrabold tracking-tight tabular-nums ${
-                        statusFilter === 'payment_unpaid' && paymentInfo
-                          ? 'text-orange-700'
-                          : 'text-blue-700'
-                      }`}
+                  {paymentInfo?.bucket === 'unpaid' && canSettleOrder(order) && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openSettleModal(order, paymentInfo);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-xs font-bold shadow-xs transition-all cursor-pointer shrink-0 whitespace-nowrap"
+                      title="อัปโหลดหลักฐานการรับเงินและอัปเดตสถานะชำระแล้ว"
                     >
-                      ฿
-                      {(statusFilter === 'payment_unpaid' && paymentInfo
-                        ? paymentInfo.remainingAmount
-                        : order.netAmount ?? 0
-                      ).toLocaleString()}
-                    </span>
-                  </div>
+                      <Upload className="w-3.5 h-3.5 shrink-0" />
+                      <span>รับชำระ / แนบสลิป</span>
+                    </button>
+                  )}
 
-                  <div className="p-1 rounded-lg text-slate-400 group-hover:text-blue-600 group-hover:bg-blue-50 transition-colors shrink-0">
-                    <ChevronRight className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
+                  <div className="flex items-center gap-2 ml-auto sm:ml-0 shrink-0">
+                    <div className="text-right shrink-0">
+                      <span className="text-[10px] text-slate-400 block leading-tight">
+                        {statusFilter === 'payment_unpaid' && paymentInfo
+                          ? 'ยอดค้างชำระ'
+                          : 'ยอดสุทธิ'}
+                      </span>
+                      <span
+                        className={`text-base sm:text-lg font-extrabold tracking-tight tabular-nums ${
+                          statusFilter === 'payment_unpaid' && paymentInfo
+                            ? 'text-orange-700'
+                            : 'text-blue-700'
+                        }`}
+                      >
+                        ฿
+                        {(statusFilter === 'payment_unpaid' && paymentInfo
+                          ? paymentInfo.remainingAmount
+                          : order.netAmount ?? 0
+                        ).toLocaleString()}
+                      </span>
+                    </div>
+
+                    <div className="p-1 rounded-lg text-slate-400 group-hover:text-blue-600 group-hover:bg-blue-50 transition-colors shrink-0">
+                      <ChevronRight className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1115,6 +1516,414 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
               <span>แสดงรายการเพิ่มเติม (+25 จากทั้งหมด {filteredOrders.length} รายการ)</span>
             </button>
           )}
+        </div>
+      )}
+
+      {/* ==================== MODAL: บันทึกรับชำระยอดค้าง (จากหน้าการ์ดออเดอร์) ==================== */}
+      {settleOrder && settleSummary && (() => {
+        const openRecs = activeSettleOpenReceivables;
+        const isMultiDropOpen = openRecs.length > 1;
+        const isBulkAll = isMultiDropOpen && settleMultiMode === 'all';
+        const displayExpected = isBulkAll
+          ? roundCurrency(openRecs.reduce((s, r) => s + Number(r.expectedAmount || 0), 0))
+          : activeSingleReceivable
+            ? activeSingleReceivable.expectedAmount
+            : settleSummary.expectedAmount;
+        const displayPaid = isBulkAll
+          ? roundCurrency(openRecs.reduce((s, r) => s + Number(r.paidAmount || 0), 0))
+          : activeSingleReceivable
+            ? activeSingleReceivable.paidAmount
+            : settleSummary.paidAmount;
+        const displayRemaining = isBulkAll
+          ? roundCurrency(openRecs.reduce((s, r) => s + Number(r.remainingAmount || 0), 0))
+          : activeSingleReceivable
+            ? activeSingleReceivable.remainingAmount
+            : settleSummary.remainingAmount;
+        const parsedInputAmt = Number(String(settleAmountInput || '').replace(/,/g, ''));
+
+        return (
+          <div className="fixed inset-0 z-[1200] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg max-h-[92vh] overflow-hidden flex flex-col border border-slate-200">
+              <div className="px-6 py-4 bg-gradient-to-r from-emerald-600 to-teal-600 text-white flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-base font-extrabold flex items-center gap-2">
+                    <Banknote className="w-5 h-5 shrink-0" />
+                    <span>บันทึกรับชำระยอดค้าง</span>
+                  </h3>
+                  <p className="text-xs text-emerald-100 mt-0.5 truncate">
+                    #{settleOrder.orderNumber} · {settleOrder.customerName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeSettleModal}
+                  disabled={isSubmittingSettle}
+                  className="p-2 rounded-xl bg-white/15 hover:bg-white/25 transition cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto space-y-4">
+                {/* Multi-drop mode switcher when > 1 open unpaid stop */}
+                {isMultiDropOpen && (
+                  <div className="space-y-2.5">
+                    <label className="text-xs font-extrabold text-slate-700 block">
+                      ออเดอร์นี้มียอดค้าง {openRecs.length} จุดส่ง เลือกรูปแบบการรับชำระ
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettleMultiMode('single');
+                          setSettleErrorMsg('');
+                          if (activeSingleReceivable) {
+                            setSettleAmountInput(String(activeSingleReceivable.remainingAmount));
+                          }
+                        }}
+                        className={`px-3 py-2.5 rounded-xl border-2 text-xs font-bold transition cursor-pointer ${
+                          settleMultiMode === 'single'
+                            ? 'bg-emerald-50 border-emerald-500 text-emerald-800 shadow-2xs'
+                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        เลือกชำระทีละจุด
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettleMultiMode('all');
+                          setSettleErrorMsg('');
+                        }}
+                        className={`px-3 py-2.5 rounded-xl border-2 text-xs font-bold transition cursor-pointer ${
+                          settleMultiMode === 'all'
+                            ? 'bg-indigo-50 border-indigo-500 text-indigo-800 shadow-2xs'
+                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        ปิดยอดค้างทุกจุดพร้อมกัน ({openRecs.length} จุด)
+                      </button>
+                    </div>
+
+                    {settleMultiMode === 'single' ? (
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+                        {openRecs.map((rec) => {
+                          const isSelected = activeSingleReceivable?.orderKey === rec.orderKey;
+                          return (
+                            <button
+                              key={rec.orderKey}
+                              type="button"
+                              onClick={() => handleSelectSettleStop(rec)}
+                              className={`w-full text-left px-3 py-2 rounded-xl border transition flex items-center justify-between gap-2 cursor-pointer ${
+                                isSelected
+                                  ? 'bg-emerald-50/90 border-emerald-400 ring-1 ring-emerald-300'
+                                  : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-extrabold text-slate-800 truncate">
+                                  #{rec.orderKey}
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {rec.customerName}
+                                </p>
+                              </div>
+                              <div className="text-right shrink-0 tabular-nums">
+                                <p className="text-xs font-extrabold text-rose-700">
+                                  ค้าง {formatBaht(rec.remainingAmount)}
+                                </p>
+                                {rec.paidAmount > 0 && (
+                                  <p className="text-[10px] text-emerald-700 font-semibold">
+                                    จ่ายแล้ว {formatBaht(rec.paidAmount)}
+                                  </p>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 space-y-1.5">
+                        <p className="text-[11px] font-bold text-indigo-900">
+                          รายการที่จะปิดยอดเต็มพร้อมกันด้วยหลักฐานชุดนี้:
+                        </p>
+                        <div className="space-y-1 max-h-32 overflow-y-auto">
+                          {openRecs.map((rec) => (
+                            <div
+                              key={rec.orderKey}
+                              className="flex items-center justify-between text-xs bg-white/90 rounded-lg px-2.5 py-1.5 border border-indigo-100 tabular-nums"
+                            >
+                              <span className="font-bold text-slate-700 truncate pr-2">
+                                #{rec.orderKey} · {rec.customerName}
+                              </span>
+                              <span className="font-extrabold text-indigo-800 shrink-0">
+                                {formatBaht(rec.remainingAmount)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Amount summary bar */}
+                <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                    <p className="text-[11px] font-bold text-slate-500">ยอดบิล</p>
+                    <p className="text-sm font-extrabold text-slate-800 mt-0.5">
+                      {formatBaht(displayExpected)}
+                    </p>
+                  </div>
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                    <p className="text-[11px] font-bold text-emerald-700">ชำระแล้ว</p>
+                    <p className="text-sm font-extrabold text-emerald-800 mt-0.5">
+                      {formatBaht(displayPaid)}
+                    </p>
+                  </div>
+                  <div className="bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                    <p className="text-[11px] font-bold text-rose-700">คงเหลือค้างชำระ</p>
+                    <p className="text-sm font-extrabold text-rose-800 mt-0.5">
+                      {formatBaht(displayRemaining)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Amount input (single stop or single order) */}
+                {!isBulkAll ? (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-extrabold text-slate-700">
+                        จำนวนเงินที่รับชำระครั้งนี้ (บาท) <span className="text-rose-500">*</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettleAmountInput(String(displayRemaining));
+                          setSettleErrorMsg('');
+                        }}
+                        className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        ใส่ยอดเต็ม ({formatBaht(displayRemaining)})
+                      </button>
+                    </div>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={settleAmountInput}
+                      onChange={(e) => {
+                        setSettleAmountInput(e.target.value);
+                        setSettleErrorMsg('');
+                      }}
+                      placeholder="ระบุจำนวนเงิน (รองรับจ่ายบางส่วนหรือเต็มจำนวน)"
+                      className="w-full px-3.5 py-2.5 text-base font-extrabold text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 tabular-nums"
+                    />
+                    {Number.isFinite(parsedInputAmt) &&
+                      parsedInputAmt > 0 &&
+                      parsedInputAmt < displayRemaining - 0.005 && (
+                        <p className="text-[11px] font-semibold text-amber-700 mt-1 tabular-nums">
+                          เป็นการชำระบางส่วน · ยอดคงเหลือหลังบันทึก:{' '}
+                          {formatBaht(Math.max(displayRemaining - parsedInputAmt, 0))}
+                        </p>
+                      )}
+                    {Number.isFinite(parsedInputAmt) &&
+                      parsedInputAmt > displayRemaining + 0.005 && (
+                        <p className="text-[11px] font-bold text-amber-700 mt-1">
+                          ยอดที่กรอกสูงกว่ายอดคงเหลือค้างชำระ (ระบบจะปรับสถานะเป็นชำระแล้วเมื่อยอดรับรวมครบ)
+                        </p>
+                      )}
+                  </div>
+                ) : (
+                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 flex items-center justify-between tabular-nums">
+                    <span className="text-xs font-extrabold text-emerald-900">
+                      ยอดรับชำระรวม ({openRecs.length} จุด)
+                    </span>
+                    <span className="text-base font-extrabold text-emerald-700">
+                      {formatBaht(displayRemaining)}
+                    </span>
+                  </div>
+                )}
+
+                {/* Payment Method */}
+                <div>
+                  <label className="text-xs font-extrabold text-slate-700 block mb-1.5">
+                    ช่องทางการรับชำระ <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setSettleMethod('transfer')}
+                      className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border-2 text-xs font-extrabold transition cursor-pointer ${
+                        settleMethod === 'transfer'
+                          ? 'bg-sky-50 border-sky-500 text-sky-800 shadow-xs'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Landmark className="w-4 h-4" />
+                      <span>โอนเงิน</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSettleMethod('cash')}
+                      className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border-2 text-xs font-extrabold transition cursor-pointer ${
+                        settleMethod === 'cash'
+                          ? 'bg-emerald-50 border-emerald-500 text-emerald-800 shadow-xs'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Banknote className="w-4 h-4" />
+                      <span>เงินสด</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Mandatory Proof Photo */}
+                <div>
+                  <label className="text-xs font-extrabold text-slate-700 block mb-1.5">
+                    แนบรูปหลักฐานการรับเงิน (บังคับ 1 รูป) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    ref={settleCameraRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleSelectSettlePhoto(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <input
+                    ref={settleGalleryRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleSelectSettlePhoto(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+
+                  {settlePhotoDataUrl ? (
+                    <div className="relative rounded-2xl overflow-hidden border border-slate-200 bg-slate-50">
+                      <img
+                        src={settlePhotoDataUrl}
+                        alt="หลักฐานการรับชำระ"
+                        onClick={() => setSettleLightboxUrl(settlePhotoDataUrl)}
+                        className="w-full max-h-56 object-contain bg-slate-900/5 cursor-zoom-in"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setSettlePhotoDataUrl('')}
+                        className="absolute top-2 right-2 p-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white shadow-md cursor-pointer"
+                        title="ลบรูปเพื่อเลือกใหม่"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => settleCameraRef.current?.click()}
+                        className="flex flex-col items-center justify-center gap-1.5 py-4 px-3 rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-50/50 hover:bg-emerald-50 text-emerald-700 font-bold text-xs transition cursor-pointer"
+                      >
+                        <Camera className="w-5 h-5" />
+                        <span>ถ่ายรูปหลักฐาน</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => settleGalleryRef.current?.click()}
+                        className="flex flex-col items-center justify-center gap-1.5 py-4 px-3 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50/70 hover:bg-slate-100 text-slate-700 font-bold text-xs transition cursor-pointer"
+                      >
+                        <Upload className="w-5 h-5" />
+                        <span>เลือกรูปจากเครื่อง</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Note */}
+                <div>
+                  <label className="text-xs font-extrabold text-slate-700 block mb-1">
+                    หมายเหตุเพิ่มเติม (ถ้ามี)
+                  </label>
+                  <input
+                    type="text"
+                    value={settleNote}
+                    onChange={(e) => setSettleNote(e.target.value)}
+                    placeholder="เช่น ลูกค้าโอนปิดบิลผ่านบัญชีบริษัท / รับเงินสดหน้างาน..."
+                    className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/25 focus:border-emerald-500"
+                  />
+                </div>
+
+                {/* Inline error alert */}
+                {settleErrorMsg && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{settleErrorMsg}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={closeSettleModal}
+                  disabled={isSubmittingSettle}
+                  className="px-4 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSubmitSettlement()}
+                  disabled={isSubmittingSettle}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {isSubmittingSettle ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>กำลังอัปโหลดและบันทึก...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {isBulkAll
+                          ? `ยืนยันปิดยอดทุกจุด (${openRecs.length} จุด)`
+                          : 'ยืนยันรับชำระเงิน'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ==================== LIGHTBOX: ดูรูปหลักฐานขยาย ==================== */}
+      {settleLightboxUrl && (
+        <div
+          className="fixed inset-0 z-[1300] bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSettleLightboxUrl(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setSettleLightboxUrl(null)}
+            className="absolute top-4 right-4 p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={settleLightboxUrl}
+            alt="หลักฐานการรับชำระขยาย"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[88vh] rounded-2xl shadow-2xl object-contain"
+          />
         </div>
       )}
     </div>

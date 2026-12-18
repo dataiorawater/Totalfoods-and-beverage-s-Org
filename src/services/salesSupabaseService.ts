@@ -970,6 +970,40 @@ export function mapRowToCheckIn(row: Record<string, any>): StoreCheckIn {
   };
 }
 
+const CHECKIN_SELECT_COLUMNS = [
+  'id',
+  'created_at',
+  'timestamp_str',
+  'customer_id',
+  'customer_name',
+  'store_name',
+  'customer_phone',
+  'address',
+  'salesperson_id',
+  'salesperson_name',
+  'latitude',
+  'longitude',
+  'accuracy',
+  'maps_url',
+  'photo_url',
+  'notes',
+  'distance_meters',
+  'is_off_route',
+  'route_status',
+  'route_name',
+  'scheduled_route_name',
+].join(',');
+
+const sanitizeCheckInPhotoUrlForDb = (value?: string | null): string => {
+  const safe = toSafeUrl(value);
+  if (!safe) return '';
+  // Guard against storing huge inline base64 data URLs inside Postgres (causes TOAST bloat & query timeouts)
+  if (safe.toLowerCase().startsWith('data:') && safe.length > 4096) {
+    return '';
+  }
+  return safe;
+};
+
 function toCheckInRow(c: StoreCheckIn, index = 0): Record<string, any> {
   const nowIso = new Date().toISOString();
   const createdAt = toSafeIso(c.createdAt) || nowIso;
@@ -993,7 +1027,7 @@ function toCheckInRow(c: StoreCheckIn, index = 0): Record<string, any> {
     longitude: toSafeNumber(c.longitude, 0),
     accuracy: toSafeOptionalNumber(c.accuracy),
     maps_url: toSafeUrl(c.mapsUrl),
-    photo_url: toSafeUrl(c.photoUrl),
+    photo_url: sanitizeCheckInPhotoUrlForDb(c.photoUrl),
     notes: String(c.notes || ''),
     distance_meters: toSafeOptionalNumber(c.distanceMeters),
     is_off_route: Boolean(c.isOffRoute),
@@ -1003,34 +1037,117 @@ function toCheckInRow(c: StoreCheckIn, index = 0): Record<string, any> {
   };
 }
 
+const isStatementTimeoutError = (error: any): boolean => {
+  const code = String(error?.code || '').trim();
+  const message = String(error?.message || '').toLowerCase();
+  return code === '57014' || message.includes('statement timeout') || message.includes('canceling statement');
+};
+
+let inFlightCheckInsFetch: Promise<StoreCheckIn[]> | null = null;
+
 export async function fetchCheckInsFromSupabase(): Promise<StoreCheckIn[]> {
-  const supabase = getSupabaseClient();
-  if (!supabase) return [];
-
-  const collected: StoreCheckIn[] = [];
-  const pageSize = 1000;
-  let offset = 0;
-
-  while (offset < 30000) {
-    const { data, error } = await supabase
-      .from('sales_checkins')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .range(offset, offset + pageSize - 1);
-
-    if (error) {
-      throw new Error(error.message || 'ไม่สามารถดึงประวัติเช็คอินจาก Supabase ได้');
-    }
-
-    const rows = data || [];
-    for (const row of rows as Record<string, any>[]) {
-      collected.push(mapRowToCheckIn(row));
-    }
-    if (rows.length < pageSize) break;
-    offset += pageSize;
+  if (inFlightCheckInsFetch) {
+    return inFlightCheckInsFetch;
   }
 
-  return collected;
+  const run = (async (): Promise<StoreCheckIn[]> => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return [];
+
+    const collected: StoreCheckIn[] = [];
+    const seenIds = new Set<string>();
+    const maxRows = 30000;
+    let pageSize = 350;
+    let cursorCreatedAt: string | null = null;
+    let useStrictLessThan = false;
+    let pageCount = 0;
+
+    while (collected.length < maxRows && pageCount < 200) {
+      pageCount += 1;
+      let rows: Record<string, any>[] | null = null;
+      let lastError: any = null;
+
+      // Adaptive retry on 57014 statement timeout with smaller page sizes
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        let query = supabase
+          .from('sales_checkins')
+          .select(CHECKIN_SELECT_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(pageSize);
+
+        if (cursorCreatedAt) {
+          query = useStrictLessThan
+            ? query.lt('created_at', cursorCreatedAt)
+            : query.lte('created_at', cursorCreatedAt);
+        }
+
+        const { data, error } = await query;
+        if (!error) {
+          rows = (data || []) as Record<string, any>[];
+          lastError = null;
+          break;
+        }
+
+        lastError = error;
+        if (isStatementTimeoutError(error) && attempt < 2) {
+          pageSize = Math.max(100, Math.floor(pageSize / 2));
+          await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+          continue;
+        }
+        break;
+      }
+
+      if (lastError) {
+        if (collected.length > 0 && isStatementTimeoutError(lastError)) {
+          console.warn(
+            `[sales_checkins] Statement timeout on older page after loading ${collected.length} check-ins; returning loaded records.`
+          );
+          break;
+        }
+        throw new Error(lastError.message || 'ไม่สามารถดึงประวัติเช็คอินจาก Supabase ได้');
+      }
+
+      const batch = rows || [];
+      if (batch.length === 0) break;
+
+      let addedInPage = 0;
+      for (const row of batch) {
+        const mapped = mapRowToCheckIn(row);
+        const dedupKey = mapped.id || `${mapped.createdAt}-${mapped.storeName}-${mapped.salespersonId}`;
+        if (!seenIds.has(dedupKey)) {
+          seenIds.add(dedupKey);
+          collected.push(mapped);
+          addedInPage += 1;
+        }
+      }
+
+      if (batch.length < pageSize) break;
+
+      const lastRowCreatedAt = batch[batch.length - 1]?.created_at
+        ? String(batch[batch.length - 1].created_at)
+        : null;
+      if (!lastRowCreatedAt) break;
+
+      if (lastRowCreatedAt === cursorCreatedAt || addedInPage === 0) {
+        if (useStrictLessThan) break;
+        useStrictLessThan = true;
+      } else {
+        cursorCreatedAt = lastRowCreatedAt;
+        useStrictLessThan = false;
+      }
+    }
+
+    return collected;
+  })();
+
+  inFlightCheckInsFetch = run;
+  try {
+    return await run;
+  } finally {
+    if (inFlightCheckInsFetch === run) {
+      inFlightCheckInsFetch = null;
+    }
+  }
 }
 
 export async function upsertCheckInToSupabase(checkIn: StoreCheckIn): Promise<StoreCheckIn> {
