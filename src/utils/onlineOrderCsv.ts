@@ -231,7 +231,16 @@ export function isSalesMotocyclePlatform(platform?: string): boolean {
 
 export function isSalesPreorderPlatform(platform?: string): boolean {
   const norm = String(platform || '').trim().toLowerCase();
-  return norm === 'sales preorder' || norm === 'sales pre-order' || norm === 'preorder';
+  if (!norm) return false;
+  return (
+    norm === 'sales preorder' ||
+    norm === 'sales pre-order' ||
+    norm === 'preorder' ||
+    norm === 'pre-order' ||
+    norm.includes('preorder') ||
+    norm.includes('pre-order') ||
+    norm.includes('พรีออเดอร์')
+  );
 }
 
 export function isSalesMotocycleOrderNumber(orderNumber?: string): boolean {
@@ -260,12 +269,16 @@ export function isStoredInOnlinePlanOrder(
   );
 }
 
-export function isSalesPreorderRow(row?: { platform?: string; orderNumber?: string } | null): boolean {
+export function isSalesPreorderRow(
+  row?: { platform?: string; orderNumber?: string; sourceSheetTab?: string } | null
+): boolean {
   if (!row) return false;
-  return isSalesPreorderPlatform(row.platform);
+  return row.sourceSheetTab === 'SalesDeliveryPlan' || isSalesPreorderPlatform(row.platform);
 }
 
-export function isPiggybackSalesRow(row?: { platform?: string; orderNumber?: string } | null): boolean {
+export function isPiggybackSalesRow(
+  row?: { platform?: string; orderNumber?: string; sourceSheetTab?: string } | null
+): boolean {
   if (!row) return false;
   return isSalesMotocycleRow(row) || isSalesPreorderRow(row);
 }

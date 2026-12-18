@@ -28,6 +28,9 @@ import {
   DriverDeliveryRowJobType,
   FleetVehicle,
   OnlineDeliveryPodRecord,
+  Order,
+  OrderDeliveryStop,
+  Product,
   RoleDefinition,
   SheetsConfig,
   StaffUser,
@@ -61,10 +64,18 @@ import {
   OnlineOrderRawRow,
   SALES_PREORDER_PLATFORM,
   groupOnlineOrdersByPostalCode,
+  isSalesMotocycleOrderNumber,
+  isSalesPreorderPlatform,
+  isSalesPreorderRow,
   isSavedTruckPlanRow,
   loadSkuPackRules,
   parseSalesSlotTripId,
 } from '../utils/onlineOrderCsv';
+import {
+  DriverProductSkuLookupIndex,
+  buildDriverProductSkuLookup,
+  resolveDriverProductDisplayInfo,
+} from '../utils/driverProductMatch';
 import { getTodayBangkokIso, normalizeMatchToken } from '../utils/commonHelpers';
 import { extractMileageMetaFromExpenseLog } from '../utils/driverMileageUtils';
 
@@ -73,6 +84,8 @@ interface DriverExpenseViewProps {
   roleList: RoleDefinition[];
   fleetVehicles: FleetVehicle[];
   staffList: StaffUser[];
+  orders?: Order[];
+  products?: Product[];
   sheetsConfig: SheetsConfig;
   sheetsConnected: boolean;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
@@ -162,7 +175,109 @@ function isHelperRoleOrPositionText(raw?: string | null): boolean {
   );
 }
 
-function computeOrderWaterBreakdown(order: OnlineGroupedOrder): {
+function normalizeIsoDateFlexible(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  // Full ISO timestamp -> convert to Asia/Bangkok calendar date
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const dt = new Date(s);
+    if (!Number.isNaN(dt.getTime())) {
+      const bkk = new Date(dt.getTime() + 7 * 60 * 60 * 1000);
+      const y = bkk.getUTCFullYear();
+      const m = String(bkk.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(bkk.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+  }
+  const isoMatch = s.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+  if (isoMatch) {
+    let y = parseInt(isoMatch[1], 10);
+    if (y > 2400) y -= 543;
+    const m = String(parseInt(isoMatch[2], 10)).padStart(2, '0');
+    const d = String(parseInt(isoMatch[3], 10)).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const dmyMatch = s.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\b/);
+  if (dmyMatch) {
+    const d = String(parseInt(dmyMatch[1], 10)).padStart(2, '0');
+    const m = String(parseInt(dmyMatch[2], 10)).padStart(2, '0');
+    let y = parseInt(dmyMatch[3], 10);
+    if (y > 2400) y -= 543;
+    return `${y}-${m}-${d}`;
+  }
+  return '';
+}
+
+function getPodRelevantDates(pod: OnlineDeliveryPodRecord): {
+  planDateIso: string;
+  deliveredDateIso: string;
+} {
+  return {
+    planDateIso: normalizeIsoDateFlexible(pod.planDate),
+    deliveredDateIso:
+      normalizeIsoDateFlexible(pod.deliveredAt) ||
+      normalizeIsoDateFlexible(pod.deliveredDateDisplay),
+  };
+}
+
+function stripSalesSplitOrStopSuffix(orderNumberUpper: string): string {
+  return orderNumberUpper
+    .replace(/-D\d+(?:-\d+)?$/i, '')
+    .replace(/-\d+$/i, '')
+    .trim();
+}
+
+function classifyWaterSizeForItem(
+  sku: string | undefined,
+  productName: string | undefined,
+  packs: number,
+  productLookup?: DriverProductSkuLookupIndex
+): { qty350ml: number; qty600ml: number; qty1500ml: number } {
+  const safePacks = Math.max(0, Math.round(Number(packs) || 0));
+  if (safePacks <= 0) return { qty350ml: 0, qty600ml: 0, qty1500ml: 0 };
+
+  const skuUpper = String(sku || '').trim().toUpperCase();
+  const resolvedName = productLookup
+    ? resolveDriverProductDisplayInfo(sku, productName, productLookup).displayName
+    : String(productName || '').trim();
+  const nameLower = `${resolvedName} ${String(productName || '')}`.trim().toLowerCase();
+
+  if (
+    skuUpper.startsWith('IORA013') ||
+    nameLower.includes('คละ 3') ||
+    nameLower.includes('3 ไซส์') ||
+    nameLower.includes('คละขนาด')
+  ) {
+    const third = Math.floor(safePacks / 3);
+    const rem = safePacks - third * 3;
+    return {
+      qty350ml: third,
+      qty600ml: third + rem,
+      qty1500ml: third,
+    };
+  }
+  if (skuUpper.startsWith('IORA001') || nameLower.includes('350')) {
+    return { qty350ml: safePacks, qty600ml: 0, qty1500ml: 0 };
+  }
+  if (
+    skuUpper.startsWith('IORA009') ||
+    nameLower.includes('1500') ||
+    nameLower.includes('1,500') ||
+    nameLower.includes('1.5')
+  ) {
+    return { qty350ml: 0, qty600ml: 0, qty1500ml: safePacks };
+  }
+  if (skuUpper.startsWith('IORA005') || nameLower.includes('600')) {
+    return { qty350ml: 0, qty600ml: safePacks, qty1500ml: 0 };
+  }
+  return { qty350ml: 0, qty600ml: safePacks, qty1500ml: 0 };
+}
+
+function computeOrderWaterBreakdown(
+  order: OnlineGroupedOrder,
+  productLookup?: DriverProductSkuLookupIndex,
+  isSalesPreOrder = false
+): {
   qty350ml: number;
   qty600ml: number;
   qty1500ml: number;
@@ -172,33 +287,138 @@ function computeOrderWaterBreakdown(order: OnlineGroupedOrder): {
   let qty1500ml = 0;
 
   for (const it of order.items) {
-    if (it.isNonWater || it.totalPacks <= 0) continue;
-    const skuUpper = String(it.sku || '').trim().toUpperCase();
-    const nameLower = String(it.productName || '').trim().toLowerCase();
+    const effectivePacks =
+      it.totalPacks > 0
+        ? it.totalPacks
+        : isSalesPreOrder && Number(it.quantity || 0) > 0
+          ? Number(it.quantity || 0)
+          : 0;
+    if ((!isSalesPreOrder && it.isNonWater) || effectivePacks <= 0) continue;
+    const part = classifyWaterSizeForItem(it.sku, it.productName, effectivePacks, productLookup);
+    qty350ml += part.qty350ml;
+    qty600ml += part.qty600ml;
+    qty1500ml += part.qty1500ml;
+  }
 
-    if (
-      skuUpper.startsWith('IORA013') ||
-      nameLower.includes('คละ 3') ||
-      nameLower.includes('3 ไซส์') ||
-      nameLower.includes('คละขนาด')
-    ) {
-      const third = Math.floor(it.totalPacks / 3);
-      const rem = it.totalPacks - third * 3;
-      qty350ml += third;
-      qty600ml += third + rem;
-      qty1500ml += third;
-    } else if (skuUpper.startsWith('IORA001') || nameLower.includes('350')) {
-      qty350ml += it.totalPacks;
-    } else if (skuUpper.startsWith('IORA009') || nameLower.includes('1500') || nameLower.includes('1.5')) {
-      qty1500ml += it.totalPacks;
-    } else if (skuUpper.startsWith('IORA005') || nameLower.includes('600')) {
-      qty600ml += it.totalPacks;
-    } else {
-      qty600ml += it.totalPacks;
+  if (qty350ml + qty600ml + qty1500ml === 0) {
+    const fallbackPacks = Math.max(0, Math.round(Number(order.totalPacks || 0) || (isSalesPreOrder ? Number(order.totalQuantity || 0) : 0)));
+    if (fallbackPacks > 0) {
+      qty600ml += fallbackPacks;
     }
   }
 
   return { qty350ml, qty600ml, qty1500ml };
+}
+
+function computeSalesItemsWaterBreakdown(
+  items: Array<{ productId?: string; name?: string; quantity?: number }> = [],
+  freebies: Array<{ productId?: string; name?: string; quantity?: number }> = [],
+  products: Product[] = [],
+  productLookup?: DriverProductSkuLookupIndex
+): { qty350ml: number; qty600ml: number; qty1500ml: number } {
+  let qty350ml = 0;
+  let qty600ml = 0;
+  let qty1500ml = 0;
+
+  const productById = new Map<string, Product>();
+  for (const p of products) {
+    if (p.id) productById.set(p.id, p);
+  }
+
+  for (const entry of [...(items || []), ...(freebies || [])]) {
+    const qty = Math.max(0, Math.round(Number(entry?.quantity || 0)));
+    if (qty <= 0) continue;
+    const matchedProd = entry.productId ? productById.get(entry.productId) : undefined;
+    const part = classifyWaterSizeForItem(
+      matchedProd?.sku,
+      entry.name || matchedProd?.name,
+      qty,
+      productLookup
+    );
+    qty350ml += part.qty350ml;
+    qty600ml += part.qty600ml;
+    qty1500ml += part.qty1500ml;
+  }
+
+  return { qty350ml, qty600ml, qty1500ml };
+}
+
+function computePodWaterBreakdownFallback(
+  pod: OnlineDeliveryPodRecord,
+  allPlanRows: OnlineOrderRawRow[],
+  orders: Order[],
+  products: Product[],
+  productLookup: DriverProductSkuLookupIndex
+): { qty350ml: number; qty600ml: number; qty1500ml: number } {
+  const direct350 = Math.max(0, Math.round(Number(pod.qty350ml || 0)));
+  const direct600 = Math.max(0, Math.round(Number(pod.qty600ml || 0)));
+  const direct1500 = Math.max(0, Math.round(Number(pod.qty1500ml || 0)));
+  if (direct350 + direct600 + direct1500 > 0) {
+    return { qty350ml: direct350, qty600ml: direct600, qty1500ml: direct1500 };
+  }
+
+  const orderKey = String(pod.orderNumber || '').trim().toUpperCase();
+  if (orderKey) {
+    // 1. Try matching raw plan rows across all dates
+    const matchedPlanRows = allPlanRows.filter(
+      (r) => String(r.orderNumber || '').trim().toUpperCase() === orderKey
+    );
+    if (matchedPlanRows.length > 0) {
+      const { groupedOrders } = groupOnlineOrdersByPostalCode(matchedPlanRows, {
+        skuRules: loadSkuPackRules(),
+      });
+      if (groupedOrders.length > 0) {
+        const isPreOrder =
+          isSalesPreorderPlatform(pod.platform) ||
+          groupedOrders.some((o) => isSalesPreorderRow(o));
+        const breakdown = computeOrderWaterBreakdown(groupedOrders[0], productLookup, isPreOrder);
+        if (breakdown.qty350ml + breakdown.qty600ml + breakdown.qty1500ml > 0) {
+          return breakdown;
+        }
+      }
+    }
+
+    // 2. Try matching direct Sales Order (single-drop or multi-drop stop)
+    const stopMatch = orderKey.match(/^(.+)-D(\d+)(?:-\d+)?$/i);
+    const parentKey = stopMatch ? stopMatch[1].trim() : stripSalesSplitOrStopSuffix(orderKey);
+    const targetStopNum = stopMatch ? parseInt(stopMatch[2], 10) : null;
+    const matchedOrder = orders.find((o) => {
+      const oKey = String(o.orderNumber || '').trim().toUpperCase();
+      return oKey === orderKey || (parentKey && oKey === parentKey);
+    });
+    if (matchedOrder) {
+      if (targetStopNum !== null && Array.isArray(matchedOrder.deliveryStops)) {
+        const stop = matchedOrder.deliveryStops.find((s) => s.stopNumber === targetStopNum);
+        if (stop) {
+          const breakdown = computeSalesItemsWaterBreakdown(
+            stop.items,
+            stop.freebies,
+            products,
+            productLookup
+          );
+          if (breakdown.qty350ml + breakdown.qty600ml + breakdown.qty1500ml > 0) {
+            return breakdown;
+          }
+        }
+      }
+      const breakdown = computeSalesItemsWaterBreakdown(
+        matchedOrder.items,
+        matchedOrder.freebies,
+        products,
+        productLookup
+      );
+      if (breakdown.qty350ml + breakdown.qty600ml + breakdown.qty1500ml > 0) {
+        return breakdown;
+      }
+    }
+  }
+
+  // 3. Final fallback: preserve pod.totalPacks so total packs never silently drop to 0
+  const fallbackTotal = Math.max(0, Math.round(Number(pod.totalPacks || 0)));
+  if (fallbackTotal > 0) {
+    return classifyWaterSizeForItem(pod.skuSummary, pod.itemsSummary, fallbackTotal, productLookup);
+  }
+  return { qty350ml: 0, qty600ml: 0, qty1500ml: 0 };
 }
 
 interface DriverOptionItem {
@@ -232,10 +452,14 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
   roleList,
   fleetVehicles,
   staffList,
+  orders = [],
+  products = [],
   sheetsConfig,
   sheetsConnected,
   onShowToast,
 }) => {
+  const productSkuLookup = useMemo(() => buildDriverProductSkuLookup(products), [products]);
+
   const canViewAllDrivers = useMemo(
     () => hasPermission(currentUser, 'driver_jobs:view_all', roleList),
     [currentUser, roleList]
@@ -418,18 +642,48 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
   const activeDriver = useMemo<DriverOptionItem>(() => {
     const matched = driverOptions.find((d) => d.key === currentUserDriverKey);
     const tokens = new Set<string>(matched?.matchTokens || []);
+    const primaryNameTok = normalizeMatchToken(currentUser.name);
+    const fullNameTok = normalizeMatchToken(currentUser.fullName);
+    const usernameTok = normalizeMatchToken(currentUser.username);
     if (lockedDriverName) tokens.add(normalizeMatchToken(lockedDriverName));
+    if (primaryNameTok) tokens.add(primaryNameTok);
+    if (fullNameTok) tokens.add(fullNameTok);
     if (lockedDriverUsername) tokens.add(normalizeMatchToken(lockedDriverUsername));
+    if (usernameTok) tokens.add(usernameTok);
     if (matched?.vehiclePlate) tokens.add(normalizeMatchToken(matched.vehiclePlate));
+
+    let resolvedPlate = matched?.vehiclePlate || '';
+    for (const v of fleetVehicles) {
+      const vDrv = normalizeMatchToken(v.driverName);
+      if (!vDrv) continue;
+      const matchesUser =
+        (primaryNameTok && (vDrv === primaryNameTok || vDrv.includes(primaryNameTok) || primaryNameTok.includes(vDrv))) ||
+        (fullNameTok && (vDrv === fullNameTok || vDrv.includes(fullNameTok) || fullNameTok.includes(vDrv))) ||
+        (usernameTok && (vDrv === usernameTok || vDrv.includes(usernameTok)));
+      if (matchesUser) {
+        if (!resolvedPlate && v.plateNumber) resolvedPlate = v.plateNumber.trim();
+        if (v.plateNumber) tokens.add(normalizeMatchToken(v.plateNumber));
+        tokens.add(vDrv);
+      }
+    }
 
     return {
       key: currentUserDriverKey,
       driverName: lockedDriverName,
       driverUsername: lockedDriverUsername,
-      vehiclePlate: matched?.vehiclePlate || '',
+      vehiclePlate: resolvedPlate,
       matchTokens: Array.from(tokens).filter(Boolean),
     };
-  }, [driverOptions, currentUserDriverKey, lockedDriverName, lockedDriverUsername]);
+  }, [
+    driverOptions,
+    currentUserDriverKey,
+    lockedDriverName,
+    lockedDriverUsername,
+    currentUser.name,
+    currentUser.fullName,
+    currentUser.username,
+    fleetVehicles,
+  ]);
 
   const matchesDriverToken = useCallback(
     (candidateRaw?: string | null, driverItem: DriverOptionItem = activeDriver): boolean => {
@@ -556,31 +810,108 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
   }, [loadData]);
 
   // Compute auto-populated delivery rows (assigned routes + ACTUAL delivered 350/600/1500 ml packs)
-  // for the currently selected date + active driver
+  // for the currently selected date + active driver (covers Online, SalesDeliveryPlan Pre-Order, PODs, and direct Sales Orders)
   const autoDeliveryStats = useMemo(() => {
     const skuRules = loadSkuPackRules();
-    const savedDateRows = allPlanRows.filter(
-      (r) =>
-        r.planDate === selectedDate &&
-        isSavedTruckPlanRow(r) &&
-        matchesDriverToken(r.assignedDriver, activeDriver)
-    );
+
+    const matchesPodToActiveDriver = (pod?: OnlineDeliveryPodRecord | null): boolean => {
+      if (!pod) return false;
+      if (currentUser.id && pod.driverId && pod.driverId === currentUser.id) return true;
+      return (
+        matchesDriverToken(pod.driverUsername, activeDriver) ||
+        matchesDriverToken(pod.driverName, activeDriver) ||
+        matchesDriverToken(pod.vehiclePlate, activeDriver)
+      );
+    };
+
+    // 1. Filter POD records relevant to selectedDate (either planned for today OR actually delivered today)
+    const podsForDate = podRecords.filter((p) => {
+      const { planDateIso, deliveredDateIso } = getPodRelevantDates(p);
+      if (planDateIso === selectedDate) return true;
+      if (p.status === 'completed' && deliveredDateIso === selectedDate) return true;
+      return false;
+    });
+
+    // Prefer completed POD over deferred/cancelled, and latest timestamp over older
+    const podByOrderKey = new Map<string, OnlineDeliveryPodRecord>();
+    for (const p of podsForDate) {
+      const k = String(p.orderNumber || '').trim().toUpperCase();
+      if (!k) continue;
+      const prev = podByOrderKey.get(k);
+      if (!prev) {
+        podByOrderKey.set(k, p);
+      } else {
+        const prevCompleted = prev.status === 'completed';
+        const nextCompleted = p.status === 'completed';
+        if (nextCompleted && !prevCompleted) {
+          podByOrderKey.set(k, p);
+        } else if (nextCompleted === prevCompleted) {
+          const prevTs = String(prev.deliveredAt || prev.updatedAt || '');
+          const nextTs = String(p.deliveredAt || p.updatedAt || '');
+          if (nextTs > prevTs) {
+            podByOrderKey.set(k, p);
+          }
+        }
+      }
+    }
+
+    // 2. Index direct Sales Orders (single-drop + multi-drop stops) so we can verify completion status & fallback packs
+    const salesOrderCompletionByKey = new Map<
+      string,
+      { completed: boolean; order: Order; stop?: OrderDeliveryStop }
+    >();
+    for (const salesOrd of orders) {
+      const ordNumUpper = String(salesOrd.orderNumber || '').trim().toUpperCase();
+      if (!ordNumUpper) continue;
+      salesOrderCompletionByKey.set(ordNumUpper, {
+        completed: salesOrd.status === 'completed',
+        order: salesOrd,
+      });
+      if (Array.isArray(salesOrd.deliveryStops)) {
+        for (const stop of salesOrd.deliveryStops) {
+          const stopKey = String(
+            stop.stopOrderNumber || `${ordNumUpper}-D${stop.stopNumber || 1}`
+          )
+            .trim()
+            .toUpperCase();
+          if (stopKey) {
+            salesOrderCompletionByKey.set(stopKey, {
+              completed: stop.status === 'completed' || salesOrd.status === 'completed',
+              order: salesOrd,
+              stop,
+            });
+          }
+        }
+      }
+    }
+
+    // 3. Filter plan rows for selectedDate + activeDriver (covers OnlineDeliveryPlan + SalesDeliveryPlan)
+    const savedDateRows = allPlanRows.filter((r) => {
+      const orderKey = String(r.orderNumber || '').trim().toUpperCase();
+      const matchedPod = orderKey ? podByOrderKey.get(orderKey) : undefined;
+      const planDateIso = normalizeIsoDateFlexible(r.planDate);
+      const deliveredTodayViaPod = Boolean(
+        matchedPod &&
+          matchedPod.status === 'completed' &&
+          getPodRelevantDates(matchedPod).deliveredDateIso === selectedDate
+      );
+      if (planDateIso !== selectedDate && !deliveredTodayViaPod) return false;
+
+      const driverMatched =
+        matchesDriverToken(r.assignedDriver, activeDriver) ||
+        matchesPodToActiveDriver(matchedPod);
+      if (!driverMatched) return false;
+
+      // Allow standard dispatched truck rows, plus completed SalesDeliveryPlan / POD-completed rows even if assignedRoute was blank
+      if (isSavedTruckPlanRow(r)) return true;
+      if (r.deliveryStatus === 'completed' || matchedPod?.status === 'completed') return true;
+      return false;
+    });
 
     const { groupedOrders } = groupOnlineOrdersByPostalCode(savedDateRows, {
       planDateIso: selectedDate,
       skuRules,
     });
-
-    const podsForDate = podRecords.filter((p) => {
-      if (p.planDate && p.planDate !== selectedDate) return false;
-      return true;
-    });
-
-    const podByOrderKey = new Map<string, OnlineDeliveryPodRecord>();
-    for (const p of podsForDate) {
-      const k = String(p.orderNumber || '').trim().toUpperCase();
-      if (k && !podByOrderKey.has(k)) podByOrderKey.set(k, p);
-    }
 
     // Aggregate per route (assignedRoute)
     const routeBuckets = new Map<
@@ -596,12 +927,35 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       }
     >();
 
+    const getOrCreateBucket = (jobType: DriverDeliveryRowJobType, routeLabel: string) => {
+      const bucketKey = `${jobType}::${routeLabel}`;
+      let bucket = routeBuckets.get(bucketKey);
+      if (!bucket) {
+        bucket = {
+          routeLabel,
+          jobType,
+          qty350ml: 0,
+          qty600ml: 0,
+          qty1500ml: 0,
+          completedCount: 0,
+          totalPlannedCount: 0,
+        };
+        routeBuckets.set(bucketKey, bucket);
+      }
+      return bucket;
+    };
+
     let resolvedPlateFromData = activeDriver.vehiclePlate || '';
     const seenOrderNumbers = new Set<string>();
+    const seenParentSalesOrders = new Set<string>();
 
     for (const ord of groupedOrders) {
       const orderKey = String(ord.orderNumber || '').trim().toUpperCase();
-      if (orderKey) seenOrderNumbers.add(orderKey);
+      if (orderKey) {
+        seenOrderNumbers.add(orderKey);
+        const parentKey = stripSalesSplitOrStopSuffix(orderKey);
+        if (parentKey) seenParentSalesOrders.add(parentKey);
+      }
 
       const pod = podByOrderKey.get(orderKey);
       if (!resolvedPlateFromData && pod?.vehiclePlate) {
@@ -611,8 +965,8 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       const routeRaw = String(ord.assignedRoute || pod?.assignedRoute || '').trim();
       const salesSlot = parseSalesSlotTripId(routeRaw);
       const isSalesPreOrder =
-        String(ord.platform || '').trim() === SALES_PREORDER_PLATFORM ||
-        String(pod?.platform || '').trim() === SALES_PREORDER_PLATFORM ||
+        isSalesPreorderRow(ord) ||
+        isSalesPreorderPlatform(pod?.platform) ||
         salesSlot.roundName !== null;
 
       const jobType: DriverDeliveryRowJobType = isSalesPreOrder ? 'sales_preorder' : 'online';
@@ -628,24 +982,19 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
             : `ออนไลน์ (${routeRaw})`
           : 'ออนไลน์';
 
-      const bucketKey = `${jobType}::${routeLabel}`;
-      if (!routeBuckets.has(bucketKey)) {
-        routeBuckets.set(bucketKey, {
-          routeLabel,
-          jobType,
-          qty350ml: 0,
-          qty600ml: 0,
-          qty1500ml: 0,
-          completedCount: 0,
-          totalPlannedCount: 0,
-        });
-      }
-      const bucket = routeBuckets.get(bucketKey)!;
+      const bucket = getOrCreateBucket(jobType, routeLabel);
       if (ord.deliveryStatus !== 'cancelled') {
         bucket.totalPlannedCount += 1;
       }
 
-      const isDelivered = pod?.status === 'completed' || ord.deliveryStatus === 'completed';
+      const salesCompletion =
+        salesOrderCompletionByKey.get(orderKey) ||
+        salesOrderCompletionByKey.get(stripSalesSplitOrStopSuffix(orderKey));
+      const isDelivered =
+        pod?.status === 'completed' ||
+        ord.deliveryStatus === 'completed' ||
+        Boolean(isSalesPreOrder && salesCompletion?.completed);
+
       if (isDelivered) {
         bucket.completedCount += 1;
         const hasPodBreakdown =
@@ -658,24 +1007,48 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           bucket.qty600ml += Number(pod.qty600ml || 0);
           bucket.qty1500ml += Number(pod.qty1500ml || 0);
         } else {
-          const breakdown = computeOrderWaterBreakdown(ord);
-          bucket.qty350ml += breakdown.qty350ml;
-          bucket.qty600ml += breakdown.qty600ml;
-          bucket.qty1500ml += breakdown.qty1500ml;
+          const breakdown = computeOrderWaterBreakdown(ord, productSkuLookup, isSalesPreOrder);
+          if (breakdown.qty350ml + breakdown.qty600ml + breakdown.qty1500ml > 0) {
+            bucket.qty350ml += breakdown.qty350ml;
+            bucket.qty600ml += breakdown.qty600ml;
+            bucket.qty1500ml += breakdown.qty1500ml;
+          } else if (pod) {
+            const podFallback = computePodWaterBreakdownFallback(
+              pod,
+              allPlanRows,
+              orders,
+              products,
+              productSkuLookup
+            );
+            bucket.qty350ml += podFallback.qty350ml;
+            bucket.qty600ml += podFallback.qty600ml;
+            bucket.qty1500ml += podFallback.qty1500ml;
+          } else if (salesCompletion) {
+            const ordFallback = computeSalesItemsWaterBreakdown(
+              salesCompletion.stop ? salesCompletion.stop.items : salesCompletion.order.items,
+              salesCompletion.stop ? salesCompletion.stop.freebies : salesCompletion.order.freebies,
+              products,
+              productSkuLookup
+            );
+            bucket.qty350ml += ordFallback.qty350ml;
+            bucket.qty600ml += ordFallback.qty600ml;
+            bucket.qty1500ml += ordFallback.qty1500ml;
+          }
         }
       }
     }
 
-    // Also include completed POD records for this driver & date that might not be in current planRows
+    // 4. Also include completed POD records for this driver & date that were not in savedDateRows
     for (const pod of podsForDate) {
       if (pod.status !== 'completed') continue;
       const orderKey = String(pod.orderNumber || '').trim().toUpperCase();
       if (orderKey && seenOrderNumbers.has(orderKey)) continue;
-      if (
-        !matchesDriverToken(pod.driverName, activeDriver) &&
-        !matchesDriverToken(pod.vehiclePlate, activeDriver)
-      ) {
-        continue;
+      if (!matchesPodToActiveDriver(pod)) continue;
+
+      if (orderKey) {
+        seenOrderNumbers.add(orderKey);
+        const parentKey = stripSalesSplitOrStopSuffix(orderKey);
+        if (parentKey) seenParentSalesOrders.add(parentKey);
       }
       if (!resolvedPlateFromData && pod.vehiclePlate) {
         resolvedPlateFromData = pod.vehiclePlate.trim();
@@ -683,8 +1056,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       const routeRaw = String(pod.assignedRoute || '').trim();
       const salesSlot = parseSalesSlotTripId(routeRaw);
       const isSalesPreOrder =
-        String(pod.platform || '').trim() === SALES_PREORDER_PLATFORM ||
-        salesSlot.roundName !== null;
+        isSalesPreorderPlatform(pod.platform) || salesSlot.roundName !== null;
       const jobType: DriverDeliveryRowJobType = isSalesPreOrder ? 'sales_preorder' : 'online';
       const routeLabel = isSalesPreOrder
         ? salesSlot.roundName
@@ -698,24 +1070,122 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
             : `ออนไลน์ (${routeRaw})`
           : 'ออนไลน์';
 
-      const bucketKey = `${jobType}::${routeLabel}`;
-      if (!routeBuckets.has(bucketKey)) {
-        routeBuckets.set(bucketKey, {
-          routeLabel,
-          jobType,
-          qty350ml: 0,
-          qty600ml: 0,
-          qty1500ml: 0,
-          completedCount: 0,
-          totalPlannedCount: 0,
-        });
-      }
-      const bucket = routeBuckets.get(bucketKey)!;
+      const bucket = getOrCreateBucket(jobType, routeLabel);
       bucket.completedCount += 1;
       bucket.totalPlannedCount += 1;
-      bucket.qty350ml += Number(pod.qty350ml || 0);
-      bucket.qty600ml += Number(pod.qty600ml || 0);
-      bucket.qty1500ml += Number(pod.qty1500ml || 0);
+      const podBreakdown = computePodWaterBreakdownFallback(
+        pod,
+        allPlanRows,
+        orders,
+        products,
+        productSkuLookup
+      );
+      bucket.qty350ml += podBreakdown.qty350ml;
+      bucket.qty600ml += podBreakdown.qty600ml;
+      bucket.qty1500ml += podBreakdown.qty1500ml;
+    }
+
+    // 5. Fallback: Direct completed Sales Pre-Order orders (single-drop & multi-drop) assigned to this driver
+    //    that were completed directly in the Orders table without a matching planRow/POD for today
+    for (const salesOrd of orders) {
+      if (salesOrd.status === 'cancelled') continue;
+      const ordNumUpper = String(salesOrd.orderNumber || '').trim().toUpperCase();
+      if (!ordNumUpper) continue;
+
+      const isMotocycle =
+        salesOrd.salesChannel === 'motorcycle' || isSalesMotocycleOrderNumber(salesOrd.orderNumber);
+      const jobType: DriverDeliveryRowJobType = isMotocycle ? 'online' : 'sales_preorder';
+
+      const hasMultiDrop =
+        salesOrd.deliveryMode === 'multi_drop' &&
+        Array.isArray(salesOrd.deliveryStops) &&
+        salesOrd.deliveryStops.length >= 2;
+
+      if (hasMultiDrop && salesOrd.deliveryStops) {
+        for (const stop of salesOrd.deliveryStops) {
+          if (stop.status !== 'completed' && salesOrd.status !== 'completed') continue;
+          const stopKey = String(
+            stop.stopOrderNumber || `${ordNumUpper}-D${stop.stopNumber || 1}`
+          )
+            .trim()
+            .toUpperCase();
+          if (seenOrderNumbers.has(stopKey)) continue;
+
+          const stopDriver = stop.deliveryDriverName || salesOrd.deliveryDriverName || '';
+          const stopVehicle = stop.deliveryVehicle || salesOrd.deliveryVehicle || '';
+          const driverMatch =
+            (currentUser.id && salesOrd.deliveryDriverId === currentUser.id) ||
+            matchesDriverToken(stopDriver, activeDriver) ||
+            matchesDriverToken(stopVehicle, activeDriver);
+          if (!driverMatch) continue;
+
+          const stopDateIso =
+            normalizeIsoDateFlexible(stop.deliveryPlanDate) ||
+            normalizeIsoDateFlexible(salesOrd.deliveredAt) ||
+            normalizeIsoDateFlexible(stop.requestedDeliveryDate) ||
+            normalizeIsoDateFlexible(salesOrd.deliveryPlanDate);
+          if (stopDateIso !== selectedDate) continue;
+
+          seenOrderNumbers.add(stopKey);
+          const salesSlot = parseSalesSlotTripId(stopVehicle);
+          const routeLabel =
+            jobType === 'sales_preorder'
+              ? salesSlot.roundName
+                ? `เซลล์ Pre-Order (${salesSlot.roundName})`
+                : 'เซลล์ Pre-Order'
+              : 'ออนไลน์';
+          const bucket = getOrCreateBucket(jobType, routeLabel);
+          bucket.completedCount += 1;
+          bucket.totalPlannedCount += 1;
+          const wb = computeSalesItemsWaterBreakdown(
+            stop.items,
+            stop.freebies,
+            products,
+            productSkuLookup
+          );
+          bucket.qty350ml += wb.qty350ml;
+          bucket.qty600ml += wb.qty600ml;
+          bucket.qty1500ml += wb.qty1500ml;
+        }
+        continue;
+      }
+
+      if (salesOrd.status !== 'completed') continue;
+      if (seenOrderNumbers.has(ordNumUpper) || seenParentSalesOrders.has(ordNumUpper)) continue;
+
+      const driverMatch =
+        (currentUser.id && salesOrd.deliveryDriverId === currentUser.id) ||
+        matchesDriverToken(salesOrd.deliveryDriverName, activeDriver) ||
+        matchesDriverToken(salesOrd.deliveryVehicle, activeDriver);
+      if (!driverMatch) continue;
+
+      const ordDateIso =
+        normalizeIsoDateFlexible(salesOrd.deliveredAt) ||
+        normalizeIsoDateFlexible(salesOrd.deliveryPlanDate) ||
+        normalizeIsoDateFlexible(salesOrd.requestedDeliveryDate);
+      if (ordDateIso !== selectedDate) continue;
+
+      seenOrderNumbers.add(ordNumUpper);
+      seenParentSalesOrders.add(ordNumUpper);
+      const salesSlot = parseSalesSlotTripId(salesOrd.deliveryVehicle);
+      const routeLabel =
+        jobType === 'sales_preorder'
+          ? salesSlot.roundName
+            ? `เซลล์ Pre-Order (${salesSlot.roundName})`
+            : 'เซลล์ Pre-Order'
+          : 'ออนไลน์';
+      const bucket = getOrCreateBucket(jobType, routeLabel);
+      bucket.completedCount += 1;
+      bucket.totalPlannedCount += 1;
+      const wb = computeSalesItemsWaterBreakdown(
+        salesOrd.items,
+        salesOrd.freebies,
+        products,
+        productSkuLookup
+      );
+      bucket.qty350ml += wb.qty350ml;
+      bucket.qty600ml += wb.qty600ml;
+      bucket.qty1500ml += wb.qty1500ml;
     }
 
     const bucketList = Array.from(routeBuckets.values()).slice(0, MAX_DELIVERY_ROWS);
@@ -736,6 +1206,10 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
     const totalCompletedOrders = bucketList.reduce((s, b) => s + b.completedCount, 0);
     const totalPlannedOrders = bucketList.reduce((s, b) => s + b.totalPlannedCount, 0);
+    const totalDeliveredPacks = autoRows.reduce(
+      (s, r) => s + Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0),
+      0
+    );
 
     return {
       rows: autoRows,
@@ -743,8 +1217,19 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       resolvedPlate: resolvedPlateFromData,
       totalCompletedOrders,
       totalPlannedOrders,
+      totalDeliveredPacks,
     };
-  }, [allPlanRows, podRecords, selectedDate, activeDriver, matchesDriverToken]);
+  }, [
+    allPlanRows,
+    podRecords,
+    orders,
+    products,
+    productSkuLookup,
+    selectedDate,
+    activeDriver,
+    currentUser.id,
+    matchesDriverToken,
+  ]);
 
   // Existing saved log for (selectedDate, activeDriver)
   const existingSavedLog = useMemo(() => {
@@ -761,20 +1246,117 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
     );
   }, [savedLogs, selectedDate, activeDriver, matchesDriverToken]);
 
+  const savedLogNeedsAutoHydration = useMemo(() => {
+    if (!existingSavedLog) return true;
+    const savedRows = Array.isArray(existingSavedLog.deliveryRows) ? existingSavedLog.deliveryRows : [];
+    if (savedRows.length === 0) return true;
+    const savedTotalPacks = savedRows.reduce(
+      (sum, r) => sum + Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0),
+      0
+    );
+    // Logs auto-created by start/end mileage popup have 0 packs — auto-hydrate with delivered rows while preserving mileage
+    if (savedTotalPacks === 0 && autoDeliveryStats.totalDeliveredPacks > 0) return true;
+    // If driver already had saved Online rows but subsequently completed Sales Pre-Order trips not yet in savedRows
+    const savedHasPreOrderPacks = savedRows.some(
+      (r) =>
+        inferDeliveryRowJobType(r) === 'sales_preorder' &&
+        Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) > 0
+    );
+    const autoHasPreOrderPacks = autoDeliveryStats.rows.some(
+      (r) =>
+        r.jobType === 'sales_preorder' &&
+        Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) > 0
+    );
+    if (!savedHasPreOrderPacks && autoHasPreOrderPacks) return true;
+    return false;
+  }, [existingSavedLog, autoDeliveryStats.totalDeliveredPacks, autoDeliveryStats.rows]);
+
   const buildInitialFormState = useCallback((): ExpenseFormState => {
     const targetLogId =
       existingSavedLog?.logId ||
       buildLogId(selectedDate, activeDriver.driverUsername || activeDriver.driverName);
 
     if (existingSavedLog) {
-      const rows =
+      const savedRows: DriverDailyDeliveryRow[] =
         existingSavedLog.deliveryRows && existingSavedLog.deliveryRows.length > 0
           ? existingSavedLog.deliveryRows.slice(0, MAX_DELIVERY_ROWS).map((r, i) => ({
               ...r,
               rowNo: i + 1,
               jobType: inferDeliveryRowJobType(r),
             }))
-          : autoDeliveryStats.rows;
+          : [];
+
+      const savedTotalPacks = savedRows.reduce(
+        (sum, r) => sum + Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0),
+        0
+      );
+
+      let rows: DriverDailyDeliveryRow[];
+      if (savedRows.length === 0) {
+        rows = autoDeliveryStats.rows;
+      } else if (savedTotalPacks === 0 && autoDeliveryStats.hasAssignedRoutes) {
+        // Preserve recorded start/end mileage & docNo from mileage-seeded skeleton rows while populating auto routes & packs
+        const mergedAuto = autoDeliveryStats.rows.map((autoRow, idx) => {
+          const existing = savedRows[idx];
+          return {
+            ...autoRow,
+            rowNo: idx + 1,
+            startMileage: existing?.startMileage || '',
+            endMileage: existing?.endMileage || '',
+            docNo: existing?.docNo || '',
+          };
+        });
+        const extraManual = savedRows
+          .slice(mergedAuto.length)
+          .filter(
+            (r) =>
+              r.customerRoute.trim() ||
+              r.startMileage.trim() ||
+              r.endMileage.trim() ||
+              r.docNo.trim()
+          );
+        rows = [...mergedAuto, ...extraManual]
+          .slice(0, MAX_DELIVERY_ROWS)
+          .map((r, i) => ({ ...r, rowNo: i + 1 }));
+      } else {
+        // Keep saved rows intact; if newly completed Sales Pre-Order rows aren't present yet, append or fill empty placeholder rows
+        const savedHasPreOrderPacks = savedRows.some(
+          (r) =>
+            inferDeliveryRowJobType(r) === 'sales_preorder' &&
+            Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) > 0
+        );
+        const autoPreOrderRows = autoDeliveryStats.rows.filter(
+          (r) =>
+            r.jobType === 'sales_preorder' &&
+            Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) > 0
+        );
+        if (!savedHasPreOrderPacks && autoPreOrderRows.length > 0) {
+          const nextRows = [...savedRows];
+          for (const poRow of autoPreOrderRows) {
+            const emptyPreOrderIdx = nextRows.findIndex(
+              (r) =>
+                inferDeliveryRowJobType(r) === 'sales_preorder' &&
+                Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) === 0
+            );
+            if (emptyPreOrderIdx >= 0) {
+              const prevRow = nextRows[emptyPreOrderIdx];
+              nextRows[emptyPreOrderIdx] = {
+                ...poRow,
+                rowNo: emptyPreOrderIdx + 1,
+                startMileage: prevRow.startMileage || '',
+                endMileage: prevRow.endMileage || '',
+                docNo: prevRow.docNo || '',
+                customerRoute: prevRow.customerRoute.trim() || poRow.customerRoute,
+              };
+            } else if (nextRows.length < MAX_DELIVERY_ROWS) {
+              nextRows.push({ ...poRow, rowNo: nextRows.length + 1 });
+            }
+          }
+          rows = nextRows.slice(0, MAX_DELIVERY_ROWS).map((r, i) => ({ ...r, rowNo: i + 1 }));
+        } else {
+          rows = savedRows;
+        }
+      }
 
       return {
         logId: targetLogId,
@@ -860,8 +1442,9 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
   // Sync form state whenever selectedDate, activeDriver, or loaded remote data changes
   // (only if user hasn't started typing unsaved edits on the exact same scope)
+  const autoRowsDigest = `${autoDeliveryStats.totalCompletedOrders}-${autoDeliveryStats.totalDeliveredPacks}-${autoDeliveryStats.rows.length}-${autoDeliveryStats.resolvedPlate}`;
   const formScopeSignature = `${selectedDate}::${activeDriver.key}::${existingSavedLog?.updatedAt || 'new'}::${
-    existingSavedLog ? 'saved' : `${autoDeliveryStats.totalCompletedOrders}-${autoDeliveryStats.rows.length}-${autoDeliveryStats.resolvedPlate}`
+    savedLogNeedsAutoHydration ? `auto:${autoRowsDigest}` : 'saved'
   }`;
 
   const [appliedScopeSig, setAppliedScopeSig] = useState<string>('');
@@ -906,7 +1489,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
     onShowToast?.(
       'success',
       'อัปเดตสายวิ่งและยอดแพ็คส่งจริงแล้ว',
-      `ดึงข้อมูลส่งสำเร็จ ${autoDeliveryStats.totalCompletedOrders} ออเดอร์ ของวันที่ ${formatThaiShortDate(selectedDate)}`
+      `ดึงข้อมูลส่งสำเร็จ ${autoDeliveryStats.totalCompletedOrders} ออเดอร์ รวม ${autoDeliveryStats.totalDeliveredPacks.toLocaleString('th-TH')} แพ็ค ของวันที่ ${formatThaiShortDate(selectedDate)}`
     );
   };
 

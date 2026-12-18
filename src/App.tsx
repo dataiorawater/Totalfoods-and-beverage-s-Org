@@ -7006,6 +7006,8 @@ export default function App() {
               roleList={roleList}
               fleetVehicles={fleetVehicles}
               staffList={staffList}
+              orders={orders}
+              products={products}
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
