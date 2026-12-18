@@ -117,6 +117,27 @@ function parseNumericInput(raw: string): number {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
+const NO_HELPER_LABEL_SET = new Set(['-', 'ไม่มี', 'ไม่มีเด็กรถ', 'ไม่มีเด็กติดรถ']);
+
+function normalizeStoredHelperName(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || NO_HELPER_LABEL_SET.has(trimmed)) return '';
+  return trimmed;
+}
+
+function isHelperRoleOrPositionText(raw?: string | null): boolean {
+  const text = String(raw || '').trim().toLowerCase();
+  if (!text) return false;
+  return (
+    text.includes('เด็กติดรถ') ||
+    text.includes('เด็กรถ') ||
+    text.includes('ติดรถ') ||
+    text.includes('helper') ||
+    text.includes('ผู้ช่วยคนขับ') ||
+    text.includes('ผู้ช่วยส่ง')
+  );
+}
+
 function computeOrderWaterBreakdown(order: OnlineGroupedOrder): {
   qty350ml: number;
   qty600ml: number;
@@ -705,7 +726,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
         vehiclePlate: existingSavedLog.vehiclePlate || autoDeliveryStats.resolvedPlate || activeDriver.vehiclePlate || '',
         driverName: lockedDriverName,
         driverUsername: lockedDriverUsername,
-        helperName: existingSavedLog.helperName || '',
+        helperName: normalizeStoredHelperName(existingSavedLog.helperName),
         deliveryRows: rows,
         cashAdvance: existingSavedLog.cashAdvance ? String(existingSavedLog.cashAdvance) : '',
         fuelCost: existingSavedLog.fuelCost ? String(existingSavedLog.fuelCost) : '',
@@ -736,6 +757,47 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       otherExpense: '',
     };
   }, [existingSavedLog, selectedDate, activeDriver, autoDeliveryStats, lockedDriverName, lockedDriverUsername]);
+
+  // Build dropdown options for staff whose role or position is "เด็กติดรถ"
+  const helperStaffOptions = useMemo(() => {
+    const roleById = new Map<string, RoleDefinition>();
+    for (const r of roleList || []) {
+      const idKey = String(r.id || '').trim().toLowerCase();
+      if (idKey) roleById.set(idKey, r);
+    }
+
+    const seenNames = new Set<string>();
+    const options: { id: string; name: string }[] = [];
+
+    for (const staff of staffList || []) {
+      if (staff.status === 'inactive') continue;
+      const cleanName = String(staff.name || '').trim();
+      if (!cleanName) continue;
+
+      const roleIds = [
+        String(staff.role || '').trim(),
+        ...(Array.isArray(staff.secondaryRoles) ? staff.secondaryRoles.map((r) => String(r || '').trim()) : []),
+      ].filter(Boolean);
+
+      const candidates: string[] = [String(staff.position || '').trim()];
+      for (const rid of roleIds) {
+        candidates.push(rid);
+        const matchedRole = roleById.get(rid.toLowerCase());
+        if (matchedRole) {
+          candidates.push(matchedRole.id, matchedRole.name);
+        }
+      }
+
+      if (!candidates.some((c) => isHelperRoleOrPositionText(c))) continue;
+
+      const dedupKey = normalizeMatchToken(cleanName) || cleanName.toLowerCase();
+      if (seenNames.has(dedupKey)) continue;
+      seenNames.add(dedupKey);
+      options.push({ id: staff.id || cleanName, name: cleanName });
+    }
+
+    return options.sort((a, b) => a.name.localeCompare(b.name, 'th'));
+  }, [staffList, roleList]);
 
   const [formState, setFormState] = useState<ExpenseFormState>(() => buildInitialFormState());
   const [hasUnsavedEdits, setHasUnsavedEdits] = useState<boolean>(false);
@@ -1355,7 +1417,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                   1. ข้อมูลรถและผู้ปฏิบัติงาน
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  ดึงหมายเลขทะเบียนรถและชื่อพนักงานขับรถจากฐานข้อมูลอัตโนมัติ กรอกชื่อเด็กติดรถเพิ่มเติมได้
+                  ดึงหมายเลขทะเบียนรถและชื่อพนักงานขับรถจากฐานข้อมูลอัตโนมัติ และเลือกชื่อเด็กติดรถได้จากรายชื่อพนักงาน
                 </p>
               </div>
             </div>
@@ -1393,15 +1455,34 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  เด็กติดรถ (กรอกเพิ่มเติม)
+                  เด็กติดรถ
                 </label>
-                <input
-                  type="text"
-                  value={formState.helperName}
+                <select
+                  value={normalizeStoredHelperName(formState.helperName)}
                   onChange={(e) => updateFormField('helperName', e.target.value)}
-                  placeholder="ระบุชื่อเด็กติดรถ (ถ้ามี)"
-                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-                />
+                  className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 cursor-pointer"
+                >
+                  <option value="">ไม่มีเด็กรถ</option>
+                  {helperStaffOptions.map((helper) => (
+                    <option key={helper.id} value={helper.name}>
+                      {helper.name}
+                    </option>
+                  ))}
+                  {(() => {
+                    const currentHelper = normalizeStoredHelperName(formState.helperName);
+                    if (
+                      currentHelper &&
+                      !helperStaffOptions.some((h) => h.name === currentHelper)
+                    ) {
+                      return (
+                        <option value={currentHelper}>
+                          {currentHelper} (บันทึกเดิม)
+                        </option>
+                      );
+                    }
+                    return null;
+                  })()}
+                </select>
               </div>
 
               <div>

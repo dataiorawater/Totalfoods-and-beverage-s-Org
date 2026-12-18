@@ -320,7 +320,7 @@ export function buildCompanyTravelerDirectory(params: {
   const helpersMap = new Map<string, { name: string; tokens: Set<string> }>();
   const addHelperCandidate = (rawName?: string) => {
     const name = String(rawName || '').trim();
-    if (!name || name === '-' || name === 'ไม่มี') return;
+    if (!name || name === '-' || name === 'ไม่มี' || name === 'ไม่มีเด็กรถ' || name === 'ไม่มีเด็กติดรถ') return;
     // Support multiple helpers separated by comma or slash
     const parts = name.split(/[,/]/).map((p) => p.trim()).filter(Boolean);
     for (const part of parts) {
@@ -341,11 +341,15 @@ export function buildCompanyTravelerDirectory(params: {
   }
   for (const u of staffList) {
     const roleLower = String(u.role || '').toLowerCase();
+    const posLower = String(u.position || '').toLowerCase();
     const nameLower = String(u.name || '').toLowerCase();
     if (
       roleLower.includes('helper') ||
       roleLower.includes('เด็กรถ') ||
       roleLower.includes('ติดรถ') ||
+      posLower.includes('helper') ||
+      posLower.includes('เด็กรถ') ||
+      posLower.includes('ติดรถ') ||
       nameLower.includes('เด็กรถ')
     ) {
       addHelperCandidate(u.name);
@@ -1119,7 +1123,13 @@ export function calculateCompanyTripLedger(params: {
           ? Boolean(override.hasHelperOverride)
           : travelerRole === 'helper'
             ? true
-            : Boolean(rawHelperName && rawHelperName !== '-' && rawHelperName !== 'ไม่มี');
+            : Boolean(
+                rawHelperName &&
+                  rawHelperName !== '-' &&
+                  rawHelperName !== 'ไม่มี' &&
+                  rawHelperName !== 'ไม่มีเด็กรถ' &&
+                  rawHelperName !== 'ไม่มีเด็กติดรถ'
+              );
 
       // Col 15, 16, 17: ค่าแรงคนขับ, ค่าแรงเด็กรถ, ต้นทุนรถ
       const driverWage = round2(config.driverDailyWage);
