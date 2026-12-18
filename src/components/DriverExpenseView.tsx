@@ -913,11 +913,13 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       skuRules,
     });
 
-    // Aggregate per route (assignedRoute)
+    // Aggregate per route / Pre-Order trip
     const routeBuckets = new Map<
       string,
       {
         routeLabel: string;
+        storeNames: string[];
+        billNumbers: string[];
         jobType: DriverDeliveryRowJobType;
         qty350ml: number;
         qty600ml: number;
@@ -927,12 +929,50 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       }
     >();
 
-    const getOrCreateBucket = (jobType: DriverDeliveryRowJobType, routeLabel: string) => {
-      const bucketKey = `${jobType}::${routeLabel}`;
+    const pickStoreName = (...candidates: Array<string | undefined | null>): string => {
+      const cleaned = candidates.map((c) => String(c || '').trim()).filter(Boolean);
+      const meaningful = cleaned.find((c) => c !== 'ลูกค้า' && c !== '-');
+      return meaningful || cleaned[0] || '';
+    };
+
+    const resolveBillNumber = (
+      orderKey: string,
+      directBill?: string | null,
+      salesMatch?: { order: Order; stop?: OrderDeliveryStop }
+    ): string => {
+      const fromSales = String(salesMatch?.order?.billNumber || '').trim();
+      if (fromSales) return fromSales;
+      const fromDirect = String(directBill || '').trim();
+      if (fromDirect) return fromDirect;
+      if (orderKey) {
+        const parentKey = stripSalesSplitOrStopSuffix(orderKey);
+        const matchedPlan = allPlanRows.find((r) => {
+          if (!String(r.billNumber || '').trim()) return false;
+          const rKey = String(r.orderNumber || '').trim().toUpperCase();
+          return rKey === orderKey || (parentKey && stripSalesSplitOrStopSuffix(rKey) === parentKey);
+        });
+        if (matchedPlan?.billNumber) return String(matchedPlan.billNumber).trim();
+      }
+      return '';
+    };
+
+    const appendUniqueText = (list: string[], value?: string | null) => {
+      const v = String(value || '').trim();
+      if (v && !list.includes(v)) list.push(v);
+    };
+
+    const getOrCreateBucket = (
+      jobType: DriverDeliveryRowJobType,
+      bucketId: string,
+      routeLabel: string
+    ) => {
+      const bucketKey = `${jobType}::${bucketId}`;
       let bucket = routeBuckets.get(bucketKey);
       if (!bucket) {
         bucket = {
           routeLabel,
+          storeNames: [],
+          billNumbers: [],
           jobType,
           qty350ml: 0,
           qty600ml: 0,
@@ -969,27 +1009,51 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
         isSalesPreorderPlatform(pod?.platform) ||
         salesSlot.roundName !== null;
 
+      const salesCompletion =
+        salesOrderCompletionByKey.get(orderKey) ||
+        salesOrderCompletionByKey.get(stripSalesSplitOrStopSuffix(orderKey));
+
       const jobType: DriverDeliveryRowJobType = isSalesPreOrder ? 'sales_preorder' : 'online';
+      const storeName = isSalesPreOrder
+        ? pickStoreName(
+            salesCompletion?.stop?.recipientName,
+            salesCompletion?.order?.customerName,
+            ord.recipientName,
+            pod?.recipientName
+          )
+        : '';
+      const billNo = isSalesPreOrder
+        ? resolveBillNumber(orderKey, ord.billNumber, salesCompletion)
+        : '';
+
       const routeLabel = isSalesPreOrder
-        ? salesSlot.roundName
-          ? `เซลล์ Pre-Order (${salesSlot.roundName})`
-          : routeRaw
-            ? `เซลล์ Pre-Order (${routeRaw})`
-            : 'เซลล์ Pre-Order'
+        ? storeName ||
+          (salesSlot.roundName
+            ? `เซลล์ Pre-Order (${salesSlot.roundName})`
+            : routeRaw
+              ? `เซลล์ Pre-Order (${routeRaw})`
+              : 'เซลล์ Pre-Order')
         : routeRaw
           ? routeRaw.startsWith('ออนไลน์')
             ? routeRaw
             : `ออนไลน์ (${routeRaw})`
           : 'ออนไลน์';
 
-      const bucket = getOrCreateBucket(jobType, routeLabel);
+      const bucketId = isSalesPreOrder
+        ? salesSlot.roundName
+          ? `round::${salesSlot.roundName}`
+          : `order::${orderKey || storeName || routeLabel}`
+        : routeLabel;
+
+      const bucket = getOrCreateBucket(jobType, bucketId, routeLabel);
+      if (isSalesPreOrder) {
+        appendUniqueText(bucket.storeNames, storeName);
+        appendUniqueText(bucket.billNumbers, billNo);
+      }
       if (ord.deliveryStatus !== 'cancelled') {
         bucket.totalPlannedCount += 1;
       }
 
-      const salesCompletion =
-        salesOrderCompletionByKey.get(orderKey) ||
-        salesOrderCompletionByKey.get(stripSalesSplitOrStopSuffix(orderKey));
       const isDelivered =
         pod?.status === 'completed' ||
         ord.deliveryStatus === 'completed' ||
@@ -1058,19 +1122,45 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       const isSalesPreOrder =
         isSalesPreorderPlatform(pod.platform) || salesSlot.roundName !== null;
       const jobType: DriverDeliveryRowJobType = isSalesPreOrder ? 'sales_preorder' : 'online';
+      const salesCompletion = orderKey
+        ? salesOrderCompletionByKey.get(orderKey) ||
+          salesOrderCompletionByKey.get(stripSalesSplitOrStopSuffix(orderKey))
+        : undefined;
+      const storeName = isSalesPreOrder
+        ? pickStoreName(
+            salesCompletion?.stop?.recipientName,
+            salesCompletion?.order?.customerName,
+            pod.recipientName
+          )
+        : '';
+      const billNo = isSalesPreOrder
+        ? resolveBillNumber(orderKey, undefined, salesCompletion)
+        : '';
+
       const routeLabel = isSalesPreOrder
-        ? salesSlot.roundName
-          ? `เซลล์ Pre-Order (${salesSlot.roundName})`
-          : routeRaw
-            ? `เซลล์ Pre-Order (${routeRaw})`
-            : 'เซลล์ Pre-Order'
+        ? storeName ||
+          (salesSlot.roundName
+            ? `เซลล์ Pre-Order (${salesSlot.roundName})`
+            : routeRaw
+              ? `เซลล์ Pre-Order (${routeRaw})`
+              : 'เซลล์ Pre-Order')
         : routeRaw
           ? routeRaw.startsWith('ออนไลน์')
             ? routeRaw
             : `ออนไลน์ (${routeRaw})`
           : 'ออนไลน์';
 
-      const bucket = getOrCreateBucket(jobType, routeLabel);
+      const bucketId = isSalesPreOrder
+        ? salesSlot.roundName
+          ? `round::${salesSlot.roundName}`
+          : `order::${orderKey || storeName || routeLabel}`
+        : routeLabel;
+
+      const bucket = getOrCreateBucket(jobType, bucketId, routeLabel);
+      if (isSalesPreOrder) {
+        appendUniqueText(bucket.storeNames, storeName);
+        appendUniqueText(bucket.billNumbers, billNo);
+      }
       bucket.completedCount += 1;
       bucket.totalPlannedCount += 1;
       const podBreakdown = computePodWaterBreakdownFallback(
@@ -1128,13 +1218,30 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
           seenOrderNumbers.add(stopKey);
           const salesSlot = parseSalesSlotTripId(stopVehicle);
+          const storeName =
+            jobType === 'sales_preorder'
+              ? pickStoreName(stop.recipientName, salesOrd.customerName)
+              : '';
+          const billNo =
+            jobType === 'sales_preorder' ? String(salesOrd.billNumber || '').trim() : '';
           const routeLabel =
             jobType === 'sales_preorder'
-              ? salesSlot.roundName
-                ? `เซลล์ Pre-Order (${salesSlot.roundName})`
-                : 'เซลล์ Pre-Order'
+              ? storeName ||
+                (salesSlot.roundName
+                  ? `เซลล์ Pre-Order (${salesSlot.roundName})`
+                  : 'เซลล์ Pre-Order')
               : 'ออนไลน์';
-          const bucket = getOrCreateBucket(jobType, routeLabel);
+          const bucketId =
+            jobType === 'sales_preorder'
+              ? salesSlot.roundName
+                ? `round::${salesSlot.roundName}`
+                : `order::${stopKey}`
+              : routeLabel;
+          const bucket = getOrCreateBucket(jobType, bucketId, routeLabel);
+          if (jobType === 'sales_preorder') {
+            appendUniqueText(bucket.storeNames, storeName);
+            appendUniqueText(bucket.billNumbers, billNo);
+          }
           bucket.completedCount += 1;
           bucket.totalPlannedCount += 1;
           const wb = computeSalesItemsWaterBreakdown(
@@ -1168,13 +1275,28 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       seenOrderNumbers.add(ordNumUpper);
       seenParentSalesOrders.add(ordNumUpper);
       const salesSlot = parseSalesSlotTripId(salesOrd.deliveryVehicle);
+      const storeName =
+        jobType === 'sales_preorder' ? pickStoreName(salesOrd.customerName) : '';
+      const billNo =
+        jobType === 'sales_preorder' ? String(salesOrd.billNumber || '').trim() : '';
       const routeLabel =
         jobType === 'sales_preorder'
-          ? salesSlot.roundName
-            ? `เซลล์ Pre-Order (${salesSlot.roundName})`
-            : 'เซลล์ Pre-Order'
+          ? storeName ||
+            (salesSlot.roundName
+              ? `เซลล์ Pre-Order (${salesSlot.roundName})`
+              : 'เซลล์ Pre-Order')
           : 'ออนไลน์';
-      const bucket = getOrCreateBucket(jobType, routeLabel);
+      const bucketId =
+        jobType === 'sales_preorder'
+          ? salesSlot.roundName
+            ? `round::${salesSlot.roundName}`
+            : `order::${ordNumUpper}`
+          : routeLabel;
+      const bucket = getOrCreateBucket(jobType, bucketId, routeLabel);
+      if (jobType === 'sales_preorder') {
+        appendUniqueText(bucket.storeNames, storeName);
+        appendUniqueText(bucket.billNumbers, billNo);
+      }
       bucket.completedCount += 1;
       bucket.totalPlannedCount += 1;
       const wb = computeSalesItemsWaterBreakdown(
@@ -1195,8 +1317,11 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
             rowNo: idx + 1,
             startMileage: '',
             endMileage: '',
-            docNo: '',
-            customerRoute: b.routeLabel,
+            docNo: b.jobType === 'sales_preorder' ? b.billNumbers.join(', ') : '',
+            customerRoute:
+              b.jobType === 'sales_preorder' && b.storeNames.length > 0
+                ? b.storeNames.join(', ')
+                : b.routeLabel,
             qty350ml: b.qty350ml,
             qty600ml: b.qty600ml,
             qty1500ml: b.qty1500ml,
@@ -1268,6 +1393,26 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
         Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) > 0
     );
     if (!savedHasPreOrderPacks && autoHasPreOrderPacks) return true;
+    // If a saved Pre-Order row still has the legacy generic label or empty docNo while auto rows have real store name / bill number
+    const hasUpgradeablePreOrderRow = savedRows.some((r) => {
+      if (inferDeliveryRowJobType(r) !== 'sales_preorder') return false;
+      const isGenericLabel = String(r.customerRoute || '').trim().startsWith('เซลล์ Pre-Order');
+      const isMissingBill = !String(r.docNo || '').trim();
+      return (
+        (isGenericLabel &&
+          autoDeliveryStats.rows.some(
+            (ar) =>
+              ar.jobType === 'sales_preorder' &&
+              ar.customerRoute.trim() &&
+              !ar.customerRoute.trim().startsWith('เซลล์ Pre-Order')
+          )) ||
+        (isMissingBill &&
+          autoDeliveryStats.rows.some(
+            (ar) => ar.jobType === 'sales_preorder' && Boolean(String(ar.docNo || '').trim())
+          ))
+      );
+    });
+    if (hasUpgradeablePreOrderRow) return true;
     return false;
   }, [existingSavedLog, autoDeliveryStats.totalDeliveredPacks, autoDeliveryStats.rows]);
 
@@ -1295,7 +1440,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       if (savedRows.length === 0) {
         rows = autoDeliveryStats.rows;
       } else if (savedTotalPacks === 0 && autoDeliveryStats.hasAssignedRoutes) {
-        // Preserve recorded start/end mileage & docNo from mileage-seeded skeleton rows while populating auto routes & packs
+        // Preserve recorded start/end mileage & manual docNo from mileage-seeded skeleton rows while populating auto routes, store names, bill numbers & packs
         const mergedAuto = autoDeliveryStats.rows.map((autoRow, idx) => {
           const existing = savedRows[idx];
           return {
@@ -1303,7 +1448,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
             rowNo: idx + 1,
             startMileage: existing?.startMileage || '',
             endMileage: existing?.endMileage || '',
-            docNo: existing?.docNo || '',
+            docNo: existing?.docNo?.trim() || autoRow.docNo || '',
           };
         });
         const extraManual = savedRows
@@ -1319,20 +1464,22 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           .slice(0, MAX_DELIVERY_ROWS)
           .map((r, i) => ({ ...r, rowNo: i + 1 }));
       } else {
-        // Keep saved rows intact; if newly completed Sales Pre-Order rows aren't present yet, append or fill empty placeholder rows
+        // Keep saved rows intact; hydrate missing Pre-Order rows or upgrade legacy generic labels / missing bill numbers
         const savedHasPreOrderPacks = savedRows.some(
           (r) =>
             inferDeliveryRowJobType(r) === 'sales_preorder' &&
             Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) > 0
         );
         const autoPreOrderRows = autoDeliveryStats.rows.filter(
+          (r) => r.jobType === 'sales_preorder'
+        );
+        const autoPreOrderWithPacks = autoPreOrderRows.filter(
           (r) =>
-            r.jobType === 'sales_preorder' &&
             Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) > 0
         );
-        if (!savedHasPreOrderPacks && autoPreOrderRows.length > 0) {
+        if (!savedHasPreOrderPacks && autoPreOrderWithPacks.length > 0) {
           const nextRows = [...savedRows];
-          for (const poRow of autoPreOrderRows) {
+          for (const poRow of autoPreOrderWithPacks) {
             const emptyPreOrderIdx = nextRows.findIndex(
               (r) =>
                 inferDeliveryRowJobType(r) === 'sales_preorder' &&
@@ -1340,19 +1487,41 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
             );
             if (emptyPreOrderIdx >= 0) {
               const prevRow = nextRows[emptyPreOrderIdx];
+              const prevRouteClean = prevRow.customerRoute.trim();
               nextRows[emptyPreOrderIdx] = {
                 ...poRow,
                 rowNo: emptyPreOrderIdx + 1,
                 startMileage: prevRow.startMileage || '',
                 endMileage: prevRow.endMileage || '',
-                docNo: prevRow.docNo || '',
-                customerRoute: prevRow.customerRoute.trim() || poRow.customerRoute,
+                docNo: prevRow.docNo?.trim() || poRow.docNo || '',
+                customerRoute:
+                  prevRouteClean && !prevRouteClean.startsWith('เซลล์ Pre-Order')
+                    ? prevRouteClean
+                    : poRow.customerRoute,
               };
             } else if (nextRows.length < MAX_DELIVERY_ROWS) {
               nextRows.push({ ...poRow, rowNo: nextRows.length + 1 });
             }
           }
           rows = nextRows.slice(0, MAX_DELIVERY_ROWS).map((r, i) => ({ ...r, rowNo: i + 1 }));
+        } else if (autoPreOrderRows.length > 0) {
+          let poCursor = 0;
+          rows = savedRows.map((r) => {
+            if (inferDeliveryRowJobType(r) !== 'sales_preorder') return r;
+            const autoMatch = autoPreOrderRows[poCursor++];
+            if (!autoMatch) return r;
+            const curRoute = String(r.customerRoute || '').trim();
+            const curDoc = String(r.docNo || '').trim();
+            const nextRoute =
+              (!curRoute || curRoute.startsWith('เซลล์ Pre-Order')) &&
+              autoMatch.customerRoute.trim() &&
+              !autoMatch.customerRoute.trim().startsWith('เซลล์ Pre-Order')
+                ? autoMatch.customerRoute.trim()
+                : r.customerRoute;
+            const nextDoc = !curDoc && autoMatch.docNo ? autoMatch.docNo : r.docNo;
+            if (nextRoute === r.customerRoute && nextDoc === r.docNo) return r;
+            return { ...r, customerRoute: nextRoute, docNo: nextDoc };
+          });
         } else {
           rows = savedRows;
         }
@@ -1442,7 +1611,9 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
   // Sync form state whenever selectedDate, activeDriver, or loaded remote data changes
   // (only if user hasn't started typing unsaved edits on the exact same scope)
-  const autoRowsDigest = `${autoDeliveryStats.totalCompletedOrders}-${autoDeliveryStats.totalDeliveredPacks}-${autoDeliveryStats.rows.length}-${autoDeliveryStats.resolvedPlate}`;
+  const autoRowsDigest = `${autoDeliveryStats.totalCompletedOrders}-${autoDeliveryStats.totalDeliveredPacks}-${autoDeliveryStats.rows.length}-${autoDeliveryStats.resolvedPlate}-${autoDeliveryStats.rows
+    .map((r) => `${r.jobType || ''}:${r.customerRoute}:${r.docNo}`)
+    .join('|')}`;
   const formScopeSignature = `${selectedDate}::${activeDriver.key}::${existingSavedLog?.updatedAt || 'new'}::${
     savedLogNeedsAutoHydration ? `auto:${autoRowsDigest}` : 'saved'
   }`;
@@ -1460,7 +1631,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
   const handleSyncLatestDeliveryData = () => {
     setFormState((prev) => {
-      // Preserve user-entered mileages & docNos on matching row index while refreshing route + delivered pack counts
+      // Preserve user-entered mileages while refreshing store names / routes, bill numbers (Pre-Order), and delivered pack counts
       const mergedRows = autoDeliveryStats.rows.map((autoRow, idx) => {
         const existing = prev.deliveryRows[idx];
         return {
@@ -1468,7 +1639,10 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           rowNo: idx + 1,
           startMileage: existing?.startMileage || '',
           endMileage: existing?.endMileage || '',
-          docNo: existing?.docNo || '',
+          docNo:
+            autoRow.jobType === 'sales_preorder' && autoRow.docNo
+              ? autoRow.docNo
+              : existing?.docNo || autoRow.docNo || '',
         };
       });
       // Keep any extra manual rows beyond auto rows (up to 7)
@@ -2325,7 +2499,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                           type="text"
                           value={row.docNo}
                           onChange={(e) => updateDeliveryRow(idx, 'docNo', e.target.value)}
-                          placeholder="ถ้ามี"
+                          placeholder={rowJobType === 'sales_preorder' ? 'เลขที่บิล' : 'ถ้ามี'}
                           className="w-full h-9 px-2.5 rounded-md border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
                         />
                       </td>
@@ -2336,7 +2510,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                           onChange={(e) => updateDeliveryRow(idx, 'customerRoute', e.target.value)}
                           placeholder={
                             rowJobType === 'sales_preorder'
-                              ? 'เช่น เซลล์ Pre-Order (รอบที่ 1)'
+                              ? 'ชื่อร้านค้า (จากออเดอร์)'
                               : 'เช่น ออนไลน์ (บางพลี)'
                           }
                           className="w-full h-9 px-2.5 rounded-md border border-slate-300 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
@@ -2456,7 +2630,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      ชื่อลูกค้า / สายวิ่งงาน
+                      {rowJobType === 'sales_preorder' ? 'ชื่อร้านค้า / ลูกค้า' : 'ชื่อลูกค้า / สายวิ่งงาน'}
                     </label>
                     <input
                       type="text"
@@ -2464,7 +2638,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                       onChange={(e) => updateDeliveryRow(idx, 'customerRoute', e.target.value)}
                       placeholder={
                         rowJobType === 'sales_preorder'
-                          ? 'เช่น เซลล์ Pre-Order (รอบที่ 1)'
+                          ? 'ชื่อร้านค้า (จากออเดอร์)'
                           : 'เช่น ออนไลน์ (บางพลี)'
                       }
                       className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold"
@@ -2502,13 +2676,13 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      เลขที่เอกสาร (ถ้ามี)
+                      {rowJobType === 'sales_preorder' ? 'เลขที่เอกสาร (เลขที่บิล)' : 'เลขที่เอกสาร (ถ้ามี)'}
                     </label>
                     <input
                       type="text"
                       value={row.docNo}
                       onChange={(e) => updateDeliveryRow(idx, 'docNo', e.target.value)}
-                      placeholder="เลขที่เอกสาร"
+                      placeholder={rowJobType === 'sales_preorder' ? 'เลขที่บิล' : 'เลขที่เอกสาร'}
                       className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm"
                     />
                   </div>

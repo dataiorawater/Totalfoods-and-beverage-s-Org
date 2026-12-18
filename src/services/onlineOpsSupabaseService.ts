@@ -1464,6 +1464,9 @@ export function mapRowToDriverDailyExpenseLog(
     qty350ml: Math.max(0, toSafeInt(dr?.qty350ml, 0)),
     qty600ml: Math.max(0, toSafeInt(dr?.qty600ml, 0)),
     qty1500ml: Math.max(0, toSafeInt(dr?.qty1500ml, 0)),
+    ...(dr?.jobType === 'sales_preorder' || dr?.jobType === 'online'
+      ? { jobType: dr.jobType }
+      : {}),
     ...(dr?.startMileagePhoto ? { startMileagePhoto: toSafeText(dr.startMileagePhoto, 1200) } : {}),
     ...(dr?.endMileagePhoto ? { endMileagePhoto: toSafeText(dr.endMileagePhoto, 1200) } : {}),
     ...(dr?.startRecordedAt ? { startRecordedAt: toSafeText(dr.startRecordedAt, 80) } : {}),

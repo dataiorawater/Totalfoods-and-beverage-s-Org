@@ -8901,6 +8901,9 @@ function parseDriverDailyExpenseLogRows(values: any[][]): DriverDailyExpenseLogR
             qty350ml: toNum(item?.qty350ml),
             qty600ml: toNum(item?.qty600ml),
             qty1500ml: toNum(item?.qty1500ml),
+            ...(item?.jobType === 'sales_preorder' || item?.jobType === 'online'
+              ? { jobType: item.jobType }
+              : {}),
             ...(item?.startMileagePhoto
               ? { startMileagePhoto: String(item.startMileagePhoto).trim() }
               : {}),
