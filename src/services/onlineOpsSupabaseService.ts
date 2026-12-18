@@ -1471,10 +1471,12 @@ export function mapRowToDriverDailyExpenseLog(
     ...(dr?.endMileagePhoto ? { endMileagePhoto: toSafeText(dr.endMileagePhoto, 1200) } : {}),
     ...(dr?.startRecordedAt ? { startRecordedAt: toSafeText(dr.startRecordedAt, 80) } : {}),
     ...(dr?.endRecordedAt ? { endRecordedAt: toSafeText(dr.endRecordedAt, 80) } : {}),
+    ...(dr?.expenseSubmittedAt ? { expenseSubmittedAt: toSafeText(dr.expenseSubmittedAt, 80) } : {}),
   }));
 
   const rowWithStartPhoto = deliveryRows.find((dr) => dr.startMileagePhoto);
   const rowWithEndPhoto = deliveryRows.find((dr) => dr.endMileagePhoto);
+  const rowWithExpenseSubmitted = deliveryRows.find((dr) => dr.expenseSubmittedAt);
 
   return {
     logId: toSafeText(row.log_id, 160),
@@ -1508,6 +1510,8 @@ export function mapRowToDriverDailyExpenseLog(
       toSafeText(row.start_mileage_recorded_at, 80) || rowWithStartPhoto?.startRecordedAt || undefined,
     endMileageRecordedAt:
       toSafeText(row.end_mileage_recorded_at, 80) || rowWithEndPhoto?.endRecordedAt || undefined,
+    expenseSubmittedAt:
+      toSafeText(row.expense_submitted_at, 80) || rowWithExpenseSubmitted?.expenseSubmittedAt || undefined,
     updatedAt: toSafeText(row.updated_at, 80),
     updatedBy: toSafeText(row.updated_by, 160),
     sheetsRowIndex: idx + 2,

@@ -174,6 +174,8 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     isVoiceMuted,
     isVoiceDeafened,
     voiceAudioBlocked,
+    incomingDmCall,
+    outgoingDmCall,
     canUseVoice,
     canRequestMusic,
     canControlMusic,
@@ -202,6 +204,8 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     toggleVoiceMute,
     toggleVoiceDeafen,
     unlockVoiceAudio,
+    acceptIncomingDmCall,
+    declineIncomingDmCall,
     requestYouTubeTrack,
     togglePlayPause,
     skipTrack,
@@ -279,6 +283,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
   const [isDeletingRoom, setIsDeletingRoom] = useState(false);
 
   const [isTogglingVoice, setIsTogglingVoice] = useState(false);
+  const [isAcceptingIncomingCall, setIsAcceptingIncomingCall] = useState(false);
 
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -903,6 +908,87 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
     );
   }
 
+  const handleAcceptIncomingCallInLounge = async () => {
+    if (isAcceptingIncomingCall) return;
+    setIsAcceptingIncomingCall(true);
+    try {
+      await acceptIncomingDmCall();
+    } finally {
+      setIsAcceptingIncomingCall(false);
+    }
+  };
+
+  // =========================================================================
+  // Incoming Private Call Alert Modal (shown whenever user is in Chat Lounge)
+  // =========================================================================
+  const incomingCallModal = incomingDmCall ? (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`สายโทรเข้าส่วนตัวจาก ${incomingDmCall.callerName}`}
+      className="fixed inset-0 z-[3650] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-sm rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+        {/* Top Navy Header */}
+        <div className="bg-[#12376A] text-white px-6 pt-7 pb-6 text-center relative overflow-hidden">
+          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-400/30 px-3 py-1 rounded-full mb-5">
+            <PhoneCall className="w-3.5 h-3.5 animate-bounce" />
+            <span>สายโทรเข้าส่วนตัว</span>
+          </div>
+
+          <div className="relative w-24 h-24 mx-auto flex items-center justify-center">
+            <span className="absolute inset-0 rounded-full bg-emerald-400/30 animate-ping" />
+            <span className="absolute -inset-2 rounded-full border-2 border-emerald-400/40 animate-pulse" />
+            <UserAvatar
+              name={incomingDmCall.callerName}
+              avatar={incomingDmCall.callerAvatar || undefined}
+              size="lg"
+              className="relative w-24 h-24 text-2xl ring-4 ring-white shadow-lg"
+            />
+          </div>
+
+          <h3 className="text-xl font-extrabold text-white mt-4 truncate">
+            {incomingDmCall.callerName}
+          </h3>
+          <p className="text-xs text-[#C7D9EE] mt-1 truncate">
+            {incomingDmCall.callerPosition || 'กำลังโทรคุยเสียงส่วนตัวหาคุณ...'}
+          </p>
+        </div>
+
+        {/* Accept / Decline Buttons */}
+        <div className="p-5 bg-white space-y-3">
+          <p className="text-xs text-slate-500 text-center">
+            กดรับสายเพื่อเปิดไมโครโฟนและสนทนาเสียงแบบเรียลไทม์ทันที
+          </p>
+          <div className="grid grid-cols-2 gap-3 pt-1">
+            <button
+              type="button"
+              disabled={isAcceptingIncomingCall}
+              onClick={declineIncomingDmCall}
+              className="h-12 px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 active:scale-[0.98] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm shadow-rose-600/25 transition-all cursor-pointer"
+            >
+              <PhoneOff className="w-4 h-4 shrink-0" />
+              <span>ปฏิเสธ</span>
+            </button>
+            <button
+              type="button"
+              disabled={isAcceptingIncomingCall}
+              onClick={() => void handleAcceptIncomingCallInLounge()}
+              className="h-12 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-sm shadow-emerald-600/25 transition-all cursor-pointer"
+            >
+              {isAcceptingIncomingCall ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <PhoneCall className="w-4 h-4 shrink-0" />
+              )}
+              <span>รับสาย</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   // =========================================================================
   // 2. Lobby Gate (Before clicking Join — unlocks browser audio autoplay)
   // =========================================================================
@@ -916,6 +1002,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
 
     return (
       <div className="h-full overflow-y-auto touch-scroll">
+        {incomingCallModal}
         <div className="w-full pb-6">
           <div className="bg-white border border-slate-200/80 shadow-xs rounded-2xl overflow-hidden">
             <div className="bg-[#12376A] text-white p-5 sm:p-8">
@@ -2255,7 +2342,9 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
                   <span className="text-emerald-400 tabular-nums">
                     {voiceStatus === 'connecting'
                       ? 'กำลังเชื่อมต่อไมโครโฟน...'
-                      : `ผู้เข้าร่วม ${voiceParticipants.length} คน`}
+                      : outgoingDmCall && outgoingDmCall.roomId === activeRoomId && voiceParticipants.length <= 1
+                        ? `กำลังเรียกสาย ${outgoingDmCall.targetName}...`
+                        : `ผู้เข้าร่วม ${voiceParticipants.length} คน`}
                   </span>
                 </div>
 
@@ -3995,6 +4084,7 @@ export const ChatLoungeView: React.FC<ChatLoungeViewProps> = ({ currentUser, onS
           />
         </div>
       )}
+      {incomingCallModal}
       </div>
     </div>
   );

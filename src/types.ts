@@ -990,6 +990,7 @@ export interface DriverDailyDeliveryRow {
   endMileagePhoto?: string;
   startRecordedAt?: string;
   endRecordedAt?: string;
+  expenseSubmittedAt?: string;
 }
 
 export interface DriverDailyExpenseLogRecord {
@@ -1020,6 +1021,7 @@ export interface DriverDailyExpenseLogRecord {
   endMileagePhoto?: string;
   startMileageRecordedAt?: string;
   endMileageRecordedAt?: string;
+  expenseSubmittedAt?: string;
   updatedAt: string;
   updatedBy: string;
   sheetsRowIndex?: number;

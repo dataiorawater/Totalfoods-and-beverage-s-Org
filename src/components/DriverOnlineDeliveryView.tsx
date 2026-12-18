@@ -150,6 +150,7 @@ import {
   extractMileageMetaFromExpenseLog,
   getDriverShiftDateIso,
   getLocalDriverDailyMileage,
+  isDriverExpenseLogSubmitted,
   parseMileageNumber,
   saveLocalDriverDailyMileage,
   slugifyDriverLogKey,
@@ -1035,6 +1036,22 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
       if (!active || !isPrimary) return;
       setSupabaseRealtimeActive(true);
       unsubscribe = subscribeOnlineOpsRealtime({
+        onDriverExpenseLogEvent: (type, record, deletedId) => {
+          if (!active) return;
+          if (type === 'DELETE' && deletedId) {
+            setExpenseLogs((prev) => {
+              const next = prev.filter((item) => item.logId !== deletedId);
+              saveLocalDriverDailyExpenseLogs(next);
+              return next;
+            });
+          } else if (record) {
+            setExpenseLogs((prev) => {
+              const next = mergeDriverDailyExpenseLogs([record], prev);
+              saveLocalDriverDailyExpenseLogs(next);
+              return next;
+            });
+          }
+        },
         onAnyChange: (table) => {
           if (
             table === 'online_delivery_plan' ||
@@ -1429,12 +1446,48 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     };
   }, [canViewAllDrivers, adminDriverFilter, expenseLogs, selectedDate]);
 
+  // Check if current driver (non-admin) has already formally submitted their daily expense log
+  const findOwnSubmittedExpenseForDate = useCallback(
+    (targetDateIso: string): DriverDailyExpenseLogRecord | null => {
+      if (canViewAllDrivers) return null;
+      const expectedLogId = buildDriverDailyExpenseLogId(
+        targetDateIso,
+        currentUser.username || currentUser.name || currentUser.id
+      );
+      const userNameTok = normalizeMatchToken(currentUser.name);
+      const userUsernameTok = normalizeMatchToken(currentUser.username);
+      const matched = expenseLogs.find((rec) => {
+        if (rec.logDate !== targetDateIso) return false;
+        if (!isDriverExpenseLogSubmitted(rec)) return false;
+        if (rec.logId.toUpperCase() === expectedLogId.toUpperCase()) return true;
+        const recUserTok = normalizeMatchToken(rec.driverUsername);
+        const recNameTok = normalizeMatchToken(rec.driverName);
+        if (userUsernameTok && recUserTok && recUserTok === userUsernameTok) return true;
+        if (userNameTok && recNameTok && recNameTok === userNameTok) return true;
+        return false;
+      });
+      return matched || null;
+    },
+    [canViewAllDrivers, expenseLogs, currentUser.id, currentUser.name, currentUser.username]
+  );
+
+  const submittedExpenseForSelectedDate = useMemo(
+    () => findOwnSubmittedExpenseForDate(selectedDate),
+    [findOwnSubmittedExpenseForDate, selectedDate]
+  );
+
+  const hasSubmittedExpenseForCurrentShift = useMemo(
+    () => Boolean(findOwnSubmittedExpenseForDate(currentShiftDate)),
+    [findOwnSubmittedExpenseForDate, currentShiftDate]
+  );
+
   // Mandatory auto-popup conditions (Drivers only; controlled by Settings toggle)
   const shouldForceStartMileage =
     isDriverMileageEnforced &&
     isDriverSubjectToMileage &&
     hasHydratedDailyMileage &&
     !dailyMileage?.startMileage &&
+    !hasSubmittedExpenseForCurrentShift &&
     activeUrgentModalOrders.length === 0;
 
   const shouldForceEndMileage =
@@ -1444,6 +1497,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     hasLoadedPlanOnce &&
     Boolean(dailyMileage?.startMileage) &&
     !dailyMileage?.endMileage &&
+    !hasSubmittedExpenseForCurrentShift &&
     todayShiftStats.totalAllStops > 0 &&
     todayShiftStats.pending === 0 &&
     !activeOrder &&
@@ -2865,8 +2919,8 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
           />
         </div>
 
-        {/* 1C: Shift-End Bulk Defer Action Row (shown only when driver has remaining pending stops) */}
-        {canSubmitPod && pendingStops.length > 0 && (
+        {/* 1C: Shift-End Bulk Defer Action Row (shown only when driver has remaining pending stops & hasn't submitted daily expense) */}
+        {canSubmitPod && pendingStops.length > 0 && !submittedExpenseForSelectedDate && (
           <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-slate-100">
             <span className="text-xs text-slate-500 tabular-nums">
               คงเหลือรอส่ง{' '}
@@ -3082,7 +3136,8 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         onTriggerAcknowledge={(orders) => setManualAckModalOrders(orders)}
       />
 
-      {/* Filter Segmented Bar + Search */}
+      {/* Filter Segmented Bar + Search (hidden once driver submits daily expense log for selectedDate) */}
+      {!submittedExpenseForSelectedDate && (
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-2.5 sm:p-3 flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
         <div
           role="tablist"
@@ -3139,6 +3194,7 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
           )}
         </div>
       </div>
+      )}
 
       {/* Background Sync Failed Recovery Bar (only appears when a background upload/save fails on weak mobile signal) */}
       {bgSyncJobs.some((j) => j.status === 'error') && (
@@ -3209,8 +3265,22 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
         </div>
       )}
 
-      {/* Loading Skeleton */}
-      {isLoading && groupedStops.length === 0 ? (
+      {/* Expense Already Submitted State — Hide Orders for Driver */}
+      {submittedExpenseForSelectedDate ? (
+        <div className="bg-white rounded-2xl border border-emerald-200 p-8 sm:p-10 text-center space-y-3 shadow-xs">
+          <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-7 h-7" />
+          </div>
+          <div className="max-w-md mx-auto space-y-1.5">
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+              บันทึกค่าใช้จ่ายประจำวันที่ {formatThaiShortDate(selectedDate)} เรียบร้อยแล้ว
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
+              ปิดงานประจำวันเรียบร้อยแล้ว ระบบจึงไม่แสดงรายการออเดอร์ของวันที่นี้อีก
+            </p>
+          </div>
+        </div>
+      ) : isLoading && groupedStops.length === 0 ? (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
           {[0, 1, 2, 3].map((i) => (
             <div

@@ -77,7 +77,10 @@ import {
   resolveDriverProductDisplayInfo,
 } from '../utils/driverProductMatch';
 import { getTodayBangkokIso, normalizeMatchToken } from '../utils/commonHelpers';
-import { extractMileageMetaFromExpenseLog } from '../utils/driverMileageUtils';
+import {
+  extractMileageMetaFromExpenseLog,
+  isDriverExpenseLogSubmitted,
+} from '../utils/driverMileageUtils';
 
 interface DriverExpenseViewProps {
   currentUser: StaffUser;
@@ -1371,6 +1374,13 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
     );
   }, [savedLogs, selectedDate, activeDriver, matchesDriverToken]);
 
+  // True only when the driver has formally submitted their daily expense form for today
+  // (mileage-only skeletons auto-created by start/end mileage popup still return false)
+  const isExpenseSubmittedToday = useMemo(
+    () => isDriverExpenseLogSubmitted(existingSavedLog),
+    [existingSavedLog]
+  );
+
   const savedLogNeedsAutoHydration = useMemo(() => {
     if (!existingSavedLog) return true;
     const savedRows = Array.isArray(existingSavedLog.deliveryRows) ? existingSavedLog.deliveryRows : [];
@@ -1796,6 +1806,8 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
   const buildRecordFromForm = useCallback((): DriverDailyExpenseLogRecord => {
     const existingMeta = extractMileageMetaFromExpenseLog(existingSavedLog);
+    const nowIso = new Date().toISOString();
+    const submittedAtIso = existingSavedLog?.expenseSubmittedAt || nowIso;
     const cleanRows: DriverDailyDeliveryRow[] = formState.deliveryRows
       .slice(0, MAX_DELIVERY_ROWS)
       .map((r, i) => ({
@@ -1808,6 +1820,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
         qty600ml: Math.max(0, Math.round(Number(r.qty600ml || 0))),
         qty1500ml: Math.max(0, Math.round(Number(r.qty1500ml || 0))),
         jobType: inferDeliveryRowJobType(r),
+        ...(i === 0 ? { expenseSubmittedAt: submittedAtIso } : {}),
         ...(i === 0 && existingMeta.startMileagePhoto
           ? { startMileagePhoto: existingMeta.startMileagePhoto }
           : {}),
@@ -1851,7 +1864,8 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       endMileagePhoto: existingMeta.endMileagePhoto || undefined,
       startMileageRecordedAt: existingMeta.startMileageRecordedAt || undefined,
       endMileageRecordedAt: existingMeta.endMileageRecordedAt || undefined,
-      updatedAt: new Date().toISOString(),
+      expenseSubmittedAt: submittedAtIso,
+      updatedAt: nowIso,
       updatedBy: lockedDriverName,
       sheetsRowIndex: existingSavedLog?.sheetsRowIndex,
     };
@@ -1860,6 +1874,29 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
   const handleSaveRecord = async (): Promise<DriverDailyExpenseLogRecord | null> => {
     if (!formState.driverName.trim()) {
       onShowToast?.('error', 'กรุณาระบุชื่อพนักงานขับรถ');
+      return null;
+    }
+
+    const lockedTodayIso = getTodayBangkokIso();
+    const targetTodayLogId = buildLogId(lockedTodayIso, lockedDriverUsername || lockedDriverName);
+    const allKnownLogs = mergeDriverDailyExpenseLogs(savedLogs, loadLocalDriverDailyExpenseLogs());
+    const alreadySubmittedToday =
+      isExpenseSubmittedToday ||
+      allKnownLogs.some((rec) => {
+        if (rec.logDate !== lockedTodayIso) return false;
+        const matchesDriver =
+          rec.logId.toUpperCase() === targetTodayLogId.toUpperCase() ||
+          matchesDriverToken(rec.driverUsername, activeDriver) ||
+          matchesDriverToken(rec.driverName, activeDriver);
+        return matchesDriver && isDriverExpenseLogSubmitted(rec);
+      });
+
+    if (alreadySubmittedToday) {
+      onShowToast?.(
+        'error',
+        'ไม่สามารถบันทึกซ้ำได้',
+        `คุณได้บันทึกค่าใช้จ่ายประจำวันที่ ${formatThaiShortDate(lockedTodayIso)} ไปแล้ว ไม่สามารถบันทึกซ้ำในวันที่เดียวกันได้`
+      );
       return null;
     }
 
@@ -1876,8 +1913,8 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
         setHasUnsavedEdits(false);
         onShowToast?.(
           'success',
-          res.mode === 'updated' ? 'อัปเดตใบตรวจสอบและค่าใช้จ่ายแล้ว' : 'บันทึกใบตรวจสอบและค่าใช้จ่ายเรียบร้อย',
-          `บันทึกลง Total_DB_Online (DriverDailyExpenseLog) วันที่ ${formatThaiShortDate(record.logDate)}`
+          'บันทึกใบตรวจสอบและค่าใช้จ่ายเรียบร้อย',
+          `บันทึกลง Total_DB_Online (DriverDailyExpenseLog) วันที่ ${formatThaiShortDate(record.logDate)} แล้ว`
         );
         logAuditEvent({
           module: 'driver',
@@ -1885,7 +1922,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           entityType: 'driver_daily_expense',
           entityId: record.logId,
           entityLabel: `${record.driverName} (${record.logDate})`,
-          summary: `${res.mode === 'updated' ? 'อัปเดต' : 'บันทึก'}ใบตรวจสอบและค่าใช้จ่ายคนขับ ${record.driverName} วันที่ ${record.logDate} รวม ฿${(record.totalExpenses || 0).toLocaleString()}`,
+          summary: `${res.mode === 'updated' ? 'อัปเดต' : 'บันทึก'}ใบตรวจสอบและค่าใช้จ่ายคนขับ ${record.driverName} วันที่ ${record.logDate} รวม ฿${(record.totalExpenseAmount || 0).toLocaleString()}`,
           source: 'DriverExpenseView',
         });
         void loadData(true);
@@ -1897,7 +1934,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           entityType: 'driver_daily_expense',
           entityId: record.logId,
           entityLabel: `${record.driverName} (${record.logDate})`,
-          summary: `บันทึกใบตรวจสอบและค่าใช้จ่ายคนขับ ${record.driverName} วันที่ ${record.logDate} รวม ฿${(record.totalExpenses || 0).toLocaleString()}`,
+          summary: `บันทึกใบตรวจสอบและค่าใช้จ่ายคนขับ ${record.driverName} วันที่ ${record.logDate} รวม ฿${(record.totalExpenseAmount || 0).toLocaleString()}`,
           source: 'DriverExpenseView',
         });
         onShowToast?.(
@@ -1976,7 +2013,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
   );
 
   const handleOpenHistoryForEdit = (rec: DriverDailyExpenseLogRecord) => {
-    if (!isOwnTodayRecord(rec)) {
+    if (!isOwnTodayRecord(rec) || isDriverExpenseLogSubmitted(rec)) {
       setPreviewRecord(rec);
       return;
     }
@@ -2049,7 +2086,9 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
               </h1>
               <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
                 <span className="hidden sm:inline">ฐานข้อมูล Total_DB_Online · ชีท DriverDailyExpenseLog · </span>
-                {existingSavedLog ? `บันทึกล่าสุด ${existingSavedLog.updatedBy || '-'}` : 'ยังไม่บันทึกวันนี้'}
+                {isExpenseSubmittedToday && existingSavedLog
+                  ? `บันทึกค่าใช้จ่ายวันนี้เรียบร้อยแล้ว (${existingSavedLog.updatedBy || lockedDriverName})`
+                  : 'ยังไม่บันทึกค่าใช้จ่ายวันนี้'}
               </p>
             </div>
           </div>
@@ -2129,6 +2168,117 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       )}
 
       {activeSubTab === 'form' ? (
+        isExpenseSubmittedToday && existingSavedLog ? (
+          /* Locked Daily Completion Card — hides orders & prevents duplicate submission on the same date */
+          <div className="bg-white rounded-2xl border border-emerald-200 shadow-xs p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-100">
+              <div className="flex items-start gap-3.5 min-w-0">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                      บันทึกค่าใช้จ่ายประจำวันที่ {formatThaiShortDate(selectedDate)} เรียบร้อยแล้ว
+                    </h2>
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md">
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>ล็อคการบันทึกซ้ำวันนี้</span>
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    ระบบได้บันทึกใบตรวจสอบและค่าใช้จ่ายของวันนี้เรียบร้อยแล้ว จึงไม่แสดงรายการออเดอร์และไม่สามารถบันทึกซ้ำในวันที่เดียวกันได้
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-3">
+                <div className="text-[11px] font-semibold text-slate-500">รถและพนักงานขับรถ</div>
+                <div className="text-sm sm:text-base font-extrabold text-slate-900 mt-0.5 truncate">
+                  {existingSavedLog.vehiclePlate || '-'}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                  {existingSavedLog.driverName || lockedDriverName}
+                  {existingSavedLog.helperName ? ` · เด็กติดรถ ${existingSavedLog.helperName}` : ''}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-3">
+                <div className="text-[11px] font-semibold text-slate-500">ยอดส่งจริงรวม</div>
+                <div className="text-base sm:text-lg font-extrabold text-slate-900 tabular-nums mt-0.5">
+                  {(
+                    Number(existingSavedLog.total350ml || 0) +
+                    Number(existingSavedLog.total600ml || 0) +
+                    Number(existingSavedLog.total1500ml || 0)
+                  ).toLocaleString('th-TH')}{' '}
+                  แพ็ค
+                </div>
+                <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                  350ml: {existingSavedLog.total350ml || 0} · 600ml: {existingSavedLog.total600ml || 0} · 1500ml: {existingSavedLog.total1500ml || 0}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-3">
+                <div className="text-[11px] font-semibold text-slate-500">ระยะทางวิ่งรวม</div>
+                <div className="text-base sm:text-lg font-extrabold text-slate-900 tabular-nums mt-0.5">
+                  {existingSavedLog.totalDistanceKm > 0
+                    ? `${existingSavedLog.totalDistanceKm.toLocaleString('th-TH')} กม.`
+                    : '-'}
+                </div>
+                <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                  ไป {existingSavedLog.startMileage || '-'} → กลับ {existingSavedLog.endMileage || '-'}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-3">
+                <div className="text-[11px] font-semibold text-slate-500">ค่าใช้จ่ายขนส่งรวม</div>
+                <div className="text-base sm:text-lg font-extrabold text-slate-900 tabular-nums mt-0.5">
+                  {Number(existingSavedLog.totalExpenseAmount || 0).toLocaleString('th-TH', {
+                    maximumFractionDigits: 2,
+                  })}{' '}
+                  บาท
+                </div>
+                <div className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+                  เบิกไป{' '}
+                  {(
+                    Number(existingSavedLog.cashAdvance || 0) +
+                    Number(existingSavedLog.extraAdvance || 0)
+                  ).toLocaleString('th-TH')}{' '}
+                  บาท
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPreviewRecord(existingSavedLog)}
+                className="h-11 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 active:scale-[0.98] text-slate-800 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+              >
+                <Eye className="w-4 h-4 shrink-0" />
+                <span>ดูตัวอย่างเอกสาร</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handlePrintRecord(existingSavedLog)}
+                className="h-11 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.98] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+              >
+                <Printer className="w-4 h-4 shrink-0" />
+                <span>สั่งพิมพ์เอกสาร</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('history')}
+                className="h-11 px-4 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 active:scale-[0.98] text-blue-800 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+              >
+                <History className="w-4 h-4 shrink-0" />
+                <span>ดูประวัติการบันทึก</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="space-y-4">
           {/* Locked Today Date & Logged-In Driver Strip + Live Summary Strip */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
@@ -2918,6 +3068,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
             </div>
           </div>
         </div>
+        )
       ) : (
         /* Tab 2: History List (Mobile Cards + Desktop Table) */
         <div className="bg-white rounded-2xl sm:rounded-xl border border-slate-200 p-3.5 sm:p-5 space-y-4">
@@ -3084,7 +3235,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 pt-1">
-                      {isOwnTodayRecord(rec) && (
+                      {isOwnTodayRecord(rec) && !isDriverExpenseLogSubmitted(rec) && (
                         <button
                           type="button"
                           onClick={() => handleOpenHistoryForEdit(rec)}
@@ -3237,7 +3388,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                         </td>
                         <td className="py-2.5 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
-                            {isOwnTodayRecord(rec) && (
+                            {isOwnTodayRecord(rec) && !isDriverExpenseLogSubmitted(rec) && (
                               <button
                                 type="button"
                                 onClick={() => handleOpenHistoryForEdit(rec)}

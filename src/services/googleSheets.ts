@@ -8916,6 +8916,9 @@ function parseDriverDailyExpenseLogRows(values: any[][]): DriverDailyExpenseLogR
             ...(item?.endRecordedAt
               ? { endRecordedAt: String(item.endRecordedAt).trim() }
               : {}),
+            ...(item?.expenseSubmittedAt
+              ? { expenseSubmittedAt: String(item.expenseSubmittedAt).trim() }
+              : {}),
           }));
         }
       } catch {
@@ -8925,6 +8928,7 @@ function parseDriverDailyExpenseLogRows(values: any[][]): DriverDailyExpenseLogR
 
     const rowWithStartPhoto = deliveryRows.find((dr) => dr.startMileagePhoto);
     const rowWithEndPhoto = deliveryRows.find((dr) => dr.endMileagePhoto);
+    const rowWithExpenseSubmitted = deliveryRows.find((dr) => dr.expenseSubmittedAt);
 
     results.push({
       logId: logId || `DDL-${rawDate}-${i}`,
@@ -8954,6 +8958,7 @@ function parseDriverDailyExpenseLogRows(values: any[][]): DriverDailyExpenseLogR
       endMileagePhoto: rowWithEndPhoto?.endMileagePhoto,
       startMileageRecordedAt: rowWithStartPhoto?.startRecordedAt,
       endMileageRecordedAt: rowWithEndPhoto?.endRecordedAt,
+      expenseSubmittedAt: rowWithExpenseSubmitted?.expenseSubmittedAt,
       updatedAt: toStr(row[23]),
       updatedBy: toStr(row[24]),
       sheetsRowIndex: i + 1,

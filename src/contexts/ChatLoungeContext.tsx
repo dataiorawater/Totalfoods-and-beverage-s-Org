@@ -113,6 +113,60 @@ export interface FloatingDmPreview {
   expiresAt: number;
 }
 
+export interface IncomingDmCall {
+  callId: string;
+  roomId: string;
+  callerId: string;
+  callerName: string;
+  callerAvatar?: string | null;
+  callerPosition?: string | null;
+  receivedAt: number;
+}
+
+export interface OutgoingDmCall {
+  callId: string;
+  roomId: string;
+  targetUserId: string;
+  targetName: string;
+  startedAt: number;
+}
+
+function playIncomingCallRingtone(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const playTone = (freq: number, startOffset: number, duration: number, peakGain: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.03);
+    };
+
+    // Clear pleasant double-chime ringtone distinct from DM pop chime
+    playTone(783.99, 0.0, 0.16, 0.08);
+    playTone(1046.5, 0.14, 0.22, 0.09);
+    playTone(783.99, 0.45, 0.16, 0.08);
+    playTone(1046.5, 0.59, 0.24, 0.09);
+
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 1000);
+  } catch {
+    // Ignore browser autoplay restrictions before first gesture
+  }
+}
+
 function playDmBubbleChime(): void {
   if (typeof window === 'undefined') return;
   try {
@@ -223,6 +277,9 @@ interface ChatLoungeContextValue {
   isVoiceMuted: boolean;
   isVoiceDeafened: boolean;
   voiceAudioBlocked: boolean;
+  // Private 1-on-1 DM incoming / outgoing call alerts
+  incomingDmCall: IncomingDmCall | null;
+  outgoingDmCall: OutgoingDmCall | null;
   // Permissions
   canViewLounge: boolean;
   canUseVoice: boolean;
@@ -278,11 +335,13 @@ interface ChatLoungeContextValue {
   deleteMessage: (message: ChatLoungeMessage) => Promise<void>;
   notifyTyping: () => void;
   // Voice actions
-  joinVoiceRoom: (targetRoomId?: string) => Promise<void>;
+  joinVoiceRoom: (targetRoomId?: string, options?: { skipRing?: boolean }) => Promise<void>;
   leaveVoiceRoom: () => Promise<void>;
   toggleVoiceMute: () => void;
   toggleVoiceDeafen: () => void;
   unlockVoiceAudio: () => Promise<void>;
+  acceptIncomingDmCall: () => Promise<void>;
+  declineIncomingDmCall: () => void;
   // Music actions
   requestYouTubeTrack: (urlOrIdOrMeta: string | YouTubeTrackMeta) => Promise<void>;
   togglePlayPause: () => Promise<void>;
@@ -556,10 +615,23 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     }
   });
 
+  // Private DM call ringing state
+  const [incomingDmCall, setIncomingDmCall] = useState<IncomingDmCall | null>(null);
+  const [outgoingDmCall, setOutgoingDmCall] = useState<OutgoingDmCall | null>(null);
+
   const serverOffsetMsRef = useRef<number>(0);
   const channelRef = useRef<RealtimeChannel | null>(null);
   const bgDmChannelRef = useRef<RealtimeChannel | null>(null);
+  const callSignalChannelRef = useRef<RealtimeChannel | null>(null);
   const voiceEngineRef = useRef<VoiceMeetingEngine | null>(null);
+  const incomingDmCallRef = useRef<IncomingDmCall | null>(null);
+  const outgoingDmCallRef = useRef<OutgoingDmCall | null>(null);
+  const incomingCallTimeoutRef = useRef<number | null>(null);
+  const outgoingRingTimerRef = useRef<number | null>(null);
+  const outgoingRingStopTimerRef = useRef<number | null>(null);
+  const dismissedCallIdsRef = useRef<Set<string>>(new Set());
+  const voiceParticipantsRef = useRef<VoiceParticipant[]>(voiceParticipants);
+  const onlineMembersRef = useRef<ExtendedPresenceMember[]>(onlineMembers);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const pipContainerRef = useRef<HTMLDivElement | null>(null);
   const pipDragRef = useRef<{
@@ -597,6 +669,10 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   openFloatingDmIdsRef.current = openFloatingDmIds;
   dmMessagesByRoomRef.current = dmMessagesByRoom;
   dmSoundEnabledRef.current = dmSoundEnabled;
+  incomingDmCallRef.current = incomingDmCall;
+  outgoingDmCallRef.current = outgoingDmCall;
+  voiceParticipantsRef.current = voiceParticipants;
+  onlineMembersRef.current = onlineMembers;
 
   const canViewLounge = useMemo(
     () => Boolean(currentUser && hasPermission(currentUser, 'chat_lounge:view', roleList)),
@@ -2498,6 +2574,188 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     };
   }, [currentUser?.id, canViewLounge, isJoined, triggerIncomingDmChatHead]);
 
+  const stopOutgoingRingLoop = useCallback(() => {
+    if (outgoingRingTimerRef.current !== null) {
+      window.clearInterval(outgoingRingTimerRef.current);
+      outgoingRingTimerRef.current = null;
+    }
+    if (outgoingRingStopTimerRef.current !== null) {
+      window.clearTimeout(outgoingRingStopTimerRef.current);
+      outgoingRingStopTimerRef.current = null;
+    }
+  }, []);
+
+  const clearIncomingDmCallState = useCallback(() => {
+    if (incomingCallTimeoutRef.current !== null) {
+      window.clearTimeout(incomingCallTimeoutRef.current);
+      incomingCallTimeoutRef.current = null;
+    }
+    setIncomingDmCall(null);
+  }, []);
+
+  const sendDmCallSignal = useCallback((event: string, payload: Record<string, any>) => {
+    const ch = callSignalChannelRef.current;
+    if (!ch) return;
+    void ch.send({
+      type: 'broadcast',
+      event,
+      payload,
+    });
+  }, []);
+
+  // Periodic ringtone while an incoming private DM call is ringing
+  useEffect(() => {
+    if (!incomingDmCall) return;
+    if (dmSoundEnabledRef.current) {
+      playIncomingCallRingtone();
+    }
+    const timer = window.setInterval(() => {
+      if (dmSoundEnabledRef.current) {
+        playIncomingCallRingtone();
+      }
+    }, 2800);
+    return () => window.clearInterval(timer);
+  }, [incomingDmCall?.callId]);
+
+  // Stop outgoing ring loop automatically once the other party connects to our voice call
+  useEffect(() => {
+    if (outgoingDmCall && voiceRoomId === outgoingDmCall.roomId && voiceParticipants.length > 1) {
+      stopOutgoingRingLoop();
+      setOutgoingDmCall(null);
+    }
+  }, [outgoingDmCall, voiceRoomId, voiceParticipants.length, stopOutgoingRingLoop]);
+
+  // Persistent Lightweight Realtime Call Signaling Channel (active across ALL menus once logged in)
+  useEffect(() => {
+    if (!currentUser?.id || !canViewLounge || !isSupabaseConfigured) {
+      stopOutgoingRingLoop();
+      clearIncomingDmCallState();
+      setOutgoingDmCall(null);
+      if (callSignalChannelRef.current) {
+        const supabase = getSupabaseClient();
+        if (supabase) {
+          void supabase.removeChannel(callSignalChannelRef.current);
+        }
+        callSignalChannelRef.current = null;
+      }
+      return;
+    }
+
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    const signalChannel = supabase.channel('chat_dm_call_signals', {
+      config: {
+        broadcast: { self: false },
+      },
+    });
+
+    signalChannel
+      .on('broadcast', { event: 'dm_call:ring' }, ({ payload }) => {
+        if (!payload || payload.targetUserId !== currentUser.id) return;
+        const callId = String(payload.callId || '').trim();
+        const roomId = String(payload.roomId || '').trim();
+        const callerId = String(payload.callerId || '').trim();
+        if (!callId || !roomId || !callerId || callerId === currentUser.id) return;
+        if (voiceRoomIdRef.current === roomId) return;
+        if (dismissedCallIdsRef.current.has(callId)) return;
+
+        // Refresh silence watchdog (if caller disappears without sending cancel, auto-clear after 14s)
+        if (incomingCallTimeoutRef.current !== null) {
+          window.clearTimeout(incomingCallTimeoutRef.current);
+        }
+        incomingCallTimeoutRef.current = window.setTimeout(() => {
+          incomingCallTimeoutRef.current = null;
+          setIncomingDmCall((prev) => (prev?.callId === callId ? null : prev));
+        }, 14_000);
+
+        setIncomingDmCall((prev) => {
+          if (prev?.callId === callId) return prev;
+          return {
+            callId,
+            roomId,
+            callerId,
+            callerName: String(payload.callerName || 'เพื่อนร่วมงาน'),
+            callerAvatar: payload.callerAvatar || null,
+            callerPosition: payload.callerPosition || null,
+            receivedAt: Date.now(),
+          };
+        });
+      })
+      .on('broadcast', { event: 'dm_call:cancel' }, ({ payload }) => {
+        if (!payload || payload.targetUserId !== currentUser.id) return;
+        const active = incomingDmCallRef.current;
+        if (!active) return;
+        if (
+          (payload.callId && active.callId === payload.callId) ||
+          (payload.roomId && active.roomId === payload.roomId)
+        ) {
+          clearIncomingDmCallState();
+        }
+      })
+      .on('broadcast', { event: 'dm_call:accept' }, ({ payload }) => {
+        if (!payload || payload.callerId !== currentUser.id) return;
+        const outgoing = outgoingDmCallRef.current;
+        if (
+          outgoing &&
+          ((payload.callId && outgoing.callId === payload.callId) ||
+            (payload.roomId && outgoing.roomId === payload.roomId))
+        ) {
+          stopOutgoingRingLoop();
+          setOutgoingDmCall(null);
+        }
+      })
+      .on('broadcast', { event: 'dm_call:decline' }, ({ payload }) => {
+        if (!payload || payload.callerId !== currentUser.id) return;
+        const outgoing = outgoingDmCallRef.current;
+        if (
+          outgoing &&
+          ((payload.callId && outgoing.callId === payload.callId) ||
+            (payload.roomId && outgoing.roomId === payload.roomId))
+        ) {
+          stopOutgoingRingLoop();
+          setOutgoingDmCall(null);
+          const declinedByName = String(payload.declinedByName || outgoing.targetName || 'ปลายทาง');
+          onShowToast?.('info', 'ปลายทางไม่ได้รับสาย', `${declinedByName} ไม่สะดวกรับสายในขณะนี้`);
+          if (
+            voiceRoomIdRef.current === outgoing.roomId &&
+            voiceParticipantsRef.current.length <= 1
+          ) {
+            if (voiceEngineRef.current) {
+              void voiceEngineRef.current.leave();
+            }
+            setVoiceRoomId(null);
+            setVoiceStatus('idle');
+            setVoiceError(null);
+            setVoiceParticipants([]);
+            setIsVoiceMuted(false);
+            setIsVoiceDeafened(false);
+            setVoiceAudioBlocked(false);
+            void trackCurrentPresence({ voiceRoomId: null });
+          }
+        }
+      })
+      .subscribe();
+
+    callSignalChannelRef.current = signalChannel;
+
+    return () => {
+      stopOutgoingRingLoop();
+      clearIncomingDmCallState();
+      void supabase.removeChannel(signalChannel);
+      if (callSignalChannelRef.current === signalChannel) {
+        callSignalChannelRef.current = null;
+      }
+    };
+  }, [
+    currentUser?.id,
+    canViewLounge,
+    stopOutgoingRingLoop,
+    clearIncomingDmCallState,
+    onShowToast,
+    trackCurrentPresence,
+  ]);
+
   // Clamp draggable YouTube Video PiP inside viewport whenever window resizes
   useEffect(() => {
     const handleResize = () => {
@@ -2606,6 +2864,17 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
   }, [currentUser, canViewLounge, unlockSpotAudioElement, refreshRoomData]);
 
   const leaveVoiceRoom = useCallback(async () => {
+    const activeOutgoing = outgoingDmCallRef.current;
+    if (activeOutgoing && currentUser) {
+      stopOutgoingRingLoop();
+      sendDmCallSignal('dm_call:cancel', {
+        callId: activeOutgoing.callId,
+        roomId: activeOutgoing.roomId,
+        callerId: currentUser.id,
+        targetUserId: activeOutgoing.targetUserId,
+      });
+      setOutgoingDmCall(null);
+    }
     if (voiceEngineRef.current) {
       await voiceEngineRef.current.leave();
     }
@@ -2617,9 +2886,20 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     setIsVoiceDeafened(false);
     setVoiceAudioBlocked(false);
     await trackCurrentPresence({ voiceRoomId: null });
-  }, [trackCurrentPresence]);
+  }, [currentUser, stopOutgoingRingLoop, sendDmCallSignal, trackCurrentPresence]);
 
   const leaveRoom = useCallback(() => {
+    const activeOutgoing = outgoingDmCallRef.current;
+    if (activeOutgoing && currentUser) {
+      stopOutgoingRingLoop();
+      sendDmCallSignal('dm_call:cancel', {
+        callId: activeOutgoing.callId,
+        roomId: activeOutgoing.roomId,
+        callerId: currentUser.id,
+        targetUserId: activeOutgoing.targetUserId,
+      });
+      setOutgoingDmCall(null);
+    }
     if (voiceEngineRef.current) {
       void voiceEngineRef.current.leave();
     }
@@ -2664,7 +2944,7 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       });
       return next;
     });
-  }, []);
+  }, [currentUser, stopOutgoingRingLoop, sendDmCallSignal]);
 
   const selectRoom = useCallback(
     async (roomId: string) => {
@@ -2977,8 +3257,38 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
     [currentUser, currentUserRoleMeta.roleId, loadMessagesForRoom, trackCurrentPresence]
   );
 
+  const resolveDmPartnerForCall = useCallback(
+    (roomId: string): { userId: string; name: string } | null => {
+      if (!currentUser || !isDmRoomId(roomId)) return null;
+      const roomObj = roomsRef.current.find((r) => r.id === roomId);
+      let partnerId = roomObj ? getDmPartnerId(roomObj, currentUser.id) : null;
+      if (!partnerId) {
+        const myToken = sanitizeParticipantToken(currentUser.id);
+        const otherToken = roomId
+          .slice(3)
+          .split('__')
+          .find((token) => token && token !== myToken);
+        if (otherToken) {
+          const matchedStaff = staffList.find(
+            (s) => s?.id && s.id !== currentUser.id && sanitizeParticipantToken(s.id) === otherToken
+          );
+          if (matchedStaff?.id) partnerId = matchedStaff.id;
+        }
+      }
+      if (!partnerId) return null;
+      const staff = staffList.find((s) => s?.id === partnerId);
+      const partnerName =
+        staff?.name ||
+        (roomObj?.dm_participant_names ? roomObj.dm_participant_names[partnerId] : undefined) ||
+        roomObj?.name ||
+        'เพื่อนร่วมงาน';
+      return { userId: partnerId, name: partnerName };
+    },
+    [currentUser, staffList]
+  );
+
   const joinVoiceRoom = useCallback(
-    async (targetRoomId?: string) => {
+    async (targetRoomId?: string, options?: { skipRing?: boolean }) => {
       if (!currentUser || !canViewLounge) return;
       if (!canUseVoice) {
         onShowToast?.('error', 'ไม่มีสิทธิ์ใช้งานประชุมเสียง', 'บัญชีของคุณยังไม่ได้เปิดสิทธิ์เข้าร่วมห้องประชุมคุยด้วยเสียง');
@@ -2986,6 +3296,36 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       }
       const roomToJoin = targetRoomId || activeRoomIdRef.current || CHAT_LOUNGE_ROOM_ID;
       const engine = getVoiceEngine();
+
+      // Cancel any previous outgoing call if switching rooms
+      const prevOutgoing = outgoingDmCallRef.current;
+      if (prevOutgoing && prevOutgoing.roomId !== roomToJoin) {
+        stopOutgoingRingLoop();
+        sendDmCallSignal('dm_call:cancel', {
+          callId: prevOutgoing.callId,
+          roomId: prevOutgoing.roomId,
+          callerId: currentUser.id,
+          targetUserId: prevOutgoing.targetUserId,
+        });
+        setOutgoingDmCall(null);
+      }
+
+      // Check if we are answering an active incoming DM call for this room
+      const matchingIncoming =
+        incomingDmCallRef.current && incomingDmCallRef.current.roomId === roomToJoin
+          ? incomingDmCallRef.current
+          : null;
+      if (matchingIncoming) {
+        dismissedCallIdsRef.current.add(matchingIncoming.callId);
+        clearIncomingDmCallState();
+        sendDmCallSignal('dm_call:accept', {
+          callId: matchingIncoming.callId,
+          roomId: matchingIncoming.roomId,
+          callerId: matchingIncoming.callerId,
+          acceptedByUserId: currentUser.id,
+          acceptedByName: currentUser.name,
+        });
+      }
 
       try {
         await engine.join(roomToJoin, {
@@ -2999,6 +3339,54 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         setIsVoiceMuted(false);
         setIsVoiceDeafened(false);
         await trackCurrentPresence({ voiceRoomId: roomToJoin });
+
+        // If initiating a private 1-on-1 DM call (not answering one), ring the partner in realtime
+        if (isDmRoomId(roomToJoin) && !matchingIncoming && !options?.skipRing) {
+          const partner = resolveDmPartnerForCall(roomToJoin);
+          const partnerAlreadyInVoice = Boolean(
+            partner &&
+              onlineMembersRef.current.some(
+                (m) => m.userId === partner.userId && m.voiceRoomId === roomToJoin
+              )
+          );
+          if (partner && !partnerAlreadyInVoice) {
+            stopOutgoingRingLoop();
+            const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            const ringPayload = {
+              callId,
+              roomId: roomToJoin,
+              callerId: currentUser.id,
+              callerName: currentUser.name,
+              callerAvatar: currentUser.avatar || null,
+              callerPosition: currentUser.position || currentUserRoleMeta.roleName || null,
+              targetUserId: partner.userId,
+              createdAt: Date.now(),
+            };
+            setOutgoingDmCall({
+              callId,
+              roomId: roomToJoin,
+              targetUserId: partner.userId,
+              targetName: partner.name,
+              startedAt: Date.now(),
+            });
+            sendDmCallSignal('dm_call:ring', ringPayload);
+            outgoingRingTimerRef.current = window.setInterval(() => {
+              if (
+                voiceRoomIdRef.current !== roomToJoin ||
+                voiceParticipantsRef.current.length > 1 ||
+                outgoingDmCallRef.current?.callId !== callId
+              ) {
+                stopOutgoingRingLoop();
+                return;
+              }
+              sendDmCallSignal('dm_call:ring', ringPayload);
+            }, 3500);
+            outgoingRingStopTimerRef.current = window.setTimeout(() => {
+              stopOutgoingRingLoop();
+              setOutgoingDmCall((prev) => (prev?.callId === callId ? null : prev));
+            }, 36_000);
+          }
+        }
 
         // Auto-mute personal YouTube music while in a voice meeting so voices stay crisp
         if (roomStateRef.current?.is_playing && !isMuted) {
@@ -3019,8 +3407,54 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
         );
       }
     },
-    [currentUser, canViewLounge, canUseVoice, currentUserRoleMeta, getVoiceEngine, trackCurrentPresence, isMuted, onShowToast]
+    [
+      currentUser,
+      canViewLounge,
+      canUseVoice,
+      currentUserRoleMeta,
+      getVoiceEngine,
+      trackCurrentPresence,
+      isMuted,
+      onShowToast,
+      resolveDmPartnerForCall,
+      stopOutgoingRingLoop,
+      sendDmCallSignal,
+      clearIncomingDmCallState,
+    ]
   );
+
+  const acceptIncomingDmCall = useCallback(async () => {
+    const call = incomingDmCallRef.current;
+    if (!call || !currentUser) return;
+    dismissedCallIdsRef.current.add(call.callId);
+    clearIncomingDmCallState();
+    sendDmCallSignal('dm_call:accept', {
+      callId: call.callId,
+      roomId: call.roomId,
+      callerId: call.callerId,
+      acceptedByUserId: currentUser.id,
+      acceptedByName: currentUser.name,
+    });
+    if (!isJoinedRef.current) {
+      await joinRoom();
+    }
+    await selectRoom(call.roomId);
+    await joinVoiceRoom(call.roomId, { skipRing: true });
+  }, [currentUser, clearIncomingDmCallState, sendDmCallSignal, joinRoom, selectRoom, joinVoiceRoom]);
+
+  const declineIncomingDmCall = useCallback(() => {
+    const call = incomingDmCallRef.current;
+    if (!call || !currentUser) return;
+    dismissedCallIdsRef.current.add(call.callId);
+    clearIncomingDmCallState();
+    sendDmCallSignal('dm_call:decline', {
+      callId: call.callId,
+      roomId: call.roomId,
+      callerId: call.callerId,
+      declinedByUserId: currentUser.id,
+      declinedByName: currentUser.name,
+    });
+  }, [currentUser, clearIncomingDmCallState, sendDmCallSignal]);
 
   const toggleVoiceMute = useCallback(() => {
     if (!voiceEngineRef.current || !voiceRoomIdRef.current) return;
@@ -4428,6 +4862,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       isVoiceMuted,
       isVoiceDeafened,
       voiceAudioBlocked,
+      incomingDmCall,
+      outgoingDmCall,
       canViewLounge,
       canUseVoice,
       canRequestMusic,
@@ -4472,6 +4908,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       toggleVoiceMute,
       toggleVoiceDeafen,
       unlockVoiceAudio,
+      acceptIncomingDmCall,
+      declineIncomingDmCall,
       requestYouTubeTrack,
       togglePlayPause,
       skipTrack,
@@ -4543,6 +4981,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       isVoiceMuted,
       isVoiceDeafened,
       voiceAudioBlocked,
+      incomingDmCall,
+      outgoingDmCall,
       canViewLounge,
       canUseVoice,
       canRequestMusic,
@@ -4587,6 +5027,8 @@ export const ChatLoungeProvider: React.FC<ChatLoungeProviderProps> = ({
       toggleVoiceMute,
       toggleVoiceDeafen,
       unlockVoiceAudio,
+      acceptIncomingDmCall,
+      declineIncomingDmCall,
       requestYouTubeTrack,
       togglePlayPause,
       skipTrack,

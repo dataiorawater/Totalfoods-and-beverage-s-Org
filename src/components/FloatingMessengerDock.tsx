@@ -6,6 +6,7 @@ import {
   MessageCircle,
   Minus,
   PhoneCall,
+  PhoneOff,
   Search,
   Send,
   Smile,
@@ -478,6 +479,7 @@ export const FloatingMessengerDock: React.FC<FloatingMessengerDockProps> = ({
     onlineMembers,
     unreadByRoom,
     voiceRoomId,
+    incomingDmCall,
     floatingDmHeads,
     openFloatingDmIds,
     dmMessagesByRoom,
@@ -488,6 +490,8 @@ export const FloatingMessengerDock: React.FC<FloatingMessengerDockProps> = ({
     joinRoom,
     selectRoom,
     joinVoiceRoom,
+    acceptIncomingDmCall,
+    declineIncomingDmCall,
     openFloatingDm,
     minimizeFloatingDm,
     closeFloatingDm,
@@ -500,7 +504,16 @@ export const FloatingMessengerDock: React.FC<FloatingMessengerDockProps> = ({
   const [isLauncherOpen, setIsLauncherOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [startingUserId, setStartingUserId] = useState<string | null>(null);
+  const [isCallBannerCollapsed, setIsCallBannerCollapsed] = useState(false);
+  const [isAcceptingCall, setIsAcceptingCall] = useState(false);
   const launcherRef = useRef<HTMLDivElement | null>(null);
+
+  // Automatically expand incoming call notification bubble whenever a new private call arrives
+  useEffect(() => {
+    if (incomingDmCall?.callId) {
+      setIsCallBannerCollapsed(false);
+    }
+  }, [incomingDmCall?.callId]);
 
   // Close launcher popover when clicking outside
   useEffect(() => {
@@ -620,6 +633,18 @@ export const FloatingMessengerDock: React.FC<FloatingMessengerDockProps> = ({
     }
     await selectRoom(roomId);
     await joinVoiceRoom(roomId);
+  };
+
+  const handleAcceptIncomingCallFromDock = async () => {
+    if (isAcceptingCall || !incomingDmCall) return;
+    setIsAcceptingCall(true);
+    try {
+      setIsLauncherOpen(false);
+      onOpenChatLounge();
+      await acceptIncomingDmCall();
+    } finally {
+      setIsAcceptingCall(false);
+    }
   };
 
   const handlePickStaff = async (member: StaffUser) => {
@@ -917,6 +942,56 @@ export const FloatingMessengerDock: React.FC<FloatingMessengerDockProps> = ({
                   </div>
                 </div>
 
+                {/* Active Incoming Private Call Banner inside Launcher Popover */}
+                {incomingDmCall && (
+                  <div className="p-3 bg-emerald-50 border-b border-emerald-200 space-y-2.5 shrink-0">
+                    <div className="flex items-center gap-2.5">
+                      <div className="relative shrink-0">
+                        <span className="absolute inset-0 rounded-full bg-emerald-400/50 animate-ping" />
+                        <UserAvatar
+                          name={incomingDmCall.callerName}
+                          avatar={incomingDmCall.callerAvatar || undefined}
+                          size="sm"
+                          className="relative ring-2 ring-emerald-500"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 text-[10px] font-bold text-emerald-700">
+                          <PhoneCall className="w-3 h-3 animate-bounce shrink-0" />
+                          <span>สายโทรเข้าส่วนตัว</span>
+                        </div>
+                        <div className="text-xs font-extrabold text-slate-900 truncate">
+                          {incomingDmCall.callerName}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isAcceptingCall}
+                        onClick={declineIncomingDmCall}
+                        className="h-9 px-2.5 rounded-xl bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <PhoneOff className="w-3.5 h-3.5" />
+                        <span>ปฏิเสธ</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isAcceptingCall}
+                        onClick={() => void handleAcceptIncomingCallFromDock()}
+                        className="h-9 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {isAcceptingCall ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <PhoneCall className="w-3.5 h-3.5" />
+                        )}
+                        <span>รับสาย</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Search Staff / DM */}
                 <div className="p-2.5 border-b border-slate-100 shrink-0">
                   <div className="relative">
@@ -1052,30 +1127,129 @@ export const FloatingMessengerDock: React.FC<FloatingMessengerDockProps> = ({
               </div>
             )}
 
-            {/* Circular Launcher Button */}
-            <button
-              id="btn-floating-dm-launcher"
-              type="button"
-              onClick={() => setIsLauncherOpen((prev) => !prev)}
-              title="แชทส่วนตัว"
-              aria-label="เปิดรายการแชทส่วนตัว"
-              className={`relative w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shadow-lg ring-2 ring-white transition-all cursor-pointer active:scale-95 ${
-                isLauncherOpen
-                  ? 'bg-[#1D5297] text-white ring-[#C98A2E]'
-                  : 'bg-[#12376A] hover:bg-[#1D5297] text-white'
-              }`}
-            >
-              {isLauncherOpen ? (
-                <X className="w-5 h-5" />
-              ) : (
-                <MessageCircle className="w-5 h-5" />
+            {/* Incoming Private Call Alert Bubble anchored to bottom-right message icon (when on other menus) */}
+            {incomingDmCall && !isLauncherOpen && !isCallBannerCollapsed && (
+              <div
+                role="alertdialog"
+                aria-label={`สายโทรเข้าส่วนตัวจาก ${incomingDmCall.callerName}`}
+                className="absolute bottom-14 right-0 w-[calc(100vw-1.5rem)] max-w-[300px] rounded-2xl rounded-br-sm bg-white border-2 border-emerald-400 shadow-2xl overflow-hidden"
+              >
+                <div className="px-3.5 py-2 bg-emerald-600 text-white flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <PhoneCall className="w-3.5 h-3.5 animate-bounce shrink-0" />
+                    <span className="text-[11px] font-extrabold truncate">สายโทรเข้าส่วนตัว</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsCallBannerCollapsed(true)}
+                    title="ย่อกลับไปที่ไอคอนข้อความ"
+                    aria-label="ย่อแจ้งเตือนสายโทรเข้า"
+                    className="p-0.5 rounded-md text-emerald-100 hover:text-white hover:bg-emerald-700/80 transition-colors cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="p-3.5 space-y-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="relative shrink-0">
+                      <span className="absolute inset-0 rounded-full bg-emerald-400/50 animate-ping" />
+                      <UserAvatar
+                        name={incomingDmCall.callerName}
+                        avatar={incomingDmCall.callerAvatar || undefined}
+                        size="md"
+                        className="relative ring-2 ring-emerald-500"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-extrabold text-slate-900 truncate">
+                        {incomingDmCall.callerName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                        {incomingDmCall.callerPosition || 'กำลังโทรคุยเสียงส่วนตัว...'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isAcceptingCall}
+                      onClick={declineIncomingDmCall}
+                      className="h-10 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      <PhoneOff className="w-3.5 h-3.5 shrink-0" />
+                      <span>ปฏิเสธ</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isAcceptingCall}
+                      onClick={() => void handleAcceptIncomingCallFromDock()}
+                      className="h-10 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-600/25 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      {isAcceptingCall ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <PhoneCall className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>รับสาย</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Circular Launcher Button (pulses emerald with ringing phone badge during incoming private calls) */}
+            <div className="relative">
+              {incomingDmCall && !isLauncherOpen && (
+                <span className="absolute -inset-1.5 rounded-full bg-emerald-400/55 animate-ping pointer-events-none" />
               )}
-              {!isLauncherOpen && totalDmUnreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white tabular-nums">
-                  {totalDmUnreadCount > 99 ? '99+' : totalDmUnreadCount}
-                </span>
-              )}
-            </button>
+              <button
+                id="btn-floating-dm-launcher"
+                type="button"
+                onClick={() => {
+                  if (incomingDmCall && isCallBannerCollapsed && !isLauncherOpen) {
+                    setIsCallBannerCollapsed(false);
+                    return;
+                  }
+                  setIsLauncherOpen((prev) => !prev);
+                }}
+                title={
+                  incomingDmCall
+                    ? `สายโทรเข้าส่วนตัวจาก ${incomingDmCall.callerName}`
+                    : 'แชทส่วนตัว'
+                }
+                aria-label={
+                  incomingDmCall
+                    ? `สายโทรเข้าส่วนตัวจาก ${incomingDmCall.callerName}`
+                    : 'เปิดรายการแชทส่วนตัว'
+                }
+                className={`relative w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center shadow-lg ring-2 transition-all cursor-pointer active:scale-95 ${
+                  incomingDmCall && !isLauncherOpen
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white ring-emerald-200'
+                    : isLauncherOpen
+                      ? 'bg-[#1D5297] text-white ring-[#C98A2E]'
+                      : 'bg-[#12376A] hover:bg-[#1D5297] text-white ring-white'
+                }`}
+              >
+                {isLauncherOpen ? (
+                  <X className="w-5 h-5" />
+                ) : incomingDmCall ? (
+                  <PhoneCall className="w-5 h-5 animate-bounce" />
+                ) : (
+                  <MessageCircle className="w-5 h-5" />
+                )}
+                {!isLauncherOpen && incomingDmCall ? (
+                  <span className="absolute -top-1 -right-1 px-1.5 h-5 rounded-full bg-rose-600 text-white text-[9px] font-extrabold flex items-center justify-center ring-2 ring-white whitespace-nowrap">
+                    สายเข้า
+                  </span>
+                ) : !isLauncherOpen && totalDmUnreadCount > 0 ? (
+                  <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white tabular-nums">
+                    {totalDmUnreadCount > 99 ? '99+' : totalDmUnreadCount}
+                  </span>
+                ) : null}
+              </button>
+            </div>
           </div>
         </div>
       </div>

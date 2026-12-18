@@ -236,6 +236,15 @@ export function buildMergedExpenseLogWithMileage(params: {
           },
         ];
 
+  const existingSubmittedAt = String(
+    existingLog?.expenseSubmittedAt ||
+      (Array.isArray(existingLog?.deliveryRows)
+        ? existingLog.deliveryRows.find((r) => String(r?.expenseSubmittedAt || '').trim())
+            ?.expenseSubmittedAt
+        : '') ||
+      ''
+  ).trim();
+
   const firstRow: DriverDailyDeliveryRow = {
     ...baseRows[0],
     rowNo: 1,
@@ -245,6 +254,7 @@ export function buildMergedExpenseLogWithMileage(params: {
     ...(finalEndPhoto ? { endMileagePhoto: finalEndPhoto } : {}),
     ...(finalStartRecordedAt ? { startRecordedAt: finalStartRecordedAt } : {}),
     ...(finalEndRecordedAt ? { endRecordedAt: finalEndRecordedAt } : {}),
+    ...(existingSubmittedAt ? { expenseSubmittedAt: existingSubmittedAt } : {}),
   };
 
   const nextRows = [firstRow, ...baseRows.slice(1)];
@@ -277,8 +287,58 @@ export function buildMergedExpenseLogWithMileage(params: {
     endMileagePhoto: finalEndPhoto || undefined,
     startMileageRecordedAt: finalStartRecordedAt || undefined,
     endMileageRecordedAt: finalEndRecordedAt || undefined,
+    expenseSubmittedAt: existingSubmittedAt || undefined,
     updatedAt: nowIso,
     updatedBy: updatedBy || mileage.driverName || 'คนขับ',
     sheetsRowIndex: existingLog?.sheetsRowIndex,
   };
+}
+
+/**
+ * Returns true if the driver has formally submitted their daily expense form
+ * (distinguishing real expense submissions from auto-created start/end mileage skeletons).
+ */
+export function isDriverExpenseLogSubmitted(
+  log: DriverDailyExpenseLogRecord | null | undefined
+): boolean {
+  if (!log) return false;
+  if (String(log.expenseSubmittedAt || '').trim()) return true;
+  const rows = Array.isArray(log.deliveryRows) ? log.deliveryRows : [];
+  if (rows.some((r) => Boolean(String(r?.expenseSubmittedAt || '').trim()))) return true;
+
+  // Backward-compatible detection for records saved before expenseSubmittedAt existed:
+  // Mileage-only skeletons leave routes, helper, docNo, pack counts, and all expense amounts empty/zero.
+  if (String(log.assignedRoutesSummary || '').trim()) return true;
+  if (String(log.helperName || '').trim()) return true;
+  if (String(log.fuelMileage || '').trim()) return true;
+  if (
+    Number(log.total350ml || 0) > 0 ||
+    Number(log.total600ml || 0) > 0 ||
+    Number(log.total1500ml || 0) > 0
+  ) {
+    return true;
+  }
+  if (
+    Number(log.cashAdvance || 0) > 0 ||
+    Number(log.fuelCost || 0) > 0 ||
+    Number(log.tollFee || 0) > 0 ||
+    Number(log.parkingFee || 0) > 0 ||
+    Number(log.allowanceFee || 0) > 0 ||
+    Number(log.extraAdvance || 0) > 0 ||
+    Number(log.otherExpense || 0) > 0 ||
+    Number(log.totalExpenseAmount || 0) > 0
+  ) {
+    return true;
+  }
+  if (
+    rows.some(
+      (r) =>
+        Boolean(String(r?.customerRoute || '').trim()) ||
+        Boolean(String(r?.docNo || '').trim()) ||
+        Number(r?.qty350ml || 0) + Number(r?.qty600ml || 0) + Number(r?.qty1500ml || 0) > 0
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
