@@ -27,7 +27,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { RoleDefinition, SheetsConfig, StaffUser } from '../types';
-import { computeEffectiveAccess, hasPermission } from '../services/permissions';
+import {
+  computeEffectiveAccess,
+  hasPermission,
+  matchesStaffRecordIdentity,
+  userHasSalesDivision,
+} from '../services/permissions';
 import {
   SALES_RECEIVABLES_SETUP_SQL,
   SalesOrderReceivable,
@@ -227,11 +232,23 @@ export const CustomerReceivablesView: React.FC<CustomerReceivablesViewProps> = (
     return unsub;
   }, [loadData]);
 
-  // Apply RBAC sales scope
+  // Apply RBAC scope:
+  // - Non-sales roles granted access to this menu (e.g. store/warehouse, delivery, accounting, management) see all receivables
+  // - Sales team supervisors (scope === 'team') remain strictly scoped to their division(s)
+  // - Sales reps (own scope) remain strictly scoped to their own orders
   const scopedReceivables = useMemo(() => {
     const scope = effectiveAccess.scopes.sales;
     if (scope === 'all') return receivables;
+
     if (scope === 'team') {
+      const hasPreorder = userHasSalesDivision(currentUser, 'preorder');
+      const hasMotorcycle = userHasSalesDivision(currentUser, 'motorcycle');
+      if (hasPreorder && !hasMotorcycle) {
+        return receivables.filter((r) => r.salesChannel === 'preorder');
+      }
+      if (hasMotorcycle && !hasPreorder) {
+        return receivables.filter((r) => r.salesChannel === 'motorcycle');
+      }
       const roleId = String(currentUser.role || '').toLowerCase();
       if (roleId.includes('preorder')) {
         return receivables.filter((r) => r.salesChannel === 'preorder');
@@ -241,15 +258,33 @@ export const CustomerReceivablesView: React.FC<CustomerReceivablesViewProps> = (
       }
       return receivables;
     }
-    // own scope: match salespersonId or salespersonName
-    const myId = String(currentUser.id || '').trim();
-    const myName = String(currentUser.name || '').trim().toLowerCase();
-    return receivables.filter(
-      (r) =>
-        (myId && r.salespersonId === myId) ||
-        (myName && r.salespersonName.trim().toLowerCase() === myName)
+
+    const allRoleDefs = [effectiveAccess.roleDef, ...effectiveAccess.secondaryRoleDefs];
+    const isSalesRep =
+      effectiveAccess.teamGroup === 'sales' ||
+      allRoleDefs.some((d) => {
+        const id = String(d.id || '').toLowerCase();
+        return (
+          d.baseTeam === 'sales' ||
+          id === 'sales' ||
+          id === 'sales_preorder' ||
+          id === 'sales_motorcycle'
+        );
+      });
+
+    // All non-sales positions with access to Customer Receivables view all records
+    if (!isSalesRep) {
+      return receivables;
+    }
+
+    // Sales rep (own scope): strictly match salesperson identity
+    return receivables.filter((r) =>
+      matchesStaffRecordIdentity(currentUser, {
+        id: r.salespersonId,
+        name: r.salespersonName,
+      })
     );
-  }, [receivables, effectiveAccess.scopes.sales, currentUser.id, currentUser.name, currentUser.role]);
+  }, [receivables, effectiveAccess, currentUser]);
 
   const scopedOrderKeySet = useMemo(
     () => new Set(scopedReceivables.map((r) => r.orderKey)),

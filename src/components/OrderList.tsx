@@ -1,6 +1,5 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { Order, OrderStatus, StaffUser } from '../types';
-import { getLineShareUrl } from '../services/lineNotify';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { OnlineDeliveryPodRecord, Order, OrderStatus, StaffUser } from '../types';
 import {
   formatThaiDateShort,
   getOffsetThailandDateIso,
@@ -16,11 +15,17 @@ import {
   userHasSalesDivision,
 } from '../services/permissions';
 import {
+  SalesOrderReceivable,
+  extractParentOrderNumber,
+  fetchAllReceivables,
+  loadLocalReceivablesCache,
+  normalizeReceivableOrderKey,
+  subscribeReceivablesRealtime,
+} from '../services/salesReceivablesService';
+import { loadLocalOnlineDeliveryPods } from '../services/googleSheets';
+import {
+  AlertCircle,
   Search,
-  Phone,
-  Navigation,
-  Share2,
-  Eye,
   CheckCircle2,
   Clock,
   Truck,
@@ -29,11 +34,8 @@ import {
   User,
   Users,
   Package,
-  FileSpreadsheet,
   MapPin,
-  CreditCard,
   Banknote,
-  Smartphone,
   Plus,
   X,
   Store,
@@ -54,6 +56,19 @@ interface OrderListProps {
 }
 
 
+interface DeliveredOrderPaymentSummary {
+  bucket: 'unpaid' | 'paid';
+  subStatus: 'unpaid' | 'partial' | 'paid';
+  expectedAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  unpaidReason: string;
+  lastPaymentMethod: '' | 'cash' | 'transfer';
+}
+
+const roundCurrency = (val: number): number =>
+  Math.round((Number.isFinite(val) ? val : 0) * 100) / 100;
+
 export const OrderList: React.FC<OrderListProps> = React.memo(({
   orders,
   currentUser,
@@ -68,6 +83,32 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   const [salespersonFilter, setSalespersonFilter] = useState<string>('all');
   const [ownerViewMode, setOwnerViewMode] = useState<'team' | 'mine'>('mine');
   const [visibleCount, setVisibleCount] = useState<number>(25);
+  const [receivables, setReceivables] = useState<SalesOrderReceivable[]>(() =>
+    loadLocalReceivablesCache()
+  );
+  const [localPods] = useState<OnlineDeliveryPodRecord[]>(() =>
+    loadLocalOnlineDeliveryPods()
+  );
+
+  // Load & subscribe to real-time payment receivables for delivered sales orders
+  const loadReceivables = useCallback(async () => {
+    try {
+      const res = await fetchAllReceivables();
+      if (!res.schemaMissing && Array.isArray(res.items)) {
+        setReceivables(res.items);
+      }
+    } catch {
+      // keep cached receivables on transient network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadReceivables();
+    const unsub = subscribeReceivablesRealtime(() => {
+      void loadReceivables();
+    });
+    return unsub;
+  }, [loadReceivables]);
 
   // Lock default order list view to logged-in user's own orders when switching user/role
   useEffect(() => {
@@ -111,6 +152,156 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
     return scopeAuthorizedOrders;
   }, [isOwnScope, ownerViewMode, myOwnOrders, scopeAuthorizedOrders]);
 
+  // Orders scoped to the currently active salesperson selection (used for consistent tab counts)
+  const salespersonScopedOrders = useMemo(() => {
+    if (!isOwnScope && ownerViewMode !== 'mine' && salespersonFilter !== 'all') {
+      return baseOrders.filter((ord) => {
+        const ordKey = String(ord.salespersonId || ord.salespersonName || '').trim();
+        return ordKey === salespersonFilter || ord.salespersonName === salespersonFilter;
+      });
+    }
+    return baseOrders;
+  }, [baseOrders, isOwnScope, ownerViewMode, salespersonFilter]);
+
+  // Index active receivables and POD payment outcomes by orderNumber & parentOrderNumber
+  const orderPaymentSummaryMap = useMemo(() => {
+    const recByKey = new Map<string, SalesOrderReceivable[]>();
+    for (const rec of receivables) {
+      if (rec.paymentStatus === 'voided') continue;
+      const keys = new Set<string>();
+      const k1 = normalizeReceivableOrderKey(rec.orderKey);
+      const k2 = normalizeReceivableOrderKey(rec.parentOrderNumber);
+      if (k1) keys.add(k1);
+      if (k2) keys.add(k2);
+      keys.forEach((k) => {
+        const list = recByKey.get(k);
+        if (list) {
+          if (!list.some((existing) => existing.orderKey === rec.orderKey)) {
+            list.push(rec);
+          }
+        } else {
+          recByKey.set(k, [rec]);
+        }
+      });
+    }
+
+    const podByKey = new Map<string, OnlineDeliveryPodRecord[]>();
+    for (const pod of localPods) {
+      if (pod.status !== 'completed') continue;
+      if (pod.paymentCollectionStatus !== 'collected' && pod.paymentCollectionStatus !== 'unpaid') {
+        continue;
+      }
+      const keys = new Set<string>();
+      const k1 = normalizeReceivableOrderKey(pod.orderNumber);
+      const k2 = normalizeReceivableOrderKey(extractParentOrderNumber(pod.orderNumber));
+      if (k1) keys.add(k1);
+      if (k2) keys.add(k2);
+      keys.forEach((k) => {
+        const list = podByKey.get(k);
+        if (list) list.push(pod);
+        else podByKey.set(k, [pod]);
+      });
+    }
+
+    const map = new Map<string, DeliveredOrderPaymentSummary>();
+
+    for (const ord of scopeAuthorizedOrders) {
+      if (ord.status === 'cancelled') continue;
+
+      const lookupKeys = [
+        normalizeReceivableOrderKey(ord.orderNumber),
+        normalizeReceivableOrderKey(ord.id),
+      ].filter(Boolean);
+
+      const matchedRecMap = new Map<string, SalesOrderReceivable>();
+      for (const k of lookupKeys) {
+        const list = recByKey.get(k);
+        if (list) {
+          for (const rec of list) {
+            matchedRecMap.set(rec.orderKey, rec);
+          }
+        }
+      }
+      const matchedRecs = Array.from(matchedRecMap.values());
+
+      // Require that the order has actually been delivered (completed or has a recorded delivery receivable)
+      const isDelivered = ord.status === 'completed' || matchedRecs.length > 0;
+      if (!isDelivered) continue;
+
+      if (matchedRecs.length > 0) {
+        const expectedAmount = roundCurrency(
+          matchedRecs.reduce((sum, r) => sum + Number(r.expectedAmount || 0), 0)
+        );
+        const paidAmount = roundCurrency(
+          matchedRecs.reduce((sum, r) => sum + Number(r.paidAmount || 0), 0)
+        );
+        const remainingAmount = roundCurrency(
+          matchedRecs.reduce((sum, r) => sum + Number(r.remainingAmount || 0), 0)
+        );
+        const hasUnpaid =
+          matchedRecs.some((r) => r.paymentStatus === 'unpaid' || r.paymentStatus === 'partial') ||
+          remainingAmount > 0.005;
+
+        const unpaidReason =
+          matchedRecs.map((r) => String(r.unpaidReason || '').trim()).find(Boolean) || '';
+        const lastPaymentMethod =
+          matchedRecs.map((r) => r.lastPaymentMethod).find((m) => m === 'cash' || m === 'transfer') ||
+          '';
+
+        map.set(ord.id, {
+          bucket: hasUnpaid ? 'unpaid' : 'paid',
+          subStatus: hasUnpaid ? (paidAmount > 0.005 ? 'partial' : 'unpaid') : 'paid',
+          expectedAmount: expectedAmount > 0 ? expectedAmount : roundCurrency(ord.netAmount ?? 0),
+          paidAmount,
+          remainingAmount: hasUnpaid ? remainingAmount : 0,
+          unpaidReason,
+          lastPaymentMethod,
+        });
+        continue;
+      }
+
+      // Secondary fallback from completed POD records (when receivable table isn't synced yet)
+      const matchedPods: OnlineDeliveryPodRecord[] = [];
+      for (const k of lookupKeys) {
+        const list = podByKey.get(k);
+        if (list) matchedPods.push(...list);
+      }
+
+      if (matchedPods.length > 0) {
+        const unpaidPod = matchedPods.find((p) => p.paymentCollectionStatus === 'unpaid');
+        const netAmt = roundCurrency(ord.netAmount ?? 0);
+        if (unpaidPod) {
+          map.set(ord.id, {
+            bucket: 'unpaid',
+            subStatus: 'unpaid',
+            expectedAmount: netAmt,
+            paidAmount: 0,
+            remainingAmount: netAmt,
+            unpaidReason: String(unpaidPod.paymentUnpaidReason || '').trim(),
+            lastPaymentMethod: '',
+          });
+        } else {
+          const collectedPod = matchedPods.find((p) => p.paymentCollectionStatus === 'collected');
+          map.set(ord.id, {
+            bucket: 'paid',
+            subStatus: 'paid',
+            expectedAmount: netAmt,
+            paidAmount: netAmt,
+            remainingAmount: 0,
+            unpaidReason: '',
+            lastPaymentMethod:
+              collectedPod?.paymentCollectedMethod === 'cash' ||
+              collectedPod?.paymentCollectedMethod === 'transfer'
+                ? collectedPod.paymentCollectedMethod
+                : '',
+          });
+        }
+      }
+    }
+
+    return map;
+  }, [receivables, localPods, scopeAuthorizedOrders]);
+
   // Extract distinct salespersons strictly within authorized scope
   const distinctSalespersons = useMemo(() => {
     const map = new Map<string, string>();
@@ -126,18 +317,18 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
       .sort((a, b) => a.name.localeCompare(b.name, 'th'));
   }, [scopeAuthorizedOrders]);
 
-  // 2. Filter by search, status, and date
+  // 2. Filter by search, status / payment tab, and date
   const filteredOrders = useMemo(() => {
-    return baseOrders.filter((ord) => {
-      // Status filter
-      if (statusFilter !== 'all' && ord.status !== statusFilter) return false;
-
-      // Salesperson filter (for Team / Company view)
-      if (!isOwnScope && ownerViewMode !== 'mine' && salespersonFilter !== 'all') {
-        const ordKey = String(ord.salespersonId || ord.salespersonName || '').trim();
-        if (ordKey !== salespersonFilter && ord.salespersonName !== salespersonFilter) {
-          return false;
-        }
+    return salespersonScopedOrders.filter((ord) => {
+      // Status / Delivered payment filter
+      if (statusFilter === 'payment_unpaid') {
+        const summary = orderPaymentSummaryMap.get(ord.id);
+        if (!summary || summary.bucket !== 'unpaid') return false;
+      } else if (statusFilter === 'payment_paid') {
+        const summary = orderPaymentSummaryMap.get(ord.id);
+        if (!summary || summary.bucket !== 'paid') return false;
+      } else if (statusFilter !== 'all' && ord.status !== statusFilter) {
+        return false;
       }
 
       // Date filter (strict Thailand UTC+7 calendar date comparison)
@@ -169,7 +360,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
 
       return true;
     });
-  }, [baseOrders, statusFilter, isOwnScope, ownerViewMode, salespersonFilter, dateFilter, searchTerm]);
+  }, [salespersonScopedOrders, statusFilter, orderPaymentSummaryMap, dateFilter, searchTerm]);
 
   // Status Badge Component
   const getStatusBadge = (status: OrderStatus, size: 'sm' | 'base' = 'sm') => {
@@ -227,11 +418,60 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
     }
   };
 
-  // Status counts (based on baseOrders for current user's scope)
-  const pendingCount = baseOrders.filter((o) => o.status === 'pending').length;
-  const deliveringCount = baseOrders.filter((o) => o.status === 'delivering').length;
-  const completedCount = baseOrders.filter((o) => o.status === 'completed').length;
-  const cancelledCount = baseOrders.filter((o) => o.status === 'cancelled').length;
+  // Status & delivered payment counts (strictly scoped to active salesperson / scope)
+  const pendingCount = useMemo(
+    () => salespersonScopedOrders.filter((o) => o.status === 'pending').length,
+    [salespersonScopedOrders]
+  );
+  const deliveringCount = useMemo(
+    () => salespersonScopedOrders.filter((o) => o.status === 'delivering').length,
+    [salespersonScopedOrders]
+  );
+  const completedCount = useMemo(
+    () => salespersonScopedOrders.filter((o) => o.status === 'completed').length,
+    [salespersonScopedOrders]
+  );
+  const unpaidDeliveredCount = useMemo(
+    () =>
+      salespersonScopedOrders.filter(
+        (o) => orderPaymentSummaryMap.get(o.id)?.bucket === 'unpaid'
+      ).length,
+    [salespersonScopedOrders, orderPaymentSummaryMap]
+  );
+  const paidDeliveredCount = useMemo(
+    () =>
+      salespersonScopedOrders.filter(
+        (o) => orderPaymentSummaryMap.get(o.id)?.bucket === 'paid'
+      ).length,
+    [salespersonScopedOrders, orderPaymentSummaryMap]
+  );
+  const cancelledCount = useMemo(
+    () => salespersonScopedOrders.filter((o) => o.status === 'cancelled').length,
+    [salespersonScopedOrders]
+  );
+
+  // Financial summary for active unpaid/paid tab
+  const paymentTabTotals = useMemo(() => {
+    if (statusFilter !== 'payment_unpaid' && statusFilter !== 'payment_paid') {
+      return null;
+    }
+    let totalRemaining = 0;
+    let totalPaid = 0;
+    let totalExpected = 0;
+    for (const ord of filteredOrders) {
+      const info = orderPaymentSummaryMap.get(ord.id);
+      if (!info) continue;
+      totalRemaining += info.remainingAmount;
+      totalPaid += info.paidAmount;
+      totalExpected += info.expectedAmount;
+    }
+    return {
+      count: filteredOrders.length,
+      totalRemaining: roundCurrency(totalRemaining),
+      totalPaid: roundCurrency(totalPaid),
+      totalExpected: roundCurrency(totalExpected),
+    };
+  }, [statusFilter, filteredOrders, orderPaymentSummaryMap]);
 
   const canCreateOrder = hasPermission(currentUser, 'orders:create');
 
@@ -447,7 +687,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
                   : 'bg-slate-200 text-slate-700'
               }`}
             >
-              {baseOrders.length}
+              {salespersonScopedOrders.length}
             </span>
           </button>
 
@@ -523,6 +763,54 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
             </span>
           </button>
 
+          {/* Delivered & Unpaid (ค้างชำระ) */}
+          <button
+            id="status-filter-payment-unpaid"
+            type="button"
+            onClick={() => setStatusFilter('payment_unpaid')}
+            className={`flex items-center gap-1.5 py-1.5 px-3 rounded-lg sm:rounded-xl font-bold transition-all cursor-pointer select-none text-xs shrink-0 whitespace-nowrap ${
+              statusFilter === 'payment_unpaid'
+                ? 'bg-orange-600 text-white shadow-2xs'
+                : 'bg-white sm:bg-orange-50 text-orange-800 hover:bg-orange-100 border border-orange-200/90 sm:border-orange-200/60'
+            }`}
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>ค้างชำระ</span>
+            <span
+              className={`text-[10px] px-1.5 py-0.2 rounded-full font-extrabold tabular-nums ${
+                statusFilter === 'payment_unpaid'
+                  ? 'bg-orange-700 text-orange-100'
+                  : 'bg-orange-100 text-orange-800'
+              }`}
+            >
+              {unpaidDeliveredCount}
+            </span>
+          </button>
+
+          {/* Delivered & Paid (ชำระแล้ว) */}
+          <button
+            id="status-filter-payment-paid"
+            type="button"
+            onClick={() => setStatusFilter('payment_paid')}
+            className={`flex items-center gap-1.5 py-1.5 px-3 rounded-lg sm:rounded-xl font-bold transition-all cursor-pointer select-none text-xs shrink-0 whitespace-nowrap ${
+              statusFilter === 'payment_paid'
+                ? 'bg-teal-600 text-white shadow-2xs'
+                : 'bg-white sm:bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-200/90 sm:border-teal-200/60'
+            }`}
+          >
+            <Banknote className="w-3.5 h-3.5 shrink-0" />
+            <span>ชำระแล้ว</span>
+            <span
+              className={`text-[10px] px-1.5 py-0.2 rounded-full font-extrabold tabular-nums ${
+                statusFilter === 'payment_paid'
+                  ? 'bg-teal-700 text-teal-100'
+                  : 'bg-teal-100 text-teal-800'
+              }`}
+            >
+              {paidDeliveredCount}
+            </span>
+          </button>
+
           {/* Cancelled */}
           <button
             id="status-filter-cancelled"
@@ -549,6 +837,57 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
         </div>
       </div>
 
+      {/* Compact Financial Summary Strip for ค้างชำระ / ชำระแล้ว Tabs */}
+      {paymentTabTotals && (
+        <div
+          className={`rounded-2xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs tabular-nums ${
+            statusFilter === 'payment_unpaid'
+              ? 'bg-orange-50/80 border-orange-200/80 text-orange-950'
+              : 'bg-teal-50/80 border-teal-200/80 text-teal-950'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {statusFilter === 'payment_unpaid' ? (
+              <AlertCircle className="w-4 h-4 text-orange-600 shrink-0" />
+            ) : (
+              <Banknote className="w-4 h-4 text-teal-600 shrink-0" />
+            )}
+            <span className="font-bold truncate">
+              {statusFilter === 'payment_unpaid'
+                ? `สรุปรายการค้างชำระที่จัดส่งแล้ว (${paymentTabTotals.count.toLocaleString()} รายการ)`
+                : `สรุปรายการชำระเงินแล้วที่จัดส่งแล้ว (${paymentTabTotals.count.toLocaleString()} รายการ)`}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {statusFilter === 'payment_unpaid' ? (
+              <>
+                {paymentTabTotals.totalPaid > 0 && (
+                  <span className="text-orange-800 font-semibold">
+                    ชำระแล้วบางส่วน:{' '}
+                    <span className="font-extrabold">
+                      ฿{paymentTabTotals.totalPaid.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                  </span>
+                )}
+                <span className="font-bold text-orange-900">
+                  ยอดค้างชำระรวม:{' '}
+                  <span className="text-sm font-extrabold text-orange-700">
+                    ฿{paymentTabTotals.totalRemaining.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </span>
+              </>
+            ) : (
+              <span className="font-bold text-teal-900">
+                ยอดรับชำระรวม:{' '}
+                <span className="text-sm font-extrabold text-teal-700">
+                  ฿{paymentTabTotals.totalPaid.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Orders List Content */}
       {filteredOrders.length === 0 ? (
         <div className="bg-white rounded-2xl p-8 sm:p-12 text-center border border-slate-200/80 shadow-xs">
@@ -556,14 +895,22 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
             <Package className="w-7 h-7 sm:w-8 sm:h-8" />
           </div>
           <h3 className="text-base font-bold text-slate-800">
-            {isOwnScope || ownerViewMode === 'mine'
-              ? 'ไม่พบออเดอร์ของคุณ'
-              : 'ไม่พบรายการออเดอร์ที่ค้นหา'}
+            {statusFilter === 'payment_unpaid'
+              ? 'ไม่มีรายการค้างชำระ'
+              : statusFilter === 'payment_paid'
+                ? 'ยังไม่มีรายการที่ชำระแล้ว'
+                : isOwnScope || ownerViewMode === 'mine'
+                  ? 'ไม่พบออเดอร์ของคุณ'
+                  : 'ไม่พบรายการออเดอร์ที่ค้นหา'}
           </h3>
           <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-sm mx-auto leading-relaxed">
-            {isOwnScope || ownerViewMode === 'mine'
-              ? 'คุณยังไม่มีออเดอร์ในเงื่อนไขการค้นหานี้ สามารถกดปุ่มลงออเดอร์ใหม่ด้านบนเพื่อสร้างรายการได้ทันที'
-              : 'ลองปรับเปลี่ยนตัวกรองค้นหา หรือกดปุ่มลงออเดอร์ใหม่ด้านบน'}
+            {statusFilter === 'payment_unpaid'
+              ? 'ไม่พบออเดอร์ที่จัดส่งแล้วและยังมียอดค้างชำระในเงื่อนไขที่เลือก'
+              : statusFilter === 'payment_paid'
+                ? 'ไม่พบออเดอร์ที่จัดส่งแล้วและบันทึกการชำระเงินเรียบร้อยในเงื่อนไขที่เลือก'
+                : isOwnScope || ownerViewMode === 'mine'
+                  ? 'คุณยังไม่มีออเดอร์ในเงื่อนไขการค้นหานี้ สามารถกดปุ่มลงออเดอร์ใหม่ด้านบนเพื่อสร้างรายการได้ทันที'
+                  : 'ลองปรับเปลี่ยนตัวกรองค้นหา หรือกดปุ่มลงออเดอร์ใหม่ด้านบน'}
           </p>
         </div>
       ) : (
@@ -572,6 +919,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
             const totalItemQty = (order.items || []).reduce((sum, it) => sum + (it.quantity || 1), 0);
             const itemsText = (order.items || []).map((it) => `${it.name} (x${it.quantity})`).join(', ');
             const freebiesText = (order.freebies || []).map((fb) => `${fb.name} (x${fb.quantity})`).join(', ');
+            const paymentInfo = orderPaymentSummaryMap.get(order.id);
 
             return (
               <div
@@ -681,19 +1029,72 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
                         )}
                       </p>
                     )}
+                    {/* Unpaid reason note when available */}
+                    {paymentInfo?.bucket === 'unpaid' && paymentInfo.unpaidReason && (
+                      <p className="text-[11px] text-orange-700 font-medium mt-1 truncate max-w-xs sm:max-w-md">
+                        หมายเหตุค้างชำระ: {paymentInfo.unpaidReason}
+                      </p>
+                    )}
                   </div>
                 </div>
 
-                {/* Right: Status badge, Net amount & Chevron */}
+                {/* Right: Delivery status badge, Payment status badge, Net amount & Chevron */}
                 <div className="flex items-center justify-between sm:justify-end gap-3 sm:gap-4 shrink-0 pt-2 sm:pt-0 border-t border-slate-100 sm:border-t-0">
-                  <div className="shrink-0">
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                     {getStatusBadge(order.status, 'sm')}
+                    {paymentInfo && (
+                      paymentInfo.bucket === 'unpaid' ? (
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-orange-50 text-orange-800 border border-orange-200 shrink-0 whitespace-nowrap tabular-nums"
+                          title={
+                            paymentInfo.subStatus === 'partial'
+                              ? `ชำระแล้ว ฿${paymentInfo.paidAmount.toLocaleString()} / ค้าง ฿${paymentInfo.remainingAmount.toLocaleString()}`
+                              : `ยอดค้างชำระ ฿${paymentInfo.remainingAmount.toLocaleString()}`
+                          }
+                        >
+                          <AlertCircle className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                          <span>
+                            {paymentInfo.subStatus === 'partial'
+                              ? `จ่ายบางส่วน · ค้าง ฿${paymentInfo.remainingAmount.toLocaleString()}`
+                              : `ค้างชำระ ฿${paymentInfo.remainingAmount.toLocaleString()}`}
+                          </span>
+                        </span>
+                      ) : (
+                        <span
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-teal-50 text-teal-800 border border-teal-200 shrink-0 whitespace-nowrap"
+                        >
+                          <Banknote className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                          <span>
+                            ชำระแล้ว
+                            {paymentInfo.lastPaymentMethod === 'cash'
+                              ? ' (เงินสด)'
+                              : paymentInfo.lastPaymentMethod === 'transfer'
+                                ? ' (โอน)'
+                                : ''}
+                          </span>
+                        </span>
+                      )
+                    )}
                   </div>
 
                   <div className="text-right shrink-0">
-                    <span className="text-[10px] text-slate-400 block leading-tight">ยอดสุทธิ</span>
-                    <span className="text-base sm:text-lg font-extrabold text-blue-700 tracking-tight">
-                      ฿{(order.netAmount ?? 0).toLocaleString()}
+                    <span className="text-[10px] text-slate-400 block leading-tight">
+                      {statusFilter === 'payment_unpaid' && paymentInfo
+                        ? 'ยอดค้างชำระ'
+                        : 'ยอดสุทธิ'}
+                    </span>
+                    <span
+                      className={`text-base sm:text-lg font-extrabold tracking-tight tabular-nums ${
+                        statusFilter === 'payment_unpaid' && paymentInfo
+                          ? 'text-orange-700'
+                          : 'text-blue-700'
+                      }`}
+                    >
+                      ฿
+                      {(statusFilter === 'payment_unpaid' && paymentInfo
+                        ? paymentInfo.remainingAmount
+                        : order.netAmount ?? 0
+                      ).toLocaleString()}
                     </span>
                   </div>
 
