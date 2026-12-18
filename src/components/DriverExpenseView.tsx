@@ -25,6 +25,7 @@ import {
 import {
   DriverDailyDeliveryRow,
   DriverDailyExpenseLogRecord,
+  DriverDeliveryRowJobType,
   FleetVehicle,
   OnlineDeliveryPodRecord,
   RoleDefinition,
@@ -58,9 +59,11 @@ import {
 import {
   OnlineGroupedOrder,
   OnlineOrderRawRow,
+  SALES_PREORDER_PLATFORM,
   groupOnlineOrdersByPostalCode,
   isSavedTruckPlanRow,
   loadSkuPackRules,
+  parseSalesSlotTripId,
 } from '../utils/onlineOrderCsv';
 import { getTodayBangkokIso, normalizeMatchToken } from '../utils/commonHelpers';
 import { extractMileageMetaFromExpenseLog } from '../utils/driverMileageUtils';
@@ -97,7 +100,27 @@ function buildLogId(logDate: string, driverKey: string): string {
   return `DDL-${logDate}-${slugifyLogKey(driverKey)}`;
 }
 
-function createEmptyDeliveryRow(rowNo: number): DriverDailyDeliveryRow {
+function inferDeliveryRowJobType(row?: Partial<DriverDailyDeliveryRow>): DriverDeliveryRowJobType {
+  if (row?.jobType === 'sales_preorder' || row?.jobType === 'online') {
+    return row.jobType;
+  }
+  const routeLower = String(row?.customerRoute || '').trim().toLowerCase();
+  if (
+    routeLower.includes('pre-order') ||
+    routeLower.includes('preorder') ||
+    routeLower.includes('พรีออเดอร์') ||
+    routeLower.includes('เซลล์') ||
+    routeLower.includes('sales')
+  ) {
+    return 'sales_preorder';
+  }
+  return 'online';
+}
+
+function createEmptyDeliveryRow(
+  rowNo: number,
+  jobType: DriverDeliveryRowJobType = 'online'
+): DriverDailyDeliveryRow {
   return {
     rowNo,
     startMileage: '',
@@ -107,6 +130,7 @@ function createEmptyDeliveryRow(rowNo: number): DriverDailyDeliveryRow {
     qty350ml: 0,
     qty600ml: 0,
     qty1500ml: 0,
+    jobType,
   };
 }
 
@@ -563,6 +587,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       string,
       {
         routeLabel: string;
+        jobType: DriverDeliveryRowJobType;
         qty350ml: number;
         qty600ml: number;
         qty1500ml: number;
@@ -584,15 +609,30 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       }
 
       const routeRaw = String(ord.assignedRoute || pod?.assignedRoute || '').trim();
-      const routeLabel = routeRaw
-        ? routeRaw.startsWith('ออนไลน์')
-          ? routeRaw
-          : `ออนไลน์ (${routeRaw})`
-        : 'ออนไลน์';
+      const salesSlot = parseSalesSlotTripId(routeRaw);
+      const isSalesPreOrder =
+        String(ord.platform || '').trim() === SALES_PREORDER_PLATFORM ||
+        String(pod?.platform || '').trim() === SALES_PREORDER_PLATFORM ||
+        salesSlot.roundName !== null;
 
-      if (!routeBuckets.has(routeLabel)) {
-        routeBuckets.set(routeLabel, {
+      const jobType: DriverDeliveryRowJobType = isSalesPreOrder ? 'sales_preorder' : 'online';
+      const routeLabel = isSalesPreOrder
+        ? salesSlot.roundName
+          ? `เซลล์ Pre-Order (${salesSlot.roundName})`
+          : routeRaw
+            ? `เซลล์ Pre-Order (${routeRaw})`
+            : 'เซลล์ Pre-Order'
+        : routeRaw
+          ? routeRaw.startsWith('ออนไลน์')
+            ? routeRaw
+            : `ออนไลน์ (${routeRaw})`
+          : 'ออนไลน์';
+
+      const bucketKey = `${jobType}::${routeLabel}`;
+      if (!routeBuckets.has(bucketKey)) {
+        routeBuckets.set(bucketKey, {
           routeLabel,
+          jobType,
           qty350ml: 0,
           qty600ml: 0,
           qty1500ml: 0,
@@ -600,7 +640,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           totalPlannedCount: 0,
         });
       }
-      const bucket = routeBuckets.get(routeLabel)!;
+      const bucket = routeBuckets.get(bucketKey)!;
       if (ord.deliveryStatus !== 'cancelled') {
         bucket.totalPlannedCount += 1;
       }
@@ -641,14 +681,28 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
         resolvedPlateFromData = pod.vehiclePlate.trim();
       }
       const routeRaw = String(pod.assignedRoute || '').trim();
-      const routeLabel = routeRaw
-        ? routeRaw.startsWith('ออนไลน์')
-          ? routeRaw
-          : `ออนไลน์ (${routeRaw})`
-        : 'ออนไลน์';
-      if (!routeBuckets.has(routeLabel)) {
-        routeBuckets.set(routeLabel, {
+      const salesSlot = parseSalesSlotTripId(routeRaw);
+      const isSalesPreOrder =
+        String(pod.platform || '').trim() === SALES_PREORDER_PLATFORM ||
+        salesSlot.roundName !== null;
+      const jobType: DriverDeliveryRowJobType = isSalesPreOrder ? 'sales_preorder' : 'online';
+      const routeLabel = isSalesPreOrder
+        ? salesSlot.roundName
+          ? `เซลล์ Pre-Order (${salesSlot.roundName})`
+          : routeRaw
+            ? `เซลล์ Pre-Order (${routeRaw})`
+            : 'เซลล์ Pre-Order'
+        : routeRaw
+          ? routeRaw.startsWith('ออนไลน์')
+            ? routeRaw
+            : `ออนไลน์ (${routeRaw})`
+          : 'ออนไลน์';
+
+      const bucketKey = `${jobType}::${routeLabel}`;
+      if (!routeBuckets.has(bucketKey)) {
+        routeBuckets.set(bucketKey, {
           routeLabel,
+          jobType,
           qty350ml: 0,
           qty600ml: 0,
           qty1500ml: 0,
@@ -656,7 +710,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           totalPlannedCount: 0,
         });
       }
-      const bucket = routeBuckets.get(routeLabel)!;
+      const bucket = routeBuckets.get(bucketKey)!;
       bucket.completedCount += 1;
       bucket.totalPlannedCount += 1;
       bucket.qty350ml += Number(pod.qty350ml || 0);
@@ -676,6 +730,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
             qty350ml: b.qty350ml,
             qty600ml: b.qty600ml,
             qty1500ml: b.qty1500ml,
+            jobType: b.jobType,
           }))
         : [createEmptyDeliveryRow(1)];
 
@@ -717,6 +772,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           ? existingSavedLog.deliveryRows.slice(0, MAX_DELIVERY_ROWS).map((r, i) => ({
               ...r,
               rowNo: i + 1,
+              jobType: inferDeliveryRowJobType(r),
             }))
           : autoDeliveryStats.rows;
 
@@ -932,6 +988,27 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
     const totalExpenseAmount = fuelCost + tollFee + parkingFee + allowanceFee + otherExpense;
     const netBalance = cashAdvance + extraAdvance - totalExpenseAmount;
 
+    const preOrderRowCount = formState.deliveryRows.filter((r) => {
+      const hasContent = Boolean(
+        String(r.customerRoute || '').trim() ||
+          String(r.docNo || '').trim() ||
+          String(r.startMileage || '').trim() ||
+          String(r.endMileage || '').trim() ||
+          Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) > 0
+      );
+      return hasContent && inferDeliveryRowJobType(r) === 'sales_preorder';
+    }).length;
+    const onlineRowCount = formState.deliveryRows.filter((r) => {
+      const hasContent = Boolean(
+        String(r.customerRoute || '').trim() ||
+          String(r.docNo || '').trim() ||
+          String(r.startMileage || '').trim() ||
+          String(r.endMileage || '').trim() ||
+          Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) > 0
+      );
+      return hasContent && inferDeliveryRowJobType(r) === 'online';
+    }).length;
+
     return {
       total350,
       total600,
@@ -950,6 +1027,8 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
       otherExpense,
       totalExpenseAmount,
       netBalance,
+      preOrderRowCount,
+      onlineRowCount,
     };
   }, [formState]);
 
@@ -971,6 +1050,7 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
         qty350ml: Math.max(0, Math.round(Number(r.qty350ml || 0))),
         qty600ml: Math.max(0, Math.round(Number(r.qty600ml || 0))),
         qty1500ml: Math.max(0, Math.round(Number(r.qty1500ml || 0))),
+        jobType: inferDeliveryRowJobType(r),
         ...(i === 0 && existingMeta.startMileagePhoto
           ? { startMileagePhoto: existingMeta.startMileagePhoto }
           : {}),
@@ -1505,11 +1585,21 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
           <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                  2. รายการรับ-ส่งสินค้าประจำวัน ({formState.deliveryRows.length}/{MAX_DELIVERY_ROWS} แถว)
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                    2. รายการรับ-ส่งสินค้าประจำวัน ({formState.deliveryRows.length}/{MAX_DELIVERY_ROWS} แถว)
+                  </h2>
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                    <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/80 tabular-nums">
+                      ออนไลน์ {computedSummary.onlineRowCount} แถว
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-violet-50 text-violet-700 border border-violet-200/80 tabular-nums">
+                      เซลล์ Pre-Order {computedSummary.preOrderRowCount} เที่ยว
+                    </span>
+                  </div>
+                </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  ดึงสายวิ่งงานและจำนวนแพ็คส่งสำเร็จจริงแยก 3 ขนาดอัตโนมัติ · กรอกเลขไมล์ไป-กลับ และเพิ่มแถวเองได้สูงสุด 7 แถว
+                  ดึงสายวิ่งงานและจำนวนแพ็คส่งสำเร็จจริงแยก 3 ขนาดอัตโนมัติ · ระบุประเภทงานแต่ละแถว (ออนไลน์ / เซลล์ Pre-Order) เพื่อนับจำนวนเที่ยวคำนวณเบี้ยเลี้ยงได้สูงสุด 7 แถว
                 </p>
               </div>
 
@@ -1592,10 +1682,11 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-700">
                     <th className="py-2.5 px-2.5 text-center w-12">ลำดับ</th>
+                    <th className="py-2.5 px-2.5 w-36">ประเภทงาน</th>
                     <th className="py-2.5 px-2.5 w-28">เลขไมล์ไป</th>
                     <th className="py-2.5 px-2.5 w-28">เลขไมล์กลับ</th>
                     <th className="py-2.5 px-2.5 w-32">เลขที่เอกสาร</th>
-                    <th className="py-2.5 px-2.5 min-w-[210px]">ชื่อลูกค้า (สายวิ่งงาน)</th>
+                    <th className="py-2.5 px-2.5 min-w-[200px]">ชื่อลูกค้า (สายวิ่งงาน)</th>
                     <th className="py-2.5 px-2.5 text-right w-24">IORA 350 ML</th>
                     <th className="py-2.5 px-2.5 text-right w-24">IORA 600 ML</th>
                     <th className="py-2.5 px-2.5 text-right w-24">IORA 1500 ML</th>
@@ -1603,10 +1694,28 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-sm">
-                  {formState.deliveryRows.map((row, idx) => (
+                  {formState.deliveryRows.map((row, idx) => {
+                    const rowJobType = inferDeliveryRowJobType(row);
+                    return (
                     <tr key={idx} className="hover:bg-slate-50/70">
                       <td className="py-2 px-2.5 text-center font-bold text-slate-600 tabular-nums">
                         {idx + 1}
+                      </td>
+                      <td className="py-2 px-2">
+                        <select
+                          value={rowJobType}
+                          onChange={(e) =>
+                            updateDeliveryRow(idx, 'jobType', e.target.value as DriverDeliveryRowJobType)
+                          }
+                          className={`w-full h-9 px-2 rounded-md border text-xs font-bold focus:outline-none focus:ring-2 cursor-pointer ${
+                            rowJobType === 'sales_preorder'
+                              ? 'border-violet-300 bg-violet-50 text-violet-800 focus:ring-violet-500/20 focus:border-violet-600'
+                              : 'border-blue-200 bg-blue-50/50 text-blue-800 focus:ring-blue-500/20 focus:border-blue-600'
+                          }`}
+                        >
+                          <option value="online">ออนไลน์</option>
+                          <option value="sales_preorder">เซลล์ Pre-Order</option>
+                        </select>
                       </td>
                       <td className="py-2 px-2">
                         <input
@@ -1642,7 +1751,11 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                           type="text"
                           value={row.customerRoute}
                           onChange={(e) => updateDeliveryRow(idx, 'customerRoute', e.target.value)}
-                          placeholder="เช่น ออนไลน์ (บางพลี)"
+                          placeholder={
+                            rowJobType === 'sales_preorder'
+                              ? 'เช่น เซลล์ Pre-Order (รอบที่ 1)'
+                              : 'เช่น ออนไลน์ (บางพลี)'
+                          }
                           className="w-full h-9 px-2.5 rounded-md border border-slate-300 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
                         />
                       </td>
@@ -1694,11 +1807,12 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
                 <tfoot>
                   <tr className="bg-slate-50 border-t border-slate-200 font-bold text-xs text-slate-800">
-                    <td colSpan={5} className="py-2.5 px-3 text-right">
+                    <td colSpan={6} className="py-2.5 px-3 text-right">
                       รวมยอดส่งจริงทั้งหมด
                     </td>
                     <td className="py-2.5 px-3 text-right tabular-nums text-sm">
@@ -1718,12 +1832,14 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
             {/* Mobile Stacked Cards (Touch-Friendly >= 44px targets) */}
             <div className="lg:hidden space-y-3">
-              {formState.deliveryRows.map((row, idx) => (
+              {formState.deliveryRows.map((row, idx) => {
+                const rowJobType = inferDeliveryRowJobType(row);
+                return (
                 <div
                   key={idx}
                   className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-700">ลำดับที่ {idx + 1}</span>
                     <button
                       type="button"
@@ -1737,13 +1853,37 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      ประเภทงาน
+                    </label>
+                    <select
+                      value={rowJobType}
+                      onChange={(e) =>
+                        updateDeliveryRow(idx, 'jobType', e.target.value as DriverDeliveryRowJobType)
+                      }
+                      className={`w-full h-11 px-3 rounded-lg border text-sm font-bold cursor-pointer ${
+                        rowJobType === 'sales_preorder'
+                          ? 'border-violet-300 bg-violet-50 text-violet-800'
+                          : 'border-blue-200 bg-blue-50/60 text-blue-800'
+                      }`}
+                    >
+                      <option value="online">งานออนไลน์</option>
+                      <option value="sales_preorder">งานเซลล์ Pre-Order (นับเป็น 1 เที่ยว)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
                       ชื่อลูกค้า / สายวิ่งงาน
                     </label>
                     <input
                       type="text"
                       value={row.customerRoute}
                       onChange={(e) => updateDeliveryRow(idx, 'customerRoute', e.target.value)}
-                      placeholder="เช่น ออนไลน์ (บางพลี)"
+                      placeholder={
+                        rowJobType === 'sales_preorder'
+                          ? 'เช่น เซลล์ Pre-Order (รอบที่ 1)'
+                          : 'เช่น ออนไลน์ (บางพลี)'
+                      }
                       className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm font-semibold"
                     />
                   </div>
@@ -1838,7 +1978,8 @@ export const DriverExpenseView: React.FC<DriverExpenseViewProps> = ({
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

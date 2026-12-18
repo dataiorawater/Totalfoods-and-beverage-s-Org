@@ -9,6 +9,7 @@ import type {
   FleetVehicle,
   OnlineDeliveryPodRecord,
   Order,
+  PreOrderTripAllowanceTierConfig,
   StaffUser,
 } from '../types';
 import {
@@ -44,6 +45,86 @@ export function formatThaiNumeric(val: number | null | undefined, decimals = 2):
 export function formatThaiInt(val: number | null | undefined): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '';
   return Math.round(val).toLocaleString('en-US');
+}
+
+/**
+ * Cumulative Pre-Order sales trip allowance per day:
+ *   0 trips -> 0
+ *   1 trip  -> trip1 (e.g. 50)
+ *   2 trips -> trip1 + trip2 (e.g. 100)
+ *   3 trips -> trip1 + trip2 + trip3 (e.g. 200)
+ *   N >= 4  -> trip1 + trip2 + trip3 + (N - 3) * trip4Plus (e.g. 4=350, 5=500)
+ */
+export function calculatePreOrderTripAllowance(
+  tripCount: number,
+  tiers: PreOrderTripAllowanceTierConfig
+): number {
+  const n = Math.max(0, Math.round(Number(tripCount) || 0));
+  if (n <= 0) return 0;
+  const t1 = Math.max(0, Number(tiers?.trip1 || 0));
+  const t2 = Math.max(0, Number(tiers?.trip2 || 0));
+  const t3 = Math.max(0, Number(tiers?.trip3 || 0));
+  const t4 = Math.max(0, Number(tiers?.trip4Plus || 0));
+
+  let total = 0;
+  if (n >= 1) total += t1;
+  if (n >= 2) total += t2;
+  if (n >= 3) total += t3;
+  if (n >= 4) total += (n - 3) * t4;
+  return round2(total);
+}
+
+const isNonEmptyExpenseDeliveryRow = (row: {
+  customerRoute?: string;
+  docNo?: string;
+  startMileage?: string;
+  endMileage?: string;
+  qty350ml?: number;
+  qty600ml?: number;
+  qty1500ml?: number;
+}): boolean =>
+  Boolean(
+    String(row.customerRoute || '').trim() ||
+      String(row.docNo || '').trim() ||
+      String(row.startMileage || '').trim() ||
+      String(row.endMileage || '').trim() ||
+      Number(row.qty350ml || 0) + Number(row.qty600ml || 0) + Number(row.qty1500ml || 0) > 0
+  );
+
+const routeLooksPreOrderSales = (rawRoute?: string | null): boolean => {
+  const s = String(rawRoute || '').trim().toLowerCase();
+  if (!s) return false;
+  return (
+    s.includes('pre-order') ||
+    s.includes('preorder') ||
+    s.includes('พรีออเดอร์') ||
+    s.includes('เซลล์') ||
+    s.includes('sales')
+  );
+};
+
+/**
+ * Counts Pre-Order sales trips from the driver daily expense log's `deliveryRows`.
+ * Supports both explicitly tagged rows (`jobType === 'sales_preorder'`) and legacy logs
+ * (inferred from route name keywords or when the day only contains sales jobs).
+ */
+export function countPreOrderTripsFromExpenseLog(
+  exp?: DriverDailyExpenseLogRecord | null,
+  dayHasOnlySales = false
+): number {
+  if (!exp || !Array.isArray(exp.deliveryRows)) return 0;
+  let count = 0;
+  for (const row of exp.deliveryRows) {
+    if (!isNonEmptyExpenseDeliveryRow(row)) continue;
+    if (row.jobType === 'sales_preorder') {
+      count += 1;
+    } else if (row.jobType === 'online') {
+      continue;
+    } else if (routeLooksPreOrderSales(row.customerRoute) || dayHasOnlySales) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function parseNumericMileage(raw: string | number | null | undefined): number | null {
@@ -734,15 +815,25 @@ export function calculateCompanyTripLedger(params: {
     if (!isDateInRange(tripDate, startDate, endDate)) continue;
     if (!log.driverName) continue;
 
-    // Infer whether expense log looks like sales or online if bucket didn't exist yet
+    // Infer whether expense log looks like sales or online (preferring explicit deliveryRow.jobType)
     const routesSummaryLower = String(log.assignedRoutesSummary || '').toLowerCase();
+    const hasExplicitPreOrderRows = (log.deliveryRows || []).some(
+      (r) => isNonEmptyExpenseDeliveryRow(r) && r.jobType === 'sales_preorder'
+    );
+    const hasExplicitOnlineRows = (log.deliveryRows || []).some(
+      (r) => isNonEmptyExpenseDeliveryRow(r) && r.jobType === 'online'
+    );
     const looksOnline =
+      hasExplicitOnlineRows ||
       routesSummaryLower.includes('ออนไลน์') ||
       routesSummaryLower.includes('online') ||
       routesSummaryLower.includes('เขต');
     const looksSales =
+      hasExplicitPreOrderRows ||
       routesSummaryLower.includes('เซลล์') ||
       routesSummaryLower.includes('ร้าน') ||
+      routesSummaryLower.includes('pre-order') ||
+      routesSummaryLower.includes('preorder') ||
       routesSummaryLower.includes('sales');
 
     const matched = matchPersonToOption(log.driverName, drivers, log.vehiclePlate);
@@ -754,6 +845,8 @@ export function calculateCompanyTripLedger(params: {
     if (existingBucket) {
       existingBucket.expenseLog = log;
       if (log.vehiclePlate) existingBucket.regularPlate = log.vehiclePlate.trim();
+      if (hasExplicitPreOrderRows) existingBucket.jobCategories.add('sales');
+      if (hasExplicitOnlineRows) existingBucket.jobCategories.add('online');
       continue;
     }
 
@@ -764,8 +857,8 @@ export function calculateCompanyTripLedger(params: {
     const bucket = getOrCreateBucket(tripDate, log.driverName, log.vehiclePlate);
     if (!bucket) continue;
     bucket.expenseLog = log;
-    if (looksSales && !looksOnline) bucket.jobCategories.add('sales');
-    else bucket.jobCategories.add('online');
+    if (looksSales) bucket.jobCategories.add('sales');
+    if (looksOnline || !looksSales) bucket.jobCategories.add('online');
   }
 
   // Index overrides by overrideId
@@ -1003,6 +1096,8 @@ export function calculateCompanyTripLedger(params: {
           deliveryPercent: 0,
           multiplier: null,
           allowanceFee: 0,
+          preOrderTrips: 0,
+          preOrderAllowanceFee: 0,
           incentiveAmount: 0,
           closing100Bonus: 0,
           subtotalReward: 0,
@@ -1021,17 +1116,25 @@ export function calculateCompanyTripLedger(params: {
       let autoStops = 0;
       let autoAcceptedPacks = 0;
       let autoDeliveredPacks = 0;
+      let onlineAcceptedPacks = 0;
+      let onlineDeliveredPacks = 0;
+      let salesOrderCount = 0;
       const roundSet = new Set<string>();
 
       if (bucket) {
         for (const o of bucket.onlineOrders.values()) {
           autoStops += 1;
           autoAcceptedPacks += o.packs;
-          if (o.completed) autoDeliveredPacks += o.packs;
+          onlineAcceptedPacks += o.packs;
+          if (o.completed) {
+            autoDeliveredPacks += o.packs;
+            onlineDeliveredPacks += o.packs;
+          }
           roundSet.add(o.roundTag);
         }
         for (const o of bucket.salesOrders.values()) {
           autoStops += 1;
+          salesOrderCount += 1;
           autoAcceptedPacks += o.packs;
           if (o.completed) autoDeliveredPacks += o.packs;
           roundSet.add(o.roundTag);
@@ -1039,11 +1142,7 @@ export function calculateCompanyTripLedger(params: {
 
         // Fallback to expense log delivery rows if plan/pod had 0 orders
         if (autoStops === 0 && exp) {
-          const validRows = (exp.deliveryRows || []).filter(
-            (r) =>
-              String(r.customerRoute || '').trim() ||
-              Number(r.qty350ml || 0) + Number(r.qty600ml || 0) + Number(r.qty1500ml || 0) > 0
-          );
+          const validRows = (exp.deliveryRows || []).filter((r) => isNonEmptyExpenseDeliveryRow(r));
           autoStops = validRows.length;
           const totalLogPacks =
             Math.max(0, Number(exp.total350ml || 0)) +
@@ -1051,16 +1150,64 @@ export function calculateCompanyTripLedger(params: {
             Math.max(0, Number(exp.total1500ml || 0));
           autoAcceptedPacks = totalLogPacks;
           autoDeliveredPacks = totalLogPacks;
+
+          // Also sum online-only rows from expense log if present
+          const onlineRowsPacks = validRows
+            .filter(
+              (r) =>
+                r.jobType === 'online' ||
+                (r.jobType === undefined &&
+                  !routeLooksPreOrderSales(r.customerRoute) &&
+                  !(bucket.jobCategories.has('sales') && !bucket.jobCategories.has('online')))
+            )
+            .reduce(
+              (sum, r) =>
+                sum +
+                Math.max(0, Number(r.qty350ml || 0)) +
+                Math.max(0, Number(r.qty600ml || 0)) +
+                Math.max(0, Number(r.qty1500ml || 0)),
+              0
+            );
+          onlineAcceptedPacks = onlineRowsPacks;
+          onlineDeliveredPacks = onlineRowsPacks;
+
           if (validRows.length > 0 || totalLogPacks > 0 || (exp.totalDistanceKm || 0) > 0) {
             roundSet.add('round_1');
           }
         }
       }
 
+      // Detect Pre-Order trips strictly from driver expense log delivery rows (unless manually overridden)
+      const hasOnlineInLog = Boolean(
+        exp?.deliveryRows?.some(
+          (r) =>
+            isNonEmptyExpenseDeliveryRow(r) &&
+            (r.jobType === 'online' ||
+              (r.jobType === undefined && !routeLooksPreOrderSales(r.customerRoute)))
+        )
+      );
+      const hasOnlineJobs = (bucket?.onlineOrders.size ?? 0) > 0 || (onlineDeliveredPacks > 0 && hasOnlineInLog);
+      const dayHasOnlySales =
+        jobFilter === 'sales' ||
+        (!hasOnlineJobs &&
+          (salesOrderCount > 0 ||
+            Boolean(bucket?.jobCategories.has('sales') && !bucket?.jobCategories.has('online'))));
+
+      const autoPreOrderTrips =
+        jobFilter === 'online' ? 0 : countPreOrderTripsFromExpenseLog(exp, dayHasOnlySales);
+      const preOrderTrips =
+        jobFilter === 'online'
+          ? 0
+          : override?.manualPreOrderTrips !== undefined && override?.manualPreOrderTrips !== null
+            ? Math.max(0, Math.round(override.manualPreOrderTrips))
+            : autoPreOrderTrips;
+
       const rounds =
         override?.manualRounds !== undefined && override?.manualRounds !== null
           ? Math.max(0, Math.round(override.manualRounds))
-          : Math.max(1, roundSet.size || 1);
+          : preOrderTrips > 0 && !hasOnlineJobs
+            ? preOrderTrips
+            : Math.max(1, roundSet.size || 1, preOrderTrips);
 
       const stopCount =
         override?.manualStopCount !== undefined && override?.manualStopCount !== null
@@ -1145,39 +1292,82 @@ export function calculateCompanyTripLedger(params: {
       const deliveryPercent =
         acceptedPacks > 0 ? Math.min(100, Math.round((deliveredPacks / acceptedPacks) * 100)) : 0;
 
-      // Col 22: ตัวคูณ
+      // Pre-Order sales allowance (separate from Online Incentive & Closing 100%)
+      const preOrderTiers =
+        travelerRole === 'helper'
+          ? config.preOrderHelperAllowance
+          : config.preOrderDriverAllowance;
+      const preOrderAllowanceFee =
+        preOrderTrips > 0 ? calculatePreOrderTripAllowance(preOrderTrips, preOrderTiers) : 0;
+
+      // Pure Pre-Order days do NOT receive Online Incentive multiplier or Closing 100% bonus.
+      // On mixed days (both Online + Pre-Order), Incentive & Closing 100% apply strictly to Online packs.
+      const isPurePreOrderSalesDay =
+        jobFilter === 'sales' || (!hasOnlineJobs && (preOrderTrips > 0 || dayHasOnlySales));
+
+      const hasManualPackOverride =
+        (override?.manualAcceptedPacks !== undefined && override?.manualAcceptedPacks !== null) ||
+        (override?.manualDeliveredPacks !== undefined && override?.manualDeliveredPacks !== null);
+
+      const bonusAcceptedPacks = isPurePreOrderSalesDay
+        ? 0
+        : hasOnlineJobs && (preOrderTrips > 0 || salesOrderCount > 0) && !hasManualPackOverride
+          ? Math.round(onlineAcceptedPacks)
+          : acceptedPacks;
+
+      const bonusDeliveredPacks = isPurePreOrderSalesDay
+        ? 0
+        : hasOnlineJobs && (preOrderTrips > 0 || salesOrderCount > 0) && !hasManualPackOverride
+          ? Math.round(onlineDeliveredPacks)
+          : deliveredPacks;
+
+      const bonusDeliveryPercent =
+        bonusAcceptedPacks > 0
+          ? Math.min(100, Math.round((bonusDeliveredPacks / bonusAcceptedPacks) * 100))
+          : 0;
+
+      // Col 22: ตัวคูณ (งานออนไลน์เท่านั้น)
       let multiplier: number | null = null;
-      if (travelerRole === 'helper') {
-        if (deliveredPacks >= config.helperMinPacksForIncentive && config.helperMultiplier > 0) {
-          multiplier = config.helperMultiplier;
-        }
-      } else if (hasHelper) {
-        if (
-          deliveredPacks >= config.withHelperMinPacksForIncentive &&
-          config.withHelperDriverMultiplier > 0
-        ) {
-          multiplier = config.withHelperDriverMultiplier;
-        }
-      } else {
-        if (
-          deliveredPacks >= config.soloMinPacksForIncentive &&
-          config.soloDriverMultiplier > 0
-        ) {
-          multiplier = config.soloDriverMultiplier;
+      if (!isPurePreOrderSalesDay && bonusDeliveredPacks > 0) {
+        if (travelerRole === 'helper') {
+          if (
+            bonusDeliveredPacks >= config.helperMinPacksForIncentive &&
+            config.helperMultiplier > 0
+          ) {
+            multiplier = config.helperMultiplier;
+          }
+        } else if (hasHelper) {
+          if (
+            bonusDeliveredPacks >= config.withHelperMinPacksForIncentive &&
+            config.withHelperDriverMultiplier > 0
+          ) {
+            multiplier = config.withHelperDriverMultiplier;
+          }
+        } else {
+          if (
+            bonusDeliveredPacks >= config.soloMinPacksForIncentive &&
+            config.soloDriverMultiplier > 0
+          ) {
+            multiplier = config.soloDriverMultiplier;
+          }
         }
       }
 
-      // Col 23: เบี้ยเลี้ยง
+      // Col 23: เบี้ยเลี้ยง (Manual override > Pre-Order trip cumulative allowance > Expense log allowance)
       const allowanceFee =
         override?.manualAllowanceFee !== undefined && override?.manualAllowanceFee !== null
           ? round2(Math.max(0, override.manualAllowanceFee))
-          : round2(Math.max(0, Number(exp?.allowanceFee || 0)));
+          : preOrderTrips > 0
+            ? preOrderAllowanceFee
+            : round2(Math.max(0, Number(exp?.allowanceFee || 0)));
 
-      // Col 24: Incentive = ยอดส่ง * ตัวคูณ
-      const incentiveAmount = multiplier !== null ? round2(deliveredPacks * multiplier) : 0;
+      // Col 24: Incentive = ยอดส่งออนไลน์ * ตัวคูณ
+      const incentiveAmount = multiplier !== null ? round2(bonusDeliveredPacks * multiplier) : 0;
 
-      // Col 25: ปิด 100%
-      const closing100Bonus = lookupClosing100Bonus(deliveredPacks, deliveryPercent, config);
+      // Col 25: ปิด 100% (งานออนไลน์เท่านั้น)
+      const closing100Bonus = isPurePreOrderSalesDay
+        ? 0
+        : lookupClosing100Bonus(bonusDeliveredPacks, bonusDeliveryPercent, config);
 
       // Col 26: รวม (23..25)
       const subtotalReward = round2(allowanceFee + incentiveAmount + closing100Bonus);
@@ -1219,6 +1409,8 @@ export function calculateCompanyTripLedger(params: {
         deliveryPercent,
         multiplier,
         allowanceFee,
+        preOrderTrips,
+        preOrderAllowanceFee,
         incentiveAmount,
         closing100Bonus,
         subtotalReward,

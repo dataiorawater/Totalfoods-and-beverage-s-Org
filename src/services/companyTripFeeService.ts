@@ -4,6 +4,7 @@ import type {
   CompanyTripFeeConfig,
   CompanyTripPersonRole,
   DailyFuelPriceRecord,
+  PreOrderTripAllowanceTierConfig,
 } from '../types';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { isMissingTableError, toSafeNumber } from '../utils/supabaseHelpers';
@@ -12,6 +13,13 @@ import { normalizeMatchToken } from '../utils/commonHelpers';
 const LS_CONFIG_KEY = 'iora_company_trip_fee_config_v1';
 const LS_FUEL_PRICES_KEY = 'iora_daily_fuel_prices_v1';
 const LS_OVERRIDES_KEY = 'iora_company_trip_day_overrides_v1';
+
+export const DEFAULT_PREORDER_TRIP_ALLOWANCE: PreOrderTripAllowanceTierConfig = {
+  trip1: 50,
+  trip2: 50,
+  trip3: 100,
+  trip4Plus: 150,
+};
 
 export const DEFAULT_CLOSING_100_TIERS: CompanyTripClosing100Tier[] = [
   { id: 'tier_base', minPacks: 1, bonus: 50, note: 'ต่ำกว่า 300 แพ็ค (ปิด 100%)' },
@@ -37,6 +45,8 @@ export const DEFAULT_COMPANY_TRIP_FEE_CONFIG: CompanyTripFeeConfig = {
   helperMultiplier: 0.3,
   minPacksForClosing100: 1,
   closing100Tiers: DEFAULT_CLOSING_100_TIERS,
+  preOrderDriverAllowance: { ...DEFAULT_PREORDER_TRIP_ALLOWANCE },
+  preOrderHelperAllowance: { ...DEFAULT_PREORDER_TRIP_ALLOWANCE },
   phoneAllowance: 0,
   diligenceBonus: 0,
 };
@@ -121,6 +131,15 @@ export function sanitizeCompanyTripFeeConfig(raw: Partial<CompanyTripFeeConfig> 
     }))
     .sort((a, b) => a.minPacks - b.minPacks);
 
+  const sanitizePreOrderTiers = (
+    rawTier?: Partial<PreOrderTripAllowanceTierConfig> | null
+  ): PreOrderTripAllowanceTierConfig => ({
+    trip1: clampNonNeg(rawTier?.trip1, DEFAULT_PREORDER_TRIP_ALLOWANCE.trip1),
+    trip2: clampNonNeg(rawTier?.trip2, DEFAULT_PREORDER_TRIP_ALLOWANCE.trip2),
+    trip3: clampNonNeg(rawTier?.trip3, DEFAULT_PREORDER_TRIP_ALLOWANCE.trip3),
+    trip4Plus: clampNonNeg(rawTier?.trip4Plus, DEFAULT_PREORDER_TRIP_ALLOWANCE.trip4Plus),
+  });
+
   return {
     driverDailyWage: clampNonNeg(src.driverDailyWage, DEFAULT_COMPANY_TRIP_FEE_CONFIG.driverDailyWage),
     helperDailyWage: clampNonNeg(src.helperDailyWage, DEFAULT_COMPANY_TRIP_FEE_CONFIG.helperDailyWage),
@@ -164,6 +183,8 @@ export function sanitizeCompanyTripFeeConfig(raw: Partial<CompanyTripFeeConfig> 
       Math.round(Number(src.minPacksForClosing100 ?? DEFAULT_COMPANY_TRIP_FEE_CONFIG.minPacksForClosing100))
     ),
     closing100Tiers: cleanedTiers.length > 0 ? cleanedTiers : DEFAULT_CLOSING_100_TIERS,
+    preOrderDriverAllowance: sanitizePreOrderTiers(src.preOrderDriverAllowance),
+    preOrderHelperAllowance: sanitizePreOrderTiers(src.preOrderHelperAllowance),
     phoneAllowance: clampNonNeg(src.phoneAllowance, DEFAULT_COMPANY_TRIP_FEE_CONFIG.phoneAllowance),
     diligenceBonus: clampNonNeg(src.diligenceBonus, DEFAULT_COMPANY_TRIP_FEE_CONFIG.diligenceBonus),
     updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : undefined,

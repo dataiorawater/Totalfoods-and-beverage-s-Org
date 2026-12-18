@@ -974,6 +974,8 @@ export interface WarehouseSaleRecord {
   sheetsRowIndex?: number;
 }
 
+export type DriverDeliveryRowJobType = 'online' | 'sales_preorder';
+
 export interface DriverDailyDeliveryRow {
   rowNo: number; // 1..7
   startMileage: string;
@@ -983,6 +985,7 @@ export interface DriverDailyDeliveryRow {
   qty350ml: number;
   qty600ml: number;
   qty1500ml: number;
+  jobType?: DriverDeliveryRowJobType; // ประเภทงาน: ออนไลน์ | เซลล์ Pre-Order
   startMileagePhoto?: string;
   endMileagePhoto?: string;
   startRecordedAt?: string;
@@ -1100,22 +1103,32 @@ export interface CompanyTripClosing100Tier {
   note?: string;
 }
 
+export interface PreOrderTripAllowanceTierConfig {
+  trip1: number; // เบี้ยเลี้ยงเที่ยวที่ 1 (บาท) เช่น 50
+  trip2: number; // เบี้ยเลี้ยงเที่ยวที่ 2 (บาท) เช่น 50
+  trip3: number; // เบี้ยเลี้ยงเที่ยวที่ 3 (บาท) เช่น 100
+  trip4Plus: number; // เบี้ยเลี้ยงเที่ยวที่ 4 ขึ้นไป (บาท/เที่ยว) เช่น 150
+}
+
 export interface CompanyTripFeeConfig {
   driverDailyWage: number; // ค่าแรงคนขับ (บาท/วัน) เช่น 420
   helperDailyWage: number; // ค่าแรงเด็กรถ (บาท/วัน) เช่น 372
   vehicleDailyCost: number; // ต้นทุนรถ (บาท/วัน) เช่น 372
   fuelConsumptionKmPerLiter: number; // อัตราสิ้นเปลือง (กม./ลิตร) เช่น 9.00
   fallbackFuelPrice: number; // ราคาน้ำมันสำรองกรณีวันในอดีตยังไม่มีราคาบันทึก เช่น 36.69
-  // เกณฑ์ Incentive แยกกรณีไม่มีเด็กรถ / มีเด็กรถ / ฝั่งเด็กรถ
+  // เกณฑ์ Incentive แยกกรณีไม่มีเด็กรถ / มีเด็กรถ / ฝั่งเด็กรถ (งานออนไลน์)
   soloMinPacksForIncentive: number; // ขั้นต่ำยอดส่งเมื่อวิ่งคนเดียว เช่น 250
   soloDriverMultiplier: number; // ตัวคูณเมื่อวิ่งคนเดียว เช่น 0.60
   withHelperMinPacksForIncentive: number; // ขั้นต่ำยอดส่งเมื่อมีเด็กรถ เช่น 250
   withHelperDriverMultiplier: number; // ตัวคูณคนขับเมื่อมีเด็กรถ เช่น 0.30
   helperMinPacksForIncentive: number; // ขั้นต่ำยอดส่งฝั่งเด็กรถ เช่น 250
   helperMultiplier: number; // ตัวคูณฝั่งเด็กรถ เช่น 0.30
-  // เกณฑ์ค่าปิด 100%
+  // เกณฑ์ค่าปิด 100% (งานออนไลน์)
   minPacksForClosing100: number; // ยอดส่งขั้นต่ำเพื่อรับค่าปิด 100% เช่น 1 หรือ 200
   closing100Tiers: CompanyTripClosing100Tier[];
+  // เกณฑ์เบี้ยเลี้ยงงานเซลล์ Pre-Order (บวกสะสมตามจำนวนเที่ยว แยกคนขับ/เด็กรถ)
+  preOrderDriverAllowance: PreOrderTripAllowanceTierConfig;
+  preOrderHelperAllowance: PreOrderTripAllowanceTierConfig;
   // เกณฑ์สวัสดิการเพิ่มเติมวิคที่ 2 (วันที่ 11-25)
   phoneAllowance: number; // ค่าโทรศัพท์ ประจำวิคที่ 2 (บาท)
   diligenceBonus: number; // เบี้ยขยัน ประจำวิคที่ 2 กรณีไม่มีวันลาหรือหยุดงาน (บาท)
@@ -1150,6 +1163,7 @@ export interface CompanyTripDayOverride {
   manualTollFee?: number | null;
   manualParkingFee?: number | null;
   manualAllowanceFee?: number | null;
+  manualPreOrderTrips?: number | null; // จำนวนเที่ยวงานเซลล์ Pre-Order (แก้ทับการนับอัตโนมัติ)
   manualAcceptedPacks?: number | null;
   manualDeliveredPacks?: number | null;
   hasHelperOverride?: boolean | null; // null = ใช้ตามบันทึกจริง, true/false = บังคับมี/ไม่มีเด็กรถ
@@ -1188,6 +1202,8 @@ export interface CompanyTripCalculatedRow {
   deliveryPercent: number; // 21. % จัดส่ง (0..100)
   multiplier: number | null; // 22. ตัวคูณ
   allowanceFee: number; // 23. เบี้ยเลี้ยง
+  preOrderTrips: number; // จำนวนเที่ยวงานเซลล์ Pre-Order ที่นับได้ (หรือแก้ทับ)
+  preOrderAllowanceFee: number; // เบี้ยเลี้ยงที่คำนวณได้จากเกณฑ์งานเซลล์ Pre-Order
   incentiveAmount: number; // 24. Incentive
   closing100Bonus: number; // 25. ปิด 100%
   subtotalReward: number; // 26. รวม (23..25)
