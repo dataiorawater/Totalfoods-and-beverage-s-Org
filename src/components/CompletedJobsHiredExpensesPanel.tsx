@@ -481,6 +481,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
   const [isProcessingCoverVoucher, setIsProcessingCoverVoucher] = useState<boolean>(false);
   const [coverVoucherForText, setCoverVoucherForText] = useState<string>('วงเงินทดลอง ( นิวตั้น )');
   const [coverVoucherNo, setCoverVoucherNo] = useState<string>('');
+  const [coverVoucherExcludedKeys, setCoverVoucherExcludedKeys] = useState<Record<string, boolean>>({});
+  const [coverVoucherIncludeHeader, setCoverVoucherIncludeHeader] = useState<boolean>(true);
+  const [coverVoucherSearch, setCoverVoucherSearch] = useState<string>('');
 
   // Modal Draft State
   const [draftGlobalRate, setDraftGlobalRate] = useState<string>('0');
@@ -1698,12 +1701,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     [printTarget, buildDocParams, onShowToast]
   );
 
-  // Build items & totals for Cover Summary Voucher (ใบสำคัญ จ่าย — AC.01_041202)
-  const coverVoucherData = useMemo(() => {
-    const allDateEntries: Array<{ iso: string; display: string }> = [];
-    const seenAllDisplay = new Set<string>();
-
-    const driverItems: CoverSummaryVoucherItem[] = driverSummaries.map((d) => {
+  // Build selectable driver candidates for Cover Summary Voucher (ใบสำคัญ จ่าย — AC.01_041202)
+  const coverVoucherCandidates = useMemo(() => {
+    return driverSummaries.map((d) => {
       const dateEntries: Array<{ iso: string; display: string }> = [];
       const seenDisplay = new Set<string>();
       for (const row of d.rows) {
@@ -1713,10 +1713,6 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
         if (!seenDisplay.has(display)) {
           seenDisplay.add(display);
           dateEntries.push({ iso, display });
-        }
-        if (!seenAllDisplay.has(display)) {
-          seenAllDisplay.add(display);
-          allDateEntries.push({ iso, display });
         }
       }
       dateEntries.sort((a, b) => a.iso.localeCompare(b.iso));
@@ -1731,8 +1727,79 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       }
 
       return {
+        assigneeKey: d.assigneeKey,
+        assigneeName: d.assigneeName,
+        driverPlate: d.driverPlate || '',
+        jobCount: d.jobCount,
+        dateEntries,
+        dateLabel,
         description: `${d.assigneeName} (${dateLabel})`,
         amount: round2(d.netPayable),
+      };
+    });
+  }, [driverSummaries]);
+
+  const coverVoucherFilteredCandidates = useMemo(() => {
+    const q = coverVoucherSearch.trim().toLowerCase();
+    if (!q) return coverVoucherCandidates;
+    return coverVoucherCandidates.filter(
+      (c) =>
+        c.assigneeName.toLowerCase().includes(q) ||
+        c.driverPlate.toLowerCase().includes(q) ||
+        c.dateLabel.toLowerCase().includes(q)
+    );
+  }, [coverVoucherCandidates, coverVoucherSearch]);
+
+  const handleOpenCoverVoucherModal = useCallback(() => {
+    setCoverVoucherOutputMode('print');
+    setCoverVoucherExcludedKeys({});
+    setCoverVoucherIncludeHeader(true);
+    setCoverVoucherSearch('');
+    setIsCoverVoucherModalOpen(true);
+  }, []);
+
+  const handleToggleCoverVoucherItem = useCallback((assigneeKey: string) => {
+    setCoverVoucherExcludedKeys((prev) => {
+      const next = { ...prev };
+      if (next[assigneeKey]) {
+        delete next[assigneeKey];
+      } else {
+        next[assigneeKey] = true;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectAllCoverVoucherItems = useCallback(() => {
+    setCoverVoucherExcludedKeys({});
+  }, []);
+
+  const handleClearAllCoverVoucherItems = useCallback(() => {
+    const allExcluded: Record<string, boolean> = {};
+    for (const c of coverVoucherCandidates) {
+      allExcluded[c.assigneeKey] = true;
+    }
+    setCoverVoucherExcludedKeys(allExcluded);
+  }, [coverVoucherCandidates]);
+
+  // Build items & totals for Cover Summary Voucher (ใบสำคัญ จ่าย — AC.01_041202) from selected items only
+  const coverVoucherData = useMemo(() => {
+    const selectedCandidates = coverVoucherCandidates.filter(
+      (c) => !coverVoucherExcludedKeys[c.assigneeKey]
+    );
+    const allDateEntries: Array<{ iso: string; display: string }> = [];
+    const seenAllDisplay = new Set<string>();
+
+    const driverItems: CoverSummaryVoucherItem[] = selectedCandidates.map((c) => {
+      for (const entry of c.dateEntries) {
+        if (!seenAllDisplay.has(entry.display)) {
+          seenAllDisplay.add(entry.display);
+          allDateEntries.push(entry);
+        }
+      }
+      return {
+        description: c.description,
+        amount: c.amount,
       };
     });
 
@@ -1760,16 +1827,17 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       overallWorkDateLabel = formatIsoToDmy(customEndDate);
     }
 
+    const headerItem: CoverSummaryVoucherItem = {
+      description: `ค่าใช้จ่ายรถเงินสดออนไลน์(วันที่ ${overallWorkDateLabel})`,
+      amount: null,
+      isHeader: true,
+    };
+
     const items: CoverSummaryVoucherItem[] =
       driverItems.length > 0
-        ? [
-            {
-              description: `ค่าใช้จ่ายรถเงินสดออนไลน์(วันที่ ${overallWorkDateLabel})`,
-              amount: null,
-              isHeader: true,
-            },
-            ...driverItems,
-          ]
+        ? coverVoucherIncludeHeader
+          ? [headerItem, ...driverItems]
+          : driverItems
         : [];
 
     const grandTotal = round2(
@@ -1782,13 +1850,23 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
       grandTotal,
       printDateText,
       thaiTotalText: bahtText(grandTotal),
+      selectedCount: selectedCandidates.length,
+      totalCount: coverVoucherCandidates.length,
+      overallWorkDateLabel,
     };
-  }, [driverSummaries, customStartDate, customEndDate, bahtText]);
+  }, [
+    coverVoucherCandidates,
+    coverVoucherExcludedKeys,
+    coverVoucherIncludeHeader,
+    customStartDate,
+    customEndDate,
+    bahtText,
+  ]);
 
   const handleExecuteCoverVoucher = useCallback(
     async (mode: 'print' | 'pdf') => {
-      if (coverVoucherData.items.length === 0) {
-        onShowToast?.('ไม่มีรายการผู้รับงานสำหรับพิมพ์สรุปปะหน้า', 'info');
+      if (coverVoucherData.selectedCount === 0 || coverVoucherData.items.length === 0) {
+        onShowToast?.('กรุณาเลือกรายการอย่างน้อย 1 รายการสำหรับพิมพ์สรุปปะหน้า', 'info');
         return;
       }
       setIsProcessingCoverVoucher(true);
@@ -2325,10 +2403,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  setCoverVoucherOutputMode('print');
-                  setIsCoverVoucherModalOpen(true);
-                }}
+                onClick={handleOpenCoverVoucherModal}
                 className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
@@ -4410,8 +4485,8 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
       {/* 9. Cover Summary Voucher Preview / Print / PDF Modal (AC.01_041202) */}
       {isCoverVoucherModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 print:static print:bg-white print:p-0">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:border-0 print:shadow-none print:rounded-none">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-4 print:static print:bg-white print:p-0">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:border-0 print:shadow-none print:rounded-none">
             {/* Modal Header */}
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 print:hidden">
               <div className="flex items-center gap-2 min-w-0">
@@ -4479,9 +4554,9 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
 
               <button
                 type="button"
-                disabled={isProcessingCoverVoucher || coverVoucherData.items.length === 0}
+                disabled={isProcessingCoverVoucher || coverVoucherData.selectedCount === 0}
                 onClick={() => void handleExecuteCoverVoucher(coverVoucherOutputMode)}
-                className={`px-4 py-2 rounded-xl text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shrink-0 ${
+                className={`px-4 py-2 rounded-xl text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0 ${
                   coverVoucherOutputMode === 'print'
                     ? 'bg-blue-600 hover:bg-blue-700'
                     : 'bg-rose-600 hover:bg-rose-700'
@@ -4499,31 +4574,181 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                 ) : coverVoucherOutputMode === 'print' ? (
                   <>
                     <Printer className="w-3.5 h-3.5" />
-                    <span>สั่งพิมพ์สรุปปะหน้า</span>
+                    <span>สั่งพิมพ์สรุปปะหน้า ({coverVoucherData.selectedCount} รายการ)</span>
                   </>
                 ) : (
                   <>
                     <FileText className="w-3.5 h-3.5" />
-                    <span>ดาวน์โหลดไฟล์ PDF</span>
+                    <span>ดาวน์โหลดไฟล์ PDF ({coverVoucherData.selectedCount} รายการ)</span>
                   </>
                 )}
               </button>
             </div>
 
-            {/* Live AC.01_041202 Preview Sheet (Half-A4 on A4 Portrait) */}
-            <div className="p-3 sm:p-6 overflow-auto bg-slate-100/70">
-              <div className="bg-white border border-slate-300 shadow-sm p-4 sm:p-5 mx-auto min-w-[600px] sm:min-w-0 max-w-[760px] text-black">
-                <div className="text-right text-[11px] font-bold text-black mb-1 tracking-wide">
-                  AC.01_041202
+            {/* Body: Left Item Selection Checklist + Right Live AC.01_041202 Preview */}
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+              {/* Left Column: Select / Deselect Items to Print */}
+              <div className="w-full lg:w-80 xl:w-[356px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 bg-white flex flex-col max-h-60 lg:max-h-none print:hidden">
+                <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 space-y-2.5 shrink-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900">เลือกรายการที่จะพิมพ์</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                        เลือกแล้ว{' '}
+                        <span className="font-bold text-blue-600">
+                          {coverVoucherData.selectedCount}
+                        </span>{' '}
+                        / {coverVoucherData.totalCount} รายการ
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleSelectAllCoverVoucherItems}
+                        disabled={coverVoucherData.selectedCount === coverVoucherData.totalCount}
+                        className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      >
+                        เลือกทั้งหมด
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearAllCoverVoucherItems}
+                        disabled={coverVoucherData.selectedCount === 0}
+                        className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-[11px] font-semibold text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      >
+                        ไม่เลือกทั้งหมด
+                      </button>
+                    </div>
+                  </div>
+
+                  {coverVoucherCandidates.length > 5 && (
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={coverVoucherSearch}
+                        onChange={(e) => setCoverVoucherSearch(e.target.value)}
+                        placeholder="ค้นหาชื่อผู้รับงาน / ทะเบียน..."
+                        className="w-full h-8 pl-8 pr-7 text-xs bg-white border border-slate-200 rounded-lg text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+                      />
+                      {coverVoucherSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setCoverVoucherSearch('')}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          aria-label="ล้างคำค้นหา"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <label className="flex items-center gap-2 pt-1 text-[11px] text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={coverVoucherIncludeHeader}
+                      onChange={(e) => setCoverVoucherIncludeHeader(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    />
+                    <span className="truncate font-medium">
+                      แสดงบรรทัดหัวข้อวันที่ ({coverVoucherData.overallWorkDateLabel})
+                    </span>
+                  </label>
                 </div>
 
-                <div className="border-[1.5px] border-black">
-                  <table className="w-full border-collapse table-fixed">
-                    <colgroup>
-                      <col style={{ width: '72%' }} />
-                      <col style={{ width: '21%' }} />
-                      <col style={{ width: '7%' }} />
-                    </colgroup>
+                <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+                  {coverVoucherFilteredCandidates.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-slate-400">
+                      ไม่พบรายการที่ตรงกับคำค้นหา
+                    </div>
+                  ) : (
+                    coverVoucherFilteredCandidates.map((item) => {
+                      const isSelected = !coverVoucherExcludedKeys[item.assigneeKey];
+                      return (
+                        <label
+                          key={item.assigneeKey}
+                          className={`flex items-start gap-2.5 px-4 py-2.5 cursor-pointer select-none transition-colors ${
+                            isSelected
+                              ? 'bg-white hover:bg-blue-50/40'
+                              : 'bg-slate-50/80 hover:bg-slate-100/70 opacity-60'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => handleToggleCoverVoucherItem(item.assigneeKey)}
+                            className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span
+                                className={`text-xs font-semibold truncate ${
+                                  isSelected ? 'text-slate-900' : 'text-slate-500 line-through'
+                                }`}
+                              >
+                                {item.assigneeName}
+                              </span>
+                              <span
+                                className={`text-xs font-bold tabular-nums shrink-0 ${
+                                  isSelected ? 'text-slate-900' : 'text-slate-400'
+                                }`}
+                              >
+                                ฿
+                                {item.amount.toLocaleString('th-TH', {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                              วันที่ {item.dateLabel} · {item.jobCount} งาน
+                              {item.driverPlate ? ` · ${item.driverPlate}` : ''}
+                            </p>
+                          </div>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    ยอดรวมที่เลือก ({coverVoucherData.selectedCount} รายการ)
+                  </span>
+                  <span className="text-sm font-bold text-slate-900 tabular-nums">
+                    ฿
+                    {coverVoucherData.grandTotal.toLocaleString('th-TH', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                  </span>
+                </div>
+              </div>
+
+              {/* Right Column: Live AC.01_041202 Preview Sheet (Half-A4 on A4 Portrait) */}
+              <div className="flex-1 min-w-0 p-3 sm:p-6 overflow-auto bg-slate-100/70">
+                {coverVoucherData.selectedCount === 0 && (
+                  <div className="max-w-[760px] mx-auto mb-3 px-3.5 py-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-medium flex items-center gap-2 print:hidden">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+                    <span>
+                      ยังไม่ได้เลือกรายการที่จะพิมพ์ กรุณาติ๊กเลือกรายการผู้รับงานอย่างน้อย 1 รายการ
+                    </span>
+                  </div>
+                )}
+
+                <div className="bg-white border border-slate-300 shadow-sm p-4 sm:p-5 mx-auto min-w-[600px] sm:min-w-0 max-w-[760px] text-black">
+                  <div className="text-right text-[11px] font-bold text-black mb-1 tracking-wide">
+                    AC.01_041202
+                  </div>
+
+                  <div className="border-[1.5px] border-black">
+                    <table className="w-full border-collapse table-fixed">
+                      <colgroup>
+                        <col style={{ width: '72%' }} />
+                        <col style={{ width: '21%' }} />
+                        <col style={{ width: '7%' }} />
+                      </colgroup>
                     <tbody>
                       {/* Row 1: บริษัท / ใบสำคัญ / [ ] รับ / [✓] จ่าย */}
                       <tr>
@@ -4679,6 +4904,7 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               </div>
             </div>
