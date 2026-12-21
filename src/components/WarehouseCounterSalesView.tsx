@@ -13,6 +13,7 @@ import {
   Loader2,
   Minus,
   Package,
+  Pencil,
   Plus,
   Printer,
   Receipt,
@@ -198,7 +199,9 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
     loadCustomBarcodeMap()
   );
 
-  // Save & Delete & Modals
+  // Save, Edit & Delete & Modals
+  const [editingBill, setEditingBill] = useState<WarehouseSaleRecord | null>(null);
+  const [editingSaleDate, setEditingSaleDate] = useState<string>('');
   const [isSavingBill, setIsSavingBill] = useState(false);
   const [lastSavedBill, setLastSavedBill] = useState<WarehouseSaleRecord | null>(null);
   const [summaryPaymentFilter, setSummaryPaymentFilter] = useState<string>('ALL');
@@ -218,6 +221,14 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
     () => [...DEFAULT_PAYMENT_METHODS, ...customPaymentMethods],
     [customPaymentMethods]
   );
+
+  const selectablePaymentMethods = useMemo(() => {
+    const cleanCurrent = String(paymentMethod || '').trim();
+    if (cleanCurrent && !allPaymentMethods.includes(cleanCurrent)) {
+      return [...allPaymentMethods, cleanCurrent];
+    }
+    return allPaymentMethods;
+  }, [allPaymentMethods, paymentMethod]);
 
   // Fetch WarehouseSales from Google Sheets
   const loadBillsFromCloud = useCallback(
@@ -448,9 +459,14 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
     reader.readAsDataURL(file);
 
     try {
-      const previewBillNo = generateNextBillNumber(selectedDate, allBills);
+      const targetSaleDate = editingBill
+        ? editingSaleDate || String(editingBill.saleDate || selectedDate).slice(0, 10)
+        : selectedDate;
+      const previewBillNo = editingBill
+        ? editingBill.billNumber
+        : generateNextBillNumber(selectedDate, allBills);
       const uploaded = await uploadWarehouseSaleSlipToDrive(file, {
-        saleDate: selectedDate,
+        saleDate: targetSaleDate,
         billNumber: previewBillNo,
         recordedBy: currentUser?.name || 'store',
       });
@@ -480,7 +496,52 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
     setSlipUploadError('');
   };
 
-  // Save Counter Sale Bill
+  // Start Editing an Existing Bill from History
+  const handleStartEditBill = (bill: WarehouseSaleRecord) => {
+    if (!canEdit) return;
+    const clonedItems: WarehouseSaleItem[] = (bill.items || []).map((it, idx) => ({
+      id: it.id || `wh-edit-item-${Date.now()}-${idx}`,
+      productId: it.productId,
+      sku: it.sku || '',
+      productName: it.productName,
+      quantity: Math.max(1, Number(it.quantity) || 1),
+      unitPrice: Math.max(0, Number(it.unitPrice) || 0),
+      subtotal:
+        Number.isFinite(Number(it.subtotal)) && Number(it.subtotal) >= 0
+          ? Math.round(Number(it.subtotal) * 100) / 100
+          : Math.round((Number(it.quantity) || 1) * (Number(it.unitPrice) || 0) * 100) / 100,
+      unit: it.unit || 'แพค',
+    }));
+
+    const billDate = String(bill.saleDate || selectedDate).slice(0, 10);
+    const existingSlip = String(bill.slipPhotoUrl || '').trim();
+
+    setEditingBill(bill);
+    setEditingSaleDate(billDate);
+    setCartItems(clonedItems);
+    setCustomerName(bill.customerName || '');
+    setCustomerPhone(bill.customerPhone || '');
+    setDiscountInput(bill.discount > 0 ? String(bill.discount) : '');
+    setNote(bill.note || '');
+    setPaymentMethod(bill.paymentMethod || 'เงินสด');
+    setSlipRemoteUrl(existingSlip);
+    setSlipPreviewUrl(existingSlip ? getDriveImageDisplayUrl(existingSlip, 600) || existingSlip : '');
+    setSlipUploadError('');
+    setLastSavedBill(null);
+    setActiveSubTab('pos');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCancelEditBill = (returnToSummary = true) => {
+    setEditingBill(null);
+    setEditingSaleDate('');
+    clearDraftForm();
+    if (returnToSummary) {
+      setActiveSubTab('summary');
+    }
+  };
+
+  // Save Counter Sale Bill (Create New OR Update Existing Bill)
   const handleSaveBill = async () => {
     if (!canEdit) return;
     if (cartItems.length === 0) {
@@ -494,6 +555,70 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
 
     setIsSavingBill(true);
     const nowIso = new Date().toISOString();
+
+    if (editingBill) {
+      const targetSaleDate = editingSaleDate || String(editingBill.saleDate || selectedDate).slice(0, 10);
+      const updatedBill: WarehouseSaleRecord = {
+        ...editingBill,
+        saleDate: targetSaleDate,
+        customerName: customerName.trim() || 'ลูกค้าหน้าโกดัง',
+        customerPhone: customerPhone.trim(),
+        items: cartItems.map((it) => ({ ...it })),
+        totalQty: cartTotalQty,
+        subtotal: cartSubtotal,
+        discount: cartDiscount,
+        netAmount: cartNetTotal,
+        paymentMethod: paymentMethod || 'เงินสด',
+        slipPhotoUrl: slipRemoteUrl || '',
+        note: note.trim(),
+        updatedAt: nowIso,
+      };
+
+      const prevNetAmount = Number(editingBill.netAmount) || 0;
+
+      // Optimistic local update
+      setAllBills((prev) => {
+        const next = prev.map((b) => (b.id === editingBill.id ? updatedBill : b));
+        saveLocalWarehouseSales(next);
+        return next;
+      });
+      setSelectedDate(targetSaleDate);
+      setEditingBill(null);
+      setEditingSaleDate('');
+      clearDraftForm();
+      setActiveSubTab('summary');
+
+      try {
+        if (coreSpreadsheetId) {
+          await saveWarehouseSaleToSheet(coreSpreadsheetId, updatedBill);
+        }
+        onShowToast?.(
+          'success',
+          `แก้ไขบิล ${updatedBill.billNumber} สำเร็จ`,
+          `ยอดสุทธิ ฿${updatedBill.netAmount.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${updatedBill.paymentMethod})`
+        );
+        logAuditEvent({
+          module: 'store',
+          action: 'UPDATE',
+          entityType: 'warehouse_sale',
+          entityId: updatedBill.billNumber,
+          entityLabel: `${updatedBill.billNumber} (${updatedBill.paymentMethod})`,
+          summary: `แก้ไขบิลขายหน้าโกดัง ${updatedBill.billNumber} จำนวน ${updatedBill.items.length} รายการ ยอดสุทธิ ฿${prevNetAmount.toLocaleString('th-TH')} → ฿${updatedBill.netAmount.toLocaleString('th-TH')} (${updatedBill.paymentMethod})`,
+          source: 'WarehouseCounterSalesView',
+        });
+      } catch (err: any) {
+        console.warn('Update warehouse sale failed:', err);
+        onShowToast?.(
+          'warning',
+          `บันทึกการแก้ไขบิล ${updatedBill.billNumber} ในเครื่องแล้ว`,
+          'แต่ยังไม่สามารถซิงค์ขึ้นคลาวด์ได้ กรุณาลองรีเฟรชอีกครั้ง'
+        );
+      } finally {
+        setIsSavingBill(false);
+      }
+      return;
+    }
+
     const billNumber = generateNextBillNumber(selectedDate, allBills);
     const newBill: WarehouseSaleRecord = {
       id: `wh-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -602,6 +727,11 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
     if (!pendingDeleteBill) return;
     setIsDeletingBill(true);
     const target = pendingDeleteBill;
+    if (editingBill?.id === target.id) {
+      setEditingBill(null);
+      setEditingSaleDate('');
+      clearDraftForm();
+    }
     setAllBills((prev) => {
       const next = prev.filter((b) => b.id !== target.id);
       saveLocalWarehouseSales(next);
@@ -785,7 +915,7 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                 }`}
               >
                 <ShoppingCart className="w-3.5 h-3.5" />
-                <span>บันทึกขาย</span>
+                <span>{editingBill ? 'แก้ไขบิล' : 'บันทึกขาย'}</span>
                 {cartTotalQty > 0 && (
                   <span className="font-mono tabular-nums text-[#1D4ED8]">({cartTotalQty})</span>
                 )}
@@ -824,8 +954,62 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
         </div>
       </div>
 
+      {/* Active Bill Edit Mode Banner */}
+      {editingBill && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center shrink-0">
+              <Pencil className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs sm:text-sm font-bold text-amber-950 truncate">
+                กำลังแก้ไขบิล <span className="font-mono">{editingBill.billNumber}</span>
+              </div>
+              <div className="text-[11px] text-amber-800 truncate">
+                บันทึกเดิมเวลา {formatTimeHHMM(editingBill.soldAt)} · ผู้บันทึกเดิม:{' '}
+                {editingBill.recordedBy || '-'} · ยอดเดิม ฿
+                {(Number(editingBill.netAmount) || 0).toLocaleString('th-TH', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <label className="inline-flex items-center gap-1.5 bg-white border border-amber-300 rounded-lg px-2.5 h-8 text-xs font-semibold text-amber-950">
+              <span className="text-amber-700 whitespace-nowrap">วันที่บิล:</span>
+              <input
+                type="date"
+                value={editingSaleDate || String(editingBill.saleDate || selectedDate).slice(0, 10)}
+                onChange={(e) => e.target.value && setEditingSaleDate(e.target.value)}
+                className="bg-transparent font-mono text-xs font-bold text-slate-900 focus:outline-none tabular-nums"
+              />
+            </label>
+            {activeSubTab !== 'pos' && (
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('pos')}
+                className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>กลับไปแก้ไขบิล</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => handleCancelEditBill(true)}
+              className="h-8 px-3 rounded-lg bg-white border border-amber-300 hover:bg-amber-100/70 text-amber-900 text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>ยกเลิกการแก้ไข</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Last Saved Bill Quick Banner */}
-      {lastSavedBill && activeSubTab === 'pos' && (
+      {lastSavedBill && activeSubTab === 'pos' && !editingBill && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
@@ -1028,22 +1212,51 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
             className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 overflow-hidden"
           >
             {/* Cart Header */}
-            <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50/70">
+            <div
+              className={`px-4 py-3.5 border-b flex items-center justify-between gap-2 ${
+                editingBill
+                  ? 'border-amber-200 bg-amber-50/80'
+                  : 'border-slate-200 bg-slate-50/70'
+              }`}
+            >
               <div className="flex items-center gap-2 min-w-0">
-                <Receipt className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                {editingBill ? (
+                  <Pencil className="w-4 h-4 text-amber-700 shrink-0" />
+                ) : (
+                  <Receipt className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+                )}
                 <h2 className="text-sm font-bold text-slate-900 truncate">
-                  บิลขายหน้าโกดัง ({cartItems.length} รายการ ·{' '}
-                  <span className="font-mono tabular-nums">{cartTotalQty}</span> หน่วย)
+                  {editingBill ? (
+                    <>
+                      แก้ไขบิล <span className="font-mono">{editingBill.billNumber}</span> ({cartItems.length} รายการ ·{' '}
+                      <span className="font-mono tabular-nums">{cartTotalQty}</span> หน่วย)
+                    </>
+                  ) : (
+                    <>
+                      บิลขายหน้าโกดัง ({cartItems.length} รายการ ·{' '}
+                      <span className="font-mono tabular-nums">{cartTotalQty}</span> หน่วย)
+                    </>
+                  )}
                 </h2>
               </div>
-              {cartItems.length > 0 && (
+              {editingBill ? (
                 <button
                   type="button"
-                  onClick={clearDraftForm}
-                  className="text-xs font-semibold text-rose-600 hover:text-rose-700 cursor-pointer whitespace-nowrap"
+                  onClick={() => handleCancelEditBill(true)}
+                  className="text-xs font-semibold text-amber-800 hover:text-amber-950 cursor-pointer whitespace-nowrap"
                 >
-                  ล้างบิล
+                  ยกเลิกแก้ไข
                 </button>
+              ) : (
+                cartItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearDraftForm}
+                    className="text-xs font-semibold text-rose-600 hover:text-rose-700 cursor-pointer whitespace-nowrap"
+                  >
+                    ล้างบิล
+                  </button>
+                )
               )}
             </div>
 
@@ -1195,7 +1408,7 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                 </div>
 
                 <div className="grid grid-cols-2 gap-1.5">
-                  {allPaymentMethods.map((method) => {
+                  {selectablePaymentMethods.map((method) => {
                     const isSelected = paymentMethod === method;
                     const isCustom = customPaymentMethods.includes(method);
                     return (
@@ -1395,25 +1608,46 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                   </span>
                 </div>
 
-                <button
-                  id="btn-save-warehouse-bill"
-                  type="button"
-                  disabled={cartItems.length === 0 || isSavingBill || isUploadingSlip}
-                  onClick={() => void handleSaveBill()}
-                  className="w-full h-12 mt-2 rounded-xl bg-[#1D4ED8] hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                >
-                  {isSavingBill ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>กำลังบันทึกบิล...</span>
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>บันทึกบิลขาย ({paymentMethod})</span>
-                    </>
+                <div className="flex items-center gap-2 mt-2">
+                  {editingBill && (
+                    <button
+                      type="button"
+                      disabled={isSavingBill}
+                      onClick={() => handleCancelEditBill(true)}
+                      className="h-12 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      ยกเลิก
+                    </button>
                   )}
-                </button>
+                  <button
+                    id="btn-save-warehouse-bill"
+                    type="button"
+                    disabled={cartItems.length === 0 || isSavingBill || isUploadingSlip}
+                    onClick={() => void handleSaveBill()}
+                    className={`flex-1 h-12 rounded-xl disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                      editingBill
+                        ? 'bg-amber-600 hover:bg-amber-700'
+                        : 'bg-[#1D4ED8] hover:bg-blue-700'
+                    }`}
+                  >
+                    {isSavingBill ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>{editingBill ? 'กำลังบันทึกการแก้ไข...' : 'กำลังบันทึกบิล...'}</span>
+                      </>
+                    ) : editingBill ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>บันทึกการแก้ไขบิล {editingBill.billNumber}</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>บันทึกบิลขาย ({paymentMethod})</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1794,6 +2028,22 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                           <Printer className="w-3.5 h-3.5" />
                           <span className="hidden sm:inline">พิมพ์</span>
                         </button>
+
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditBill(bill)}
+                            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                              editingBill?.id === bill.id
+                                ? 'border-amber-400 bg-amber-50 text-amber-800'
+                                : 'border-slate-200 bg-white hover:bg-amber-50 hover:border-amber-300 text-slate-700 hover:text-amber-800'
+                            }`}
+                            title="แก้ไขบิล"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>แก้ไข</span>
+                          </button>
+                        )}
 
                         {canEdit && (
                           <button
