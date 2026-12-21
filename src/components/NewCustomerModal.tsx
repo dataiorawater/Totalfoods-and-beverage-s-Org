@@ -35,6 +35,9 @@ interface NewCustomerModalProps {
     mapsUrl: string;
     routeName?: string;
     photoUrls?: string[];
+    customerCode?: string;
+    locationArea?: string;
+    oneWayDistanceKm?: number;
   }) => Promise<boolean>;
   sheetsConnected: boolean;
 }
@@ -54,6 +57,9 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
   const [routeName, setRouteName] = useState('');
   const [mapsUrl, setMapsUrl] = useState('');
   const [photoUrls, setPhotoUrls] = useState<string[]>([]);
+  const [customerCode, setCustomerCode] = useState('');
+  const [locationArea, setLocationArea] = useState('');
+  const [oneWayDistanceInput, setOneWayDistanceInput] = useState('');
 
   const [isLocating, setIsLocating] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -221,6 +227,14 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
         .slice(0, 3)
         .map((url) => getCachedPreUploadedUrl(url) || url);
 
+      const parsedOneWayKm = Number(String(oneWayDistanceInput || '').replace(/,/g, '').trim());
+      const validOneWayKm =
+        String(oneWayDistanceInput || '').trim() !== '' &&
+        Number.isFinite(parsedOneWayKm) &&
+        parsedOneWayKm >= 0
+          ? Math.round(parsedOneWayKm * 100) / 100
+          : undefined;
+
       const success = await onSaveCustomer({
         name: cleanName,
         phone: cleanPhone,
@@ -228,6 +242,9 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
         mapsUrl: cleanMapsUrl,
         routeName: cleanRouteName,
         photoUrls: finalPhotoUrls,
+        customerCode: customerCode.trim() || undefined,
+        locationArea: locationArea.trim() || undefined,
+        oneWayDistanceKm: validOneWayKm,
       });
 
       if (success) {
@@ -237,6 +254,9 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
         setRouteName('');
         setMapsUrl('');
         setPhotoUrls([]);
+        setCustomerCode('');
+        setLocationArea('');
+        setOneWayDistanceInput('');
         setConfirmBranchDuplicate(false);
         setSuccessMsg(null);
         onClose();
@@ -446,6 +466,48 @@ export const NewCustomerModal: React.FC<NewCustomerModalProps> = ({
                 className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all"
               />
               <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+            </div>
+          </div>
+
+          {/* 3.5 Logistics Info for Partner Trip Fees */}
+          <div className="p-3 bg-slate-50/80 border border-slate-200 rounded-xl space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800">
+                รหัสลูกค้าและระยะทางขาเดียว (ไม่บังคับ)
+              </span>
+              {(() => {
+                const km = Number(String(oneWayDistanceInput || '').replace(/,/g, '').trim());
+                return String(oneWayDistanceInput || '').trim() !== '' && Number.isFinite(km) && km > 0 ? (
+                  <span className="text-[11px] font-semibold text-blue-700 tabular-nums">
+                    ไป-กลับ {(km * 2).toLocaleString('en-US', { maximumFractionDigits: 2 })} กม.
+                  </span>
+                ) : null;
+              })()}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                type="text"
+                placeholder="รหัสลูกค้า (เช่น พส0101)"
+                value={customerCode}
+                onChange={(e) => setCustomerCode(e.target.value)}
+                className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 font-mono"
+              />
+              <input
+                type="text"
+                placeholder="สถานที่/เขต (เช่น ประเวศ)"
+                value={locationArea}
+                onChange={(e) => setLocationArea(e.target.value)}
+                className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              />
+              <input
+                type="number"
+                min={0}
+                step="0.1"
+                placeholder="ระยะทางขาเดียว (กม.)"
+                value={oneWayDistanceInput}
+                onChange={(e) => setOneWayDistanceInput(e.target.value)}
+                className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-right font-mono tabular-nums"
+              />
             </div>
           </div>
 

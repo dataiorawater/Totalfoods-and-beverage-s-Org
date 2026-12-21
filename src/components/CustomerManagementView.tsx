@@ -75,6 +75,9 @@ interface CustomerManagementViewProps {
     mapsUrl: string;
     routeName?: string;
     photoUrls?: string[];
+    customerCode?: string;
+    locationArea?: string;
+    oneWayDistanceKm?: number;
   }) => Promise<boolean>;
   onDeleteCustomer?: (customer: Customer) => Promise<boolean>;
   onRefreshCustomers: () => Promise<void>;
@@ -111,6 +114,9 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
   const [routeName, setRouteName] = useState('');
   const [mapsUrl, setMapsUrl] = useState('');
   const [photoUrls, setPhotoUrls] = useState<string[]>([]);
+  const [customerCode, setCustomerCode] = useState('');
+  const [locationArea, setLocationArea] = useState('');
+  const [oneWayDistanceInput, setOneWayDistanceInput] = useState('');
 
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
@@ -514,6 +520,14 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         .slice(0, 3)
         .map((url) => getCachedPreUploadedUrl(url) || url);
 
+      const parsedOneWayKm = Number(String(oneWayDistanceInput || '').replace(/,/g, '').trim());
+      const validOneWayKm =
+        String(oneWayDistanceInput || '').trim() !== '' &&
+        Number.isFinite(parsedOneWayKm) &&
+        parsedOneWayKm >= 0
+          ? Math.round(parsedOneWayKm * 100) / 100
+          : undefined;
+
       const success = await onSaveCustomer({
         id: editingId || undefined,
         name: cleanName,
@@ -522,6 +536,9 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         mapsUrl: cleanMapsUrl,
         routeName: cleanRouteName,
         photoUrls: finalPhotoUrls,
+        customerCode: customerCode.trim() || undefined,
+        locationArea: locationArea.trim() || undefined,
+        oneWayDistanceKm: validOneWayKm,
       });
 
       if (success) {
@@ -538,6 +555,9 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
         setRouteName('');
         setMapsUrl('');
         setPhotoUrls([]);
+        setCustomerCode('');
+        setLocationArea('');
+        setOneWayDistanceInput('');
         setConfirmBranchDuplicate(false);
         setErrorMsg(null);
         setIsFormModalOpen(false);
@@ -580,6 +600,9 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     setRouteName(defaultRoute ? String(defaultRoute.id || defaultRoute.name) : '');
     setMapsUrl('');
     setPhotoUrls([]);
+    setCustomerCode('');
+    setLocationArea('');
+    setOneWayDistanceInput('');
     setErrorMsg(null);
     setSuccessMsg(null);
     setIsFormModalOpen(true);
@@ -596,6 +619,13 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     setRouteName(String(matchedRoute?.id || c.routeId || c.routeName || ''));
     setMapsUrl(String(c.mapsUrl || ''));
     setPhotoUrls(Array.isArray(c.photoUrls) ? c.photoUrls.filter(Boolean).slice(0, 3) : []);
+    setCustomerCode(String(c.customerCode || ''));
+    setLocationArea(String(c.locationArea || ''));
+    setOneWayDistanceInput(
+      typeof c.oneWayDistanceKm === 'number' && Number.isFinite(c.oneWayDistanceKm)
+        ? String(c.oneWayDistanceKm)
+        : ''
+    );
     setErrorMsg(null);
     setIsFormModalOpen(true);
   };
@@ -610,6 +640,9 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
     setRouteName('');
     setMapsUrl('');
     setPhotoUrls([]);
+    setCustomerCode('');
+    setLocationArea('');
+    setOneWayDistanceInput('');
     setErrorMsg(null);
   };
 
@@ -1090,9 +1123,32 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                       <div className="min-w-0 flex-1 space-y-1.5">
                         {/* Top Header: Store Name + Edit / Delete Buttons */}
                         <div className="flex items-start justify-between gap-2">
-                          <h4 className="font-bold text-slate-900 text-sm sm:text-[15px] leading-snug line-clamp-2">
-                            {cust?.name}
-                          </h4>
+                          <div className="min-w-0">
+                            <h4 className="font-bold text-slate-900 text-sm sm:text-[15px] leading-snug line-clamp-2">
+                              {cust?.name}
+                            </h4>
+                            {(cust?.customerCode || cust?.locationArea || (typeof cust?.oneWayDistanceKm === 'number' && cust.oneWayDistanceKm > 0)) && (
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 tabular-nums">
+                                {cust.customerCode && (
+                                  <span className="font-mono font-semibold text-slate-700">
+                                    รหัส {cust.customerCode}
+                                  </span>
+                                )}
+                                {cust.customerCode && (cust.locationArea || (typeof cust.oneWayDistanceKm === 'number' && cust.oneWayDistanceKm > 0)) && (
+                                  <span aria-hidden="true">·</span>
+                                )}
+                                {cust.locationArea && <span>{cust.locationArea}</span>}
+                                {cust.locationArea && typeof cust.oneWayDistanceKm === 'number' && cust.oneWayDistanceKm > 0 && (
+                                  <span aria-hidden="true">·</span>
+                                )}
+                                {typeof cust.oneWayDistanceKm === 'number' && cust.oneWayDistanceKm > 0 && (
+                                  <span className="font-medium text-blue-700">
+                                    ระยะ {cust.oneWayDistanceKm} กม. (ไป-กลับ {(cust.oneWayDistanceKm * 2).toLocaleString('en-US', { maximumFractionDigits: 2 })} กม.)
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             {canEditCustomer && (
                               <button
@@ -1449,6 +1505,63 @@ export const CustomerManagementView: React.FC<CustomerManagementViewProps> = ({
                     className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all shadow-2xs resize-none"
                   />
                   <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                </div>
+              </div>
+
+              {/* 4.5 Logistics Metadata (รหัสลูกค้า / สถานที่ / ระยะทางขาเดียวสำหรับค่าเที่ยวรถร่วม) */}
+              <div className="p-3 bg-slate-50/80 border border-slate-200 rounded-xl space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">
+                    ข้อมูลระยะทางจัดส่ง (ใช้คำนวณค่าเที่ยวรถร่วม)
+                  </span>
+                  {(() => {
+                    const km = Number(String(oneWayDistanceInput || '').replace(/,/g, '').trim());
+                    return String(oneWayDistanceInput || '').trim() !== '' && Number.isFinite(km) && km > 0 ? (
+                      <span className="text-[11px] font-semibold text-blue-700 tabular-nums">
+                        ระยะไป-กลับอัตโนมัติ: {(km * 2).toLocaleString('en-US', { maximumFractionDigits: 2 })} กม.
+                      </span>
+                    ) : null;
+                  })()}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      รหัสลูกค้า
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="เช่น พส0101"
+                      value={customerCode}
+                      onChange={(e) => setCustomerCode(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      สถานที่ / เขต
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="เช่น ประเวศ, บางปู"
+                      value={locationArea}
+                      onChange={(e) => setLocationArea(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      ระยะทางขาเดียว (กม.)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.1"
+                      placeholder="เช่น 28"
+                      value={oneWayDistanceInput}
+                      onChange={(e) => setOneWayDistanceInput(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-right font-mono tabular-nums"
+                    />
+                  </div>
                 </div>
               </div>
 

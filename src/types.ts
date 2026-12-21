@@ -84,6 +84,9 @@ export interface Customer {
   updatedAt?: string;
   notes?: string;
   photoUrls?: string[]; // รูปถ่ายร้านค้าที่เก็บใน Google Drive (สูงสุด 3 รูป)
+  customerCode?: string; // รหัสลูกค้า เช่น พส0101
+  locationArea?: string; // สถานที่/เขตจัดส่ง เช่น ประเวศ, บางเมือง
+  oneWayDistanceKm?: number; // ระยะทางขาเดียว (กม.) — ค่าเที่ยวรถร่วมจะคูณ 2 เป็นระยะไป-กลับอัตโนมัติ
   sheetsRowIndex?: number;
   syncedToSheets?: boolean;
 }
@@ -1218,3 +1221,209 @@ export interface CompanyTripCalculatedRow {
   hasOverride: boolean;
   override?: CompanyTripDayOverride;
 }
+
+// ============================================================================
+// PARTNER TRIP FEES (เมนู ค่าเที่ยวรถร่วม)
+// ============================================================================
+
+export type PartnerTripPeriodMode = 'first_half' | 'second_half' | 'full_month';
+
+export interface PartnerTripPackRateTier {
+  id: string;
+  packThreshold: number; // เช่น 450, 500, 550
+  feeAmount: number; // เช่น 675, 760, 850
+  label?: string;
+}
+
+export interface PartnerTripIncentiveStep {
+  stepNumber: number; // 1, 2, 3, 4
+  minMonthlyTrips: number; // 52, 78, 91, 104
+  bonusAmount: number; // 1000
+  requireZeroAbsence: boolean; // Step 1 = true (เบี้ยขยันไม่ขาดไม่ลา)
+  description: string;
+}
+
+export interface PartnerTripFeeConfig {
+  packRateTiers: PartnerTripPackRateTier[];
+  dishSoapRatePerCarton: number; // ค่าเที่ยวน้ำยาล้างจาน ลังละ 8 บาท
+  fuelConsumptionKmPerLiter: number; // อัตราสิ้นเปลือง 10 กม./ลิตร
+  miscCostPerKm: number; // ค่าใช้จ่ายเบ็ดเตล็ด 1 บาท/กม.
+  fallbackFuelPrice: number; // ราคาน้ำมันสำรองกรณีวันนั้นยังไม่มีราคาบันทึก
+  weight350mlKg: number; // 4.2 กก./แพ็ค
+  weight600mlKg: number; // 7.2 กก./แพ็ค (รวมแถม 600ml)
+  weight1500mlKg: number; // 9.0 กก./แพ็ค
+  weightDishSoapKg: number; // 0 กก./ลัง (ค่าเริ่มต้นตามแบบฟอร์ม)
+  incentiveSteps: PartnerTripIncentiveStep[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface CustomerLogisticsMeta {
+  customerId?: string;
+  customerName: string;
+  customerCode?: string;
+  locationArea?: string;
+  oneWayDistanceKm?: number | null;
+  updatedAt?: string;
+}
+
+export interface PartnerTripEntryOverride {
+  entryId: string;
+  sourceType: 'order' | 'manual';
+  driverKey: string;
+  driverName: string;
+  vehiclePlate: string;
+  tripDate: string; // YYYY-MM-DD
+  customerCode?: string;
+  customerName?: string;
+  billNumber?: string;
+  locationArea?: string;
+  qty350ml?: number | null;
+  qty600ml?: number | null;
+  qty1500ml?: number | null;
+  freebie600ml?: number | null;
+  dishSoapCartons?: number | null;
+  oneWayDistanceKm?: number | null;
+  roundTripDistanceKm?: number | null;
+  waterTripFeeOverride?: number | null;
+  dishSoapFeeOverride?: number | null;
+  specialAmount?: number | null;
+  isDayOff?: boolean; // ตั้งเป็นวันหยุด / ลางาน (ไฮไลท์แถวสีดำทั้งแถว)
+  dayOffReason?: string; // เหตุผลการหยุด เช่น ลาป่วย, ลากิจ, วันหยุดประจำสัปดาห์
+  note?: string;
+  isDeleted?: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface PartnerTripMonthlyMeta {
+  metaKey: string; // `${yearMonth}__${driverKey}`
+  yearMonth: string; // YYYY-MM
+  driverKey: string;
+  driverName: string;
+  absenceDays: number; // จำนวนการลางาน/ขาดงาน/วันหยุด
+  note?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface PartnerTripCalculatedRow {
+  entryId: string;
+  sourceType: 'order' | 'manual';
+  rowIndex: number; // ลำดับ (รันต่อเนื่องตลอดทั้งเดือน 1..N)
+  tripDate: string; // YYYY-MM-DD
+  customerId?: string;
+  customerCode: string;
+  customerName: string;
+  billNumber: string;
+  locationArea: string;
+  qty350ml: number;
+  qty600ml: number;
+  qty1500ml: number;
+  freebie600ml: number;
+  totalWaterPacks: number; // รวมแพ็คน้ำดื่ม (350+600+1500+แถม600)
+  dishSoapCartons: number; // น้ำยาล้างจาน โมโม่ 545 g. (ลัง)
+  fuelPriceUsed: number;
+  fuelPriceIsFallback: boolean;
+  vehiclePlate: string;
+  driverName: string;
+  driverKey: string;
+  weightKg: number;
+  oneWayDistanceKm: number | null;
+  roundTripDistanceKm: number; // ระยะทางไป-กลับ (กม.)
+  distanceMissing: boolean;
+  waterTripFee: number; // ค่าเที่ยว (น้ำดื่ม)
+  waterTripFeeIsOverridden: boolean;
+  dishSoapTripFee: number; // ค่าเที่ยว (น้ำยาล้างจาน)
+  dishSoapTripFeeIsOverridden: boolean;
+  specialAmount: number; // พิเศษ
+  fuelCost: number; // ค่าน้ำมัน
+  miscCost: number; // ค่าใช้จ่ายเบ็ดเตล็ด
+  rowTotalCost: number; // ยอดรวมค่าขนส่งของแถวนี้
+  avgCostPerPack: number; // ค่าขนส่งเฉลี่ย (rowTotalCost / totalWaterPacks)
+  isDayOff: boolean; // แถววันหยุด (ไฮไลท์สีดำทั้งแถว ไม่นับรวมในจำนวนเที่ยว/ค่าเฉลี่ย)
+  dayOffReason: string;
+  hasOverride: boolean;
+  override?: PartnerTripEntryOverride;
+  orderRef?: Order;
+}
+
+export interface PartnerTripIncentiveResult {
+  stepNumber: number;
+  minMonthlyTrips: number;
+  bonusAmount: number;
+  requireZeroAbsence: boolean;
+  description: string;
+  qualified: boolean;
+  earnedAmount: number;
+}
+
+export interface PartnerTripColumnTotals {
+  qty350ml: number;
+  qty600ml: number;
+  qty1500ml: number;
+  freebie600ml: number;
+  totalWaterPacks: number;
+  dishSoapCartons: number;
+  fuelPriceSum: number;
+  weightKg: number;
+  roundTripDistanceKm: number;
+  waterTripFee: number;
+  dishSoapTripFee: number;
+  specialAmount: number;
+  fuelCost: number;
+  miscCost: number;
+  totalPriceBeforeIncentive: number;
+}
+
+export interface PartnerTripColumnAverages {
+  qty350ml: number;
+  qty600ml: number;
+  qty1500ml: number;
+  freebie600ml: number;
+  totalWaterPacks: number;
+  dishSoapCartons: number;
+  fuelPriceAvg: number;
+  weightKg: number;
+  roundTripDistanceKm: number;
+  waterTripFee: number;
+  dishSoapTripFee: number;
+  specialAmount: number;
+  fuelCost: number;
+  miscCost: number;
+  avgCostPerPack: number;
+}
+
+export interface PartnerTripLedgerSummary {
+  driverKey: string;
+  driverName: string;
+  vehiclePlate: string;
+  yearMonth: string; // YYYY-MM
+  periodMode: PartnerTripPeriodMode;
+  periodStartIso: string;
+  periodEndIso: string;
+  periodCodeLabel: string; // เช่น "1-15/11/2026" หรือ "16-30/11/2026"
+  fullMonthLabel: string; // เช่น "1-30.11.2026"
+  rows: PartnerTripCalculatedRow[];
+  totals: PartnerTripColumnTotals;
+  averages: PartnerTripColumnAverages;
+  // Incentive (คิดจากรอบสะสมทั้งเดือน 1-สิ้นเดือน, บวกยอดในงวดครึ่งหลังหรือดูทั้งเดือน)
+  showIncentiveInPeriod: boolean;
+  incentiveResults: PartnerTripIncentiveResult[];
+  incentiveTotalEarned: number;
+  incentiveAppliedToPeriod: number;
+  grandTotalWithIncentive: number;
+  grandAvgCostPerPack: number;
+  // สรุปวันหยุด (ไฮไลท์สีดำ)
+  periodActiveTripCount: number;
+  periodDayOffCount: number;
+  monthlyDayOffCount: number;
+  dayOffNotes: Array<{ date: string; reason: string }>;
+  periodDayOffNotes: Array<{ date: string; reason: string }>;
+  // ข้อมูลการทำงานสะสมทั้งเดือน (1-สิ้นเดือน) สำหรับกล่องสรุปท้ายเอกสาร
+  monthlyAbsenceDays: number;
+  monthlyTripCount: number;
+  monthlyTotalPacks: number;
+  monthlyTotalTripFeesWithIncentive: number;
+}
+

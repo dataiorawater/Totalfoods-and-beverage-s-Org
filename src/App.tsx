@@ -5,6 +5,7 @@ import {
   StaffUser,
   Product,
   Customer,
+  CustomerLogisticsMeta,
   SheetsConfig,
   StoreCheckIn,
   Route,
@@ -24,6 +25,12 @@ import {
   PartnerLoanRepayment,
   RoleDefinition,
 } from './types';
+import {
+  applyCustomerLogisticsMeta,
+  loadCustomerLogisticsDirectory,
+  loadLocalCustomerLogisticsMap,
+  upsertCustomerLogisticsEntry,
+} from './services/partnerTripFeeService';
 import {
   canAccessTab,
   getDataScope,
@@ -287,6 +294,7 @@ const LogisticsDashboardView = lazyWithRetry(() => import('./components/Logistic
 const LogisticsManagementView = lazyWithRetry(() => import('./components/LogisticsManagementView').then((m) => ({ default: m.LogisticsManagementView })), 'LogisticsManagementView');
 const DepositManagementView = lazyWithRetry(() => import('./components/DepositManagementView').then((m) => ({ default: m.DepositManagementView })), 'DepositManagementView');
 const CompanyTripFeesView = lazyWithRetry(() => import('./components/CompanyTripFeesView').then((m) => ({ default: m.CompanyTripFeesView })), 'CompanyTripFeesView');
+const PartnerTripFeesView = lazyWithRetry(() => import('./components/PartnerTripFeesView').then((m) => ({ default: m.PartnerTripFeesView })), 'PartnerTripFeesView');
 const HiredVehicleExpensesView = lazyWithRetry(() => import('./components/HiredVehicleExpensesView').then((m) => ({ default: m.HiredVehicleExpensesView })), 'HiredVehicleExpensesView');
 const HiredTransferSlipsView = lazyWithRetry(() => import('./components/HiredTransferSlipsView').then((m) => ({ default: m.HiredTransferSlipsView })), 'HiredTransferSlipsView');
 const FleetManagementView = lazyWithRetry(() => import('./components/FleetManagementView').then((m) => ({ default: m.FleetManagementView })), 'FleetManagementView');
@@ -954,6 +962,27 @@ export default function App() {
     }
     return [];
   });
+
+  const [customerLogisticsMap, setCustomerLogisticsMap] = useState<
+    Record<string, CustomerLogisticsMeta>
+  >(() => loadLocalCustomerLogisticsMap());
+
+  useEffect(() => {
+    let active = true;
+    loadCustomerLogisticsDirectory()
+      .then((map) => {
+        if (active) setCustomerLogisticsMap(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const enrichedCustomers = useMemo(
+    () => applyCustomerLogisticsMeta(customers, customerLogisticsMap),
+    [customers, customerLogisticsMap]
+  );
 
   const [partnerDepositDeductions, setPartnerDepositDeductions] = useState<PartnerDepositDeduction[]>(() => {
     const saved = localStorage.getItem('iora_partner_deposit_deductions');
@@ -4942,6 +4971,9 @@ export default function App() {
     mapsUrl: string;
     routeName?: string;
     photoUrls?: string[];
+    customerCode?: string;
+    locationArea?: string;
+    oneWayDistanceKm?: number;
   }): Promise<boolean> => {
     const nowUtcPlus7 = formatNowUtcPlus7Iso();
     const rawRoute = String(custData.routeName || '').trim();
@@ -4989,6 +5021,14 @@ export default function App() {
       latitude: parsedCoords?.lat,
       longitude: parsedCoords?.lng,
       photoUrls: Array.isArray(custData.photoUrls) ? custData.photoUrls.slice(0, 3) : [],
+      customerCode: custData.customerCode?.trim() || undefined,
+      locationArea: custData.locationArea?.trim() || undefined,
+      oneWayDistanceKm:
+        typeof custData.oneWayDistanceKm === 'number' &&
+        Number.isFinite(custData.oneWayDistanceKm) &&
+        custData.oneWayDistanceKm >= 0
+          ? custData.oneWayDistanceKm
+          : undefined,
       updatedAt: nowUtcPlus7,
       sheetsRowIndex: existingCustomer?.sheetsRowIndex,
       syncedToSheets: !sheetsConfig?.spreadsheetId,
@@ -5004,6 +5044,27 @@ export default function App() {
       }
       return [...prev, newCustomer];
     });
+
+    // Persist logistics metadata (customer code, location area, one-way distance km) to Supabase & localStorage
+    if (
+      custData.customerCode !== undefined ||
+      custData.locationArea !== undefined ||
+      custData.oneWayDistanceKm !== undefined
+    ) {
+      upsertCustomerLogisticsEntry(
+        {
+          customerId: newCustomer.id,
+          customerName: newCustomer.name,
+          customerCode: newCustomer.customerCode || '',
+          locationArea: newCustomer.locationArea || '',
+          oneWayDistanceKm:
+            typeof newCustomer.oneWayDistanceKm === 'number' ? newCustomer.oneWayDistanceKm : null,
+        },
+        currentUser?.fullName || ''
+      )
+        .then((res) => setCustomerLogisticsMap(res.map))
+        .catch(() => {});
+    }
 
     playNotificationChime('success');
     setSavedCustomerSuccessPopup({ customer: newCustomer, isEdit: isEditMode });
@@ -6708,7 +6769,7 @@ export default function App() {
             />
           ) : activeTab === 'customers' ? (
             <CustomerManagementView
-              customers={customers}
+              customers={enrichedCustomers}
               currentUser={currentUser}
               routes={routes}
               dailySchedules={dailySchedules}
@@ -6874,25 +6935,16 @@ export default function App() {
               onShowToast={showToast}
             />
           ) : activeTab === 'partner_trip_fees' ? (
-            <div className="space-y-4">
-              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl page-header-icon flex items-center justify-center shrink-0">
-                  <Truck className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
-                    ค่าเที่ยวรถร่วม
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5 truncate">
-                    เมนูการเงิน-ค่าใช้จ่าย
-                  </p>
-                </div>
-              </div>
-              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs min-h-[320px] flex flex-col items-center justify-center px-6 py-16 text-center">
-                <p className="text-sm font-semibold text-slate-700">ค่าเที่ยวรถร่วม</p>
-                <p className="text-xs text-slate-400 mt-1">พื้นที่ว่างรอพัฒนาฟังก์ชันเพิ่มเติม</p>
-              </div>
-            </div>
+            <PartnerTripFeesView
+              currentUser={currentUser}
+              roleList={roleList}
+              fleetVehicles={fleetVehicles}
+              staffList={staffList}
+              orders={orders}
+              customers={enrichedCustomers}
+              onCustomerLogisticsUpdated={setCustomerLogisticsMap}
+              onShowToast={showToast}
+            />
           ) : activeTab === 'company_trip_fees' ? (
             <CompanyTripFeesView
               currentUser={currentUser}
