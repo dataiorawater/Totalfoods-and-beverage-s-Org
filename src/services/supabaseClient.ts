@@ -1759,12 +1759,14 @@ create table if not exists public.online_customer_cases (
   order_number text not null default '',
   note text not null default '',
   status text not null default '',
+  image_urls jsonb not null default '[]'::jsonb,
   created_at text not null default '',
   created_by text not null default '',
   updated_at text not null default '',
   updated_by text not null default '',
   synced_at timestamptz not null default now()
 );
+alter table public.online_customer_cases add column if not exists image_urls jsonb not null default '[]'::jsonb;
 create index if not exists idx_online_customer_cases_tab_date on public.online_customer_cases (tab_type, case_date desc);
 create index if not exists idx_online_customer_cases_order on public.online_customer_cases (order_number);
 

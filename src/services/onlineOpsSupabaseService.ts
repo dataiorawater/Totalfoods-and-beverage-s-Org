@@ -549,42 +549,259 @@ function toDeliveryPlanPayload(
   return payload;
 }
 
+export interface OnlineOpsFetchOptions {
+  /** Override rolling cutoff date (YYYY-MM-DD). */
+  sinceDate?: string;
+  /** Number of rolling days back to fetch (defaults to 45 for plans/PODs, 60 for expense logs). */
+  daysBack?: number;
+  /** Fetch full unfiltered history (used by monthly/historical reports & migrations). */
+  includeAllHistory?: boolean;
+  /** Skip short-TTL in-memory cache. */
+  bypassCache?: boolean;
+}
+
+const DEFAULT_DELIVERY_PLAN_DAYS_BACK = 45;
+const DEFAULT_POD_DAYS_BACK = 45;
+const DEFAULT_EXPENSE_LOG_DAYS_BACK = 60;
+const ONLINE_OPS_MEM_CACHE_TTL_MS = 25_000;
+
+interface OnlineOpsMemCacheEntry<T> {
+  ts: number;
+  data?: T;
+  inFlight?: Promise<T>;
+}
+
+const onlineOpsMemCache = new Map<string, OnlineOpsMemCacheEntry<any>>();
+
+export function invalidateOnlineOpsReadCache(prefix?: string): void {
+  if (!prefix) {
+    onlineOpsMemCache.clear();
+    return;
+  }
+  for (const key of Array.from(onlineOpsMemCache.keys())) {
+    if (key.startsWith(prefix)) {
+      onlineOpsMemCache.delete(key);
+    }
+  }
+}
+
+function getCutoffDateIsoDaysAgo(daysBack: number): string {
+  const safeDays = Math.max(1, Math.floor(daysBack));
+  // Compute Bangkok (UTC+7) calendar date minus `safeDays`
+  const bkkNow = new Date(Date.now() + 7 * 60 * 60 * 1000 - safeDays * 86_400_000);
+  const y = bkkNow.getUTCFullYear();
+  const m = String(bkkNow.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(bkkNow.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function resolveCutoffIso(options: OnlineOpsFetchOptions | undefined, defaultDays: number): string | null {
+  if (options?.includeAllHistory) return null;
+  if (options?.sinceDate && /^\d{4}-\d{2}-\d{2}$/.test(options.sinceDate)) {
+    return options.sinceDate;
+  }
+  const days = typeof options?.daysBack === 'number' && options.daysBack > 0 ? options.daysBack : defaultDays;
+  return getCutoffDateIsoDaysAgo(days);
+}
+
+async function runCachedOnlineOpsRead<T>(
+  cacheKey: string,
+  bypassCache: boolean,
+  fetcher: () => Promise<T>
+): Promise<T> {
+  const now = Date.now();
+  const existing = onlineOpsMemCache.get(cacheKey);
+  if (!bypassCache && existing) {
+    if (existing.data !== undefined && now - existing.ts < ONLINE_OPS_MEM_CACHE_TTL_MS) {
+      return existing.data as T;
+    }
+    if (existing.inFlight) {
+      return existing.inFlight as Promise<T>;
+    }
+  }
+
+  const promise = fetcher()
+    .then((result) => {
+      onlineOpsMemCache.set(cacheKey, { ts: Date.now(), data: result });
+      return result;
+    })
+    .catch((err) => {
+      const cur = onlineOpsMemCache.get(cacheKey);
+      if (cur && cur.inFlight === promise) {
+        onlineOpsMemCache.delete(cacheKey);
+      }
+      throw err;
+    });
+
+  onlineOpsMemCache.set(cacheKey, {
+    ts: existing?.ts ?? 0,
+    data: existing?.data,
+    inFlight: promise,
+  });
+  return promise;
+}
+
 export async function fetchDeliveryPlanFromSupabase(
-  sheetTabName: string = 'OnlineDeliveryPlan'
+  sheetTabName: string = 'OnlineDeliveryPlan',
+  options?: OnlineOpsFetchOptions
 ): Promise<OnlineOrderRawRow[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
   const table = sheetTabToDeliveryPlanTable(sheetTabName);
-  const allRows: OnlineOrderRawRow[] = [];
-  const pageSize = 1000;
-  let offset = 0;
+  const cutoffIso = resolveCutoffIso(options, DEFAULT_DELIVERY_PLAN_DAYS_BACK);
+  const cacheKey = `${table}::${cutoffIso ?? 'ALL'}`;
 
-  while (true) {
-    const { data, error } = await supabase
-      .from(table)
-      .select('*')
-      .order('id', { ascending: true })
-      .range(offset, offset + pageSize - 1);
+  return runCachedOnlineOpsRead(cacheKey, Boolean(options?.bypassCache), async () => {
+    const allRows: OnlineOrderRawRow[] = [];
+    const pageSize = 1000;
+    let offset = 0;
 
-    if (error) {
-      throw new Error(error.message || `ไม่สามารถดึงข้อมูลจากตาราง ${table} ได้`);
+    while (true) {
+      let query = supabase
+        .from(table)
+        .select('*')
+        .order('id', { ascending: true })
+        .range(offset, offset + pageSize - 1);
+
+      if (cutoffIso) {
+        // Keep rows on/after cutoff date OR rows without a plan_date yet
+        query = query.or(`plan_date.gte.${cutoffIso},plan_date.eq.`);
+      }
+
+      const { data, error } = await query;
+
+      if (error) {
+        throw new Error(error.message || `ไม่สามารถดึงข้อมูลจากตาราง ${table} ได้`);
+      }
+      if (!data || data.length === 0) break;
+
+      for (const r of data) {
+        allRows.push(mapRowToDeliveryPlan(r, table));
+      }
+      if (data.length < pageSize) break;
+      offset += pageSize;
     }
-    if (!data || data.length === 0) break;
 
-    for (const r of data) {
-      allRows.push(mapRowToDeliveryPlan(r, table));
-    }
-    if (data.length < pageSize) break;
-    offset += pageSize;
-  }
-
-  return allRows;
+    return allRows;
+  });
 }
 
-export async function fetchAllDeliveryPlansFromSupabase(): Promise<OnlineOrderRawRow[]> {
+export async function fetchAllDeliveryPlansFromSupabase(
+  options?: OnlineOpsFetchOptions
+): Promise<OnlineOrderRawRow[]> {
   const [onlineRows, salesRows] = await Promise.all([
-    fetchDeliveryPlanFromSupabase('OnlineDeliveryPlan').catch(() => []),
-    fetchDeliveryPlanFromSupabase('SalesDeliveryPlan').catch(() => []),
+    fetchDeliveryPlanFromSupabase('OnlineDeliveryPlan', options).catch(() => []),
+    fetchDeliveryPlanFromSupabase('SalesDeliveryPlan', options).catch(() => []),
+  ]);
+  return [...onlineRows, ...salesRows];
+}
+
+/**
+ * Targeted lightweight query for Sales / Motocycle / Pre-Order reconstruction (`App.tsx` OrderList & Billing).
+ * Fetches `sales_delivery_plan` + ONLY piggyback sales rows from `online_delivery_plan` (skipping 95%+ Shopee/TikTok/Lazada rows).
+ */
+export async function fetchPiggybackSalesDeliveryPlanFromSupabase(
+  options?: { bypassCache?: boolean }
+): Promise<OnlineOrderRawRow[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  return runCachedOnlineOpsRead(
+    'piggyback_sales_plan::ALL',
+    Boolean(options?.bypassCache),
+    async () => {
+      const fetchSalesPlanAll = fetchDeliveryPlanFromSupabase('SalesDeliveryPlan', {
+        includeAllHistory: true,
+        bypassCache: options?.bypassCache,
+      }).catch(() => []);
+
+      const fetchOnlinePiggyback = (async (): Promise<OnlineOrderRawRow[]> => {
+        const collected: OnlineOrderRawRow[] = [];
+        const pageSize = 1000;
+        let offset = 0;
+        while (true) {
+          const { data, error } = await supabase
+            .from('online_delivery_plan')
+            .select('*')
+            .or(
+              'platform.ilike.%sales%,platform.ilike.%motocycle%,platform.ilike.%motorcycle%,platform.ilike.%preorder%,platform.ilike.%pre-order%,platform.ilike.%พรีออเดอร์%,order_number.ilike.MC-%'
+            )
+            .order('id', { ascending: true })
+            .range(offset, offset + pageSize - 1);
+
+          if (error) {
+            throw new Error(error.message || 'ไม่สามารถดึงออเดอร์เซลล์ฝากส่งจาก Supabase ได้');
+          }
+          if (!data || data.length === 0) break;
+          for (const r of data) {
+            collected.push(mapRowToDeliveryPlan(r, 'online_delivery_plan'));
+          }
+          if (data.length < pageSize) break;
+          offset += pageSize;
+        }
+        return collected;
+      })().catch(() => []);
+
+      const [salesRows, onlinePiggybackRows] = await Promise.all([
+        fetchSalesPlanAll,
+        fetchOnlinePiggyback,
+      ]);
+      return [...onlinePiggybackRows, ...salesRows];
+    }
+  );
+}
+
+/**
+ * Targeted query for updating status or bill numbers of specific order numbers (including multi-drop `-D1`, `-D2` stops)
+ * across BOTH `online_delivery_plan` and `sales_delivery_plan` without downloading either full table.
+ */
+export async function fetchDeliveryPlanRowsByOrderNumbersFromSupabase(
+  orderNumbers: string[]
+): Promise<OnlineOrderRawRow[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const cleanRoots = Array.from(
+    new Set(
+      orderNumbers
+        .map((n) => String(n || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (cleanRoots.length === 0) return [];
+
+  const queryTable = async (table: DeliveryPlanTableName): Promise<OnlineOrderRawRow[]> => {
+    const collected: OnlineOrderRawRow[] = [];
+    const seenIds = new Set<number>();
+    const chunkSize = 25;
+    for (let i = 0; i < cleanRoots.length; i += chunkSize) {
+      const batch = cleanRoots.slice(i, i + chunkSize);
+      // Match exact order_number OR multi-drop stops starting with "<orderNumber>-D"
+      const orClauses = batch.flatMap((ord) => {
+        const safe = ord.replace(/[,%()]/g, '');
+        if (!safe) return [];
+        return [`order_number.ilike.${safe}`, `order_number.ilike.${safe}-D%`];
+      });
+      if (orClauses.length === 0) continue;
+
+      const { data, error } = await supabase
+        .from(table)
+        .select('*')
+        .or(orClauses.join(','));
+      if (error) continue;
+      for (const r of data || []) {
+        const idNum = Number(r.id);
+        if (Number.isFinite(idNum) && seenIds.has(idNum)) continue;
+        if (Number.isFinite(idNum)) seenIds.add(idNum);
+        collected.push(mapRowToDeliveryPlan(r, table));
+      }
+    }
+    return collected;
+  };
+
+  const [onlineRows, salesRows] = await Promise.all([
+    queryTable('online_delivery_plan'),
+    queryTable('sales_delivery_plan'),
   ]);
   return [...onlineRows, ...salesRows];
 }
@@ -916,35 +1133,48 @@ function toDeliveryPodRow(pod: OnlineDeliveryPodRecord): Record<string, any> | n
   };
 }
 
-export async function fetchOnlineDeliveryPodsFromSupabase(): Promise<OnlineDeliveryPodRecord[]> {
+export async function fetchOnlineDeliveryPodsFromSupabase(
+  options?: OnlineOpsFetchOptions
+): Promise<OnlineDeliveryPodRecord[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
-  const allRows: OnlineDeliveryPodRecord[] = [];
-  const pageSize = 1000;
-  let offset = 0;
+  const cutoffIso = resolveCutoffIso(options, DEFAULT_POD_DAYS_BACK);
+  const cacheKey = `online_delivery_pods::${cutoffIso ?? 'ALL'}`;
 
-  while (true) {
-    const { data, error } = await supabase
-      .from('online_delivery_pods')
-      .select('*')
-      .order('updated_at', { ascending: false })
-      .range(offset, offset + pageSize - 1);
+  return runCachedOnlineOpsRead(cacheKey, Boolean(options?.bypassCache), async () => {
+    const allRows: OnlineDeliveryPodRecord[] = [];
+    const pageSize = 1000;
+    let offset = 0;
 
-    if (error) {
-      throw new Error(error.message || 'ไม่สามารถดึงข้อมูล POD จาก Supabase ได้');
+    while (true) {
+      let query = supabase
+        .from('online_delivery_pods')
+        .select('*')
+        .order('updated_at', { ascending: false })
+        .range(offset, offset + pageSize - 1);
+
+      if (cutoffIso) {
+        query = query.or(`plan_date.gte.${cutoffIso},updated_at.gte.${cutoffIso}T00:00:00Z`);
+      }
+
+      const { data, error } = await query;
+
+      if (error) {
+        throw new Error(error.message || 'ไม่สามารถดึงข้อมูล POD จาก Supabase ได้');
+      }
+      if (!data || data.length === 0) break;
+
+      for (let i = 0; i < data.length; i++) {
+        allRows.push(mapRowToDeliveryPod(data[i], offset + i));
+      }
+      if (data.length < pageSize) break;
+      offset += pageSize;
     }
-    if (!data || data.length === 0) break;
 
-    for (let i = 0; i < data.length; i++) {
-      allRows.push(mapRowToDeliveryPod(data[i], offset + i));
-    }
-    if (data.length < pageSize) break;
-    offset += pageSize;
-  }
-
-  return allRows.sort((a, b) =>
-    (b.deliveredAt || b.updatedAt || '').localeCompare(a.deliveredAt || a.updatedAt || '')
-  );
+    return allRows.sort((a, b) =>
+      (b.deliveredAt || b.updatedAt || '').localeCompare(a.deliveredAt || a.updatedAt || '')
+    );
+  });
 }
 
 export async function upsertOnlineDeliveryPodToSupabase(
@@ -1008,35 +1238,42 @@ export function mapRowToAddressPin(
   };
 }
 
-export async function fetchOnlineAddressPinsFromSupabase(): Promise<
-  SupabaseOnlineOpsAddressPinRecord[]
-> {
+export async function fetchOnlineAddressPinsFromSupabase(
+  options?: { bypassCache?: boolean }
+): Promise<SupabaseOnlineOpsAddressPinRecord[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
-  const allRows: SupabaseOnlineOpsAddressPinRecord[] = [];
-  const pageSize = 1000;
-  let offset = 0;
 
-  while (true) {
-    const { data, error } = await supabase
-      .from('online_address_pins')
-      .select('*')
-      .order('address_key', { ascending: true })
-      .range(offset, offset + pageSize - 1);
+  return runCachedOnlineOpsRead(
+    'online_address_pins::ALL',
+    Boolean(options?.bypassCache),
+    async () => {
+      const allRows: SupabaseOnlineOpsAddressPinRecord[] = [];
+      const pageSize = 1000;
+      let offset = 0;
 
-    if (error) {
-      throw new Error(error.message || 'ไม่สามารถดึงหมุดพิกัดที่อยู่จาก Supabase ได้');
+      while (true) {
+        const { data, error } = await supabase
+          .from('online_address_pins')
+          .select('*')
+          .order('address_key', { ascending: true })
+          .range(offset, offset + pageSize - 1);
+
+        if (error) {
+          throw new Error(error.message || 'ไม่สามารถดึงหมุดพิกัดที่อยู่จาก Supabase ได้');
+        }
+        if (!data || data.length === 0) break;
+
+        for (let i = 0; i < data.length; i++) {
+          allRows.push(mapRowToAddressPin(data[i], offset + i));
+        }
+        if (data.length < pageSize) break;
+        offset += pageSize;
+      }
+
+      return allRows;
     }
-    if (!data || data.length === 0) break;
-
-    for (let i = 0; i < data.length; i++) {
-      allRows.push(mapRowToAddressPin(data[i], offset + i));
-    }
-    if (data.length < pageSize) break;
-    offset += pageSize;
-  }
-
-  return allRows;
+  );
 }
 
 export async function upsertOnlineAddressPinsToSupabase(
@@ -1238,33 +1475,42 @@ function toTaxInvoiceRow(rec: ShopeeTaxInvoiceRecord, nowStr: string): Record<st
   };
 }
 
-export async function fetchOnlineTaxInvoicesFromSupabase(): Promise<ShopeeTaxInvoiceRecord[]> {
+export async function fetchOnlineTaxInvoicesFromSupabase(
+  options?: { bypassCache?: boolean }
+): Promise<ShopeeTaxInvoiceRecord[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
-  const allRows: ShopeeTaxInvoiceRecord[] = [];
-  const pageSize = 1000;
-  let offset = 0;
 
-  while (true) {
-    const { data, error } = await supabase
-      .from('online_tax_invoices')
-      .select('*')
-      .order('updated_at', { ascending: false })
-      .range(offset, offset + pageSize - 1);
+  return runCachedOnlineOpsRead(
+    'online_tax_invoices::ALL',
+    Boolean(options?.bypassCache),
+    async () => {
+      const allRows: ShopeeTaxInvoiceRecord[] = [];
+      const pageSize = 1000;
+      let offset = 0;
 
-    if (error) {
-      throw new Error(error.message || 'ไม่สามารถดึงข้อมูลใบกำกับภาษีจาก Supabase ได้');
+      while (true) {
+        const { data, error } = await supabase
+          .from('online_tax_invoices')
+          .select('*')
+          .order('updated_at', { ascending: false })
+          .range(offset, offset + pageSize - 1);
+
+        if (error) {
+          throw new Error(error.message || 'ไม่สามารถดึงข้อมูลใบกำกับภาษีจาก Supabase ได้');
+        }
+        if (!data || data.length === 0) break;
+
+        for (let i = 0; i < data.length; i++) {
+          allRows.push(mapRowToTaxInvoice(data[i], offset + i));
+        }
+        if (data.length < pageSize) break;
+        offset += pageSize;
+      }
+
+      return allRows;
     }
-    if (!data || data.length === 0) break;
-
-    for (let i = 0; i < data.length; i++) {
-      allRows.push(mapRowToTaxInvoice(data[i], offset + i));
-    }
-    if (data.length < pageSize) break;
-    offset += pageSize;
-  }
-
-  return allRows;
+  );
 }
 
 export async function upsertOnlineTaxInvoicesBatchToSupabase(
@@ -1325,6 +1571,50 @@ export async function upsertOnlineTaxInvoicesBatchToSupabase(
  * 7. ONLINE CUSTOMER CASES (`public.online_customer_cases`)
  * ========================================================================== */
 
+export const ONLINE_CUSTOMER_CASES_IMAGE_COLUMN_SQL =
+  "alter table public.online_customer_cases add column if not exists image_urls jsonb not null default '[]'::jsonb;";
+
+export const CUSTOMER_CASE_IMAGE_COLUMN_MISSING_CODE = 'CUSTOMER_CASE_IMAGE_COLUMN_MISSING';
+
+export function normalizeCustomerCaseImageUrls(raw: unknown): string[] {
+  let list: unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [];
+      }
+    } else {
+      list = trimmed.split(/[\n|,]+/);
+    }
+  }
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of list) {
+    const url = toSafeText(item, 600);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    cleaned.push(url);
+    if (cleaned.length >= 3) break;
+  }
+  return cleaned;
+}
+
+export function isMissingCustomerCaseImageUrlsColumnError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').toUpperCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  if (msg.includes(CUSTOMER_CASE_IMAGE_COLUMN_MISSING_CODE.toLowerCase())) return true;
+  if (msg.includes('image_urls') && (code === '42703' || code === 'PGRST204' || msg.includes('column') || msg.includes('schema cache'))) {
+    return true;
+  }
+  return false;
+}
+
 export function mapRowToCustomerCase(row: Record<string, any>): OnlineCustomerCase {
   return {
     id: toSafeText(row.id, 160),
@@ -1335,6 +1625,7 @@ export function mapRowToCustomerCase(row: Record<string, any>): OnlineCustomerCa
     orderNumber: toSafeText(row.order_number, 160),
     note: toSafeText(row.note, 2000),
     status: normalizeCaseStatus(row.status),
+    imageUrls: normalizeCustomerCaseImageUrls(row.image_urls),
     createdAt: toSafeText(row.created_at, 80),
     createdBy: toSafeText(row.created_by, 160),
     updatedAt: toSafeText(row.updated_at, 80),
@@ -1342,12 +1633,15 @@ export function mapRowToCustomerCase(row: Record<string, any>): OnlineCustomerCa
   };
 }
 
-function toCustomerCaseRow(item: OnlineCustomerCase): Record<string, any> | null {
+function toCustomerCaseRow(
+  item: OnlineCustomerCase,
+  includeImageUrls = true
+): Record<string, any> | null {
   const id = toSafeText(item.id, 160);
   if (!id) return null;
   const nowIso = new Date().toISOString();
 
-  return {
+  const row: Record<string, any> = {
     id,
     case_number: toSafeText(item.caseNumber, 100),
     tab_type: normalizeCaseTabType(item.tabType),
@@ -1362,6 +1656,10 @@ function toCustomerCaseRow(item: OnlineCustomerCase): Record<string, any> | null
     updated_by: toSafeText(item.updatedBy, 160),
     synced_at: nowIso,
   };
+  if (includeImageUrls) {
+    row.image_urls = normalizeCustomerCaseImageUrls(item.imageUrls);
+  }
+  return row;
 }
 
 export async function fetchOnlineCustomerCasesFromSupabase(): Promise<OnlineCustomerCase[]> {
@@ -1399,13 +1697,34 @@ export async function upsertOnlineCustomerCaseToSupabase(
 ): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) return;
-  const row = toCustomerCaseRow(item);
+  const row = toCustomerCaseRow(item, true);
   if (!row) return;
 
   const { error } = await supabase
     .from('online_customer_cases')
     .upsert(row, { onConflict: 'id' });
   if (error) {
+    if (isMissingCustomerCaseImageUrlsColumnError(error)) {
+      const fallbackRow = toCustomerCaseRow(item, false);
+      if (fallbackRow) {
+        const { error: fallbackError } = await supabase
+          .from('online_customer_cases')
+          .upsert(fallbackRow, { onConflict: 'id' });
+        if (fallbackError) {
+          throw new Error(
+            fallbackError.message || 'ไม่สามารถบันทึกเคสลูกค้าออนไลน์ลง Supabase ได้'
+          );
+        }
+      }
+      if (normalizeCustomerCaseImageUrls(item.imageUrls).length > 0) {
+        const err = new Error(
+          `${CUSTOMER_CASE_IMAGE_COLUMN_MISSING_CODE}: บันทึกข้อมูลเคสแล้ว แต่ฐานข้อมูล Supabase ยังไม่มีคอลัมน์ image_urls สำหรับเก็บลิงก์รูปภาพ กรุณารันคำสั่ง SQL เพิ่มคอลัมน์ 1 บรรทัดแล้วกดส่งซ้ำ`
+        );
+        (err as any).code = CUSTOMER_CASE_IMAGE_COLUMN_MISSING_CODE;
+        throw err;
+      }
+      return;
+    }
     throw new Error(error.message || 'ไม่สามารถบันทึกเคสลูกค้าออนไลน์ลง Supabase ได้');
   }
 }
@@ -1416,18 +1735,32 @@ export async function upsertOnlineCustomerCasesBatchToSupabase(
   const supabase = getSupabaseClient();
   if (!supabase || items.length === 0) return 0;
 
-  const byId = new Map<string, Record<string, any>>();
-  for (const item of items) {
-    const row = toCustomerCaseRow(item);
-    if (row) byId.set(row.id, row);
-  }
-  const rows = Array.from(byId.values());
+  const buildRows = (includeImageUrls: boolean) => {
+    const byId = new Map<string, Record<string, any>>();
+    for (const item of items) {
+      const row = toCustomerCaseRow(item, includeImageUrls);
+      if (row) byId.set(row.id, row);
+    }
+    return Array.from(byId.values());
+  };
+
+  let rows = buildRows(true);
+  let omitImageUrls = false;
   const chunkSize = 200;
   for (let i = 0; i < rows.length; i += chunkSize) {
     const { error } = await supabase
       .from('online_customer_cases')
       .upsert(rows.slice(i, i + chunkSize), { onConflict: 'id' });
     if (error) {
+      if (!omitImageUrls && isMissingCustomerCaseImageUrlsColumnError(error)) {
+        omitImageUrls = true;
+        rows = buildRows(false);
+        const { error: retryErr } = await supabase
+          .from('online_customer_cases')
+          .upsert(rows.slice(i, i + chunkSize), { onConflict: 'id' });
+        if (!retryErr) continue;
+        throw new Error(retryErr.message || 'ไม่สามารถย้ายเคสลูกค้าออนไลน์เข้า Supabase ได้');
+      }
       throw new Error(error.message || 'ไม่สามารถย้ายเคสลูกค้าออนไลน์เข้า Supabase ได้');
     }
   }
@@ -1555,36 +1888,47 @@ function toDriverDailyExpenseLogRow(
   };
 }
 
-export async function fetchDriverDailyExpenseLogsFromSupabase(): Promise<
-  DriverDailyExpenseLogRecord[]
-> {
+export async function fetchDriverDailyExpenseLogsFromSupabase(
+  options?: OnlineOpsFetchOptions
+): Promise<DriverDailyExpenseLogRecord[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
-  const allRows: DriverDailyExpenseLogRecord[] = [];
-  const pageSize = 1000;
-  let offset = 0;
+  const cutoffIso = resolveCutoffIso(options, DEFAULT_EXPENSE_LOG_DAYS_BACK);
+  const cacheKey = `driver_daily_expense_logs::${cutoffIso ?? 'ALL'}`;
 
-  while (true) {
-    const { data, error } = await supabase
-      .from('driver_daily_expense_logs')
-      .select('*')
-      .order('log_date', { ascending: false })
-      .order('updated_at', { ascending: false })
-      .range(offset, offset + pageSize - 1);
+  return runCachedOnlineOpsRead(cacheKey, Boolean(options?.bypassCache), async () => {
+    const allRows: DriverDailyExpenseLogRecord[] = [];
+    const pageSize = 1000;
+    let offset = 0;
 
-    if (error) {
-      throw new Error(error.message || 'ไม่สามารถดึงบันทึกค่าใช้จ่ายคนขับจาก Supabase ได้');
+    while (true) {
+      let query = supabase
+        .from('driver_daily_expense_logs')
+        .select('*')
+        .order('log_date', { ascending: false })
+        .order('updated_at', { ascending: false })
+        .range(offset, offset + pageSize - 1);
+
+      if (cutoffIso) {
+        query = query.gte('log_date', cutoffIso);
+      }
+
+      const { data, error } = await query;
+
+      if (error) {
+        throw new Error(error.message || 'ไม่สามารถดึงบันทึกค่าใช้จ่ายคนขับจาก Supabase ได้');
+      }
+      if (!data || data.length === 0) break;
+
+      for (let i = 0; i < data.length; i++) {
+        allRows.push(mapRowToDriverDailyExpenseLog(data[i], offset + i));
+      }
+      if (data.length < pageSize) break;
+      offset += pageSize;
     }
-    if (!data || data.length === 0) break;
 
-    for (let i = 0; i < data.length; i++) {
-      allRows.push(mapRowToDriverDailyExpenseLog(data[i], offset + i));
-    }
-    if (data.length < pageSize) break;
-    offset += pageSize;
-  }
-
-  return allRows;
+    return allRows;
+  });
 }
 
 export async function saveDriverDailyExpenseLogToSupabase(
@@ -1703,6 +2047,11 @@ const activeListeners = new Set<OnlineOpsRealtimeCallbacks>();
 let sharedChannel: RealtimeChannel | null = null;
 
 function notifyAny(table: OnlineOpsTableKey, type: OnlineOpsRealtimeEventType): void {
+  // Invalidate short-TTL read cache for the changed table so any explicit reload sees fresh data
+  invalidateOnlineOpsReadCache(`${table}::`);
+  if (table === 'online_delivery_plan' || table === 'sales_delivery_plan') {
+    invalidateOnlineOpsReadCache('piggyback_sales_plan::');
+  }
   activeListeners.forEach((cb) => {
     try {
       cb.onAnyChange?.(table, type);
@@ -1710,6 +2059,111 @@ function notifyAny(table: OnlineOpsTableKey, type: OnlineOpsRealtimeEventType): 
       // isolate listener errors
     }
   });
+}
+
+/* ============================================================================
+ * REUSABLE REALTIME DELTA PATCHERS (Avoid full-table refetches on Realtime events)
+ * ========================================================================== */
+
+export function applyDeliveryPlanRealtimeDelta(
+  prevRows: OnlineOrderRawRow[],
+  table: DeliveryPlanTableName,
+  eventType: OnlineOpsRealtimeEventType,
+  record?: OnlineOrderRawRow,
+  deletedId?: number
+): OnlineOrderRawRow[] {
+  const targetTab = deliveryPlanTableToSheetTab(table);
+  if (eventType === 'DELETE') {
+    if (typeof deletedId !== 'number' || !Number.isFinite(deletedId)) return prevRows;
+    const filtered = prevRows.filter(
+      (r) => !(r.sheetsRowIndex === deletedId && (r.sourceSheetTab || 'OnlineDeliveryPlan') === targetTab)
+    );
+    return filtered.length === prevRows.length ? prevRows : filtered;
+  }
+  if (!record) return prevRows;
+  const targetId = record.sheetsRowIndex;
+  const idx = prevRows.findIndex(
+    (r) => r.sheetsRowIndex === targetId && (r.sourceSheetTab || 'OnlineDeliveryPlan') === targetTab
+  );
+  if (idx >= 0) {
+    const next = prevRows.slice();
+    next[idx] = record;
+    return next;
+  }
+  return [...prevRows, record];
+}
+
+export function applyPodRealtimeDelta(
+  prevPods: OnlineDeliveryPodRecord[],
+  eventType: OnlineOpsRealtimeEventType,
+  record?: OnlineDeliveryPodRecord,
+  deletedId?: string
+): OnlineDeliveryPodRecord[] {
+  if (eventType === 'DELETE') {
+    if (!deletedId) return prevPods;
+    const filtered = prevPods.filter((p) => p.id !== deletedId);
+    return filtered.length === prevPods.length ? prevPods : filtered;
+  }
+  if (!record || !record.id) return prevPods;
+  const idx = prevPods.findIndex((p) => p.id === record.id);
+  let next: OnlineDeliveryPodRecord[];
+  if (idx >= 0) {
+    next = prevPods.slice();
+    next[idx] = record;
+  } else {
+    next = [record, ...prevPods];
+  }
+  return next.sort((a, b) =>
+    (b.deliveredAt || b.updatedAt || '').localeCompare(a.deliveredAt || a.updatedAt || '')
+  );
+}
+
+export function applyTaxInvoiceListRealtimeDelta(
+  prevList: ShopeeTaxInvoiceRecord[],
+  eventType: OnlineOpsRealtimeEventType,
+  record?: ShopeeTaxInvoiceRecord,
+  deletedOrderNumber?: string
+): ShopeeTaxInvoiceRecord[] {
+  const norm = (s: string) => String(s || '').trim().toUpperCase();
+  if (eventType === 'DELETE') {
+    const target = norm(deletedOrderNumber || '');
+    if (!target) return prevList;
+    const filtered = prevList.filter((item) => norm(item.orderNumber) !== target);
+    return filtered.length === prevList.length ? prevList : filtered;
+  }
+  if (!record || !record.orderNumber) return prevList;
+  const target = norm(record.orderNumber);
+  const idx = prevList.findIndex((item) => norm(item.orderNumber) === target);
+  if (idx >= 0) {
+    const next = prevList.slice();
+    next[idx] = record;
+    return next;
+  }
+  return [record, ...prevList];
+}
+
+export function applyPostalRouteRealtimeDelta(
+  prevList: OnlinePostalRouteMapping[],
+  eventType: OnlineOpsRealtimeEventType,
+  record?: OnlinePostalRouteMapping,
+  deletedKey?: string
+): OnlinePostalRouteMapping[] {
+  const norm = (s: string) => String(s || '').trim();
+  if (eventType === 'DELETE') {
+    const target = norm(deletedKey || '');
+    if (!target) return prevList;
+    const filtered = prevList.filter((item) => norm(item.postalCode) !== target);
+    return filtered.length === prevList.length ? prevList : filtered;
+  }
+  if (!record || !record.postalCode) return prevList;
+  const target = norm(record.postalCode);
+  const idx = prevList.findIndex((item) => norm(item.postalCode) === target);
+  if (idx >= 0) {
+    const next = prevList.slice();
+    next[idx] = record;
+    return next;
+  }
+  return [...prevList, record];
 }
 
 function ensureSharedOnlineOpsChannel(): void {

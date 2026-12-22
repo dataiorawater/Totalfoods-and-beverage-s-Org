@@ -162,6 +162,9 @@ import {
   updateOnlinePlanRowsInSheet,
 } from '../services/googleSheets';
 import {
+  applyDeliveryPlanRealtimeDelta,
+  applyPostalRouteRealtimeDelta,
+  applyTaxInvoiceListRealtimeDelta,
   isSupabaseOnlineOpsPrimaryActive,
   subscribeOnlineOpsRealtime,
 } from '../services/onlineOpsSupabaseService';
@@ -1785,78 +1788,83 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     }
   }, [refreshSignal, canUseSheets, loadFromGoogleSheets]);
 
-  // Realtime cross-device updates from Supabase (delivery plans, postal routes, PODs, tax invoices)
+  // Realtime cross-device delta updates from Supabase (delivery plans, postal routes, tax invoices) — zero full-table refetch!
   useEffect(() => {
     if (!supabaseOnlineOpsActive) return;
     let active = true;
-    let planTimerId: number | null = null;
-    let fullTimerId: number | null = null;
+    let flushTimer: number | null = null;
+    const activeTableName =
+      activeSheetTabName === 'SalesDeliveryPlan' ? 'sales_delivery_plan' : 'online_delivery_plan';
     const oppositeTableName =
       oppositeSheetTabName === 'SalesDeliveryPlan' ? 'sales_delivery_plan' : 'online_delivery_plan';
 
-    const schedulePlanRefresh = (oppositeChanged = false) => {
-      if (!active) return;
-      if (oppositeChanged) pendingRealtimeOppositeRefreshRef.current = true;
-      if (document.visibilityState !== 'visible') {
-        pendingRealtimePlanRefreshRef.current = true;
-        return;
-      }
-      if (planTimerId !== null) window.clearTimeout(planTimerId);
-      planTimerId = window.setTimeout(() => {
-        planTimerId = null;
-        if (active && document.visibilityState === 'visible') {
-          const includeOpposite = pendingRealtimeOppositeRefreshRef.current;
-          pendingRealtimePlanRefreshRef.current = false;
-          pendingRealtimeOppositeRefreshRef.current = false;
-          void loadFromGoogleSheets(true, 'plan_only', {
-            skipOppositeTab: !includeOpposite,
-          });
-        } else if (active) {
-          pendingRealtimePlanRefreshRef.current = true;
-        }
-      }, 1800);
-    };
+    const pendingActivePlanDeltas: Array<{
+      table: 'online_delivery_plan' | 'sales_delivery_plan';
+      type: 'INSERT' | 'UPDATE' | 'DELETE';
+      record?: OnlineOrderRawRow;
+      deletedId?: number;
+    }> = [];
 
-    const scheduleFullRefresh = () => {
-      if (!active) return;
-      if (document.visibilityState !== 'visible') {
-        pendingRealtimePlanRefreshRef.current = true;
-        return;
-      }
-      if (fullTimerId !== null) window.clearTimeout(fullTimerId);
-      fullTimerId = window.setTimeout(() => {
-        fullTimerId = null;
-        if (active && document.visibilityState === 'visible') {
-          pendingRealtimePlanRefreshRef.current = false;
-          pendingRealtimeOppositeRefreshRef.current = false;
-          void loadFromGoogleSheets(true, 'full');
-        } else if (active) {
-          pendingRealtimePlanRefreshRef.current = true;
+    const flushActivePlanDeltas = () => {
+      flushTimer = null;
+      if (!active || pendingActivePlanDeltas.length === 0) return;
+      const batch = pendingActivePlanDeltas.splice(0, pendingActivePlanDeltas.length);
+      lastPlanSyncTsRef.current = Date.now();
+      setSheetAllRows((prev) => {
+        let next = prev;
+        for (const item of batch) {
+          next = applyDeliveryPlanRealtimeDelta(
+            next,
+            item.table,
+            item.type,
+            item.record,
+            item.deletedId
+          );
         }
-      }, 2500);
+        return next;
+      });
     };
 
     const unsubscribe = subscribeOnlineOpsRealtime({
-      onAnyChange: (table) => {
-        if (
-          table === 'online_delivery_plan' ||
-          table === 'sales_delivery_plan' ||
-          table === 'online_delivery_pods'
-        ) {
-          schedulePlanRefresh(table === oppositeTableName);
-        } else if (table === 'online_postal_routes' || table === 'online_tax_invoices') {
-          scheduleFullRefresh();
+      onDeliveryPlanEvent: (table, type, record, deletedId) => {
+        if (!active) return;
+        if (table === activeTableName) {
+          pendingActivePlanDeltas.push({ table, type, record, deletedId });
+          if (flushTimer === null) {
+            flushTimer = window.setTimeout(flushActivePlanDeltas, 200);
+          }
+        } else if (table === oppositeTableName && type !== 'DELETE' && record?.orderNumber) {
+          const norm = String(record.orderNumber).trim().toUpperCase();
+          if (norm) {
+            setOtherSheetOrderNumbers((prev) => {
+              if (prev.has(norm)) return prev;
+              const next = new Set(prev);
+              next.add(norm);
+              return next;
+            });
+          }
         }
+      },
+      onPostalRouteEvent: (type, record, deletedKey) => {
+        if (!active) return;
+        setPostalMappings((prev) => applyPostalRouteRealtimeDelta(prev, type, record, deletedKey));
+      },
+      onTaxInvoiceEvent: (type, record, deletedOrder) => {
+        if (!active || isSalesPlanMode) return;
+        setTaxInvoiceRecords((prev) => {
+          const next = applyTaxInvoiceListRealtimeDelta(prev, type, record, deletedOrder);
+          saveLocalShopeeTaxInvoices(next);
+          return next;
+        });
       },
     });
 
     return () => {
       active = false;
-      if (planTimerId !== null) window.clearTimeout(planTimerId);
-      if (fullTimerId !== null) window.clearTimeout(fullTimerId);
+      if (flushTimer !== null) window.clearTimeout(flushTimer);
       unsubscribe();
     };
-  }, [supabaseOnlineOpsActive, oppositeSheetTabName, loadFromGoogleSheets]);
+  }, [supabaseOnlineOpsActive, activeSheetTabName, oppositeSheetTabName, isSalesPlanMode]);
 
   // Sync base routeAssignments & driverAssignments whenever activeRows or postalMappings change
   // Shallow-equal check prevents cascading auto-planner re-runs on background polls when nothing changed
@@ -3018,15 +3026,40 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     prevUnackedCancelKeysRef.current = currentUnacked;
   }, [urgentCancelledSummary, onShowToast]);
 
-  // Smart Auto-Sync: when Supabase Realtime is active, use 5-min safety-net polling only (12s/30s fallback for Google Sheets)
+  // Smart Auto-Sync: when Supabase Realtime is active, rely on row-level Realtime delta patches (zero periodic polling;
+  // only reconcile on tab return if >30 min stale). Keep 12s/30s polling strictly for Google Sheets fallback mode.
   useEffect(() => {
     if (!canUseSheets) return;
-    const intervalMs = supabaseOnlineOpsActive
-      ? 300_000
-      : urgentCancelledSummary.unackedCount > 0
-      ? 12_000
-      : 30_000;
-    const visibilityMinGapMs = supabaseOnlineOpsActive ? 60_000 : 10_000;
+
+    if (supabaseOnlineOpsActive) {
+      const STALE_RECONCILE_GAP_MS = 30 * 60_000;
+      const handleVisibility = () => {
+        if (document.visibilityState !== 'visible') return;
+        if (
+          activeMutationCountRef.current > 0 ||
+          isSyncingInline ||
+          isSavingToSheets ||
+          isSubmittingUrgentCancel ||
+          isPullingMcOrders ||
+          isMatchingUnassigned ||
+          isRollingOver ||
+          isCleaningDuplicates ||
+          isSavingCustomNote
+        ) {
+          return;
+        }
+        if (Date.now() - lastPlanSyncTsRef.current >= STALE_RECONCILE_GAP_MS) {
+          void loadFromGoogleSheets(true, 'plan_only', { skipOppositeTab: true });
+        }
+      };
+      document.addEventListener('visibilitychange', handleVisibility);
+      return () => {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      };
+    }
+
+    const intervalMs = urgentCancelledSummary.unackedCount > 0 ? 12_000 : 30_000;
+    const visibilityMinGapMs = 10_000;
 
     const triggerPoll = (fromVisibility = false) => {
       if (document.visibilityState !== 'visible') return;
@@ -3044,7 +3077,6 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         return;
       }
       const hadPendingRealtime = pendingRealtimePlanRefreshRef.current;
-      const includeOpposite = pendingRealtimeOppositeRefreshRef.current;
       if (
         fromVisibility &&
         !hadPendingRealtime &&
@@ -3054,9 +3086,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       }
       pendingRealtimePlanRefreshRef.current = false;
       pendingRealtimeOppositeRefreshRef.current = false;
-      void loadFromGoogleSheets(true, 'plan_only', {
-        skipOppositeTab: supabaseOnlineOpsActive ? !includeOpposite : false,
-      });
+      void loadFromGoogleSheets(true, 'plan_only', { skipOppositeTab: false });
     };
 
     const timer = window.setInterval(() => triggerPoll(false), intervalMs);

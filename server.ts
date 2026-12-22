@@ -230,6 +230,7 @@ async function startServer() {
         parentFolderId,
         category,
         subFolderName,
+        subFolderPath,
         customFileName,
         useCheckInRootSubfolder,
       } = req.body || {};
@@ -277,6 +278,12 @@ async function startServer() {
         typeof subFolderName === 'string' && subFolderName.trim()
           ? sanitizeDriveName(subFolderName, '')
           : '';
+      const cleanSubFolderPath = Array.isArray(subFolderPath)
+        ? subFolderPath
+            .map((seg) => (typeof seg === 'string' ? sanitizeDriveName(seg, '') : ''))
+            .filter(Boolean)
+            .slice(0, 4)
+        : [];
       const cleanCustomFileName =
         typeof customFileName === 'string' && customFileName.trim()
           ? sanitizeDriveName(customFileName, '')
@@ -300,7 +307,12 @@ async function startServer() {
             folderId = await ensureSubfolderWithToken(saToken, folderId, 'รูปการเช็คอิน');
             folderName = 'รูปการเช็คอิน';
           }
-          if (cleanSubFolderName) {
+          if (cleanSubFolderPath.length > 0) {
+            for (const segment of cleanSubFolderPath) {
+              folderId = await ensureSubfolderWithToken(saToken, folderId, segment);
+              folderName = segment;
+            }
+          } else if (cleanSubFolderName) {
             folderId = await ensureSubfolderWithToken(saToken, folderId, cleanSubFolderName);
             folderName = cleanSubFolderName;
           }
@@ -398,7 +410,10 @@ async function startServer() {
           category: photoCategory === 'storefront' ? 'storefront' : 'checkin',
           storeName: cleanStoreName,
           slotNumber: slot,
-          subFolderName: cleanSubFolderName || undefined,
+          subFolderName:
+            cleanSubFolderName ||
+            (cleanSubFolderPath.length > 0 ? cleanSubFolderPath.join(' - ') : undefined),
+          subFolderPath: cleanSubFolderPath.length > 0 ? cleanSubFolderPath : undefined,
           customFileName: cleanCustomFileName || undefined,
           useCheckInRootSubfolder: photoCategory === 'checkin' && Boolean(useCheckInRootSubfolder),
           base64Data,

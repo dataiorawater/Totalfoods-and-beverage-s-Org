@@ -109,7 +109,7 @@ import {
   updateOrderInSheet,
   deleteOrderFromSheet,
   fetchOrdersFromSheet,
-  fetchAllDeliveryPlansFromSheet,
+  fetchPiggybackSalesDeliveryPlanFromSheet,
   SALES_DELIVERY_PLAN_TAB_NAME,
   fetchRoutesFromSheet,
   saveRouteToSheet,
@@ -2072,7 +2072,7 @@ export default function App() {
               ? fetchRouteScheduleHistoryFromSupabase()
               : Promise.resolve(null),
             shouldFetchOnlinePlanInStep2
-              ? fetchAllDeliveryPlansFromSheet(onlineOpsId)
+              ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId)
               : Promise.resolve(null),
           ]);
 
@@ -2268,7 +2268,7 @@ export default function App() {
         ] = await Promise.allSettled([
           needsOrders ? fetchOrdersFromSheet(sheetsConfig) : Promise.resolve(sheetOrders),
           needsOnlinePlanForSales
-            ? fetchAllDeliveryPlansFromSheet(onlineOpsId)
+            ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId)
             : Promise.resolve(sheetOnlinePlanRows),
           needsUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(sheetUsers),
           needsRoles ? fetchRolesFromSheets(coreId) : Promise.resolve(sheetRoles),
@@ -3746,7 +3746,7 @@ export default function App() {
     if (!onlineOpsId) return;
     setIsRefreshingBillingOrders(true);
     try {
-      const planRows = await fetchAllDeliveryPlansFromSheet(onlineOpsId);
+      const planRows = await fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId);
       if (!Array.isArray(planRows)) return;
       const reconstructed = buildSalesOrdersFromOnlineDeliveryPlanRows(
         planRows,
@@ -4839,7 +4839,7 @@ export default function App() {
           ? fetchOrdersFromSheet(sheetsConfig)
           : Promise.resolve(fetchedOrders),
         canAccessSalesTables && (Boolean(onlineOpsId) || useSupabaseOnlineOpsRefresh)
-          ? fetchAllDeliveryPlansFromSheet(onlineOpsId)
+          ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId, { bypassCache: true })
           : Promise.resolve(null),
         !fetchedProducts ? fetchProductsFromSheet(coreId) : Promise.resolve(fetchedProducts),
         !fetchedUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(fetchedUsers),

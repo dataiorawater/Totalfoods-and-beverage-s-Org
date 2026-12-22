@@ -15,10 +15,16 @@ import {
 } from '../services/locationTrackingService';
 
 const LOCATION_SHARE_PREF_KEY = 'iora_live_gps_sharing_paused_v1';
-const LIVE_MIN_INTERVAL_MS = 12_000;
-const LIVE_MIN_DISTANCE_M = 20;
-const HISTORY_MIN_INTERVAL_MS = 45_000;
-const HISTORY_MIN_DISTANCE_M = 50;
+// Live Realtime Broadcast stays responsive for the live map without touching Postgres/PostgREST
+const BROADCAST_MIN_INTERVAL_MS = 15_000;
+const BROADCAST_MIN_DISTANCE_M = 25;
+// Database writes are heavily throttled & skip stationary jitter to slash Supabase Log Ingestion/Egress
+const DB_LIVE_MIN_INTERVAL_MS = 120_000; // 2 minutes
+const DB_LIVE_MIN_DISTANCE_M = 250; // or moved >= 250 m
+const DB_STATIONARY_SKIP_M = 25; // skip DB write if practically stationary (< 25 m) unless heartbeat expires
+const DB_HEARTBEAT_MAX_INTERVAL_MS = 600_000; // 10-min stationary heartbeat so staff stays online in DB
+const HISTORY_MIN_INTERVAL_MS = 300_000; // 5 minutes
+const HISTORY_MIN_DISTANCE_M = 150; // and moved >= 150 m (never insert duplicate stationary points)
 
 export interface StaffLocationReporterState {
   isEligibleRole: boolean;
@@ -63,7 +69,8 @@ export function useStaffLocationReporter(
   const [lastCoords, setLastCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const lastLiveSentRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
+  const lastBroadcastSentRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
+  const lastDbLiveSentRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
   const lastHistorySentRef = useRef<{ lat: number; lng: number; ts: number } | null>(null);
   const schemaMissingRef = useRef(false);
 
@@ -101,45 +108,65 @@ export function useStaffLocationReporter(
       if (!payload) return false;
 
       const now = Date.now();
-      const prevLive = lastLiveSentRef.current;
-      const movedFromLive = prevLive
-        ? haversineDistanceMeters(prevLive.lat, prevLive.lng, payload.lat, payload.lng)
+      const prevBroadcast = lastBroadcastSentRef.current;
+      const movedFromBroadcast = prevBroadcast
+        ? haversineDistanceMeters(prevBroadcast.lat, prevBroadcast.lng, payload.lat, payload.lng)
         : Infinity;
 
-      const shouldSendLive =
+      const shouldSendBroadcast =
         force ||
-        !prevLive ||
-        now - prevLive.ts >= LIVE_MIN_INTERVAL_MS ||
-        movedFromLive >= LIVE_MIN_DISTANCE_M;
+        !prevBroadcast ||
+        now - prevBroadcast.ts >= BROADCAST_MIN_INTERVAL_MS ||
+        movedFromBroadcast >= BROADCAST_MIN_DISTANCE_M;
 
-      if (!shouldSendLive) return true;
+      if (!shouldSendBroadcast) return true;
 
-      lastLiveSentRef.current = { lat: payload.lat, lng: payload.lng, ts: now };
+      lastBroadcastSentRef.current = { lat: payload.lat, lng: payload.lng, ts: now };
       setPermissionState('granted');
       setErrorMessage(null);
       setLastPublishedAt(payload.updatedAt);
       setLastCoords({ lat: payload.lat, lng: payload.lng });
 
-      // 1. Instant Realtime Broadcast + Presence ping
+      // 1. Instant Realtime Broadcast + Presence ping (zero Postgres writes/logs)
       void publishRealtimeLocationPing(payload);
 
-      // 2. Persist latest location & throttled daily route history in Supabase
+      // 2. Throttled persistence to Supabase DB (skip stationary GPS jitter)
       if (!schemaMissingRef.current) {
-        const liveRes = await upsertStaffLiveLocation(payload);
-        if (liveRes.schemaMissing) {
-          schemaMissingRef.current = true;
-          return true;
+        const prevDbLive = lastDbLiveSentRef.current;
+        const movedFromDbLive = prevDbLive
+          ? haversineDistanceMeters(prevDbLive.lat, prevDbLive.lng, payload.lat, payload.lng)
+          : Infinity;
+        const elapsedDbLive = prevDbLive ? now - prevDbLive.ts : Infinity;
+
+        const shouldPersistLive =
+          force ||
+          !prevDbLive ||
+          movedFromDbLive >= DB_LIVE_MIN_DISTANCE_M ||
+          (elapsedDbLive >= DB_LIVE_MIN_INTERVAL_MS && movedFromDbLive >= DB_STATIONARY_SKIP_M) ||
+          elapsedDbLive >= DB_HEARTBEAT_MAX_INTERVAL_MS;
+
+        if (shouldPersistLive) {
+          lastDbLiveSentRef.current = { lat: payload.lat, lng: payload.lng, ts: now };
+          const liveRes = await upsertStaffLiveLocation(payload);
+          if (liveRes.schemaMissing) {
+            schemaMissingRef.current = true;
+            return true;
+          }
         }
 
         const prevHist = lastHistorySentRef.current;
         const movedFromHist = prevHist
           ? haversineDistanceMeters(prevHist.lat, prevHist.lng, payload.lat, payload.lng)
           : Infinity;
+        const elapsedHist = prevHist ? now - prevHist.ts : Infinity;
+
+        // Record history point only on manual ping, first point, or when BOTH moved meaningfully (>=150m)
+        // AND interval elapsed (or moved far >= 500m to keep route geometry accurate)
         const shouldRecordHistory =
           force ||
           !prevHist ||
-          now - prevHist.ts >= HISTORY_MIN_INTERVAL_MS ||
-          movedFromHist >= HISTORY_MIN_DISTANCE_M;
+          movedFromHist >= 500 ||
+          (elapsedHist >= HISTORY_MIN_INTERVAL_MS && movedFromHist >= HISTORY_MIN_DISTANCE_M);
 
         if (shouldRecordHistory) {
           lastHistorySentRef.current = { lat: payload.lat, lng: payload.lng, ts: now };

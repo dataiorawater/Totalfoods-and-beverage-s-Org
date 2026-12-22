@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef, useDeferredValue } from 'react';
 import {
   OnlineDeliveryPodRecord,
   Order,
@@ -24,13 +24,15 @@ import {
 import {
   SalesOrderReceivable,
   SalesPaymentMethod,
+  applyReceivableRealtimeDelta,
   extractParentOrderNumber,
   fetchAllReceivables,
   loadLocalReceivablesCache,
   normalizeReceivableOrderKey,
   recordDriverPodPaymentOutcome,
   recordReceivableSettlement,
-  subscribeReceivablesRealtime,
+  saveLocalReceivablesCache,
+  subscribeReceivablesDeltaRealtime,
 } from '../services/salesReceivablesService';
 import { loadLocalOnlineDeliveryPods } from '../services/googleSheets';
 import { resolvePaymentProofPhotoUrl } from '../services/googleDrive';
@@ -109,6 +111,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   onShowToast,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('all');
   const [salespersonFilter, setSalespersonFilter] = useState<string>('all');
@@ -136,10 +139,10 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   const settleCameraRef = useRef<HTMLInputElement>(null);
   const settleGalleryRef = useRef<HTMLInputElement>(null);
 
-  // Load & subscribe to real-time payment receivables for delivered sales orders
-  const loadReceivables = useCallback(async () => {
+  // Load (with 60s TTL cache) & subscribe to row-level Realtime deltas for payment receivables
+  const loadReceivables = useCallback(async (bypassCache = false) => {
     try {
-      const res = await fetchAllReceivables();
+      const res = await fetchAllReceivables({ bypassCache });
       if (!res.schemaMissing && Array.isArray(res.items)) {
         setReceivables(res.items);
       }
@@ -149,9 +152,15 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
   }, []);
 
   useEffect(() => {
-    void loadReceivables();
-    const unsub = subscribeReceivablesRealtime(() => {
-      void loadReceivables();
+    void loadReceivables(false);
+    const unsub = subscribeReceivablesDeltaRealtime((type, record, deletedOrderKey) => {
+      setReceivables((prev) => {
+        const next = applyReceivableRealtimeDelta(prev, type, record, deletedOrderKey);
+        if (next !== prev) {
+          saveLocalReceivablesCache(next);
+        }
+        return next;
+      });
     });
     return unsub;
   }, [loadReceivables]);
@@ -530,7 +539,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
           }
         }
 
-        await loadReceivables();
+        await loadReceivables(true);
 
         if (failedKeys.length > 0) {
           const errDetail = `บันทึกสำเร็จ ${successCount}/${openRecs.length} จุด · ไม่สำเร็จ: ${failedKeys.join(', ')}`;
@@ -594,7 +603,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
         );
         setSettleOrder(null);
         setSettleSummary(null);
-        await loadReceivables();
+        await loadReceivables(true);
         return;
       }
 
@@ -661,7 +670,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
       );
       setSettleOrder(null);
       setSettleSummary(null);
-      await loadReceivables();
+      await loadReceivables(true);
     } catch (err: any) {
       const msg = err?.message || 'กรุณาลองใหม่อีกครั้ง';
       setSettleErrorMsg(msg);
@@ -701,8 +710,13 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
       .sort((a, b) => a.name.localeCompare(b.name, 'th'));
   }, [scopeAuthorizedOrders]);
 
-  // 2. Filter by search, status / payment tab, and date
+  // 2. Filter by search, status / payment tab, and date (precomputed date references + deferred search query)
   const filteredOrders = useMemo(() => {
+    const todayIso = dateFilter !== 'all' ? getTodayThailandDateIso() : '';
+    const yesterdayIso = dateFilter === 'yesterday' ? getOffsetThailandDateIso(-1) : '';
+    const thisMonthPrefix = dateFilter === 'this_month' ? todayIso.slice(0, 7) : '';
+    const q = deferredSearchTerm.toLowerCase().trim();
+
     return salespersonScopedOrders.filter((ord) => {
       // Status / Delivered payment filter
       if (statusFilter === 'payment_unpaid') {
@@ -719,20 +733,17 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
       if (dateFilter !== 'all') {
         const ordIso = getThailandDateIso(ord.createdAt);
         if (!ordIso) return false;
-        const todayIso = getTodayThailandDateIso();
         if (dateFilter === 'today') {
           if (ordIso !== todayIso) return false;
         } else if (dateFilter === 'yesterday') {
-          const yesterdayIso = getOffsetThailandDateIso(-1);
           if (ordIso !== yesterdayIso) return false;
         } else if (dateFilter === 'this_month') {
-          if (!ordIso.startsWith(todayIso.slice(0, 7))) return false;
+          if (!ordIso.startsWith(thisMonthPrefix)) return false;
         }
       }
 
       // Search query (order number, bill number, customer name, phone, items)
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase().trim();
+      if (q) {
         const matchNumber = String(ord.orderNumber || '').toLowerCase().includes(q);
         const matchBill = String(ord.billNumber || '').toLowerCase().includes(q);
         const matchCust = String(ord.customerName || '').toLowerCase().includes(q);
@@ -744,7 +755,7 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
 
       return true;
     });
-  }, [salespersonScopedOrders, statusFilter, orderPaymentSummaryMap, dateFilter, searchTerm]);
+  }, [salespersonScopedOrders, statusFilter, orderPaymentSummaryMap, dateFilter, deferredSearchTerm]);
 
   // Status Badge Component
   const getStatusBadge = (status: OrderStatus, size: 'sm' | 'base' = 'sm') => {
@@ -802,37 +813,42 @@ export const OrderList: React.FC<OrderListProps> = React.memo(({
     }
   };
 
-  // Status & delivered payment counts (strictly scoped to active salesperson / scope)
-  const pendingCount = useMemo(
-    () => salespersonScopedOrders.filter((o) => o.status === 'pending').length,
-    [salespersonScopedOrders]
-  );
-  const deliveringCount = useMemo(
-    () => salespersonScopedOrders.filter((o) => o.status === 'delivering').length,
-    [salespersonScopedOrders]
-  );
-  const completedCount = useMemo(
-    () => salespersonScopedOrders.filter((o) => o.status === 'completed').length,
-    [salespersonScopedOrders]
-  );
-  const unpaidDeliveredCount = useMemo(
-    () =>
-      salespersonScopedOrders.filter(
-        (o) => orderPaymentSummaryMap.get(o.id)?.bucket === 'unpaid'
-      ).length,
-    [salespersonScopedOrders, orderPaymentSummaryMap]
-  );
-  const paidDeliveredCount = useMemo(
-    () =>
-      salespersonScopedOrders.filter(
-        (o) => orderPaymentSummaryMap.get(o.id)?.bucket === 'paid'
-      ).length,
-    [salespersonScopedOrders, orderPaymentSummaryMap]
-  );
-  const cancelledCount = useMemo(
-    () => salespersonScopedOrders.filter((o) => o.status === 'cancelled').length,
-    [salespersonScopedOrders]
-  );
+  // Status & delivered payment counts computed in a single O(N) pass
+  const {
+    pendingCount,
+    deliveringCount,
+    completedCount,
+    unpaidDeliveredCount,
+    paidDeliveredCount,
+    cancelledCount,
+  } = useMemo(() => {
+    let pending = 0;
+    let delivering = 0;
+    let completed = 0;
+    let unpaid = 0;
+    let paid = 0;
+    let cancelled = 0;
+
+    for (const o of salespersonScopedOrders) {
+      if (o.status === 'pending') pending += 1;
+      else if (o.status === 'delivering') delivering += 1;
+      else if (o.status === 'completed') completed += 1;
+      else if (o.status === 'cancelled') cancelled += 1;
+
+      const bucket = orderPaymentSummaryMap.get(o.id)?.bucket;
+      if (bucket === 'unpaid') unpaid += 1;
+      else if (bucket === 'paid') paid += 1;
+    }
+
+    return {
+      pendingCount: pending,
+      deliveringCount: delivering,
+      completedCount: completed,
+      unpaidDeliveredCount: unpaid,
+      paidDeliveredCount: paid,
+      cancelledCount: cancelled,
+    };
+  }, [salespersonScopedOrders, orderPaymentSummaryMap]);
 
   // Financial summary for active unpaid/paid tab
   const paymentTabTotals = useMemo(() => {

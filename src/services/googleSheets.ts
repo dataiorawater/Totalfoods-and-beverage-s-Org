@@ -147,18 +147,21 @@ import {
   upsertPartnerLoanRepaymentsBatchToSupabase,
 } from './logisticsSupabaseService';
 import {
+  OnlineOpsFetchOptions,
   deleteDeliveryPlanRowsByIdsFromSupabase,
   deleteDriverDailyExpenseLogFromSupabase,
   deleteOnlineAddressPinFromSupabase,
   deleteOnlineCustomerCaseFromSupabase,
   fetchAllDeliveryPlansFromSupabase,
   fetchDeliveryPlanFromSupabase,
+  fetchDeliveryPlanRowsByOrderNumbersFromSupabase,
   fetchDriverDailyExpenseLogsFromSupabase,
   fetchOnlineAddressPinsFromSupabase,
   fetchOnlineCustomerCasesFromSupabase,
   fetchOnlineDeliveryPodsFromSupabase,
   fetchOnlinePostalRoutesFromSupabase,
   fetchOnlineTaxInvoicesFromSupabase,
+  fetchPiggybackSalesDeliveryPlanFromSupabase,
   insertDeliveryPlanRowsToSupabase,
   isSupabaseOnlineOpsPrimaryActive,
   saveDriverDailyExpenseLogToSupabase,
@@ -3457,10 +3460,10 @@ const ensureDeliveryPlanTabReady = async (
 export const fetchOnlineDeliveryPlanFromSheet = async (
   spreadsheetId: string,
   sheetTabName: string = ONLINE_DELIVERY_PLAN_TAB_NAME,
-  options?: { forceSheets?: boolean }
+  options?: { forceSheets?: boolean } & OnlineOpsFetchOptions
 ): Promise<OnlineOrderRawRow[]> => {
   if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
-    return await fetchDeliveryPlanFromSupabase(sheetTabName);
+    return await fetchDeliveryPlanFromSupabase(sheetTabName, options);
   }
   try {
     const res = await gasRequest(spreadsheetId, 'getData', sheetTabName);
@@ -3526,16 +3529,34 @@ export const fetchOnlineDeliveryPlanFromSheet = async (
  */
 export const fetchAllDeliveryPlansFromSheet = async (
   spreadsheetId: string,
-  options?: { forceSheets?: boolean }
+  options?: { forceSheets?: boolean } & OnlineOpsFetchOptions
 ): Promise<OnlineOrderRawRow[]> => {
   if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
-    return await fetchAllDeliveryPlansFromSupabase();
+    return await fetchAllDeliveryPlansFromSupabase(options);
   }
   const [onlineRows, salesRows] = await Promise.all([
     fetchOnlineDeliveryPlanFromSheet(spreadsheetId, ONLINE_DELIVERY_PLAN_TAB_NAME, options).catch(() => []),
     fetchOnlineDeliveryPlanFromSheet(spreadsheetId, SALES_DELIVERY_PLAN_TAB_NAME, options).catch(() => []),
   ]);
   return [...onlineRows, ...salesRows];
+};
+
+/**
+ * Lightweight targeted fetch for Sales / Motocycle / Pre-Order orders stored in Total_DB_Online.
+ * When Supabase is active, queries only `sales_delivery_plan` + piggyback sales rows in `online_delivery_plan`,
+ * avoiding downloading tens of thousands of Shopee/TikTok/Lazada e-commerce rows on OrderList/App load.
+ */
+export const fetchPiggybackSalesDeliveryPlanFromSheet = async (
+  spreadsheetId: string,
+  options?: { forceSheets?: boolean; bypassCache?: boolean }
+): Promise<OnlineOrderRawRow[]> => {
+  if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
+    return await fetchPiggybackSalesDeliveryPlanFromSupabase({ bypassCache: options?.bypassCache });
+  }
+  return await fetchAllDeliveryPlansFromSheet(spreadsheetId, {
+    ...options,
+    includeAllHistory: true,
+  });
 };
 
 const isDeliveryPlanSheetTab = (sheetName: string): boolean =>
@@ -4942,7 +4963,9 @@ export const syncOnlineDeliveryPlanStatusFromSalesOrder = async (
   const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
   if ((!targetId && !useSupabase) || !cleanOrderNo) return 0;
 
-  const existingPlanRows = await fetchAllDeliveryPlansFromSheet(targetId).catch(() => []);
+  const existingPlanRows = useSupabase
+    ? await fetchDeliveryPlanRowsByOrderNumbersFromSupabase([cleanOrderNo]).catch(() => [])
+    : await fetchAllDeliveryPlansFromSheet(targetId).catch(() => []);
   const matching = existingPlanRows.filter(
     (r) =>
       isOrderRowBelongingToSalesOrder(r.orderNumber, cleanOrderNo) &&
@@ -5005,7 +5028,9 @@ export const batchUpdateSalesOrderBillNumbersInSheet = async (
     ensureDeliveryPlanTabReady(targetId, ONLINE_DELIVERY_PLAN_TAB_NAME).catch(() => {}),
   ]);
 
-  const allRows = await fetchAllDeliveryPlansFromSheet(targetId);
+  const allRows = useSupabase
+    ? await fetchDeliveryPlanRowsByOrderNumbersFromSupabase(Array.from(billByOrderKey.keys()))
+    : await fetchAllDeliveryPlansFromSheet(targetId);
   const nowStr = new Date().toLocaleString('th-TH');
   const rowsToUpdate: OnlineOrderRawRow[] = [];
   const matchedOrderKeys = new Set<string>();
@@ -6965,6 +6990,7 @@ export const ONLINE_CUSTOMER_CASES_HEADERS = [
   'createdBy',
   'updatedAt',
   'updatedBy',
+  'imageUrls',
 ];
 
 const VALID_CASE_PLATFORMS: OnlineCustomerCasePlatform[] = [
@@ -7024,6 +7050,12 @@ function serializeOnlineCustomerCaseRow(item: OnlineCustomerCase): any[] {
     item.createdBy || '',
     item.updatedAt || nowIso,
     item.updatedBy || item.createdBy || '',
+    JSON.stringify(
+      (Array.isArray(item.imageUrls) ? item.imageUrls : [])
+        .map((u) => String(u || '').trim())
+        .filter(Boolean)
+        .slice(0, 3)
+    ),
   ];
 }
 
@@ -7057,6 +7089,28 @@ export const parseOnlineCustomerCases = (values: any[]): OnlineCustomerCase[] =>
       orderNumber,
       note,
       status: sanitizeCaseStatus(row[7], tabType),
+      imageUrls: (() => {
+        const raw = String(row[12] ?? '').replace(/^'+/, '').trim();
+        if (!raw) return [];
+        if (raw.startsWith('[')) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              return parsed
+                .map((u) => String(u || '').trim())
+                .filter(Boolean)
+                .slice(0, 3);
+            }
+          } catch {
+            return [];
+          }
+        }
+        return raw
+          .split(/[\n|,]+/)
+          .map((u) => u.trim())
+          .filter(Boolean)
+          .slice(0, 3);
+      })(),
       createdAt: String(row[8] ?? '').trim(),
       createdBy: String(row[9] ?? '').trim(),
       updatedAt: String(row[10] ?? '').trim(),
@@ -8039,11 +8093,11 @@ function makePodSessionKey(planDate?: string, orderNumber?: string): string {
 
 export const fetchOnlineDeliveryPodsFromSheet = async (
   spreadsheetId: string,
-  options?: { throwOnError?: boolean; forceSheets?: boolean }
+  options?: { throwOnError?: boolean; forceSheets?: boolean } & OnlineOpsFetchOptions
 ): Promise<OnlineDeliveryPodRecord[]> => {
   if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
     try {
-      return await fetchOnlineDeliveryPodsFromSupabase();
+      return await fetchOnlineDeliveryPodsFromSupabase(options);
     } catch (err) {
       if (options?.throwOnError) throw err;
       return [];
@@ -9049,11 +9103,11 @@ async function ensureDriverDailyExpenseLogTabReady(spreadsheetId: string): Promi
 
 export const fetchDriverDailyExpenseLogsFromSheet = async (
   spreadsheetId: string,
-  options?: { throwOnError?: boolean; forceSheets?: boolean }
+  options?: { throwOnError?: boolean; forceSheets?: boolean } & OnlineOpsFetchOptions
 ): Promise<DriverDailyExpenseLogRecord[]> => {
   if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
     try {
-      return await fetchDriverDailyExpenseLogsFromSupabase();
+      return await fetchDriverDailyExpenseLogsFromSupabase(options);
     } catch (err) {
       if (options?.throwOnError) throw err;
       return [];

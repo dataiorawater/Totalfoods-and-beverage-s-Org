@@ -66,6 +66,8 @@ import {
   syncDriverPodToCompletedJobsSheet,
 } from '../services/onlineDeliverySheet';
 import {
+  applyDeliveryPlanRealtimeDelta,
+  applyPodRealtimeDelta,
   isSupabaseOnlineOpsPrimaryActive,
   subscribeOnlineOpsRealtime,
 } from '../services/onlineOpsSupabaseService';
@@ -968,14 +970,31 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     driverIdentity.primaryPlate,
   ]);
 
-  // Smart Auto-Sync: when Supabase Realtime is active, use 5-min safety-net polling only (12s fallback for Google Sheets)
-  const lastAutoSyncTsRef = useRef<number>(0);
+  // Smart Auto-Sync: when Supabase Realtime is active, rely on row-level Realtime delta patches (zero periodic full-table polling;
+  // only reconcile on tab return if >30 min stale). Keep 12s fallback polling strictly for Google Sheets mode.
+  const lastAutoSyncTsRef = useRef<number>(Date.now());
   useEffect(() => {
     if (!onlineOpsSpreadsheetId && !supabaseRealtimeActive) return;
 
-    const pollIntervalMs = supabaseRealtimeActive ? 300_000 : 12_000;
-    const pollMinGapMs = supabaseRealtimeActive ? 240_000 : 10_000;
-    const focusMinGapMs = supabaseRealtimeActive ? 90_000 : 4_000;
+    if (supabaseRealtimeActive) {
+      const STALE_RECONCILE_GAP_MS = 30 * 60_000;
+      const onVisibilityChange = () => {
+        if (document.visibilityState !== 'visible') return;
+        const now = Date.now();
+        if (now - lastAutoSyncTsRef.current >= STALE_RECONCILE_GAP_MS) {
+          lastAutoSyncTsRef.current = now;
+          void loadData(true);
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      return () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      };
+    }
+
+    const pollIntervalMs = 12_000;
+    const pollMinGapMs = 10_000;
+    const focusMinGapMs = 4_000;
 
     const triggerSilentSync = (forceMinGapMs = focusMinGapMs, forceNow = false) => {
       if (document.visibilityState !== 'visible') return;
@@ -1007,35 +1026,78 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
     };
   }, [onlineOpsSpreadsheetId, supabaseRealtimeActive, loadData]);
 
-  // Realtime cross-device updates from Supabase (plan, POD, tax invoices)
+  // Realtime cross-device delta updates from Supabase (plan, POD, tax invoices, expense logs) — zero full-table refetch!
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | null = null;
-    let timerId: number | null = null;
+    let planFlushTimer: number | null = null;
+    const pendingPlanDeltas: Array<{
+      table: 'online_delivery_plan' | 'sales_delivery_plan';
+      type: 'INSERT' | 'UPDATE' | 'DELETE';
+      record?: OnlineOrderRawRow;
+      deletedId?: number;
+    }> = [];
 
-    const scheduleRefresh = () => {
-      if (!active) return;
-      if (document.visibilityState !== 'visible') {
-        pendingRealtimeRefreshRef.current = true;
-        return;
-      }
-      if (timerId !== null) window.clearTimeout(timerId);
-      timerId = window.setTimeout(() => {
-        timerId = null;
-        if (active && document.visibilityState === 'visible') {
-          pendingRealtimeRefreshRef.current = false;
-          lastAutoSyncTsRef.current = Date.now();
-          void loadData(true);
-        } else if (active) {
-          pendingRealtimeRefreshRef.current = true;
+    const flushPlanDeltas = () => {
+      planFlushTimer = null;
+      if (!active || pendingPlanDeltas.length === 0) return;
+      const batch = pendingPlanDeltas.splice(0, pendingPlanDeltas.length);
+      lastAutoSyncTsRef.current = Date.now();
+      setAllPlanRows((prev) => {
+        const activeSyncOrderKeys = new Set(bgSyncJobsRef.current.map((j) => j.orderKey));
+        let next = prev;
+        for (const item of batch) {
+          if (item.record && activeSyncOrderKeys.size > 0) {
+            const ordKey = String(item.record.orderNumber || '').trim().toUpperCase();
+            if (activeSyncOrderKeys.has(ordKey)) continue;
+          }
+          next = applyDeliveryPlanRealtimeDelta(
+            next,
+            item.table,
+            item.type,
+            item.record,
+            item.deletedId
+          );
         }
-      }, 1800);
+        return next;
+      });
     };
 
     void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
       if (!active || !isPrimary) return;
       setSupabaseRealtimeActive(true);
       unsubscribe = subscribeOnlineOpsRealtime({
+        onDeliveryPlanEvent: (table, type, record, deletedId) => {
+          if (!active) return;
+          pendingPlanDeltas.push({ table, type, record, deletedId });
+          if (planFlushTimer === null) {
+            planFlushTimer = window.setTimeout(flushPlanDeltas, 200);
+          }
+        },
+        onPodEvent: (type, record, deletedId) => {
+          if (!active) return;
+          lastAutoSyncTsRef.current = Date.now();
+          setPodRecords((prev) => {
+            const next = applyPodRealtimeDelta(prev, type, record, deletedId);
+            saveLocalOnlineDeliveryPods(next);
+            return next;
+          });
+        },
+        onTaxInvoiceEvent: (type, record, deletedOrder) => {
+          if (!active) return;
+          setTaxInvoiceMap((prev) => {
+            const next = new Map(prev);
+            if (type === 'DELETE' && deletedOrder) {
+              next.delete(normalizeShopeeOrderNumber(deletedOrder));
+              return next;
+            }
+            if (record && record.orderNumber) {
+              const key = normalizeShopeeOrderNumber(record.orderNumber);
+              if (key) next.set(key, record);
+            }
+            return next;
+          });
+        },
         onDriverExpenseLogEvent: (type, record, deletedId) => {
           if (!active) return;
           if (type === 'DELETE' && deletedId) {
@@ -1052,25 +1114,15 @@ export const DriverOnlineDeliveryView: React.FC<DriverOnlineDeliveryViewProps> =
             });
           }
         },
-        onAnyChange: (table) => {
-          if (
-            table === 'online_delivery_plan' ||
-            table === 'sales_delivery_plan' ||
-            table === 'online_delivery_pods' ||
-            table === 'online_tax_invoices'
-          ) {
-            scheduleRefresh();
-          }
-        },
       });
     });
 
     return () => {
       active = false;
-      if (timerId !== null) window.clearTimeout(timerId);
+      if (planFlushTimer !== null) window.clearTimeout(planFlushTimer);
       if (unsubscribe) unsubscribe();
     };
-  }, [loadData]);
+  }, []);
 
   // Distinct available dates for quick date picker (ONLY rows from saved truck plans)
   const availablePlanDates = useMemo(() => {

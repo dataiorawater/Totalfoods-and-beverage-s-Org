@@ -517,9 +517,18 @@ function doPost(e) {
         if (payload.useCheckInRootSubfolder) {
           targetFolder = getOrCreateSubFolder(targetFolder, "รูปการเช็คอิน");
         }
-        const subFolderName = String(payload.subFolderName || "").trim();
-        if (subFolderName) {
-          targetFolder = getOrCreateSubFolder(targetFolder, subFolderName);
+        if (Array.isArray(payload.subFolderPath) && payload.subFolderPath.length > 0) {
+          for (var pIdx = 0; pIdx < payload.subFolderPath.length && pIdx < 4; pIdx++) {
+            var segName = String(payload.subFolderPath[pIdx] || "").trim();
+            if (segName) {
+              targetFolder = getOrCreateSubFolder(targetFolder, segName);
+            }
+          }
+        } else {
+          const subFolderName = String(payload.subFolderName || "").trim();
+          if (subFolderName) {
+            targetFolder = getOrCreateSubFolder(targetFolder, subFolderName);
+          }
         }
         const rawCustomName = String(payload.customFileName || "")
           .trim()

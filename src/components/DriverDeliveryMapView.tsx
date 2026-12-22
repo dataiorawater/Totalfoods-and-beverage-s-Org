@@ -53,6 +53,8 @@ import {
 } from '../services/googleSheets';
 import { hasPermission } from '../services/permissions';
 import {
+  applyDeliveryPlanRealtimeDelta,
+  applyPodRealtimeDelta,
   isSupabaseOnlineOpsPrimaryActive,
   subscribeOnlineOpsRealtime,
 } from '../services/onlineOpsSupabaseService';
@@ -597,14 +599,31 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     loadAllData(false);
   }, [loadAllData]);
 
-  // Smart Auto-Sync: when Supabase Realtime is active, use 5-min safety-net polling only (12s fallback for Google Sheets)
-  const lastAutoSyncTsRef = useRef<number>(0);
+  // Smart Auto-Sync: when Supabase Realtime is active, rely on row-level Realtime delta patches (zero periodic full-table polling;
+  // only reconcile on tab return if >30 min stale). Keep 12s fallback polling strictly for Google Sheets mode.
+  const lastAutoSyncTsRef = useRef<number>(Date.now());
   useEffect(() => {
     if (!onlineOpsSpreadsheetId && !supabaseRealtimeActive) return;
 
-    const pollIntervalMs = supabaseRealtimeActive ? 300_000 : 12_000;
-    const pollMinGapMs = supabaseRealtimeActive ? 240_000 : 10_000;
-    const focusMinGapMs = supabaseRealtimeActive ? 90_000 : 4_000;
+    if (supabaseRealtimeActive) {
+      const STALE_RECONCILE_GAP_MS = 30 * 60_000;
+      const onVisibilityChange = () => {
+        if (document.visibilityState !== 'visible') return;
+        const now = Date.now();
+        if (now - lastAutoSyncTsRef.current >= STALE_RECONCILE_GAP_MS) {
+          lastAutoSyncTsRef.current = now;
+          void loadAllData(true, { includePins: false });
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      return () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      };
+    }
+
+    const pollIntervalMs = 12_000;
+    const pollMinGapMs = 10_000;
+    const focusMinGapMs = 4_000;
 
     const triggerSilentSync = (minGapMs = focusMinGapMs, forceNow = false) => {
       if (document.visibilityState !== 'visible') return;
@@ -636,58 +655,119 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     };
   }, [onlineOpsSpreadsheetId, supabaseRealtimeActive, loadAllData]);
 
-  // Realtime cross-device updates from Supabase (plan, POD, address pins, tax invoices)
+  // Realtime cross-device delta updates from Supabase (plan, POD, address pins, tax invoices) — zero full-table refetch!
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | null = null;
-    let timerId: number | null = null;
+    let planFlushTimer: number | null = null;
+    const pendingPlanDeltas: Array<{
+      table: 'online_delivery_plan' | 'sales_delivery_plan';
+      type: 'INSERT' | 'UPDATE' | 'DELETE';
+      record?: OnlineOrderRawRow;
+      deletedId?: number;
+    }> = [];
 
-    const scheduleRefresh = (pinsChanged = false) => {
-      if (!active) return;
-      if (pinsChanged) pendingPinsRefreshRef.current = true;
-      if (document.visibilityState !== 'visible') {
-        pendingRealtimeRefreshRef.current = true;
-        return;
-      }
-      if (timerId !== null) window.clearTimeout(timerId);
-      timerId = window.setTimeout(() => {
-        timerId = null;
-        if (active && document.visibilityState === 'visible') {
-          const includePins = pendingPinsRefreshRef.current;
-          pendingRealtimeRefreshRef.current = false;
-          pendingPinsRefreshRef.current = false;
-          lastAutoSyncTsRef.current = Date.now();
-          void loadAllData(true, { includePins });
-        } else if (active) {
-          pendingRealtimeRefreshRef.current = true;
+    const flushPlanDeltas = () => {
+      planFlushTimer = null;
+      if (!active || pendingPlanDeltas.length === 0) return;
+      const batch = pendingPlanDeltas.splice(0, pendingPlanDeltas.length);
+      lastAutoSyncTsRef.current = Date.now();
+      setAllPlanRows((prev) => {
+        let next = prev;
+        for (const item of batch) {
+          next = applyDeliveryPlanRealtimeDelta(
+            next,
+            item.table,
+            item.type,
+            item.record,
+            item.deletedId
+          );
         }
-      }, 1800);
+        return next;
+      });
     };
 
     void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
       if (!active || !isPrimary) return;
       setSupabaseRealtimeActive(true);
       unsubscribe = subscribeOnlineOpsRealtime({
-        onAnyChange: (table) => {
-          if (
-            table === 'online_delivery_plan' ||
-            table === 'sales_delivery_plan' ||
-            table === 'online_delivery_pods' ||
-            table === 'online_address_pins' ||
-            table === 'online_tax_invoices'
-          ) {
-            scheduleRefresh(table === 'online_address_pins');
+        onDeliveryPlanEvent: (table, type, record, deletedId) => {
+          if (!active) return;
+          pendingPlanDeltas.push({ table, type, record, deletedId });
+          if (planFlushTimer === null) {
+            planFlushTimer = window.setTimeout(flushPlanDeltas, 200);
           }
+        },
+        onPodEvent: (type, record, deletedId) => {
+          if (!active) return;
+          lastAutoSyncTsRef.current = Date.now();
+          setPodRecords((prev) => {
+            const next = applyPodRealtimeDelta(prev, type, record, deletedId);
+            saveLocalOnlineDeliveryPods(next);
+            return next;
+          });
+        },
+        onTaxInvoiceEvent: (type, record, deletedOrder) => {
+          if (!active) return;
+          setTaxInvoiceMap((prev) => {
+            const next = new Map(prev);
+            if (type === 'DELETE' && deletedOrder) {
+              next.delete(normalizeShopeeOrderNumber(deletedOrder));
+              return next;
+            }
+            if (record && record.orderNumber) {
+              const key = normalizeShopeeOrderNumber(record.orderNumber);
+              if (key) next.set(key, record);
+            }
+            return next;
+          });
+        },
+        onAddressPinEvent: (type, pin, deletedKey) => {
+          if (!active) return;
+          if (type === 'DELETE' && deletedKey) {
+            setGeocodeCache((prev) => {
+              if (!prev[deletedKey]) return prev;
+              const next = { ...prev };
+              delete next[deletedKey];
+              saveGeocodeCache(next);
+              return next;
+            });
+            return;
+          }
+          if (!pin || !pin.addressKey || !Number.isFinite(pin.lat) || !Number.isFinite(pin.lng)) return;
+          if (pin.addressKey === DEPOT_PIN_SHEET_KEY) {
+            setDepot({
+              name: pin.formattedAddress || DEFAULT_DEPOT.name,
+              lat: pin.lat,
+              lng: pin.lng,
+            });
+            return;
+          }
+          setGeocodeCache((prev) => {
+            const next = {
+              ...prev,
+              [pin.addressKey]: {
+                lat: pin.lat,
+                lng: pin.lng,
+                formattedAddress: pin.formattedAddress || pin.addressKey,
+                approximate: Boolean(pin.approximate),
+                manualPin: Boolean(pin.manualPin),
+                updatedAt: Date.now(),
+              },
+            };
+            saveGeocodeCache(next);
+            return next;
+          });
         },
       });
     });
 
     return () => {
       active = false;
-      if (timerId !== null) window.clearTimeout(timerId);
+      if (planFlushTimer !== null) window.clearTimeout(planFlushTimer);
       if (unsubscribe) unsubscribe();
     };
-  }, [loadAllData]);
+  }, []);
 
   // Capture driver live GPS once gently on mount (non-blocking)
   const locateDriverGps = useCallback(

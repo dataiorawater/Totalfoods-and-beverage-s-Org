@@ -319,9 +319,9 @@ export const CompanyTripFeesView: React.FC<CompanyTripFeesViewProps> = ({
       try {
         const [bundle, remotePlans, remotePods, remoteExpenses] = await Promise.all([
           loadCompanyTripFeeBundle(),
-          fetchAllDeliveryPlansFromSheet(onlineOpsSpreadsheetId).catch(() => []),
-          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId).catch(() => null),
-          fetchDriverDailyExpenseLogsFromSheet(onlineOpsSpreadsheetId).catch(() => null),
+          fetchAllDeliveryPlansFromSheet(onlineOpsSpreadsheetId, { includeAllHistory: true }).catch(() => []),
+          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId, { includeAllHistory: true }).catch(() => null),
+          fetchDriverDailyExpenseLogsFromSheet(onlineOpsSpreadsheetId, { includeAllHistory: true }).catch(() => null),
         ]);
 
         setConfig(bundle.config);

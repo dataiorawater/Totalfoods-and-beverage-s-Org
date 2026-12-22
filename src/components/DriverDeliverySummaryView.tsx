@@ -36,6 +36,8 @@ import {
 import { getDriveImageDisplayUrl } from '../services/googleDrive';
 import { hasPermission } from '../services/permissions';
 import {
+  applyDeliveryPlanRealtimeDelta,
+  applyPodRealtimeDelta,
   isSupabaseOnlineOpsPrimaryActive,
   subscribeOnlineOpsRealtime,
 } from '../services/onlineOpsSupabaseService';
@@ -284,62 +286,79 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
     loadData(false);
   }, [loadData]);
 
-  // Realtime cross-device updates from Supabase (plan, POD, tax invoices)
+  // Realtime cross-device delta updates from Supabase (plan, POD, tax invoices) — zero full-table refetch!
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | null = null;
-    let timerId: number | null = null;
-    let pendingWhileHidden = false;
+    let planFlushTimer: number | null = null;
+    const pendingPlanDeltas: Array<{
+      table: 'online_delivery_plan' | 'sales_delivery_plan';
+      type: 'INSERT' | 'UPDATE' | 'DELETE';
+      record?: OnlineOrderRawRow;
+      deletedId?: number;
+    }> = [];
 
-    const scheduleRefresh = () => {
-      if (!active) return;
-      if (document.visibilityState !== 'visible') {
-        pendingWhileHidden = true;
-        return;
-      }
-      if (timerId !== null) window.clearTimeout(timerId);
-      timerId = window.setTimeout(() => {
-        timerId = null;
-        if (active && document.visibilityState === 'visible') {
-          pendingWhileHidden = false;
-          void loadData(true);
-        } else if (active) {
-          pendingWhileHidden = true;
+    const flushPlanDeltas = () => {
+      planFlushTimer = null;
+      if (!active || pendingPlanDeltas.length === 0) return;
+      const batch = pendingPlanDeltas.splice(0, pendingPlanDeltas.length);
+      setAllPlanRows((prev) => {
+        let next = prev;
+        for (const item of batch) {
+          next = applyDeliveryPlanRealtimeDelta(
+            next,
+            item.table,
+            item.type,
+            item.record,
+            item.deletedId
+          );
         }
-      }, 1800);
+        return next;
+      });
     };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && pendingWhileHidden) {
-        pendingWhileHidden = false;
-        void loadData(true);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
 
     void isSupabaseOnlineOpsPrimaryActive().then((isPrimary) => {
       if (!active || !isPrimary) return;
       unsubscribe = subscribeOnlineOpsRealtime({
-        onAnyChange: (table) => {
-          if (
-            table === 'online_delivery_plan' ||
-            table === 'sales_delivery_plan' ||
-            table === 'online_delivery_pods' ||
-            table === 'online_tax_invoices'
-          ) {
-            scheduleRefresh();
+        onDeliveryPlanEvent: (table, type, record, deletedId) => {
+          if (!active) return;
+          pendingPlanDeltas.push({ table, type, record, deletedId });
+          if (planFlushTimer === null) {
+            planFlushTimer = window.setTimeout(flushPlanDeltas, 200);
           }
+        },
+        onPodEvent: (type, record, deletedId) => {
+          if (!active) return;
+          setPodRecords((prev) => {
+            const next = applyPodRealtimeDelta(prev, type, record, deletedId);
+            saveLocalOnlineDeliveryPods(next);
+            return next;
+          });
+        },
+        onTaxInvoiceEvent: (type, record, deletedOrder) => {
+          if (!active) return;
+          setTaxInvoiceMap((prev) => {
+            const next = new Map(prev);
+            if (type === 'DELETE' && deletedOrder) {
+              next.delete(normalizeShopeeOrderNumber(deletedOrder));
+              return next;
+            }
+            if (record && record.orderNumber) {
+              const key = normalizeShopeeOrderNumber(record.orderNumber);
+              if (key) next.set(key, record);
+            }
+            return next;
+          });
         },
       });
     });
 
     return () => {
       active = false;
-      document.removeEventListener('visibilitychange', handleVisibility);
-      if (timerId !== null) window.clearTimeout(timerId);
+      if (planFlushTimer !== null) window.clearTimeout(planFlushTimer);
       if (unsubscribe) unsubscribe();
     };
-  }, [loadData]);
+  }, []);
 
   const availablePlanDates = useMemo(() => {
     const dispatchedRows = allPlanRows.filter((r) => isSavedTruckPlanRow(r));

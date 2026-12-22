@@ -11,6 +11,8 @@ export const DEFAULT_STORE_PHOTO_FOLDER_ID = PARENT_DRIVE_FOLDER_ID;
 export const DEFAULT_CHECKIN_PHOTO_FOLDER_ID = '1pxTvmm0S2VJru-yP7yomVNUom7g9MX2m';
 export const DEFAULT_USER_AVATAR_FOLDER_ID = '1LebjSvqY9dB9RU6jSswTRoiYMQ3uLG8_';
 export const DEFAULT_ONLINE_PHOTO_FOLDER_ID = '1SQdt2sYvVfwzFqlu8j-fGJ87t2YlXv_m';
+export const DEFAULT_CUSTOMER_CASE_PHOTO_FOLDER_ID = '1i2-u5g7NLH-vfL7d0bVcB2bQLU_FD9s_';
+export const CUSTOMER_CASE_PHOTO_FOLDER_URL = `https://drive.google.com/drive/folders/${DEFAULT_CUSTOMER_CASE_PHOTO_FOLDER_ID}`;
 export const SLIP_DRIVE_FOLDER_ID = '19M6rMtOH3gp8auYoEQwCEojYTbwk2XqX';
 export const SLIP_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${SLIP_DRIVE_FOLDER_ID}`;
 export const HIRED_TRANSFER_SLIP_SUBFOLDER_NAME = 'ใบโอนรถจ้าง';
@@ -760,6 +762,105 @@ export async function uploadOnlineDeliveryPhotoToDrive(
     fileName: String(data.fileName || customFileName),
     folderId: data.folderId ? String(data.folderId) : undefined,
     folderName: data.folderName ? String(data.folderName) : subFolderName,
+    webViewLink,
+    thumbnailUrl: getDriveImageDisplayUrl(fileId || webViewLink, 1200),
+  };
+}
+
+/**
+ * อัปโหลดรูปภาพแนบเคสลูกค้าลง Google Drive โดยสร้างโฟลเดอร์ซ้อน 2 ชั้นอัตโนมัติ:
+ * `<DEFAULT_CUSTOMER_CASE_PHOTO_FOLDER_ID> / YYYY-MM / CASEYYYYMM####`
+ */
+export async function uploadCustomerCasePhotoToDrive(
+  fileOrDataUrl: File | Blob | string,
+  options: {
+    caseNumber: string;
+    caseDate: string;
+    slotNumber: number;
+    recordedBy?: string;
+    customFolderId?: string;
+  }
+): Promise<DriveUploadResult> {
+  // บีบอัดฝั่งเบราว์เซอร์ ≤ 1280px (JPEG 0.78) เพื่อความคมชัดของข้อความแชท/เอกสารและอัปโหลดไว
+  const compressedDataUrl = await compressImageFile(fileOrDataUrl, 1280, 1280, 0.78);
+  const { gasUrl, spreadsheetId } = getConfiguredSheetsSettings();
+
+  const bkkNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const fallbackDate = bkkNow.toISOString().slice(0, 10);
+  const cleanCaseDate = /^\d{4}-\d{2}-\d{2}$/.test(options.caseDate)
+    ? options.caseDate
+    : fallbackDate;
+  const yearMonthFolder = cleanCaseDate.slice(0, 7);
+  const safeCaseNumber = sanitizeFilenamePart(options.caseNumber || '', `CASE_${cleanCaseDate.replace(/-/g, '')}`);
+  const subFolderPath = [yearMonthFolder, safeCaseNumber];
+  const fallbackFlatSubFolder = `${yearMonthFolder} - ${safeCaseNumber}`;
+
+  const compactStamp = bkkNow.toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const slot = Math.max(1, Math.min(3, Math.round(Number(options.slotNumber) || 1)));
+  const customFileName = `${safeCaseNumber}_img${slot}_${compactStamp}.jpg`;
+
+  const targetParentFolderId =
+    extractDriveFolderId(options.customFolderId) || DEFAULT_CUSTOMER_CASE_PHOTO_FOLDER_ID;
+
+  const mimeMatch = compressedDataUrl.match(/^data:([a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const base64Data = compressedDataUrl.replace(/^data:[a-zA-Z0-9]+\/[a-zA-Z0-9-.+]+;base64,/, '');
+
+  const performUpload = (cfg: { gasUrl?: string; spreadsheetId: string }) =>
+    callDriveApiWithFallback(
+      '/api/drive/upload-store-photo',
+      {
+        category: 'checkin',
+        parentFolderId: targetParentFolderId,
+        useCheckInRootSubfolder: false,
+        subFolderPath,
+        subFolderName: fallbackFlatSubFolder,
+        customFileName,
+        storeName: safeCaseNumber,
+        slotNumber: slot,
+        imageDataUrl: compressedDataUrl,
+        gasUrl: cfg.gasUrl,
+        spreadsheetId: cfg.spreadsheetId,
+      },
+      {
+        action: 'uploadDrivePhoto',
+        spreadsheetId: cfg.spreadsheetId,
+        parentFolderId: targetParentFolderId,
+        category: 'checkin',
+        useCheckInRootSubfolder: false,
+        subFolderPath,
+        subFolderName: fallbackFlatSubFolder,
+        customFileName,
+        storeName: safeCaseNumber,
+        slotNumber: slot,
+        base64Data,
+        mimeType,
+      },
+      cfg.gasUrl
+    );
+
+  let data = await performUpload({ gasUrl, spreadsheetId });
+
+  if (!data?.success && isStaleGasActionError(data?.error)) {
+    const healed = await trySelfHealDriveSettingsFromCloud(spreadsheetId, gasUrl);
+    if (healed) {
+      data = await performUpload(healed);
+    }
+  }
+
+  if (!data?.success) {
+    throw new Error(data?.error || 'อัปโหลดรูปภาพเคสลูกค้าลง Google Drive ไม่สำเร็จ');
+  }
+
+  const fileId = String(data.fileId || '');
+  const webViewLink =
+    data.webViewLink || (fileId ? `https://drive.google.com/file/d/${fileId}/view` : '');
+
+  return {
+    fileId,
+    fileName: String(data.fileName || customFileName),
+    folderId: data.folderId ? String(data.folderId) : undefined,
+    folderName: data.folderName ? String(data.folderName) : safeCaseNumber,
     webViewLink,
     thumbnailUrl: getDriveImageDisplayUrl(fileId || webViewLink, 1200),
   };

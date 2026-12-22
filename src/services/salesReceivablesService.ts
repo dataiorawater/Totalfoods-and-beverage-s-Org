@@ -627,7 +627,20 @@ export async function recordDriverPodPaymentOutcome(
   }
 }
 
-export async function fetchAllReceivables(): Promise<{
+const RECEIVABLES_MEM_CACHE_TTL_MS = 60_000;
+let receivablesMemCache: {
+  ts: number;
+  result?: { items: SalesOrderReceivable[]; schemaMissing: boolean; error?: string };
+  inFlight?: Promise<{ items: SalesOrderReceivable[]; schemaMissing: boolean; error?: string }>;
+} | null = null;
+
+export function invalidateReceivablesCache(): void {
+  receivablesMemCache = null;
+}
+
+export async function fetchAllReceivables(options?: {
+  bypassCache?: boolean;
+}): Promise<{
   items: SalesOrderReceivable[];
   schemaMissing: boolean;
   error?: string;
@@ -637,27 +650,54 @@ export async function fetchAllReceivables(): Promise<{
     return { items: loadLocalReceivablesCache(), schemaMissing: false };
   }
 
-  const { data, error } = await supabase
-    .from('sales_order_receivables')
-    .select('*')
-    .order('delivery_date', { ascending: false })
-    .order('updated_at', { ascending: false })
-    .limit(2000);
-
-  if (error) {
-    if (isMissingReceivablesSchemaError(error)) {
-      return { items: [], schemaMissing: true };
+  const now = Date.now();
+  if (!options?.bypassCache && receivablesMemCache) {
+    if (
+      receivablesMemCache.result &&
+      now - receivablesMemCache.ts < RECEIVABLES_MEM_CACHE_TTL_MS
+    ) {
+      return receivablesMemCache.result;
     }
-    return {
-      items: loadLocalReceivablesCache(),
-      schemaMissing: false,
-      error: error.message,
-    };
+    if (receivablesMemCache.inFlight) {
+      return receivablesMemCache.inFlight;
+    }
   }
 
-  const items = (Array.isArray(data) ? data : []).map(mapReceivableRow);
-  saveLocalReceivablesCache(items);
-  return { items, schemaMissing: false };
+  const reqPromise = (async () => {
+    const { data, error } = await supabase
+      .from('sales_order_receivables')
+      .select('*')
+      .order('delivery_date', { ascending: false })
+      .order('updated_at', { ascending: false })
+      .limit(2000);
+
+    if (error) {
+      if (isMissingReceivablesSchemaError(error)) {
+        return { items: [], schemaMissing: true };
+      }
+      return {
+        items: loadLocalReceivablesCache(),
+        schemaMissing: false,
+        error: error.message,
+      };
+    }
+
+    const items = (Array.isArray(data) ? data : []).map(mapReceivableRow);
+    saveLocalReceivablesCache(items);
+    const result = { items, schemaMissing: false };
+    receivablesMemCache = { ts: Date.now(), result };
+    return result;
+  })().catch((err) => {
+    receivablesMemCache = null;
+    throw err;
+  });
+
+  receivablesMemCache = {
+    ts: receivablesMemCache?.ts ?? 0,
+    result: receivablesMemCache?.result,
+    inFlight: reqPromise,
+  };
+  return reqPromise;
 }
 
 export async function fetchAllPaymentTransactions(limit = 3000): Promise<{
@@ -818,6 +858,72 @@ export async function voidPaymentTransaction(params: {
   }
 }
 
+export function applyReceivableRealtimeDelta(
+  prevList: SalesOrderReceivable[],
+  eventType: 'INSERT' | 'UPDATE' | 'DELETE',
+  record?: SalesOrderReceivable,
+  deletedOrderKey?: string
+): SalesOrderReceivable[] {
+  if (eventType === 'DELETE') {
+    const key = normalizeReceivableOrderKey(deletedOrderKey || '');
+    if (!key) return prevList;
+    const filtered = prevList.filter((r) => normalizeReceivableOrderKey(r.orderKey) !== key);
+    return filtered.length === prevList.length ? prevList : filtered;
+  }
+  if (!record || !record.orderKey) return prevList;
+  const key = normalizeReceivableOrderKey(record.orderKey);
+  const idx = prevList.findIndex((r) => normalizeReceivableOrderKey(r.orderKey) === key);
+  if (idx >= 0) {
+    const next = prevList.slice();
+    next[idx] = record;
+    return next;
+  }
+  return [record, ...prevList];
+}
+
+export function subscribeReceivablesDeltaRealtime(
+  onReceivableEvent: (
+    eventType: 'INSERT' | 'UPDATE' | 'DELETE',
+    record?: SalesOrderReceivable,
+    deletedOrderKey?: string
+  ) => void
+): () => void {
+  const supabase = getSupabaseClient();
+  if (!supabase) return () => {};
+
+  const channelName = `sales_receivables_delta_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const channel = supabase
+    .channel(channelName)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'sales_order_receivables' },
+      (payload) => {
+        invalidateReceivablesCache();
+        const type = payload.eventType as 'INSERT' | 'UPDATE' | 'DELETE';
+        const mapped =
+          type !== 'DELETE' && payload.new ? mapReceivableRow(payload.new) : undefined;
+        const deletedKey =
+          type === 'DELETE'
+            ? String((payload.old as Record<string, any>)?.order_key || '').trim()
+            : undefined;
+        try {
+          onReceivableEvent(type, mapped, deletedKey || undefined);
+        } catch {
+          // isolate listener errors
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    try {
+      supabase.removeChannel(channel);
+    } catch {
+      // ignore cleanup error
+    }
+  };
+}
+
 export function subscribeReceivablesRealtime(onChange: () => void): () => void {
   const supabase = getSupabaseClient();
   if (!supabase) return () => {};
@@ -826,10 +932,11 @@ export function subscribeReceivablesRealtime(onChange: () => void): () => void {
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   const triggerRefresh = () => {
+    invalidateReceivablesCache();
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       onChange();
-    }, 350);
+    }, 600);
   };
 
   const channel = supabase

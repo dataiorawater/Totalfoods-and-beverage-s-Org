@@ -871,6 +871,7 @@ export interface OnlineCustomerCase {
   orderNumber: string;
   note: string;
   status: OnlineCustomerCaseStatus | ''; // ว่างในแท็บ 1, 1 ใน 5 สถานะในแท็บ 2 และแท็บ 3
+  imageUrls?: string[]; // รูปภาพแนบ Google Drive สูงสุด 3 รูป
   createdAt: string;
   createdBy: string;
   updatedAt: string;

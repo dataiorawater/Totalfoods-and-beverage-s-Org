@@ -16,9 +16,18 @@ import {
   updateOnlineCustomerCaseInSheet,
 } from '../services/googleSheets';
 import {
+  isMissingCustomerCaseImageUrlsColumnError,
   isSupabaseOnlineOpsPrimaryActive,
+  normalizeCustomerCaseImageUrls,
+  ONLINE_CUSTOMER_CASES_IMAGE_COLUMN_SQL,
   subscribeOnlineOpsRealtime,
 } from '../services/onlineOpsSupabaseService';
+import {
+  CUSTOMER_CASE_PHOTO_FOLDER_URL,
+  extractDriveFileId,
+  getDriveImageDisplayUrl,
+  uploadCustomerCasePhotoToDrive,
+} from '../services/googleDrive';
 import {
   formatThaiWorkDate,
   normalizeWorkDateIso,
@@ -30,10 +39,16 @@ import {
   AlertCircle,
   ArrowRightCircle,
   Check,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
+  Clock,
   Copy,
   Download,
   Edit2,
+  ExternalLink,
+  Image as ImageIcon,
+  ImagePlus,
   Loader2,
   Plus,
   RefreshCw,
@@ -80,9 +95,91 @@ const CASE_TAB_LABELS: Record<OnlineCustomerCaseTabType, string> = {
   complaint: 'เรื่องร้องเรียน',
 };
 
+const MAX_CASE_PHOTOS = 3;
+
+interface PendingLocalPhoto {
+  id: string;
+  file: File;
+  previewUrl: string;
+  uploadedUrl?: string;
+}
+
 function hasCaseStatusColumn(tabType: OnlineCustomerCaseTabType): boolean {
   return tabType === 'pending_fix' || tabType === 'complaint';
 }
+
+function formatThaiRecordedTime(iso?: string): string {
+  const raw = String(iso || '').trim();
+  if (!raw) return '-';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '-';
+  try {
+    const formatted = new Intl.DateTimeFormat('th-TH', {
+      timeZone: 'Asia/Bangkok',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d);
+    return `${formatted} น.`;
+  } catch {
+    const bkk = new Date(d.getTime() + 7 * 60 * 60 * 1000);
+    const hh = String(bkk.getUTCHours()).padStart(2, '0');
+    const mm = String(bkk.getUTCMinutes()).padStart(2, '0');
+    return `${hh}:${mm} น.`;
+  }
+}
+
+function getDriveOpenUrl(url: string): string {
+  const clean = String(url || '').trim();
+  if (!clean) return CUSTOMER_CASE_PHOTO_FOLDER_URL;
+  const fileId = extractDriveFileId(clean);
+  if (fileId) return `https://drive.google.com/file/d/${fileId}/view`;
+  return clean;
+}
+
+const CaseDriveImage: React.FC<{
+  url: string;
+  width?: number;
+  alt: string;
+  className?: string;
+}> = ({ url, width = 320, alt, className = '' }) => {
+  const [fallbackStep, setFallbackStep] = useState<number>(0);
+
+  useEffect(() => {
+    setFallbackStep(0);
+  }, [url]);
+
+  const fileId = extractDriveFileId(url);
+  const resolvedSrc = useMemo(() => {
+    if (!url) return '';
+    if (url.startsWith('blob:') || url.startsWith('data:')) return url;
+    if (fileId) {
+      if (fallbackStep === 0) return getDriveImageDisplayUrl(fileId, width);
+      if (fallbackStep === 1) return `https://lh3.googleusercontent.com/d/${fileId}=w${width}`;
+      return '';
+    }
+    return fallbackStep === 0 ? url : '';
+  }, [url, fileId, width, fallbackStep]);
+
+  if (!resolvedSrc) {
+    return (
+      <div className={`flex items-center justify-center bg-slate-100 text-slate-400 ${className}`}>
+        <ImageIcon className="w-4 h-4" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={resolvedSrc}
+      alt={alt}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFallbackStep((prev) => prev + 1)}
+      className={className}
+    />
+  );
+};
 
 function createCaseRecordId(): string {
   return `case_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -125,6 +222,7 @@ function loadCachedCases(): OnlineCustomerCase[] {
       .map((c: any) => ({
         ...c,
         caseDate: normalizeWorkDateIso(c.caseDate),
+        imageUrls: normalizeCustomerCaseImageUrls(c.imageUrls),
       }));
   } catch {
     return [];
@@ -216,7 +314,12 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   const [quickPlatform, setQuickPlatform] = useState<OnlineCustomerCasePlatform>('Shopee');
   const [quickOrderNumber, setQuickOrderNumber] = useState<string>('');
   const [quickNote, setQuickNote] = useState<string>('');
+  const [quickPendingPhotos, setQuickPendingPhotos] = useState<PendingLocalPhoto[]>([]);
+  const [isQuickUploading, setIsQuickUploading] = useState<boolean>(false);
+  const [quickUploadStatus, setQuickUploadStatus] = useState<string>('');
   const quickOrderInputRef = useRef<HTMLInputElement | null>(null);
+  const quickFileInputRef = useRef<HTMLInputElement | null>(null);
+  const isSupabasePrimaryRef = useRef<boolean>(false);
 
   // Background FIFO sync queue & per-row sync state
   type RowSyncState = 'syncing' | 'failed';
@@ -275,8 +378,10 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   // Inline states
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
+  const [missingImageColumnSql, setMissingImageColumnSql] = useState<boolean>(false);
+  const [copiedSql, setCopiedSql] = useState<boolean>(false);
 
-  // Edit Modal state
+  // Add / Edit Modal state (editingCase === null => Create mode, non-null => Edit mode)
   const [isFormModalOpen, setIsFormModalOpen] = useState<boolean>(false);
   const [editingCase, setEditingCase] = useState<OnlineCustomerCase | null>(null);
   const [formTabType, setFormTabType] = useState<OnlineCustomerCaseTabType>('daily');
@@ -285,6 +390,21 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   const [formOrderNumber, setFormOrderNumber] = useState<string>('');
   const [formNote, setFormNote] = useState<string>('');
   const [formStatus, setFormStatus] = useState<OnlineCustomerCaseStatus>('กำลังแก้ไข');
+  const [formExistingImageUrls, setFormExistingImageUrls] = useState<string[]>([]);
+  const [formPendingPhotos, setFormPendingPhotos] = useState<PendingLocalPhoto[]>([]);
+  const [isFormUploading, setIsFormUploading] = useState<boolean>(false);
+  const [formUploadStatus, setFormUploadStatus] = useState<string>('');
+  const formFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Fullscreen Lightbox Viewer state
+  const [lightboxState, setLightboxState] = useState<{
+    caseNumber: string;
+    caseDate: string;
+    createdAt?: string;
+    platform?: string;
+    images: string[];
+    index: number;
+  } | null>(null);
 
   // Move / Forward Case Modal state (between Daily, Pending Fix, and Complaint)
   const [movingCase, setMovingCase] = useState<OnlineCustomerCase | null>(null);
@@ -295,10 +415,145 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
   // Delete Confirmation Modal state
   const [deletingCase, setDeletingCase] = useState<OnlineCustomerCase | null>(null);
 
+  // Revoke object URLs safely on unmount
+  const quickPendingPhotosRef = useRef<PendingLocalPhoto[]>(quickPendingPhotos);
+  quickPendingPhotosRef.current = quickPendingPhotos;
+  const formPendingPhotosRef = useRef<PendingLocalPhoto[]>(formPendingPhotos);
+  formPendingPhotosRef.current = formPendingPhotos;
+
+  useEffect(() => {
+    return () => {
+      for (const p of quickPendingPhotosRef.current) URL.revokeObjectURL(p.previewUrl);
+      for (const p of formPendingPhotosRef.current) URL.revokeObjectURL(p.previewUrl);
+    };
+  }, []);
+
+  // Keyboard shortcuts for Lightbox Viewer (Escape, Left, Right)
+  useEffect(() => {
+    if (!lightboxState) return;
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setLightboxState(null);
+      } else if (ev.key === 'ArrowLeft') {
+        setLightboxState((prev) =>
+          prev && prev.images.length > 1
+            ? { ...prev, index: (prev.index - 1 + prev.images.length) % prev.images.length }
+            : prev
+        );
+      } else if (ev.key === 'ArrowRight') {
+        setLightboxState((prev) =>
+          prev && prev.images.length > 1
+            ? { ...prev, index: (prev.index + 1) % prev.images.length }
+            : prev
+        );
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [lightboxState]);
+
+  const handleSelectQuickPhotos = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      onShowToast?.('error', 'ไฟล์ไม่ถูกต้อง', 'กรุณาเลือกไฟล์รูปภาพเท่านั้น (.jpg, .png, .webp)');
+      return;
+    }
+    const remaining = MAX_CASE_PHOTOS - quickPendingPhotos.length;
+    if (remaining <= 0) {
+      onShowToast?.('info', 'แนบครบ 3 รูปแล้ว', 'สามารถแนบรูปภาพได้สูงสุด 3 รูปต่อเคส');
+      return;
+    }
+    const accepted = imageFiles.slice(0, remaining).map((file) => ({
+      id: `qphoto_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    }));
+    if (imageFiles.length > remaining) {
+      onShowToast?.(
+        'info',
+        `เลือกได้สูงสุด ${MAX_CASE_PHOTOS} รูป`,
+        `เพิ่มรูปภาพให้ ${accepted.length} รูปแรกตามโควต้าที่เหลือ`
+      );
+    }
+    setQuickPendingPhotos((prev) => [...prev, ...accepted].slice(0, MAX_CASE_PHOTOS));
+  };
+
+  const handleRemoveQuickPhoto = (photoId: string) => {
+    setQuickPendingPhotos((prev) => {
+      const target = prev.find((p) => p.id === photoId);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== photoId);
+    });
+  };
+
+  const handleSelectFormPhotos = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      onShowToast?.('error', 'ไฟล์ไม่ถูกต้อง', 'กรุณาเลือกไฟล์รูปภาพเท่านั้น (.jpg, .png, .webp)');
+      return;
+    }
+    const currentTotal = formExistingImageUrls.length + formPendingPhotos.length;
+    const remaining = MAX_CASE_PHOTOS - currentTotal;
+    if (remaining <= 0) {
+      onShowToast?.('info', 'แนบครบ 3 รูปแล้ว', 'สามารถแนบรูปภาพได้สูงสุด 3 รูปต่อเคส');
+      return;
+    }
+    const accepted = imageFiles.slice(0, remaining).map((file) => ({
+      id: `fphoto_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    }));
+    if (imageFiles.length > remaining) {
+      onShowToast?.(
+        'info',
+        `เลือกได้สูงสุด ${MAX_CASE_PHOTOS} รูป`,
+        `เพิ่มรูปภาพให้ ${accepted.length} รูปแรกตามโควต้าที่เหลือ`
+      );
+    }
+    setFormPendingPhotos((prev) => [...prev, ...accepted].slice(0, MAX_CASE_PHOTOS - formExistingImageUrls.length));
+  };
+
+  const handleRemoveFormExistingPhoto = (urlToRemove: string) => {
+    // นำออกจากรายการเคสเท่านั้น คงไฟล์เดิมไว้ใน Google Drive
+    setFormExistingImageUrls((prev) => prev.filter((u) => u !== urlToRemove));
+  };
+
+  const handleRemoveFormPendingPhoto = (photoId: string) => {
+    setFormPendingPhotos((prev) => {
+      const target = prev.find((p) => p.id === photoId);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== photoId);
+    });
+  };
+
+  const handleCloseFormModal = () => {
+    if (isFormUploading) return;
+    for (const p of formPendingPhotos) URL.revokeObjectURL(p.previewUrl);
+    setFormPendingPhotos([]);
+    setFormExistingImageUrls([]);
+    setFormUploadStatus('');
+    setIsFormModalOpen(false);
+    setEditingCase(null);
+  };
+
+  const handleCopySqlHelper = async () => {
+    try {
+      await navigator.clipboard.writeText(ONLINE_CUSTOMER_CASES_IMAGE_COLUMN_SQL);
+      setCopiedSql(true);
+      setTimeout(() => setCopiedSql(false), 1800);
+      onShowToast?.('success', 'คัดลอกคำสั่ง SQL แล้ว', 'นำไปวางและกด Run ใน Supabase SQL Editor ได้เลย');
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   // Load cases from Supabase (when active) or Google Sheets (preserves any local unsynced/failed rows)
   const loadCases = useCallback(
     async (forceRefresh = false) => {
       const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
+      isSupabasePrimaryRef.current = useSupabase;
       if (!dbSpreadsheetId && !useSupabase) {
         setIsLoading(false);
         setIsRefreshing(false);
@@ -500,17 +755,17 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     });
   }, []);
 
-  // Instant Quick-Add Submit (Zero-wait Optimistic UI + FIFO Background Sync)
-  const handleQuickAddSubmit = (e: React.FormEvent) => {
+  // Instant Quick-Add Submit (Zero-wait Optimistic UI when no photos; Drive upload when photos attached)
+  const handleQuickAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit) return;
+    if (!canEdit || isQuickUploading) return;
 
     const cleanDate = normalizeWorkDateIso(quickDate) || getTodayBangkokIso();
     const cleanOrder = quickOrderNumber.trim();
     const cleanNote = quickNote.trim();
 
-    if (!cleanOrder && !cleanNote) {
-      onShowToast?.('error', 'กรุณากรอกข้อมูล', 'กรุณาระบุเลขคำสั่งซื้อหรือโน๊ตอย่างน้อย 1 ช่อง');
+    if (!cleanOrder && !cleanNote && quickPendingPhotos.length === 0) {
+      onShowToast?.('error', 'กรุณากรอกข้อมูล', 'กรุณาระบุเลขคำสั่งซื้อ โน๊ต หรือแนบรูปภาพอย่างน้อย 1 รายการ');
       focusQuickAddInput();
       return;
     }
@@ -518,6 +773,45 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     const nowIso = new Date().toISOString();
     const actorName = currentUser?.name || 'เจ้าหน้าที่';
     const nextCaseNumber = generateNextCaseNumber(casesRef.current, cleanDate);
+
+    let uploadedUrls: string[] = [];
+    if (quickPendingPhotos.length > 0) {
+      setIsQuickUploading(true);
+      const workingPhotos = [...quickPendingPhotos];
+      try {
+        for (let i = 0; i < workingPhotos.length; i++) {
+          const item = workingPhotos[i];
+          if (item.uploadedUrl) {
+            uploadedUrls.push(item.uploadedUrl);
+            continue;
+          }
+          setQuickUploadStatus(`กำลังอัปโหลดรูป ${i + 1}/${workingPhotos.length}...`);
+          const res = await uploadCustomerCasePhotoToDrive(item.file, {
+            caseNumber: nextCaseNumber,
+            caseDate: cleanDate,
+            slotNumber: i + 1,
+            recordedBy: actorName,
+          });
+          const resolvedUrl = res.webViewLink || res.thumbnailUrl;
+          workingPhotos[i] = { ...item, uploadedUrl: resolvedUrl };
+          uploadedUrls.push(resolvedUrl);
+        }
+      } catch (err: any) {
+        // เก็บ URL รูปที่อัปโหลดสำเร็จแล้วไว้เพื่อไม่ให้อัปโหลดซ้ำเมื่อกดลองใหม่
+        setQuickPendingPhotos(workingPhotos);
+        setIsQuickUploading(false);
+        setQuickUploadStatus('');
+        onShowToast?.(
+          'error',
+          'อัปโหลดรูปลง Google Drive ไม่สำเร็จ',
+          err?.message || 'กรุณาตรวจสอบการเชื่อมต่อแล้วกดบันทึกเคสอีกครั้ง'
+        );
+        return;
+      } finally {
+        setIsQuickUploading(false);
+        setQuickUploadStatus('');
+      }
+    }
 
     const created: OnlineCustomerCase = {
       id: createCaseRecordId(),
@@ -528,23 +822,34 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       orderNumber: cleanOrder,
       note: cleanNote,
       status: '',
+      imageUrls: uploadedUrls.slice(0, MAX_CASE_PHOTOS),
       createdAt: nowIso,
       createdBy: actorName,
       updatedAt: nowIso,
       updatedBy: actorName,
     };
 
-    // 1. Update UI + local cache immediately (< 50ms)
+    // 1. Update UI + local cache immediately
     commitCases((prev) => sortCasesDesc([created, ...prev]));
 
     // Ensure the active date filter window includes the newly created case so it is visible immediately
     if (startDate && cleanDate < startDate) setStartDate(cleanDate);
     if (endDate && cleanDate > endDate) setEndDate(cleanDate);
 
-    // 2. Keep quickDate and quickPlatform; clear only orderNumber & note, refocus
+    // 2. Keep quickDate and quickPlatform; clear orderNumber, note & photos, refocus
+    for (const p of quickPendingPhotos) URL.revokeObjectURL(p.previewUrl);
+    setQuickPendingPhotos([]);
     setQuickOrderNumber('');
     setQuickNote('');
     focusQuickAddInput();
+
+    if (uploadedUrls.length > 0) {
+      onShowToast?.(
+        'success',
+        'บันทึกเคสพร้อมรูปภาพแล้ว',
+        `${created.caseNumber} · อัปโหลด ${uploadedUrls.length} รูปไปยังโฟลเดอร์ ${cleanDate.slice(0, 7)}/${created.caseNumber}`
+      );
+    }
 
     logAuditEvent({
       module: 'online',
@@ -552,12 +857,12 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       entityType: 'customer_case',
       entityId: created.caseNumber,
       entityLabel: `${created.caseNumber} (${created.platform})`,
-      summary: `สร้างเคสลูกค้าใหม่ ${created.caseNumber} (${CASE_TAB_LABELS[created.tabType]}) แพลตฟอร์ม ${created.platform}${created.orderNumber ? ` · #${created.orderNumber}` : ''}`,
+      summary: `สร้างเคสลูกค้าใหม่ ${created.caseNumber} (${CASE_TAB_LABELS[created.tabType]}) แพลตฟอร์ม ${created.platform}${created.orderNumber ? ` · #${created.orderNumber}` : ''}${uploadedUrls.length > 0 ? ` · แนบ ${uploadedUrls.length} รูป` : ''}`,
       source: 'OnlineCustomerCasesView',
     });
 
-    // 3. Queue single-call Google Sheets append in background (FIFO order)
-    if (dbSpreadsheetId) {
+    // 3. Queue background sync in FIFO order
+    if (dbSpreadsheetId || isSupabasePrimaryRef.current) {
       beginRowSync(created.id);
       void enqueueSync(async () => {
         try {
@@ -565,10 +870,13 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           endRowSync(created.id, false);
         } catch (err: any) {
           endRowSync(created.id, true);
+          if (isMissingCustomerCaseImageUrlsColumnError(err)) {
+            setMissingImageColumnSql(true);
+          }
           onShowToast?.(
             'error',
             `ซิงก์เคส ${created.caseNumber} ไม่สำเร็จ`,
-            err?.message || 'กดปุ่ม "ส่งใหม่" ที่รายการเพื่อส่งขึ้น Google Sheets อีกครั้ง'
+            err?.message || 'กดปุ่ม "ส่งใหม่" ที่รายการเพื่อส่งขึ้นฐานข้อมูลอีกครั้ง'
           );
         }
       });
@@ -577,26 +885,47 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
 
   // Retry failed background sync (uses update-or-append so it never creates duplicate rows)
   const handleRetrySync = (item: OnlineCustomerCase) => {
-    if (!dbSpreadsheetId || syncStateByIdRef.current[item.id] === 'syncing') return;
+    if ((!dbSpreadsheetId && !isSupabasePrimaryRef.current) || syncStateByIdRef.current[item.id] === 'syncing') return;
     beginRowSync(item.id);
     void enqueueSync(async () => {
       try {
         await updateOnlineCustomerCaseInSheet(dbSpreadsheetId, item);
         endRowSync(item.id, false);
-        onShowToast?.('success', 'ส่งข้อมูลสำเร็จ', `ซิงก์เคส ${item.caseNumber} ขึ้น Google Sheets แล้ว`);
+        setMissingImageColumnSql(false);
+        onShowToast?.('success', 'ส่งข้อมูลสำเร็จ', `ซิงก์เคส ${item.caseNumber} ขึ้นฐานข้อมูลแล้ว`);
       } catch (err: any) {
         endRowSync(item.id, true);
+        if (isMissingCustomerCaseImageUrlsColumnError(err)) {
+          setMissingImageColumnSql(true);
+        }
         onShowToast?.(
           'error',
           `ซิงก์เคส ${item.caseNumber} ไม่สำเร็จ`,
-          err?.message || 'ไม่สามารถเชื่อมต่อ Google Sheets ได้ กรุณาลองใหม่อีกครั้ง'
+          err?.message || 'ไม่สามารถเชื่อมต่อฐานข้อมูลได้ กรุณาลองใหม่อีกครั้ง'
         );
       }
     });
   };
 
+  // Open Create Case Modal (from any tab)
+  const handleOpenCreateModal = () => {
+    for (const p of formPendingPhotos) URL.revokeObjectURL(p.previewUrl);
+    setEditingCase(null);
+    setFormTabType(activeSubTab);
+    setFormDate(getTodayBangkokIso());
+    setFormPlatform(quickPlatform);
+    setFormOrderNumber('');
+    setFormNote('');
+    setFormStatus('กำลังแก้ไข');
+    setFormExistingImageUrls([]);
+    setFormPendingPhotos([]);
+    setFormUploadStatus('');
+    setIsFormModalOpen(true);
+  };
+
   // Open Edit Modal
   const handleOpenEditModal = (item: OnlineCustomerCase) => {
+    for (const p of formPendingPhotos) URL.revokeObjectURL(p.previewUrl);
     setEditingCase(item);
     setFormTabType(item.tabType);
     setFormDate(normalizeWorkDateIso(item.caseDate) || getTodayBangkokIso());
@@ -604,72 +933,200 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
     setFormOrderNumber(item.orderNumber || '');
     setFormNote(item.note || '');
     setFormStatus((item.status as OnlineCustomerCaseStatus) || 'กำลังแก้ไข');
+    setFormExistingImageUrls(normalizeCustomerCaseImageUrls(item.imageUrls));
+    setFormPendingPhotos([]);
+    setFormUploadStatus('');
     setIsFormModalOpen(true);
   };
 
-  // Save Edit (Optimistic + FIFO background sync)
-  const handleSubmitForm = (e: React.FormEvent) => {
+  // Save Create or Edit Modal (Drive photo upload + Optimistic + FIFO background sync)
+  const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit || !editingCase) return;
+    if (!canEdit || isFormUploading) return;
 
     const cleanDate = normalizeWorkDateIso(formDate) || getTodayBangkokIso();
     const cleanOrder = formOrderNumber.trim();
     const cleanNote = formNote.trim();
+    const totalImages = formExistingImageUrls.length + formPendingPhotos.length;
 
-    if (!cleanOrder && !cleanNote) {
-      onShowToast?.('error', 'กรุณากรอกข้อมูล', 'กรุณาระบุเลขคำสั่งซื้อหรือโน๊ตอย่างน้อย 1 ช่อง');
+    if (!cleanOrder && !cleanNote && totalImages === 0) {
+      onShowToast?.('error', 'กรุณากรอกข้อมูล', 'กรุณาระบุเลขคำสั่งซื้อ โน๊ต หรือแนบรูปภาพอย่างน้อย 1 รายการ');
       return;
     }
 
     const nowIso = new Date().toISOString();
     const actorName = currentUser?.name || 'เจ้าหน้าที่';
-    const updated: OnlineCustomerCase = {
-      ...editingCase,
+    const isEditMode = Boolean(editingCase);
+    const targetCaseNumber = editingCase
+      ? editingCase.caseNumber
+      : generateNextCaseNumber(casesRef.current, cleanDate);
+
+    const newlyUploadedUrls: string[] = [];
+    if (formPendingPhotos.length > 0) {
+      setIsFormUploading(true);
+      const workingPhotos = [...formPendingPhotos];
+      try {
+        for (let i = 0; i < workingPhotos.length; i++) {
+          const item = workingPhotos[i];
+          if (item.uploadedUrl) {
+            newlyUploadedUrls.push(item.uploadedUrl);
+            continue;
+          }
+          setFormUploadStatus(`กำลังอัปโหลดรูป ${i + 1}/${workingPhotos.length}...`);
+          const slotNumber = Math.min(MAX_CASE_PHOTOS, formExistingImageUrls.length + i + 1);
+          const res = await uploadCustomerCasePhotoToDrive(item.file, {
+            caseNumber: targetCaseNumber,
+            caseDate: cleanDate,
+            slotNumber,
+            recordedBy: actorName,
+          });
+          const resolvedUrl = res.webViewLink || res.thumbnailUrl;
+          workingPhotos[i] = { ...item, uploadedUrl: resolvedUrl };
+          newlyUploadedUrls.push(resolvedUrl);
+        }
+      } catch (err: any) {
+        setFormPendingPhotos(workingPhotos);
+        setIsFormUploading(false);
+        setFormUploadStatus('');
+        onShowToast?.(
+          'error',
+          'อัปโหลดรูปลง Google Drive ไม่สำเร็จ',
+          err?.message || 'กรุณาตรวจสอบการเชื่อมต่อแล้วกดบันทึกอีกครั้ง'
+        );
+        return;
+      } finally {
+        setIsFormUploading(false);
+        setFormUploadStatus('');
+      }
+    }
+
+    const finalImageUrls = [...formExistingImageUrls, ...newlyUploadedUrls].slice(0, MAX_CASE_PHOTOS);
+
+    for (const p of formPendingPhotos) URL.revokeObjectURL(p.previewUrl);
+    setFormPendingPhotos([]);
+
+    if (isEditMode && editingCase) {
+      const updated: OnlineCustomerCase = {
+        ...editingCase,
+        tabType: formTabType,
+        caseDate: cleanDate,
+        platform: formPlatform,
+        orderNumber: cleanOrder,
+        note: cleanNote,
+        status: hasCaseStatusColumn(formTabType) ? formStatus : '',
+        imageUrls: finalImageUrls,
+        updatedAt: nowIso,
+        updatedBy: actorName,
+      };
+
+      commitCases((prev) => sortCasesDesc(prev.map((c) => (c.id === updated.id ? updated : c))));
+      setActiveSubTab(formTabType);
+      setIsFormModalOpen(false);
+      setEditingCase(null);
+      setFormExistingImageUrls([]);
+      onShowToast?.(
+        'success',
+        'บันทึกการแก้ไขแล้ว',
+        newlyUploadedUrls.length > 0
+          ? `อัปเดตเคส ${updated.caseNumber} และอัปโหลดรูปใหม่ ${newlyUploadedUrls.length} รูปเรียบร้อย`
+          : `อัปเดตเคส ${updated.caseNumber} เรียบร้อย`
+      );
+      logAuditEvent({
+        module: 'online',
+        action: 'UPDATE',
+        entityType: 'customer_case',
+        entityId: updated.caseNumber,
+        entityLabel: `${updated.caseNumber} (${updated.platform})`,
+        summary: `แก้ไขเคสลูกค้า ${updated.caseNumber} (${CASE_TAB_LABELS[updated.tabType]})`,
+        changes: computeAuditDiff(editingCase as any, updated as any, [
+          'tabType',
+          'caseDate',
+          'platform',
+          'orderNumber',
+          'note',
+          'status',
+          'imageUrls',
+        ]),
+        source: 'OnlineCustomerCasesView',
+      });
+
+      if (dbSpreadsheetId || isSupabasePrimaryRef.current) {
+        beginRowSync(updated.id);
+        void enqueueSync(async () => {
+          try {
+            await updateOnlineCustomerCaseInSheet(dbSpreadsheetId, updated);
+            endRowSync(updated.id, false);
+          } catch (err: any) {
+            endRowSync(updated.id, true);
+            if (isMissingCustomerCaseImageUrlsColumnError(err)) {
+              setMissingImageColumnSql(true);
+            }
+            onShowToast?.(
+              'error',
+              `ซิงก์การแก้ไข ${updated.caseNumber} ไม่สำเร็จ`,
+              err?.message || 'กดปุ่ม "ส่งใหม่" ที่รายการเพื่อส่งขึ้นฐานข้อมูลอีกครั้ง'
+            );
+          }
+        });
+      }
+      return;
+    }
+
+    // Create new case from Modal
+    const created: OnlineCustomerCase = {
+      id: createCaseRecordId(),
+      caseNumber: targetCaseNumber,
       tabType: formTabType,
       caseDate: cleanDate,
       platform: formPlatform,
       orderNumber: cleanOrder,
       note: cleanNote,
       status: hasCaseStatusColumn(formTabType) ? formStatus : '',
+      imageUrls: finalImageUrls,
+      createdAt: nowIso,
+      createdBy: actorName,
       updatedAt: nowIso,
       updatedBy: actorName,
     };
 
-    commitCases((prev) => sortCasesDesc(prev.map((c) => (c.id === updated.id ? updated : c))));
+    commitCases((prev) => sortCasesDesc([created, ...prev]));
+    if (startDate && cleanDate < startDate) setStartDate(cleanDate);
+    if (endDate && cleanDate > endDate) setEndDate(cleanDate);
     setActiveSubTab(formTabType);
     setIsFormModalOpen(false);
-    setEditingCase(null);
-    onShowToast?.('success', 'บันทึกการแก้ไขแล้ว', `อัปเดตเคส ${updated.caseNumber} เรียบร้อย`);
+    setFormExistingImageUrls([]);
+    onShowToast?.(
+      'success',
+      'บันทึกเคสใหม่แล้ว',
+      finalImageUrls.length > 0
+        ? `${created.caseNumber} · อัปโหลด ${finalImageUrls.length} รูปไปยังโฟลเดอร์ ${cleanDate.slice(0, 7)}/${created.caseNumber}`
+        : `เพิ่มเคส ${created.caseNumber} เรียบร้อย`
+    );
     logAuditEvent({
       module: 'online',
-      action: 'UPDATE',
+      action: 'CREATE',
       entityType: 'customer_case',
-      entityId: updated.caseNumber,
-      entityLabel: `${updated.caseNumber} (${updated.platform})`,
-      summary: `แก้ไขเคสลูกค้า ${updated.caseNumber} (${CASE_TAB_LABELS[updated.tabType]})`,
-      changes: computeAuditDiff(editingCase as any, updated as any, [
-        'tabType',
-        'caseDate',
-        'platform',
-        'orderNumber',
-        'note',
-        'status',
-      ]),
+      entityId: created.caseNumber,
+      entityLabel: `${created.caseNumber} (${created.platform})`,
+      summary: `สร้างเคสลูกค้าใหม่ ${created.caseNumber} (${CASE_TAB_LABELS[created.tabType]}) แพลตฟอร์ม ${created.platform}${created.orderNumber ? ` · #${created.orderNumber}` : ''}${finalImageUrls.length > 0 ? ` · แนบ ${finalImageUrls.length} รูป` : ''}`,
       source: 'OnlineCustomerCasesView',
     });
 
-    if (dbSpreadsheetId) {
-      beginRowSync(updated.id);
+    if (dbSpreadsheetId || isSupabasePrimaryRef.current) {
+      beginRowSync(created.id);
       void enqueueSync(async () => {
         try {
-          await updateOnlineCustomerCaseInSheet(dbSpreadsheetId, updated);
-          endRowSync(updated.id, false);
+          await appendOnlineCustomerCaseToSheet(dbSpreadsheetId, created);
+          endRowSync(created.id, false);
         } catch (err: any) {
-          endRowSync(updated.id, true);
+          endRowSync(created.id, true);
+          if (isMissingCustomerCaseImageUrlsColumnError(err)) {
+            setMissingImageColumnSql(true);
+          }
           onShowToast?.(
             'error',
-            `ซิงก์การแก้ไข ${updated.caseNumber} ไม่สำเร็จ`,
-            err?.message || 'กดปุ่ม "ส่งใหม่" ที่รายการเพื่อส่งขึ้น Google Sheets อีกครั้ง'
+            `ซิงก์เคส ${created.caseNumber} ไม่สำเร็จ`,
+            err?.message || 'กดปุ่ม "ส่งใหม่" ที่รายการเพื่อส่งขึ้นฐานข้อมูลอีกครั้ง'
           );
         }
       });
@@ -706,7 +1163,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       source: 'OnlineCustomerCasesView',
     });
 
-    if (!dbSpreadsheetId) {
+    if (!dbSpreadsheetId && !isSupabasePrimaryRef.current) {
       onShowToast?.('success', 'อัปเดตสถานะแล้ว', `${updated.caseNumber} → ${nextStatus}`);
       return;
     }
@@ -718,12 +1175,17 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         endRowSync(item.id, false);
         onShowToast?.('success', 'อัปเดตสถานะแล้ว', `${updated.caseNumber} → ${nextStatus}`);
       } catch (err: any) {
-        commitCases((prev) => prev.map((c) => (c.id === item.id ? prevItem : c)));
-        endRowSync(item.id, false);
+        if (isMissingCustomerCaseImageUrlsColumnError(err)) {
+          setMissingImageColumnSql(true);
+          endRowSync(item.id, true);
+        } else {
+          commitCases((prev) => prev.map((c) => (c.id === item.id ? prevItem : c)));
+          endRowSync(item.id, false);
+        }
         onShowToast?.(
           'error',
           'เปลี่ยนสถานะไม่สำเร็จ',
-          err?.message || 'ไม่สามารถบันทึกสถานะลง Google Sheets ได้'
+          err?.message || 'ไม่สามารถบันทึกสถานะลงฐานข้อมูลได้'
         );
       }
     });
@@ -794,7 +1256,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       source: 'OnlineCustomerCasesView',
     });
 
-    if (dbSpreadsheetId) {
+    if (dbSpreadsheetId || isSupabasePrimaryRef.current) {
       beginRowSync(updated.id);
       void enqueueSync(async () => {
         try {
@@ -802,10 +1264,13 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           endRowSync(updated.id, false);
         } catch (err: any) {
           endRowSync(updated.id, true);
+          if (isMissingCustomerCaseImageUrlsColumnError(err)) {
+            setMissingImageColumnSql(true);
+          }
           onShowToast?.(
             'error',
             `ซิงก์การย้ายเคส ${updated.caseNumber} ไม่สำเร็จ`,
-            err?.message || 'กดปุ่ม "ส่งใหม่" ที่รายการเพื่ออัปเดตขึ้น Google Sheets อีกครั้ง'
+            err?.message || 'กดปุ่ม "ส่งใหม่" ที่รายการเพื่ออัปเดตขึ้นฐานข้อมูลอีกครั้ง'
           );
         }
       });
@@ -831,7 +1296,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
       source: 'OnlineCustomerCasesView',
     });
 
-    if (dbSpreadsheetId) {
+    if (dbSpreadsheetId || isSupabasePrimaryRef.current) {
       void enqueueSync(async () => {
         try {
           await deleteOnlineCustomerCaseFromSheet(dbSpreadsheetId, targetCase.id);
@@ -843,7 +1308,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           onShowToast?.(
             'error',
             `ลบเคส ${targetCase.caseNumber} ไม่สำเร็จ`,
-            err?.message || 'ไม่สามารถลบข้อมูลจาก Google Sheets ได้ ระบบคืนค่ารายการให้แล้ว'
+            err?.message || 'ไม่สามารถลบข้อมูลจากฐานข้อมูลได้ ระบบคืนค่ารายการให้แล้ว'
           );
         }
       });
@@ -896,27 +1361,41 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         return;
       }
 
-      const dailySheetRows = dailyExportList.map((c, idx) => ({
-        'ลำดับ': idx + 1,
-        'เลขที่เคส': c.caseNumber,
-        'วันที่': formatThaiWorkDate(c.caseDate),
-        'แพลตฟอร์ม': c.platform,
-        'เลขคำสั่งซื้อ': c.orderNumber || '-',
-        'โน๊ต': c.note || '-',
-        'ผู้บันทึก': c.createdBy || '-',
-      }));
-
-      const mapActionableRows = (list: OnlineCustomerCase[]) =>
-        list.map((c, idx) => ({
+      const dailySheetRows = dailyExportList.map((c, idx) => {
+        const imgs = normalizeCustomerCaseImageUrls(c.imageUrls);
+        return {
           'ลำดับ': idx + 1,
           'เลขที่เคส': c.caseNumber,
           'วันที่': formatThaiWorkDate(c.caseDate),
+          'เวลาบันทึก': formatThaiRecordedTime(c.createdAt),
           'แพลตฟอร์ม': c.platform,
           'เลขคำสั่งซื้อ': c.orderNumber || '-',
           'โน๊ต': c.note || '-',
-          'สถานะการดำเนินการ': c.status || 'กำลังแก้ไข',
+          'รูปภาพ 1': imgs[0] || '-',
+          'รูปภาพ 2': imgs[1] || '-',
+          'รูปภาพ 3': imgs[2] || '-',
           'ผู้บันทึก': c.createdBy || '-',
-        }));
+        };
+      });
+
+      const mapActionableRows = (list: OnlineCustomerCase[]) =>
+        list.map((c, idx) => {
+          const imgs = normalizeCustomerCaseImageUrls(c.imageUrls);
+          return {
+            'ลำดับ': idx + 1,
+            'เลขที่เคส': c.caseNumber,
+            'วันที่': formatThaiWorkDate(c.caseDate),
+            'เวลาบันทึก': formatThaiRecordedTime(c.createdAt),
+            'แพลตฟอร์ม': c.platform,
+            'เลขคำสั่งซื้อ': c.orderNumber || '-',
+            'โน๊ต': c.note || '-',
+            'สถานะการดำเนินการ': c.status || 'กำลังแก้ไข',
+            'รูปภาพ 1': imgs[0] || '-',
+            'รูปภาพ 2': imgs[1] || '-',
+            'รูปภาพ 3': imgs[2] || '-',
+            'ผู้บันทึก': c.createdBy || '-',
+          };
+        });
 
       const wb = XLSX.utils.book_new();
 
@@ -924,15 +1403,33 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         const ws = XLSX.utils.json_to_sheet(
           dailySheetRows.length > 0
             ? dailySheetRows
-            : [{ 'ลำดับ': '', 'เลขที่เคส': '', 'วันที่': '', 'แพลตฟอร์ม': '', 'เลขคำสั่งซื้อ': '', 'โน๊ต': '', 'ผู้บันทึก': '' }]
+            : [
+                {
+                  'ลำดับ': '',
+                  'เลขที่เคส': '',
+                  'วันที่': '',
+                  'เวลาบันทึก': '',
+                  'แพลตฟอร์ม': '',
+                  'เลขคำสั่งซื้อ': '',
+                  'โน๊ต': '',
+                  'รูปภาพ 1': '',
+                  'รูปภาพ 2': '',
+                  'รูปภาพ 3': '',
+                  'ผู้บันทึก': '',
+                },
+              ]
         );
         ws['!cols'] = [
           { wch: 8 },
           { wch: 18 },
           { wch: 14 },
+          { wch: 12 },
           { wch: 14 },
           { wch: 24 },
           { wch: 44 },
+          { wch: 42 },
+          { wch: 42 },
+          { wch: 42 },
           { wch: 18 },
         ];
         return ws;
@@ -943,16 +1440,35 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         const ws = XLSX.utils.json_to_sheet(
           rows.length > 0
             ? rows
-            : [{ 'ลำดับ': '', 'เลขที่เคส': '', 'วันที่': '', 'แพลตฟอร์ม': '', 'เลขคำสั่งซื้อ': '', 'โน๊ต': '', 'สถานะการดำเนินการ': '', 'ผู้บันทึก': '' }]
+            : [
+                {
+                  'ลำดับ': '',
+                  'เลขที่เคส': '',
+                  'วันที่': '',
+                  'เวลาบันทึก': '',
+                  'แพลตฟอร์ม': '',
+                  'เลขคำสั่งซื้อ': '',
+                  'โน๊ต': '',
+                  'สถานะการดำเนินการ': '',
+                  'รูปภาพ 1': '',
+                  'รูปภาพ 2': '',
+                  'รูปภาพ 3': '',
+                  'ผู้บันทึก': '',
+                },
+              ]
         );
         ws['!cols'] = [
           { wch: 8 },
           { wch: 18 },
           { wch: 14 },
+          { wch: 12 },
           { wch: 14 },
           { wch: 24 },
           { wch: 42 },
           { wch: 18 },
+          { wch: 42 },
+          { wch: 42 },
+          { wch: 42 },
           { wch: 18 },
         ];
         return ws;
@@ -1032,6 +1548,17 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {canEdit && (
+              <button
+                type="button"
+                onClick={handleOpenCreateModal}
+                className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>เพิ่มเคสใหม่</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => void handleExportExcel()}
@@ -1073,6 +1600,55 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           >
             ลองโหลดใหม่
           </button>
+        </div>
+      )}
+
+      {/* 2b. Supabase image_urls Column Helper Banner */}
+      {missingImageColumnSql && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3.5 space-y-2">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2 text-xs text-amber-900">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">
+                  ฐานข้อมูล Supabase ยังไม่มีคอลัมน์เก็บรูปภาพเคส (<code className="font-mono">image_urls</code>)
+                </p>
+                <p className="text-amber-800 mt-0.5">
+                  รูปภาพถูกอัปโหลดขึ้น Google Drive เรียบร้อยแล้ว กรุณารันคำสั่ง SQL ด้านล่างใน Supabase SQL Editor 1 ครั้ง จากนั้นกดปุ่ม <strong>"ส่งใหม่"</strong> ที่รายการเคส
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMissingImageColumnSql(false)}
+              className="p-1 rounded-lg text-amber-600 hover:text-amber-900 hover:bg-amber-100 cursor-pointer shrink-0"
+              aria-label="ปิดการแจ้งเตือน"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="flex-1 min-w-[240px] px-3 py-2 rounded-xl bg-white border border-amber-200 font-mono text-[11px] text-slate-800 select-all overflow-x-auto">
+              {ONLINE_CUSTOMER_CASES_IMAGE_COLUMN_SQL}
+            </code>
+            <button
+              type="button"
+              onClick={() => void handleCopySqlHelper()}
+              className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {copiedSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedSql ? 'คัดลอกแล้ว' : 'คัดลอก SQL'}</span>
+            </button>
+            <a
+              href={CUSTOMER_CASE_PHOTO_FOLDER_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-2 rounded-xl border border-amber-300 bg-white hover:bg-amber-100/60 text-amber-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>เปิดโฟลเดอร์ Drive</span>
+            </a>
+          </div>
         </div>
       )}
 
@@ -1247,17 +1823,85 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 />
               </div>
 
-              {/* Primary Submit Button */}
-              <div className="sm:col-span-2 lg:w-auto shrink-0">
+              {/* Quick Photo Picker + Primary Submit Button */}
+              <div className="sm:col-span-2 lg:w-auto flex items-center gap-2 shrink-0">
+                <input
+                  ref={quickFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    handleSelectQuickPhotos(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={isQuickUploading || quickPendingPhotos.length >= MAX_CASE_PHOTOS}
+                  onClick={() => quickFileInputRef.current?.click()}
+                  className="h-10 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 tabular-nums"
+                  title="แนบรูปภาพประกอบเคส (สูงสุด 3 รูป)"
+                >
+                  <ImagePlus className="w-4 h-4 text-blue-600" />
+                  <span>
+                    แนบรูป ({quickPendingPhotos.length}/{MAX_CASE_PHOTOS})
+                  </span>
+                </button>
+
                 <button
                   type="submit"
-                  className="w-full lg:w-auto h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
+                  disabled={isQuickUploading}
+                  className="flex-1 lg:flex-none h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-70 whitespace-nowrap shrink-0 shadow-xs"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>บันทึกเคส</span>
+                  {isQuickUploading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{quickUploadStatus || 'กำลังอัปโหลด...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-4 h-4" />
+                      <span>บันทึกเคส</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>
+
+            {/* Quick-Add Selected Photo Previews */}
+            {quickPendingPhotos.length > 0 && (
+              <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                {quickPendingPhotos.map((photo, idx) => (
+                  <div
+                    key={photo.id}
+                    className="relative group w-12 h-12 rounded-xl overflow-hidden border border-blue-200 bg-white shrink-0"
+                  >
+                    <img
+                      src={photo.previewUrl}
+                      alt={`รูปแนบ ${idx + 1}`}
+                      className="w-full h-full object-cover"
+                    />
+                    <span className="absolute bottom-0.5 left-0.5 px-1 rounded bg-slate-900/70 text-[9px] font-mono text-white tabular-nums">
+                      {idx + 1}
+                    </span>
+                    {!isQuickUploading && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveQuickPhoto(photo.id)}
+                        className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-slate-900/75 hover:bg-rose-600 text-white flex items-center justify-center cursor-pointer transition-colors"
+                        title="นำรูปนี้ออก"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <div className="text-[11px] text-slate-600 font-mono tabular-nums">
+                  จัดเก็บลง Drive: <span className="text-slate-800 font-semibold">{(normalizeWorkDateIso(quickDate) || todayIso).slice(0, 7)} / {nextQuickCaseNumber}</span>
+                </div>
+              </div>
+            )}
           </form>
         )}
 
@@ -1399,15 +2043,16 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
-                <th className="py-2.5 px-3 whitespace-nowrap w-[164px]">เลขที่เคส</th>
-                <th className="py-2.5 px-3 whitespace-nowrap w-[108px]">วันที่</th>
-                <th className="py-2.5 px-3 whitespace-nowrap w-[104px]">แพลตฟอร์ม</th>
-                <th className="py-2.5 px-3 whitespace-nowrap w-[190px]">เลขคำสั่งซื้อ</th>
-                <th className="py-2.5 px-3 min-w-[220px]">โน๊ต</th>
+                <th className="py-2.5 px-3 whitespace-nowrap w-[160px]">เลขที่เคส</th>
+                <th className="py-2.5 px-3 whitespace-nowrap w-[116px]">วันที่ / เวลา</th>
+                <th className="py-2.5 px-3 whitespace-nowrap w-[98px]">แพลตฟอร์ม</th>
+                <th className="py-2.5 px-3 whitespace-nowrap w-[184px]">เลขคำสั่งซื้อ</th>
+                <th className="py-2.5 px-3 min-w-[200px]">โน๊ต</th>
+                <th className="py-2.5 px-3 whitespace-nowrap w-[138px]">รูปภาพ</th>
                 {isActionableTab && (
-                  <th className="py-2.5 px-3 whitespace-nowrap w-[176px]">สถานะการดำเนินการ</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap w-[172px]">สถานะการดำเนินการ</th>
                 )}
-                <th className="py-2.5 px-3 text-right whitespace-nowrap w-[166px]">จัดการ</th>
+                <th className="py-2.5 px-3 text-right whitespace-nowrap w-[162px]">จัดการ</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
@@ -1418,7 +2063,10 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                       <div className="h-3.5 w-28 bg-slate-100 rounded" />
                     </td>
                     <td className="py-3 px-3">
-                      <div className="h-3.5 w-20 bg-slate-100 rounded" />
+                      <div className="space-y-1">
+                        <div className="h-3.5 w-20 bg-slate-100 rounded" />
+                        <div className="h-2.5 w-12 bg-slate-100 rounded" />
+                      </div>
                     </td>
                     <td className="py-3 px-3">
                       <div className="h-3.5 w-16 bg-slate-100 rounded" />
@@ -1427,7 +2075,13 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                       <div className="h-3.5 w-32 bg-slate-100 rounded" />
                     </td>
                     <td className="py-3 px-3">
-                      <div className="h-3.5 w-48 bg-slate-100 rounded" />
+                      <div className="h-3.5 w-44 bg-slate-100 rounded" />
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="flex items-center gap-1.5">
+                        <div className="h-9 w-9 bg-slate-100 rounded-lg" />
+                        <div className="h-9 w-9 bg-slate-100 rounded-lg" />
+                      </div>
                     </td>
                     {isActionableTab && (
                       <td className="py-3 px-3">
@@ -1442,7 +2096,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               ) : filteredCases.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={isActionableTab ? 7 : 6}
+                    colSpan={isActionableTab ? 8 : 7}
                     className="py-12 px-6 text-center"
                   >
                     <p className="text-sm font-semibold text-slate-800">
@@ -1457,7 +2111,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                         ? 'ลองปรับช่วงวันที่ แพลตฟอร์ม หรือคำค้นหาใหม่'
                         : activeSubTab === 'daily'
                         ? 'กรอกข้อมูลในช่องเพิ่มเคสด่วนด้านบนแล้วกด Enter ได้ทันที'
-                        : 'เพิ่มเคสใหม่ได้ที่แท็บ "ปัญหารายวัน" แล้วกดส่งต่อเคสมายังหมวดหมู่นี้ได้ทันที'}
+                        : 'เพิ่มเคสใหม่ได้ที่ปุ่ม "+ เพิ่มเคสใหม่" ด้านบน หรือส่งต่อมาจากแท็บปัญหารายวัน'}
                     </p>
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                       {canEdit &&
@@ -1473,14 +2127,11 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                         ) : (
                           <button
                             type="button"
-                            onClick={() => {
-                              setActiveSubTab('daily');
-                              focusQuickAddInput();
-                            }}
+                            onClick={handleOpenCreateModal}
                             className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            <span>ไปที่แท็บปัญหารายวันเพื่อเพิ่มเคส</span>
+                            <span>เพิ่มเคสในหมวดหมู่นี้</span>
                           </button>
                         ))}
                       {!isAllDatesFilter && activeTabTotalCount > 0 && (
@@ -1510,6 +2161,8 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                   const isRowSyncing = rowSyncState === 'syncing';
                   const isRowFailed = rowSyncState === 'failed';
                   const isCopied = copiedId === item.id;
+                  const itemImages = normalizeCustomerCaseImageUrls(item.imageUrls);
+                  const recordedTimeText = formatThaiRecordedTime(item.createdAt);
                   return (
                     <tr
                       key={item.id}
@@ -1522,7 +2175,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                             {item.caseNumber || '-'}
                           </span>
                           {isRowSyncing && (
-                            <span title="กำลังบันทึกขึ้น Google Sheets">
+                            <span title="กำลังบันทึกข้อมูล">
                               <Loader2 className="w-3 h-3 animate-spin text-slate-400 shrink-0" />
                             </span>
                           )}
@@ -1531,7 +2184,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                               type="button"
                               onClick={() => handleRetrySync(item)}
                               className="px-1.5 py-0.5 rounded-md bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 text-[10.5px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                              title="ส่งขึ้น Google Sheets ไม่สำเร็จ คลิกเพื่อส่งใหม่"
+                              title="ส่งข้อมูลไม่สำเร็จ คลิกเพื่อส่งใหม่"
                             >
                               ส่งใหม่
                             </button>
@@ -1539,9 +2192,15 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                         </div>
                       </td>
 
-                      {/* 2. Date */}
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-700 tabular-nums font-mono text-[11.5px]">
-                        {formatThaiWorkDate(item.caseDate)}
+                      {/* 2. Date + Recorded Time (Clean unboxed tabular-nums) */}
+                      <td className="py-2.5 px-3 whitespace-nowrap tabular-nums">
+                        <div className="font-mono text-[11.5px] font-medium text-slate-800">
+                          {formatThaiWorkDate(item.caseDate)}
+                        </div>
+                        <div className="font-mono text-[10.5px] text-slate-400 mt-0.5 inline-flex items-center gap-1">
+                          <Clock className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                          <span>{recordedTimeText}</span>
+                        </div>
                       </td>
 
                       {/* 3. Platform (Clean unboxed typography) */}
@@ -1552,7 +2211,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                       {/* 4. Order Number + Quick Copy */}
                       <td className="py-2.5 px-3 whitespace-nowrap">
                         {item.orderNumber ? (
-                          <div className="inline-flex items-center gap-1.5 max-w-[180px]">
+                          <div className="inline-flex items-center gap-1.5 max-w-[176px]">
                             <span
                               className="font-mono text-[11.5px] text-slate-800 tabular-nums truncate"
                               title={item.orderNumber}
@@ -1578,7 +2237,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                       </td>
 
                       {/* 5. Note */}
-                      <td className="py-2.5 px-3 text-slate-700 max-w-[360px]">
+                      <td className="py-2.5 px-3 text-slate-700 max-w-[340px]">
                         <div className="whitespace-pre-line break-words leading-relaxed">
                           {item.note || <span className="text-slate-400">-</span>}
                         </div>
@@ -1589,7 +2248,42 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                         )}
                       </td>
 
-                      {/* 6. Action Status (Pending Fix & Complaint tabs — Inline Dropdown) */}
+                      {/* 6. Attached Photo Thumbnails (up to 3, click to zoom) */}
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        {itemImages.length > 0 ? (
+                          <div className="flex items-center gap-1.5">
+                            {itemImages.map((imgUrl, imgIdx) => (
+                              <button
+                                key={`${item.id}_img_${imgIdx}`}
+                                type="button"
+                                onClick={() =>
+                                  setLightboxState({
+                                    caseNumber: item.caseNumber,
+                                    caseDate: item.caseDate,
+                                    createdAt: item.createdAt,
+                                    platform: item.platform,
+                                    images: itemImages,
+                                    index: imgIdx,
+                                  })
+                                }
+                                className="w-9 h-9 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 hover:border-blue-500 hover:scale-105 transition-all cursor-pointer shrink-0 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                                title={`ดูรูปที่ ${imgIdx + 1} ของเคส ${item.caseNumber}`}
+                              >
+                                <CaseDriveImage
+                                  url={imgUrl}
+                                  width={160}
+                                  alt={`${item.caseNumber} รูปที่ ${imgIdx + 1}`}
+                                  className="w-full h-full object-cover"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-slate-300">-</span>
+                        )}
+                      </td>
+
+                      {/* 7. Action Status (Pending Fix & Complaint tabs — Inline Dropdown) */}
                       {isActionableTab && (
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           {canEdit ? (
@@ -1645,7 +2339,7 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                                 type="button"
                                 onClick={() => handleOpenEditModal(item)}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                                title="แก้ไขเคส"
+                                title="แก้ไขเคส / แนบรูปภาพ"
                               >
                                 <Edit2 className="w-3.5 h-3.5" />
                               </button>
@@ -1675,21 +2369,32 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
         </div>
       </div>
 
-      {/* 4. Edit Case Modal */}
-      {isFormModalOpen && editingCase && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden">
+      {/* 4. Add / Edit Case Modal */}
+      {isFormModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden my-auto">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
               <div>
-                <h2 className="text-sm font-bold text-slate-900">แก้ไขบันทึกเคสลูกค้า</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
-                  เลขที่เคส: <strong className="text-slate-800">{previewCaseNumber}</strong>
+                <h2 className="text-sm font-bold text-slate-900">
+                  {editingCase ? 'แก้ไขบันทึกเคสลูกค้า' : 'เพิ่มบันทึกเคสลูกค้าใหม่'}
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums flex flex-wrap items-center gap-x-2">
+                  <span>
+                    เลขที่เคส: <strong className="text-slate-800">{previewCaseNumber}</strong>
+                  </span>
+                  {editingCase && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>บันทึกเมื่อ {formatThaiRecordedTime(editingCase.createdAt)}</span>
+                    </>
+                  )}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setIsFormModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                disabled={isFormUploading}
+                onClick={handleCloseFormModal}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1814,19 +2519,172 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 />
               </div>
 
+              {/* Row 5: Photo Attachments (Max 3, Google Drive 2-level folders) */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-xs font-semibold text-slate-700 tabular-nums">
+                    รูปภาพแนบ ({formExistingImageUrls.length + formPendingPhotos.length}/{MAX_CASE_PHOTOS})
+                  </label>
+                  <span className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                    Drive: {(normalizeWorkDateIso(formDate) || todayIso).slice(0, 7)} / {previewCaseNumber}
+                  </span>
+                </div>
+
+                <input
+                  ref={formFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    handleSelectFormPhotos(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  {/* Existing Drive images */}
+                  {formExistingImageUrls.map((imgUrl, idx) => (
+                    <div
+                      key={`existing_${idx}_${imgUrl}`}
+                      className="relative aspect-[4/3] rounded-xl overflow-hidden border border-slate-200 bg-slate-50 group"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxState({
+                            caseNumber: previewCaseNumber,
+                            caseDate: formDate,
+                            createdAt: editingCase?.createdAt,
+                            platform: formPlatform,
+                            images: [
+                              ...formExistingImageUrls,
+                              ...formPendingPhotos.map((p) => p.previewUrl),
+                            ],
+                            index: idx,
+                          })
+                        }
+                        className="w-full h-full block cursor-pointer"
+                        title="คลิกเพื่อขยายดูรูป"
+                      >
+                        <CaseDriveImage
+                          url={imgUrl}
+                          width={400}
+                          alt={`${previewCaseNumber} รูปที่ ${idx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                      <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-slate-900/70 text-[10px] font-mono text-white tabular-nums">
+                        รูปที่ {idx + 1}
+                      </span>
+                      {!isFormUploading && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFormExistingPhoto(imgUrl)}
+                          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/75 hover:bg-rose-600 text-white flex items-center justify-center cursor-pointer transition-colors"
+                          title="นำออกจากรายการเคส (คงไฟล์เดิมไว้ใน Google Drive)"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+
+                  {/* Newly selected pending local images */}
+                  {formPendingPhotos.map((photo, idx) => {
+                    const slotIdx = formExistingImageUrls.length + idx;
+                    return (
+                      <div
+                        key={photo.id}
+                        className="relative aspect-[4/3] rounded-xl overflow-hidden border border-blue-300 bg-blue-50/40 group"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightboxState({
+                              caseNumber: previewCaseNumber,
+                              caseDate: formDate,
+                              createdAt: editingCase?.createdAt,
+                              platform: formPlatform,
+                              images: [
+                                ...formExistingImageUrls,
+                                ...formPendingPhotos.map((p) => p.previewUrl),
+                              ],
+                              index: slotIdx,
+                            })
+                          }
+                          className="w-full h-full block cursor-pointer"
+                          title="คลิกเพื่อดูตัวอย่างรูป"
+                        >
+                          <img
+                            src={photo.previewUrl}
+                            alt={`รูปใหม่ ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-blue-600/90 text-[10px] font-semibold text-white">
+                          รูปใหม่
+                        </span>
+                        {!isFormUploading && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveFormPendingPhoto(photo.id)}
+                            className="absolute top-1 right-1 w-5 h-5 rounded-full bg-slate-900/75 hover:bg-rose-600 text-white flex items-center justify-center cursor-pointer transition-colors"
+                            title="นำรูปนี้ออก"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Empty Add Photo Slots */}
+                  {Array.from({
+                    length: Math.max(
+                      0,
+                      MAX_CASE_PHOTOS - (formExistingImageUrls.length + formPendingPhotos.length)
+                    ),
+                  }).map((_, emptyIdx) => (
+                    <button
+                      key={`empty_slot_${emptyIdx}`}
+                      type="button"
+                      disabled={isFormUploading}
+                      onClick={() => formFileInputRef.current?.click()}
+                      className="aspect-[4/3] rounded-xl border border-dashed border-slate-300 hover:border-blue-500 hover:bg-blue-50/40 text-slate-500 hover:text-blue-700 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-40"
+                    >
+                      <ImagePlus className="w-4 h-4" />
+                      <span className="text-[11px] font-semibold">เพิ่มรูป</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1.5">
+                  อัปโหลดสูงสุด 3 รูป · กรณีนำรูปเดิมออกจากเคส ไฟล์ต้นฉบับจะยังคงเก็บไว้ใน Google Drive
+                </p>
+              </div>
+
               <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsFormModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                  disabled={isFormUploading}
+                  onClick={handleCloseFormModal}
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-40"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  disabled={isFormUploading}
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-70"
                 >
-                  <span>บันทึกการแก้ไข</span>
+                  {isFormUploading ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{formUploadStatus || 'กำลังอัปโหลดรูป...'}</span>
+                    </>
+                  ) : (
+                    <span>{editingCase ? 'บันทึกการแก้ไข' : 'บันทึกเคสใหม่'}</span>
+                  )}
                 </button>
               </div>
             </form>
@@ -1961,8 +2819,12 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               <p className="text-xs text-slate-600 leading-relaxed">
                 ต้องการลบเคส{' '}
                 <strong className="font-mono text-slate-900">{deletingCase.caseNumber}</strong>{' '}
-                ({deletingCase.platform} · {formatThaiWorkDate(deletingCase.caseDate)}) ออกจาก
-                Google Sheets ใช่หรือไม่?
+                ({deletingCase.platform} · {formatThaiWorkDate(deletingCase.caseDate)}) ออกจากระบบใช่หรือไม่?
+                {normalizeCustomerCaseImageUrls(deletingCase.imageUrls).length > 0 && (
+                  <span className="block text-[11px] text-slate-400 mt-1">
+                    หมายเหตุ: ไฟล์รูปภาพที่อัปโหลดไว้ใน Google Drive จะไม่ถูกลบ
+                  </span>
+                )}
               </p>
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button
@@ -1982,6 +2844,148 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 7. Fullscreen Image Lightbox Viewer */}
+      {lightboxState && lightboxState.images.length > 0 && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-950/90 flex flex-col p-3 sm:p-5"
+          onClick={() => setLightboxState(null)}
+        >
+          {/* Lightbox Header */}
+          <div
+            className="flex items-center justify-between gap-3 text-white pb-3 max-w-5xl w-full mx-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="min-w-0">
+              <div className="font-mono text-xs sm:text-sm font-bold tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span>{lightboxState.caseNumber}</span>
+                {lightboxState.platform && (
+                  <>
+                    <span className="text-slate-500">·</span>
+                    <span className="font-sans font-semibold text-slate-200">{lightboxState.platform}</span>
+                  </>
+                )}
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-300 font-normal">
+                  {formatThaiWorkDate(lightboxState.caseDate)}
+                  {lightboxState.createdAt ? ` · ${formatThaiRecordedTime(lightboxState.createdAt)}` : ''}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+                รูปที่ {lightboxState.index + 1} / {lightboxState.images.length}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {!lightboxState.images[lightboxState.index]?.startsWith('blob:') && (
+                <a
+                  href={getDriveOpenUrl(lightboxState.images[lightboxState.index])}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">เปิดใน Google Drive</span>
+                  <span className="sm:hidden">Drive</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setLightboxState(null)}
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                aria-label="ปิดหน้าต่างดูรูป"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Main Image Stage */}
+          <div
+            className="flex-1 min-h-0 relative flex items-center justify-center max-w-5xl w-full mx-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {lightboxState.images.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setLightboxState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          index: (prev.index - 1 + prev.images.length) % prev.images.length,
+                        }
+                      : prev
+                  )
+                }
+                className="absolute left-1 sm:left-3 z-10 w-10 h-10 rounded-full bg-slate-900/75 hover:bg-slate-800 border border-white/15 text-white flex items-center justify-center cursor-pointer transition-colors"
+                aria-label="รูปก่อนหน้า"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+            )}
+
+            <div className="max-h-full max-w-full flex items-center justify-center p-2">
+              <CaseDriveImage
+                url={lightboxState.images[lightboxState.index]}
+                width={1600}
+                alt={`${lightboxState.caseNumber} รูปที่ ${lightboxState.index + 1}`}
+                className="max-h-[75vh] max-w-full object-contain rounded-xl shadow-2xl bg-slate-900"
+              />
+            </div>
+
+            {lightboxState.images.length > 1 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setLightboxState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          index: (prev.index + 1) % prev.images.length,
+                        }
+                      : prev
+                  )
+                }
+                className="absolute right-1 sm:right-3 z-10 w-10 h-10 rounded-full bg-slate-900/75 hover:bg-slate-800 border border-white/15 text-white flex items-center justify-center cursor-pointer transition-colors"
+                aria-label="รูปถัดไป"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+
+          {/* Bottom Thumbnail Strip */}
+          {lightboxState.images.length > 1 && (
+            <div
+              className="pt-3 flex items-center justify-center gap-2 max-w-5xl w-full mx-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {lightboxState.images.map((imgUrl, idx) => (
+                <button
+                  key={`lb_thumb_${idx}`}
+                  type="button"
+                  onClick={() =>
+                    setLightboxState((prev) => (prev ? { ...prev, index: idx } : prev))
+                  }
+                  className={`w-14 h-14 rounded-xl overflow-hidden border-2 transition-all cursor-pointer shrink-0 ${
+                    idx === lightboxState.index
+                      ? 'border-blue-400 scale-105'
+                      : 'border-white/20 opacity-60 hover:opacity-100'
+                  }`}
+                >
+                  <CaseDriveImage
+                    url={imgUrl}
+                    width={160}
+                    alt={`ตัวอย่างรูปที่ ${idx + 1}`}
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
