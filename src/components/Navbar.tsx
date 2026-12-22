@@ -651,21 +651,21 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         className={`${
           isSidebarCollapsed
             ? 'w-10 h-10 mx-auto justify-center p-0'
-            : 'w-full justify-between px-3 py-2.5'
-        } flex items-center rounded-xl text-[13px] transition-all duration-150 cursor-pointer group relative ${
+            : 'w-full justify-between px-3 py-2'
+        } flex items-center rounded-[10px] text-[13px] transition-all duration-150 cursor-pointer group relative ${
           isActive
-            ? 'bg-[#1D5297] text-white font-semibold shadow-sm shadow-black/25 ring-1 ring-[#C98A2E]/60'
+            ? 'bg-white/[0.14] text-white font-semibold shadow-2xs ring-1 ring-white/15'
             : 'text-blue-100/75 hover:text-white hover:bg-white/[0.08] font-medium'
         }`}
       >
         {isActive && !isSidebarCollapsed && (
-          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r-full bg-[#C98A2E]" />
+          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-[#C98A2E]" />
         )}
-        <div className={`flex items-center ${isSidebarCollapsed ? 'justify-center' : 'gap-3 min-w-0'}`}>
+        <div className={`flex items-center ${isSidebarCollapsed ? 'justify-center' : 'gap-2.5 min-w-0'}`}>
           <div className="relative flex items-center justify-center shrink-0">
             <Icon
-              className={`w-[18px] h-[18px] transition-colors ${
-                isActive ? 'text-white' : 'text-blue-200/70 group-hover:text-white'
+              className={`w-[17px] h-[17px] transition-colors ${
+                isActive ? 'text-[#E6B86A]' : 'text-blue-200/70 group-hover:text-white'
               }`}
             />
             {isSidebarCollapsed && item.badgeCount !== undefined && item.badgeCount > 0 && (
@@ -712,17 +712,17 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       <button
         key={item.key}
         onClick={handleClick}
-        className={`relative w-full min-h-[42px] flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-[13px] transition-colors cursor-pointer ${
+        className={`relative w-full min-h-[42px] flex items-center justify-between gap-3 px-3 py-2 rounded-[10px] text-[13px] transition-colors cursor-pointer ${
           isActive
-            ? 'bg-[#1D5297] text-white font-semibold ring-1 ring-[#C98A2E]/60'
+            ? 'bg-white/[0.14] text-white font-semibold ring-1 ring-white/15'
             : 'text-blue-100/85 hover:text-white hover:bg-white/[0.08] font-medium'
         }`}
       >
         {isActive && (
-          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-5 rounded-r-full bg-[#C98A2E]" />
+          <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-r-full bg-[#C98A2E]" />
         )}
         <div className="flex items-center gap-2.5 min-w-0">
-          <Icon className={`w-[17px] h-[17px] shrink-0 ${isActive ? 'text-white' : 'text-blue-200/75'}`} />
+          <Icon className={`w-[17px] h-[17px] shrink-0 ${isActive ? 'text-[#E6B86A]' : 'text-blue-200/75'}`} />
           <span className="whitespace-nowrap">{item.label}</span>
         </div>
         {item.countText && (
@@ -806,8 +806,8 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
                 className={`${
                   isSidebarCollapsed
                     ? 'w-10 h-10 p-0 rounded-xl'
-                    : 'w-full py-2.5 px-3.5 rounded-xl gap-2'
-                } flex items-center justify-center bg-white hover:bg-[#FAF9F6] active:scale-[0.98] text-[#12376A] font-semibold text-[13px] transition-all cursor-pointer shadow-xs ${
+                    : 'w-full py-2.5 px-3.5 rounded-[10px] gap-2'
+                } flex items-center justify-center bg-white hover:bg-[#F8FAFC] active:scale-[0.98] text-[#12376A] font-semibold text-[13px] transition-all cursor-pointer shadow-[0_1px_2px_rgba(0,0,0,0.18)] ${
                   activeTab === 'new_order' ? 'ring-2 ring-[#C98A2E] ring-offset-2 ring-offset-[#12376A]' : ''
                 }`}
               >
@@ -1006,7 +1006,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
                   setIsMobileMenuOpen(false);
                 }}
                 tabIndex={isMobileMenuOpen ? 0 : -1}
-                className="w-full py-2.5 px-3.5 rounded-xl bg-white hover:bg-[#FAF9F6] text-[#12376A] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="w-full py-2.5 px-3.5 rounded-[10px] bg-white hover:bg-[#F8FAFC] text-[#12376A] font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs"
               >
                 <Plus className="w-4 h-4 text-[#1D5297]" />
                 <span data-keep-light="true" className="text-[#12376A]">ลงออเดอร์ใหม่</span>

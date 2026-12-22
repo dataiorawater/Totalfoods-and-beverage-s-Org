@@ -6582,38 +6582,43 @@ export default function App() {
         isFullViewportMapTab || isFullViewportChatTab
           ? 'h-[100dvh] overflow-hidden pb-0'
           : 'min-h-[100dvh] pb-0 overflow-x-clip'
-      } w-full max-w-full bg-[#F7F6F2] text-[#0F2747] font-sans flex flex-col lg:flex-row selection:bg-[#1D5297] selection:text-white`}
+      } w-full max-w-full bg-[#F6F8FB] text-[#0F2747] font-sans flex flex-col lg:flex-row selection:bg-[#1D5297] selection:text-white`}
     >
       {/* Toast Notification Alert */}
       {toast && (
         <div
           id="app-toast-banner"
-          className="fixed top-3 inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-[4020] sm:max-w-sm sm:w-full bg-white rounded-2xl shadow-xl border border-slate-200/80 p-3.5 sm:p-4 animate-in slide-in-from-top-3 flex items-start gap-3"
+          className="fixed top-3 inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-[4020] sm:max-w-sm sm:w-full bg-white rounded-xl shadow-[0_4px_20px_-4px_rgba(15,39,71,0.16)] border border-slate-200/90 p-3.5 animate-in slide-in-from-top-3 flex items-start gap-3"
         >
           <div
-            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+            className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border ${
               toast.type === 'success'
-                ? 'bg-blue-100 text-blue-700'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
                 : toast.type === 'error'
-                ? 'bg-rose-100 text-rose-700'
-                : 'bg-blue-100 text-blue-700'
+                ? 'bg-rose-50 text-rose-700 border-rose-200/80'
+                : 'bg-blue-50 text-blue-700 border-blue-200/80'
             }`}
           >
             {toast.type === 'success' ? (
-              <CheckCircle2 className="w-5 h-5" />
+              <CheckCircle2 className="w-4 h-4" />
             ) : toast.type === 'error' ? (
-              <AlertCircle className="w-5 h-5" />
+              <AlertCircle className="w-4 h-4" />
             ) : (
-              <CheckCircle2 className="w-5 h-5" />
+              <CheckCircle2 className="w-4 h-4" />
             )}
           </div>
-          <div className="flex-1">
-            <h4 className="text-xs font-bold text-slate-900">{toast.title}</h4>
-            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{toast.message}</p>
+          <div className="flex-1 min-w-0">
+            <h4 className="text-xs font-semibold text-slate-900 leading-snug break-words">
+              {toast.title}
+            </h4>
+            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed break-words">
+              {toast.message}
+            </p>
           </div>
           <button
             onClick={() => setToast(null)}
-            className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+            aria-label="ปิดการแจ้งเตือน"
+            className="text-slate-400 hover:text-slate-600 hover:bg-slate-100 p-1 rounded-lg transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -6703,7 +6708,7 @@ export default function App() {
                 isDarkMode
                   ? 'bg-[#0A1A32] border-[#1B3152]'
                   : 'bg-[#12376A] border-[#0C2952]'
-              } border-b px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 items-center justify-between gap-2 w-full max-w-full shrink-0 transition-colors duration-200`}
+              } border-b px-3.5 sm:px-6 lg:px-7 h-14 sm:h-[58px] items-center justify-between gap-2 w-full max-w-full shrink-0 shadow-[0_1px_2px_rgba(15,39,71,0.12)] transition-colors duration-200`}
             >
               <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                 {/* Mobile Brand Mark — full-bleed inside rounded square frame */}
@@ -6716,7 +6721,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <h1 className="font-bold text-[15px] sm:text-base text-white tracking-tight truncate">
+                <h1 className="font-semibold text-[15px] sm:text-[16px] text-white tracking-[-0.015em] truncate">
                   {headerTitle}
                 </h1>
               </div>
@@ -6773,11 +6778,11 @@ export default function App() {
                     <span className="text-[13px] font-semibold text-white leading-tight truncate max-w-[160px]">
                       {currentUser.name}
                     </span>
-                    <span className="text-[11px] text-slate-400 leading-tight truncate max-w-[160px]">
+                    <span className="text-[11px] text-blue-200/75 leading-tight truncate max-w-[160px]">
                       {currentUser.position?.trim() || getRoleShortLabel(currentUser.role)}
                     </span>
                   </div>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <ChevronDown className="w-3.5 h-3.5 text-blue-200/70 shrink-0" />
                 </button>
               </div>
             </header>
