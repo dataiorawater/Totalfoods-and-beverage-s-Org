@@ -221,6 +221,14 @@ import { Navbar } from './components/Navbar';
 import { TotalEmblem } from './components/TotalLogo';
 import { LoginScreen } from './components/LoginScreen';
 import { ConfirmModal } from './components/ConfirmModal';
+import {
+  SaveSuccessModal,
+  SaveSuccessPopupPayload,
+  SAVE_SUCCESS_EVENT_NAME,
+  dispatchCloseGlobalPopups,
+  formatThaiSaveTimestamp,
+  shouldTriggerSaveSuccessPopup,
+} from './components/SaveSuccessModal';
 import { UserAvatar } from './components/UserAvatar';
 import { NotificationBellPanel } from './components/NotificationBellPanel';
 import { useRealtimeNotifications } from './hooks/useRealtimeNotifications';
@@ -1126,6 +1134,18 @@ export default function App() {
       if (!canAccessTab(currentUser, resolvedTab, roleList)) {
         return;
       }
+      // Auto-close all open global popups when navigating via Sidebar
+      setIsNewCustomerOpen(false);
+      setIsNewOrderOpen(false);
+      setEditingOrder(null);
+      setPreselectedCustomerForOrder(null);
+      setSelectedOrderForDetail(null);
+      setIsRoleSwitcherOpen(false);
+      setConfirmDialog((prev) => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+      setSavedCustomerSuccessPopup(null);
+      setSaveSuccessPopup(null);
+      dispatchCloseGlobalPopups();
+
       if (resolvedTab === 'checkin') {
         setCheckInEntryCount((prev) => prev + 1);
       }
@@ -1220,6 +1240,25 @@ export default function App() {
     customer: Customer;
     isEdit: boolean;
   } | null>(null);
+  const savedCustomerSuccessPopupRef = useRef(savedCustomerSuccessPopup);
+  useEffect(() => {
+    savedCustomerSuccessPopupRef.current = savedCustomerSuccessPopup;
+  }, [savedCustomerSuccessPopup]);
+
+  const [saveSuccessPopup, setSaveSuccessPopup] = useState<SaveSuccessPopupPayload | null>(null);
+  useEffect(() => {
+    const handleSaveSuccessEvent = (e: Event) => {
+      const custom = e as CustomEvent<SaveSuccessPopupPayload>;
+      if (!custom.detail || savedCustomerSuccessPopupRef.current) return;
+      setSaveSuccessPopup({
+        title: custom.detail.title || 'บันทึกข้อมูลสำเร็จ',
+        message: custom.detail.message || '',
+        savedAt: custom.detail.savedAt || formatThaiSaveTimestamp(),
+      });
+    };
+    window.addEventListener(SAVE_SUCCESS_EVENT_NAME, handleSaveSuccessEvent);
+    return () => window.removeEventListener(SAVE_SUCCESS_EVENT_NAME, handleSaveSuccessEvent);
+  }, []);
 
   // Confirmation dialog
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -1250,12 +1289,24 @@ export default function App() {
     setTimeout(() => {
       setToast((prev) => (prev?.id === id ? null : prev));
     }, 5000);
+
+    if (
+      type === 'success' &&
+      !savedCustomerSuccessPopupRef.current &&
+      shouldTriggerSaveSuccessPopup(title, message)
+    ) {
+      setSaveSuccessPopup({
+        title: title?.trim() || 'บันทึกข้อมูลสำเร็จ',
+        message: message?.trim() || '',
+        savedAt: formatThaiSaveTimestamp(),
+      });
+    }
   }, []);
 
   const showToastFromMessage = useCallback(
     (message: string, type: 'success' | 'error' | 'info' = 'info') => {
       const title =
-        type === 'success' ? 'ดำเนินการสำเร็จ' : type === 'error' ? 'เกิดข้อผิดพลาด' : 'แจ้งเตือน';
+        type === 'success' ? 'บันทึกข้อมูลสำเร็จ' : type === 'error' ? 'เกิดข้อผิดพลาด' : 'แจ้งเตือน';
       showToast(type, title, message);
     },
     [showToast]
@@ -7241,14 +7292,16 @@ export default function App() {
 
       {isNewOrderOpen && (
         <div
-          className="fixed inset-0 z-[55] bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto p-2 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[55] bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center overflow-y-auto p-3 sm:p-6"
           onClick={() => {
             setIsNewOrderOpen(false);
             setEditingOrder(null);
             setPreselectedCustomerForOrder(null);
           }}
         >
-          <div className="my-2 sm:my-4" onClick={(e) => e.stopPropagation()}>
+          <div className="w-full max-w-5xl my-auto" onClick={(e) => e.stopPropagation()}>
             <OrderFormModal
               isOpen={isNewOrderOpen}
               currentUser={currentUser}
@@ -7365,15 +7418,27 @@ export default function App() {
         />
       )}
 
+      {saveSuccessPopup && !savedCustomerSuccessPopup && (
+        <SaveSuccessModal
+          isOpen={Boolean(saveSuccessPopup)}
+          title={saveSuccessPopup.title}
+          message={saveSuccessPopup.message}
+          savedAt={saveSuccessPopup.savedAt}
+          onClose={() => setSaveSuccessPopup(null)}
+        />
+      )}
+
       {/* Popup ยืนยันการบันทึกข้อมูลลูกค้าสำเร็จ + ชวนเช็คอินร้านนี้ทันที */}
       {savedCustomerSuccessPopup && (
         <div
-          className="fixed inset-0 z-[65] bg-slate-900/65 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[1510] bg-slate-900/65 backdrop-blur-[2px] flex items-center justify-center p-4"
           onClick={() => setSavedCustomerSuccessPopup(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl max-w-sm w-full shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+            className="bg-white rounded-2xl w-fit min-w-[min(100%,300px)] max-w-[min(100%,440px)] shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
           >
             <div className="relative p-5 sm:p-6 text-center">
               <button
@@ -7389,10 +7454,14 @@ export default function App() {
                 <CheckCircle2 className="w-8 h-8" />
               </div>
 
-              <h3 className="text-lg font-extrabold text-slate-900">
+              <p className="text-[11px] font-bold tracking-wide text-emerald-700 uppercase">
+                ยืนยันสถานะการทำรายการ
+              </p>
+
+              <h3 className="mt-0.5 text-lg font-extrabold text-slate-900 leading-snug break-words">
                 {savedCustomerSuccessPopup.isEdit ? 'อัปเดตข้อมูลสำเร็จ!' : 'บันทึกข้อมูลสำเร็จ!'}
               </h3>
-              <p className="text-xs text-slate-500 mt-1">
+              <p className="text-xs text-slate-500 mt-1 leading-relaxed break-words">
                 บันทึกข้อมูลร้านค้าลงฐานข้อมูลเรียบร้อยแล้ว
               </p>
 
@@ -7411,11 +7480,11 @@ export default function App() {
                   </div>
                 )}
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-bold text-slate-900 truncate">
+                  <p className="text-sm font-bold text-slate-900 leading-snug break-words">
                     {savedCustomerSuccessPopup.customer.name}
                   </p>
                   {savedCustomerSuccessPopup.customer.phone && (
-                    <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5 truncate">
+                    <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5 break-all">
                       <Phone className="w-3 h-3 shrink-0 text-slate-400" />
                       <span>{savedCustomerSuccessPopup.customer.phone}</span>
                     </p>
@@ -7425,16 +7494,16 @@ export default function App() {
 
               {/* Prompt Question */}
               <div className="mt-4 p-3.5 rounded-xl bg-emerald-50/80 border border-emerald-200/80">
-                <p className="text-sm font-bold text-emerald-900">
+                <p className="text-sm font-bold text-emerald-900 leading-snug break-words">
                   ต้องการเช็คอินร้านนี้เลยไหม?
                 </p>
-                <p className="text-[11px] text-emerald-700 mt-0.5">
+                <p className="text-[11px] text-emerald-700 mt-0.5 leading-relaxed break-words">
                   กดปุ่มด้านล่างเพื่อเข้าหน้าเช็คอินร้านนี้ได้ทันที
                 </p>
               </div>
 
               {/* Action Buttons */}
-              <div className="mt-5 flex flex-col sm:flex-row gap-2.5">
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -7443,7 +7512,7 @@ export default function App() {
                     setPreselectedCustomerForCheckIn(targetCustomer);
                     handleSelectTab('checkin');
                   }}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-sm font-bold shadow-sm transition-all cursor-pointer"
+                  className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-sm font-bold shadow-sm transition-all cursor-pointer whitespace-nowrap"
                 >
                   <MapPin className="w-4 h-4 shrink-0" />
                   <span>เช็คอินร้านนี้เลย</span>
@@ -7451,7 +7520,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setSavedCustomerSuccessPopup(null)}
-                  className="sm:w-28 inline-flex items-center justify-center px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-[0.98] text-slate-700 text-sm font-semibold transition-all cursor-pointer"
+                  className="min-w-[104px] inline-flex items-center justify-center px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-[0.98] text-slate-700 text-sm font-semibold transition-all cursor-pointer whitespace-nowrap"
                 >
                   ไว้ทีหลัง
                 </button>

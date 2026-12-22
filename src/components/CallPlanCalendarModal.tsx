@@ -5,6 +5,7 @@ import {
   isOwnerInUserScope,
   isUserInTeam,
 } from '../services/permissions';
+import { dispatchSaveSuccessPopup } from './SaveSuccessModal';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -513,7 +514,9 @@ export const CallPlanCalendarModal: React.FC<CallPlanCalendarModalProps> = ({
           ? `ตั้งค่าสายสำหรับเซลล์: ${effectiveSelectedSales}`
           : undefined),
     });
-    showToast(`บันทึกแผนวิ่งสายวันที่ ${formatThaiDate(editingDateStr, { shortMonth: true })} เรียบร้อย!`);
+    const savedMsg = `บันทึกแผนวิ่งสายวันที่ ${formatThaiDate(editingDateStr, { shortMonth: true })} เรียบร้อย!`;
+    showToast(savedMsg);
+    dispatchSaveSuccessPopup('บันทึกแผนวิ่งสายสำเร็จ', savedMsg);
     setEditingDateStr(null);
   };
 

@@ -402,44 +402,46 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   return (
     <div
       id="order-detail-modal-overlay"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/70 gpu-layer overflow-y-auto animate-in fade-in duration-150"
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/70 backdrop-blur-[1px] gpu-layer overflow-y-auto animate-in fade-in duration-150"
       onClick={onClose}
     >
       <div
         id="order-detail-card"
-        className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-100 overflow-hidden flex flex-col my-auto max-h-[92vh]"
+        className="w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-100 overflow-hidden flex flex-col my-auto max-h-[calc(100dvh-2rem)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
-          <div className="flex items-center gap-3">
-            <div>
+        <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight break-words">
                   {order.orderNumber}
                 </h2>
                 {order.requireTaxInvoice && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 shadow-2xs">
-                    <Receipt className="w-3.5 h-3.5 text-indigo-600" />
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 shadow-2xs whitespace-nowrap">
+                    <Receipt className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                     <span>ออกใบกำกับภาษี</span>
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5 break-words">
                 ลงออเดอร์เมื่อ: {formatThaiDateTimeFull(order.createdAt)}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             {onEditOrder && canEditOrderPerm && isEditable && (
               <button
                 id="btn-edit-order-detail-header"
                 type="button"
                 onClick={() => onEditOrder(order)}
                 title="แก้ไขออเดอร์"
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95 whitespace-nowrap"
               >
-                <Pencil className="w-3.5 h-3.5" />
+                <Pencil className="w-3.5 h-3.5 shrink-0" />
                 <span>แก้ไขออเดอร์</span>
               </button>
             )}

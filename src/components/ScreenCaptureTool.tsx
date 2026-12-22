@@ -27,6 +27,7 @@ import {
   shareImageDataUrl,
   supportsNativeDisplayCapture,
 } from '../utils/screenCapture';
+import { CLOSE_GLOBAL_POPUPS_EVENT_NAME } from './SaveSuccessModal';
 
 const FAB_POS_STORAGE_KEY = 'iora_screen_capture_fab_pos_v1';
 const FAB_VISIBLE_STORAGE_KEY = 'iora_screen_capture_fab_visible_v1';
@@ -575,13 +576,19 @@ export const ScreenCaptureWidget: React.FC<ScreenCaptureWidgetProps> = ({
     }
   };
 
-  const handleCloseModal = () => {
+  const handleCloseModal = useCallback(() => {
     setCurrentDataUrl(null);
     setOriginalDataUrl(null);
     setHistoryStack([]);
     setActiveTool('none');
     setCropRect(null);
-  };
+  }, []);
+
+  useEffect(() => {
+    const handleGlobalClose = () => handleCloseModal();
+    window.addEventListener(CLOSE_GLOBAL_POPUPS_EVENT_NAME, handleGlobalClose);
+    return () => window.removeEventListener(CLOSE_GLOBAL_POPUPS_EVENT_NAME, handleGlobalClose);
+  }, [handleCloseModal]);
 
   const handleRecapture = (mode: ScreenCaptureMode | 'display') => {
     handleCloseModal();
@@ -596,6 +603,7 @@ export const ScreenCaptureWidget: React.FC<ScreenCaptureWidgetProps> = ({
       {showFlash && (
         <div
           data-screenshot-ignore="true"
+          data-allow-fullscreen-flash="true"
           className="fixed inset-0 z-[3700] bg-white/80 pointer-events-none transition-opacity duration-100"
         />
       )}
@@ -655,13 +663,15 @@ export const ScreenCaptureWidget: React.FC<ScreenCaptureWidgetProps> = ({
       {/* Screenshot Preview, Crop & Annotate Modal */}
       {currentDataUrl && (
         <div
+          role="dialog"
+          aria-modal="true"
           data-screenshot-ignore="true"
-          className="fixed inset-0 z-[3650] bg-slate-950/80 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-5"
+          className="fixed inset-0 z-[3650] bg-slate-950/80 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-5"
           onClick={handleCloseModal}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden"
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-fit min-w-[min(100%,340px)] max-w-[min(100%,56rem)] max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden"
           >
             {/* Modal Header */}
             <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
@@ -670,10 +680,10 @@ export const ScreenCaptureWidget: React.FC<ScreenCaptureWidgetProps> = ({
                   <Camera className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-slate-900 truncate">
+                  <h2 className="text-sm font-bold text-slate-900 leading-snug break-words">
                     ภาพหน้าจอที่แคปได้ — {displayPageTitle}
                   </h2>
-                  <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  <p className="text-[11px] text-slate-500 font-mono tabular-nums break-words">
                     {imageDims.width > 0 ? `${imageDims.width} × ${imageDims.height} px` : 'PNG'}
                     {activeTool === 'crop' && ' · ลากคลุมพื้นที่ที่ต้องการครอบตัด'}
                     {activeTool === 'draw' && ' · ลากนิ้วหรือเมาส์เพื่อวาดเน้นสีแดง'}

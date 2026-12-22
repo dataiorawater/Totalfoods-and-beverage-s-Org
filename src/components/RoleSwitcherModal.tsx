@@ -290,20 +290,22 @@ export const RoleSwitcherModal: React.FC<RoleSwitcherModalProps> = ({
   return (
     <div
       id="role-switcher-overlay"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 gpu-layer animate-in fade-in duration-150"
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-[1px] gpu-layer animate-in fade-in duration-150"
       onClick={() => {
         if (!isBusy) onClose();
       }}
     >
       <div
         id="role-switcher-card"
-        className="w-full max-w-lg bg-[#FFFFFF] rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]"
+        className="w-full max-w-lg bg-[#FFFFFF] rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[calc(100dvh-2rem)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200/80 flex items-center justify-between bg-[#F1F5F9]">
-          <h3 className="text-base sm:text-[17px] font-bold text-[#0F172A] flex items-center gap-2">
-            <UserIcon className="w-5 h-5 text-[#2563EB]" />
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200/80 flex items-center justify-between gap-2 bg-[#F1F5F9] shrink-0">
+          <h3 className="text-base sm:text-[17px] font-bold text-[#0F172A] flex items-center gap-2 min-w-0 leading-snug break-words">
+            <UserIcon className="w-5 h-5 text-[#2563EB] shrink-0" />
             <span>โปรไฟล์และบัญชีผู้ใช้งาน</span>
           </h3>
           <button

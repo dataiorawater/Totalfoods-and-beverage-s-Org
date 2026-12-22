@@ -2371,11 +2371,15 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
 
       {/* 4. Add / Edit Case Modal */}
       {isFormModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden my-auto">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 leading-snug break-words">
                   {editingCase ? 'แก้ไขบันทึกเคสลูกค้า' : 'เพิ่มบันทึกเคสลูกค้าใหม่'}
                 </h2>
                 <p className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums flex flex-wrap items-center gap-x-2">
@@ -2394,13 +2398,13 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 type="button"
                 disabled={isFormUploading}
                 onClick={handleCloseFormModal}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40 shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmitForm} className="p-5 space-y-4">
+            <form onSubmit={handleSubmitForm} className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               {/* Tab Category Toggle inside Form */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -2694,25 +2698,31 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
 
       {/* 5. Move / Forward Case Between Tabs Modal */}
       {movingCase && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">ส่งต่อ / ย้ายหมวดหมู่เคส</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-fit min-w-[min(100%,320px)] max-w-[min(100%,460px)] max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 leading-snug break-words">
+                  ส่งต่อ / ย้ายหมวดหมู่เคส
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5 break-words">
                   จากแท็บ <strong className="text-slate-700">{CASE_TAB_LABELS[movingCase.tabType]}</strong>
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setMovingCase(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               <div className="text-xs text-slate-600 space-y-1 bg-slate-50 border border-slate-200 rounded-xl p-3">
                 <div className="font-mono font-bold text-slate-900 tabular-nums">
                   {movingCase.caseNumber} · {formatThaiWorkDate(movingCase.caseDate)} · {movingCase.platform}
@@ -2785,18 +2795,18 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                 />
               </div>
 
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setMovingCase(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="button"
                   onClick={handleConfirmMoveCase}
-                  className={`px-4 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                  className={`px-4 py-2 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                     moveTargetTab === 'complaint'
                       ? 'bg-rose-600 hover:bg-rose-700'
                       : 'bg-blue-600 hover:bg-blue-700'
@@ -2812,11 +2822,17 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
 
       {/* 6. Delete Confirmation Modal */}
       {deletingCase && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm overflow-hidden">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-fit min-w-[min(100%,300px)] max-w-[min(100%,420px)] max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="p-5 space-y-3">
-              <h2 className="text-sm font-bold text-slate-900">ยืนยันการลบเคสลูกค้า</h2>
-              <p className="text-xs text-slate-600 leading-relaxed">
+              <h2 className="text-sm font-bold text-slate-900 leading-snug break-words">
+                ยืนยันการลบเคสลูกค้า
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed break-words">
                 ต้องการลบเคส{' '}
                 <strong className="font-mono text-slate-900">{deletingCase.caseNumber}</strong>{' '}
                 ({deletingCase.platform} · {formatThaiWorkDate(deletingCase.caseDate)}) ออกจากระบบใช่หรือไม่?
@@ -2826,18 +2842,18 @@ export const OnlineCustomerCasesView: React.FC<OnlineCustomerCasesViewProps> = (
                   </span>
                 )}
               </p>
-              <div className="pt-2 flex items-center justify-end gap-2">
+              <div className="pt-2 flex flex-wrap items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setDeletingCase(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="button"
                   onClick={handleConfirmDelete}
-                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <span>ลบเคสนี้</span>
                 </button>

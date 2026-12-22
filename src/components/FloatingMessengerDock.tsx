@@ -671,6 +671,7 @@ export const FloatingMessengerDock: React.FC<FloatingMessengerDockProps> = ({
       {activeMobileOpenRoomId && (
         <div className="sm:hidden">
           <div
+            data-backdrop-only="true"
             className="fixed inset-0 z-[3505] bg-slate-900/45 backdrop-blur-[1px]"
             onClick={() => minimizeFloatingDm(activeMobileOpenRoomId)}
           />

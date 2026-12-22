@@ -746,7 +746,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           isDarkMode
             ? 'bg-[#0A1A32] border-[#1B3152]'
             : 'bg-[#12376A] border-[#0C2952]'
-        } text-slate-200 border-r flex-col shrink-0 z-40 select-none transition-[width,background-color] duration-200 ease-in-out`}
+        } text-slate-200 border-r flex-col shrink-0 z-[4000] select-none transition-[width,background-color] duration-200 ease-in-out`}
       >
         {/* Collapse / Expand Toggle */}
         <button
@@ -756,7 +756,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
           title={isSidebarCollapsed ? 'แสดงแถบเมนูเต็ม' : 'ย่อแถบเมนู'}
           aria-label={isSidebarCollapsed ? 'แสดงแถบเมนูเต็ม' : 'ย่อแถบเมนู'}
           aria-expanded={!isSidebarCollapsed}
-          className="absolute -right-3 top-7 z-[41] w-6 h-6 rounded-full bg-[#12376A] border border-[#C98A2E]/60 shadow-sm text-blue-100 hover:text-white hover:bg-[#C98A2E] hover:border-[#C98A2E] active:scale-95 flex items-center justify-center transition-all cursor-pointer"
+          className="absolute -right-3 top-7 z-[4001] w-6 h-6 rounded-full bg-[#12376A] border border-[#C98A2E]/60 shadow-sm text-blue-100 hover:text-white hover:bg-[#C98A2E] hover:border-[#C98A2E] active:scale-95 flex items-center justify-center transition-all cursor-pointer"
         >
           {isSidebarCollapsed ? (
             <ChevronRight className="w-3.5 h-3.5" />

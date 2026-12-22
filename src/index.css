@@ -525,24 +525,78 @@ main > * {
   -webkit-overflow-scrolling: touch;
 }
 
-/* Desktop Popup Containment: Popups & Overlays Stay Inside Workspace Area and Never Overlap Sidebar */
-@media (min-width: 1024px) {
-  html[data-app-logged-in="true"] .fixed.inset-0:not([data-fullscreen-overlay="true"]):not([data-mobile-sidebar="true"]) {
-    left: var(--app-sidebar-width, 240px) !important;
-    right: 0 !important;
-    width: calc(100vw - var(--app-sidebar-width, 240px)) !important;
-    transition: left 200ms ease-in-out, width 200ms ease-in-out;
+/* ============================================================================
+   Standardized Popup / Modal Containment (Desktop + Mobile)
+   - Desktop (>=1024px): Centered strictly inside the workspace right of Sidebar
+     so Sidebar and its collapse toggle remain uncovered and clickable.
+   - Mobile (<1024px): Centered vertically & horizontally (no bottom-sheet sticking).
+   - Content-fit & Overflow safety: No text/button truncation or horizontal overflow.
+   - Scoped to @media screen so print layouts remain unaffected.
+   ============================================================================ */
+@media screen {
+  /* Safe centering & overflow protection across all logged-in modal overlays */
+  html[data-app-logged-in="true"] .fixed.inset-0:not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) {
+    box-sizing: border-box;
   }
 
-  html[data-app-logged-in="true"] .fixed.inset-0:not([data-fullscreen-overlay="true"]):not([data-mobile-sidebar="true"]) > :not(.inset-0) {
-    max-width: min(100%, calc(100vw - var(--app-sidebar-width, 240px) - 2rem));
+  /* When a flex modal overlay is also scrollable, use safe-center so tall modals never clip their top edge */
+  html[data-app-logged-in="true"] .fixed.inset-0.flex.items-center.overflow-y-auto:not(.flex-col):not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) {
+    align-items: safe center;
+  }
+
+  /* Prevent modal cards from overflowing horizontally or clipping text */
+  html[data-app-logged-in="true"] .fixed.inset-0:not(.flex-col):not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) > :not(.inset-0) {
+    min-width: 0;
+    overflow-wrap: break-word;
+    box-sizing: border-box;
+  }
+
+  /* Ensure dialog headings & descriptions wrap cleanly instead of overflowing modal width */
+  html[data-app-logged-in="true"] .fixed.inset-0:not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) :is(h1, h2, h3, h4, p) {
+    overflow-wrap: break-word;
   }
 }
 
-/* Mobile & tablet modal viewport containment */
-@media (max-width: 1023px) {
+@media screen and (min-width: 1024px) {
+  /* Desktop: Keep every popup, modal, lightbox & screen-capture preview strictly right of Sidebar */
+  html[data-app-logged-in="true"] .fixed.inset-0:not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) {
+    left: var(--app-sidebar-width, 240px) !important;
+    right: 0 !important;
+    width: calc(100vw - var(--app-sidebar-width, 240px)) !important;
+    padding-left: max(1.5rem, env(safe-area-inset-left, 0px)) !important;
+    padding-right: max(1.5rem, env(safe-area-inset-right, 0px)) !important;
+    padding-top: max(1rem, env(safe-area-inset-top, 0px)) !important;
+    padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px)) !important;
+    transition: left 200ms ease-in-out, width 200ms ease-in-out;
+  }
+
+  html[data-app-logged-in="true"] .fixed.inset-0:not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) > :not(.inset-0) {
+    max-width: min(100%, calc(100vw - var(--app-sidebar-width, 240px) - 3rem));
+  }
+}
+
+@media screen and (max-width: 1023px) {
+  /* Mobile & Tablet: Center ALL popups on screen (override bottom-sheet items-end) */
+  html[data-app-logged-in="true"] .fixed.inset-0:not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) {
+    padding: 0.75rem !important;
+  }
+
+  html[data-app-logged-in="true"] .fixed.inset-0.items-end:not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) {
+    align-items: safe center !important;
+    justify-content: center !important;
+  }
+
+  html[data-app-logged-in="true"] .fixed.inset-0.items-end:not(.flex-col):not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) > :not(.inset-0) {
+    border-radius: 1rem !important;
+    max-height: calc(100dvh - 1.5rem) !important;
+  }
+
+  html[data-app-logged-in="true"] .fixed.inset-0:not(.flex-col):not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) > :not(.inset-0) {
+    max-width: min(100%, calc(100vw - 1.5rem));
+  }
+
   [role="dialog"]:not([data-mobile-sidebar="true"]) {
-    max-width: calc(100vw - 1rem);
+    max-width: calc(100vw - 1.5rem);
     max-height: calc(100dvh - 1.5rem);
   }
 }

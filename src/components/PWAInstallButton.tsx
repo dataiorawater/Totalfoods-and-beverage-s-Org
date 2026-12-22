@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BellRing, Download, PlusSquare, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { CLOSE_GLOBAL_POPUPS_EVENT_NAME } from './SaveSuccessModal';
 
 interface PWAInstallButtonProps {
   variant?: 'header' | 'inline';
@@ -9,6 +10,12 @@ interface PWAInstallButtonProps {
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'header' }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  useEffect(() => {
+    const handleCloseAll = () => setShowIOSGuide(false);
+    window.addEventListener(CLOSE_GLOBAL_POPUPS_EVENT_NAME, handleCloseAll);
+    return () => window.removeEventListener(CLOSE_GLOBAL_POPUPS_EVENT_NAME, handleCloseAll);
+  }, []);
 
   // Already running as installed standalone PWA
   if (isInstalled) {
@@ -54,11 +61,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
 
         {showIOSGuide && (
           <div
+            role="dialog"
+            aria-modal="true"
             className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4"
             onClick={() => setShowIOSGuide(false)}
           >
             <div
-              className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-left"
+              className="w-fit min-w-[min(100%,300px)] max-w-[min(100%,420px)] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-2xl text-left"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="px-5 py-4 bg-[#0F172A] text-white flex items-center justify-between gap-2">
