@@ -52,7 +52,7 @@ import {
 const DEPOT_STORAGE_KEY = 'iora_online_depot_config_v2';
 const GEOCODE_CACHE_STORAGE_KEY = 'iora_online_osm_geocode_cache_v3';
 const ROUTE_ORDER_STORAGE_KEY = 'iora_online_route_order_v1';
-const TILE_STYLE_STORAGE_KEY = 'iora_online_map_tile_style_v1';
+const TILE_STYLE_STORAGE_KEY = 'iora_online_map_tile_style_v2';
 
 type MapTileStyle = 'osm' | 'carto_light' | 'satellite';
 

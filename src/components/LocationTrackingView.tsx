@@ -51,7 +51,7 @@ type MapTileStyle = 'osm' | 'carto_light' | 'satellite';
 type ViewMode = 'live' | 'history';
 type LiveStatusFilter = 'all' | 'online' | 'has_location';
 
-const TILE_STORAGE_KEY = 'iora_staff_tracking_tile_v1';
+const TILE_STORAGE_KEY = 'iora_staff_tracking_tile_v2';
 const DEFAULT_MAP_CENTER: [number, number] = [13.6319965, 100.6026683];
 
 const MAP_TILE_LAYERS: Record<
@@ -175,7 +175,7 @@ export const LocationTrackingView: React.FC<LocationTrackingViewProps> = ({
     } catch {
       // ignore
     }
-    return 'carto_light';
+    return 'osm';
   });
 
   // Live data state

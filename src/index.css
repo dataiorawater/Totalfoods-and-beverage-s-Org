@@ -603,19 +603,23 @@ main > * {
    Standardized Popup / Modal Containment (Desktop + Mobile)
    - Desktop (>=1024px): Centered strictly inside the workspace right of Sidebar
      so Sidebar and its collapse toggle remain uncovered and clickable.
-   - Mobile (<1024px): Centered vertically & horizontally (no bottom-sheet sticking).
-   - Content-fit & Overflow safety: No text/button truncation or horizontal overflow.
+   - Mobile (<1024px): Full-viewport backdrop (100vw x 100dvh) with popups
+     strictly centered vertically & horizontally (no bottom-sheet sticking).
+   - Preserves Tailwind @layer utilities (max-w-sm/md/lg/2xl) so compact modals
+     never stretch to full workspace width.
    - Scoped to @media screen so print layouts remain unaffected.
    ============================================================================ */
 @media screen {
-  /* Safe centering & overflow protection across all logged-in modal overlays */
+  /* Safe centering, vertical scroll safety, and overflow protection */
   html[data-app-logged-in="true"] .fixed.inset-0:not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) {
     box-sizing: border-box;
+    overscroll-behavior: contain;
   }
 
-  /* When a flex modal overlay is also scrollable, use safe-center so tall modals never clip their top edge */
-  html[data-app-logged-in="true"] .fixed.inset-0.flex.items-center.overflow-y-auto:not(.flex-col):not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) {
+  /* When a flex modal overlay is scrollable, use safe-center so tall modals never clip their top edge */
+  html[data-app-logged-in="true"] .fixed.inset-0.flex.items-center:not(.flex-col):not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) {
     align-items: safe center;
+    overflow-y: auto;
   }
 
   /* Prevent modal cards from overflowing horizontally or clipping text */
@@ -643,15 +647,17 @@ main > * {
     padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px)) !important;
     transition: left 200ms ease-in-out, width 200ms ease-in-out;
   }
-
-  html[data-app-logged-in="true"] .fixed.inset-0:not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) > :not(.inset-0) {
-    max-width: min(100%, calc(100vw - var(--app-sidebar-width, 240px) - 3rem));
-  }
 }
 
 @media screen and (max-width: 1023px) {
-  /* Mobile & Tablet: Center ALL popups on screen (override bottom-sheet items-end) */
+  /* Mobile & Tablet: Full-screen backdrop with centered popups (override bottom-sheet items-end) */
   html[data-app-logged-in="true"] .fixed.inset-0:not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) {
+    left: 0 !important;
+    right: 0 !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    width: 100vw !important;
+    height: 100dvh !important;
     padding: 0.75rem !important;
   }
 
@@ -665,11 +671,8 @@ main > * {
     max-height: calc(100dvh - 1.5rem) !important;
   }
 
-  html[data-app-logged-in="true"] .fixed.inset-0:not(.flex-col):not([data-allow-fullscreen-flash="true"]):not([data-mobile-sidebar="true"]):not([data-backdrop-only="true"]) > :not(.inset-0) {
-    max-width: min(100%, calc(100vw - 1.5rem));
-  }
-
-  [role="dialog"]:not([data-mobile-sidebar="true"]) {
+  /* Cap standalone non-backdrop dialogs (e.g. NotificationBellPanel popover) inside mobile viewport */
+  [role="dialog"]:not(.fixed.inset-0):not([data-mobile-sidebar="true"]) {
     max-width: calc(100vw - 1.5rem);
     max-height: calc(100dvh - 1.5rem);
   }

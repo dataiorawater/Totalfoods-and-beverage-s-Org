@@ -947,11 +947,11 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
             </p>
           </div>
         </div>
-        <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl w-full lg:w-auto shrink-0">
+        <div className="flex flex-wrap sm:inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl w-full lg:w-auto">
           <button
             type="button"
             onClick={() => setActiveWorkspaceTab('completed_jobs')}
-            className={`flex-1 lg:flex-initial px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`flex-1 min-w-[140px] lg:flex-initial px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer sm:whitespace-nowrap ${
               activeWorkspaceTab === 'completed_jobs'
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -963,7 +963,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
           <button
             type="button"
             onClick={() => setActiveWorkspaceTab('legacy_trips')}
-            className={`flex-1 lg:flex-initial px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`flex-1 min-w-[140px] lg:flex-initial px-3 py-2 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer sm:whitespace-nowrap ${
               activeWorkspaceTab === 'legacy_trips'
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -2120,7 +2120,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
          ========================================================================= */}
       {payoutModalTrip && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="px-5 py-4 bg-emerald-600 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <CreditCard className="w-5 h-5" />
@@ -2687,7 +2687,7 @@ export const HiredVehicleExpensesView: React.FC<HiredVehicleExpensesViewProps> =
          ========================================================================= */}
       {isSettingsModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="px-5 py-4 bg-slate-800 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Settings2 className="w-5 h-5 text-blue-400" />

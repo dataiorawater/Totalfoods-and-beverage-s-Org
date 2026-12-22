@@ -290,6 +290,7 @@ const lazyWithRetry = <T extends React.ComponentType<any>>(
 const OrderList = lazyWithRetry(() => import('./components/OrderList').then((m) => ({ default: m.OrderList })), 'OrderList');
 const DashboardView = lazyWithRetry(() => import('./components/DashboardView').then((m) => ({ default: m.DashboardView })), 'DashboardView');
 const CustomerManagementView = lazyWithRetry(() => import('./components/CustomerManagementView').then((m) => ({ default: m.CustomerManagementView })), 'CustomerManagementView');
+const CustomerMapView = lazyWithRetry(() => import('./components/CustomerMapView').then((m) => ({ default: m.CustomerMapView })), 'CustomerMapView');
 const StoreCheckInView = lazyWithRetry(() => import('./components/StoreCheckInView').then((m) => ({ default: m.StoreCheckInView })), 'StoreCheckInView');
 const SalesMileageView = lazyWithRetry(() => import('./components/SalesMileageView').then((m) => ({ default: m.SalesMileageView })), 'SalesMileageView');
 const ExpenseManagementView = lazyWithRetry(() => import('./components/ExpenseManagementView').then((m) => ({ default: m.ExpenseManagementView })), 'ExpenseManagementView');
@@ -374,6 +375,7 @@ type AppTab =
   | 'customer_receivables'
   | 'dashboard'
   | 'customers'
+  | 'customer_map'
   | 'checkin'
   | 'sales_mileage'
   | 'expenses'
@@ -414,6 +416,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'customer_receivables',
   'dashboard',
   'customers',
+  'customer_map',
   'checkin',
   'sales_mileage',
   'expenses',
@@ -1284,23 +1287,25 @@ export default function App() {
   } | null>(null);
 
   const showToast = useCallback((type: 'success' | 'error' | 'info', title: string, message: string) => {
-    const id = Date.now().toString();
-    setToast({ id, type, title, message });
-    setTimeout(() => {
-      setToast((prev) => (prev?.id === id ? null : prev));
-    }, 5000);
-
     if (
       type === 'success' &&
       !savedCustomerSuccessPopupRef.current &&
       shouldTriggerSaveSuccessPopup(title, message)
     ) {
+      setToast(null);
       setSaveSuccessPopup({
         title: title?.trim() || 'บันทึกข้อมูลสำเร็จ',
         message: message?.trim() || '',
         savedAt: formatThaiSaveTimestamp(),
       });
+      return;
     }
+
+    const id = Date.now().toString();
+    setToast({ id, type, title, message });
+    setTimeout(() => {
+      setToast((prev) => (prev?.id === id ? null : prev));
+    }, 5000);
   }, []);
 
   const showToastFromMessage = useCallback(
@@ -6566,7 +6571,7 @@ export default function App() {
     );
   }
 
-  const isFullViewportMapTab = activeTab === 'driver_map';
+  const isFullViewportMapTab = activeTab === 'driver_map' || activeTab === 'customer_map';
   const isFullViewportChatTab = activeTab === 'chat_lounge';
 
   return (
@@ -6670,6 +6675,7 @@ export default function App() {
             new_order: 'ลงออเดอร์ใหม่',
             sales_billing: 'คิวเปิดบิล',
             customers: 'ข้อมูลลูกค้า',
+            customer_map: 'แผนที่ลูกค้า',
             checkin: 'เช็คอินหน้าร้าน',
             sales_mileage: 'บันทึกเลขไมล์',
             expenses: 'บันทึกค่าใช้จ่าย',
@@ -6849,6 +6855,29 @@ export default function App() {
                 handleSelectTab('checkin');
               }}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
+            />
+          ) : activeTab === 'customer_map' ? (
+            <CustomerMapView
+              customers={enrichedCustomers}
+              routes={routes}
+              dailySchedules={dailySchedules}
+              staffList={staffList}
+              currentUser={currentUser}
+              onOpenOrderForCustomer={(cust) => {
+                setPreselectedCustomerForOrder(cust);
+                handleSelectTab('new_order');
+              }}
+              onNavigateToCheckIn={(cust) => {
+                setPreselectedCustomerForCheckIn(cust);
+                handleSelectTab('checkin');
+              }}
+              onRefreshCustomers={handleRefreshCustomers}
+              onManageRoutes={
+                canAccessTab(currentUser, 'routes', roleList)
+                  ? () => handleSelectTab('routes')
+                  : undefined
+              }
+              isDarkMode={isDarkMode}
             />
           ) : activeTab === 'checkin' ? (
             <StoreCheckInView

@@ -770,7 +770,7 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
             {canEdit && (
               <button
                 type="button"
@@ -1368,7 +1368,7 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
       {/* 4. Default Price Per Sheet Settings Modal */}
       {isPriceModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">ตั้งค่าราคารับซื้อกระดาษรองน้ำ</h2>
@@ -1442,7 +1442,7 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
       {/* 5. Edit Record Modal */}
       {editingRecord && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900">แก้ไขรายการรับซื้อกระดาษรองน้ำ</h2>
@@ -1577,7 +1577,7 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
       {/* 6. Delete Confirmation Modal */}
       {deletingRecord && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-fit min-w-[min(100%,300px)] max-w-[min(100%,420px)] max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="p-5 space-y-3">
               <h2 className="text-sm font-bold text-slate-900">ยืนยันการลบรายการรับซื้อ</h2>
               <p className="text-xs text-slate-600 leading-relaxed">

@@ -380,7 +380,15 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
                   key={idx}
                   className="flex-1 min-w-0 flex flex-col items-center gap-2 group h-full justify-end relative"
                 >
-                  <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2.5 py-1.5 rounded-lg shadow-md pointer-events-none whitespace-nowrap absolute -top-9 left-1/2 -translate-x-1/2 z-20 tabular-nums">
+                  <div
+                    className={`opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2.5 py-1.5 rounded-lg shadow-md pointer-events-none whitespace-nowrap absolute -top-9 z-20 tabular-nums ${
+                      idx === 0
+                        ? 'left-0'
+                        : idx === deliveryStats.dailyTrend.length - 1
+                        ? 'right-0'
+                        : 'left-1/2 -translate-x-1/2'
+                    }`}
+                  >
                     {d.total} ออเดอร์ (ส่งแล้ว {d.completed}) · ฿{d.amount.toLocaleString()}
                   </div>
                   <div className="w-full flex justify-center items-end h-full">
@@ -759,7 +767,7 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
             </div>
 
             <div className="h-44 flex items-end gap-2.5 sm:gap-4 justify-between border-b border-slate-100 pb-2 pt-5">
-              {maintenanceStats.monthsList.map((m) => {
+              {maintenanceStats.monthsList.map((m, mIdx) => {
                 const totalH =
                   m.total > 0
                     ? Math.max(12, Math.round((m.total / maintenanceStats.maxMonthBudget) * 100))
@@ -771,7 +779,15 @@ export const LogisticsDashboardView: React.FC<LogisticsDashboardViewProps> = Rea
                     key={m.key}
                     className="flex-1 min-w-0 flex flex-col items-center gap-1.5 group h-full justify-end relative"
                   >
-                    <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2.5 py-1.5 rounded-lg shadow-md pointer-events-none whitespace-nowrap absolute -top-9 left-1/2 -translate-x-1/2 z-20 tabular-nums">
+                    <div
+                      className={`opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2.5 py-1.5 rounded-lg shadow-md pointer-events-none whitespace-nowrap absolute -top-9 z-20 tabular-nums ${
+                        mIdx === 0
+                          ? 'left-0'
+                          : mIdx === maintenanceStats.monthsList.length - 1
+                          ? 'right-0'
+                          : 'left-1/2 -translate-x-1/2'
+                      }`}
+                    >
                       {m.fullLabel}: ฿{m.total.toLocaleString()} ({m.count} ครั้ง)
                     </div>
 

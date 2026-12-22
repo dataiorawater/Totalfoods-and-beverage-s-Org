@@ -407,6 +407,7 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
         createPortal(
           <>
             <div
+              data-backdrop-only="true"
               className="fixed inset-0 bg-slate-950/35 z-[4000] lg:hidden"
               onClick={() => setIsOpen(false)}
               aria-hidden="true"

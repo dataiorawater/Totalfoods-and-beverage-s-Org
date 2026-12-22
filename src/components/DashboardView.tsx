@@ -556,7 +556,15 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
                     key={idx}
                     className="flex-1 min-w-0 flex flex-col items-center gap-1.5 group h-full justify-end relative"
                   >
-                    <div className="opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2 py-1 rounded-lg shadow-md pointer-events-none whitespace-nowrap absolute -top-9 left-1/2 -translate-x-1/2 z-20 tabular-nums">
+                    <div
+                      className={`opacity-0 group-hover:opacity-100 transition-opacity bg-[#0F172A] text-white text-[10px] px-2 py-1 rounded-lg shadow-md pointer-events-none whitespace-nowrap absolute -top-9 z-20 tabular-nums ${
+                        idx === 0
+                          ? 'left-0'
+                          : idx === chart.data.length - 1
+                          ? 'right-0'
+                          : 'left-1/2 -translate-x-1/2'
+                      }`}
+                    >
                       {d.fullDate} · ฿{(d.amount ?? 0).toLocaleString()} ({d.count} ออเดอร์)
                     </div>
 

@@ -1943,6 +1943,7 @@ export type AppNavTabId =
   | 'customer_receivables'
   | 'dashboard'
   | 'customers'
+  | 'customer_map'
   | 'checkin'
   | 'sales_mileage'
   | 'expenses'
@@ -1982,6 +1983,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   customer_receivables: 'customer_receivables:view',
   new_order: 'orders:create',
   customers: 'customers:view',
+  customer_map: 'customers:view',
   checkin: 'checkin:view',
   sales_mileage: 'expenses:view',
   expenses: 'expenses:view',

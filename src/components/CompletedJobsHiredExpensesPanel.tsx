@@ -1905,12 +1905,12 @@ export const CompletedJobsHiredExpensesPanel: React.FC<CompletedJobsHiredExpense
     <div className="space-y-4">
       {/* 1. Header Action Bar (Single-Elevation Obsidian/Crisp Card) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 lg:p-5">
-        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+        <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-3">
           <h2 className="text-lg lg:text-xl font-bold text-slate-900 tracking-tight min-w-0 truncate">
             คำนวณค่าใช้จ่ายรถเงินสดจาก Completed_Jobs
           </h2>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={handleOpenSkuModal}

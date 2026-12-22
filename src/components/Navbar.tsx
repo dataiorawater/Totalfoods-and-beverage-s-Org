@@ -48,6 +48,7 @@ export type NavTabId =
   | 'customer_receivables'
   | 'dashboard'
   | 'customers'
+  | 'customer_map'
   | 'checkin'
   | 'sales_mileage'
   | 'expenses'
@@ -501,6 +502,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         icon: Navigation,
         title: 'จัดการสายการเข้าเยี่ยม',
         label: 'สายการเข้าเยี่ยม',
+      },
+      {
+        key: 'customer_map',
+        sidebarId: 'sidebar-tab-customer-map',
+        tab: 'customer_map',
+        icon: MapIcon,
+        title: 'แผนที่ลูกค้า (รวมหมุดแยกสีตามสายวิ่งและเซลล์)',
+        label: 'แผนที่ลูกค้า',
       },
       {
         key: 'location_tracking',

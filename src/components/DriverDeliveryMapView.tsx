@@ -132,7 +132,7 @@ interface DepotPoint {
 
 const GEOCODE_CACHE_STORAGE_KEY = 'iora_online_osm_geocode_cache_v3';
 const DRIVER_MAP_SEQ_STORAGE_KEY = 'iora_driver_map_seq_v1';
-const DRIVER_TILE_STYLE_KEY = 'iora_driver_map_tile_style_v2';
+const DRIVER_TILE_STYLE_KEY = 'iora_driver_map_tile_style_v3';
 const DEPOT_PIN_SHEET_KEY = '__DEPOT_PIN__';
 
 const DEFAULT_DEPOT: DepotPoint = {
@@ -145,18 +145,18 @@ const TILE_LAYERS: Record<
   MapTileStyle,
   { label: string; shortLabel: string; url: string; attribution: string; maxZoom: number }
 > = {
-  carto_light: {
-    label: 'แผนที่โทนสว่าง',
-    shortLabel: 'สว่าง',
-    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-    maxZoom: 19,
-  },
   osm: {
     label: 'แผนที่ถนน (OSM)',
     shortLabel: 'ถนน',
     url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution: '&copy; OpenStreetMap',
+    maxZoom: 19,
+  },
+  carto_light: {
+    label: 'แผนที่โทนสว่าง',
+    shortLabel: 'สว่าง',
+    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
     maxZoom: 19,
   },
   satellite: {
@@ -1426,9 +1426,9 @@ export const DriverDeliveryMapView: React.FC<DriverDeliveryMapViewProps> = ({
     setRouteMeta(null);
   };
 
-  // Cycle tile styles (CARTO Light -> OSM -> Satellite)
+  // Cycle tile styles (OSM -> CARTO Light -> Satellite)
   const handleCycleTileStyle = () => {
-    const order: MapTileStyle[] = ['carto_light', 'osm', 'satellite'];
+    const order: MapTileStyle[] = ['osm', 'carto_light', 'satellite'];
     const next = order[(order.indexOf(tileStyle) + 1) % order.length];
     setTileStyle(next);
     try {

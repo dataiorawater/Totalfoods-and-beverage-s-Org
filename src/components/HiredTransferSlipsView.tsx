@@ -1537,7 +1537,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
       {/* 8. Edit Slip Metadata Modal */}
       {editingSlip && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900">แก้ไขข้อมูลสลิปโอนรถเงินสด</h3>
               <button
@@ -1639,7 +1639,7 @@ export const HiredTransferSlipsView: React.FC<HiredTransferSlipsViewProps> = ({
       {/* 9. Delete Confirmation Modal */}
       {deletingSlip && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-fit min-w-[min(100%,300px)] max-w-[min(100%,420px)] max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="p-5 space-y-2">
               <h3 className="text-sm font-bold text-slate-900">ยืนยันการลบสลิปโอนเงิน</h3>
               <p className="text-xs text-slate-600">

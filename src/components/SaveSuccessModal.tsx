@@ -131,8 +131,12 @@ export const SaveSuccessModal: React.FC<SaveSuccessModalProps> = ({
 }) => {
   useEffect(() => {
     if (!isOpen) return;
+    const openedAt = Date.now();
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === 'Enter') {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === 'Enter' && !e.repeat && Date.now() - openedAt > 250) {
         e.preventDefault();
         onClose();
       }
@@ -155,7 +159,7 @@ export const SaveSuccessModal: React.FC<SaveSuccessModalProps> = ({
       <div
         id="save-success-modal-card"
         onClick={(e) => e.stopPropagation()}
-        className="relative w-fit min-w-[min(100%,300px)] max-w-[min(100%,440px)] bg-white rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden animate-in zoom-in-95 fade-in duration-150"
+        className="relative w-fit min-w-[min(100%,300px)] max-w-[min(100%,440px)] max-h-[calc(100dvh-2rem)] overflow-y-auto bg-white rounded-2xl shadow-2xl border border-slate-200/90 animate-in zoom-in-95 fade-in duration-150"
       >
         {/* Top Accent Strip */}
         <div className="h-1.5 w-full bg-emerald-500" />
