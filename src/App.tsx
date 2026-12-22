@@ -236,6 +236,10 @@ import { ChatLoungeProvider } from './contexts/ChatLoungeContext';
 import { ChatMiniPlayerBar } from './components/ChatMiniPlayerBar';
 import { FloatingMessengerDock } from './components/FloatingMessengerDock';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import {
+  ScreenCaptureHeaderButton,
+  ScreenCaptureWidget,
+} from './components/ScreenCaptureTool';
 
 // Resilient lazy loader: retries once on transient network/Vite dep re-opt error,
 // and reloads the page once (guarded by sessionStorage) if a stale chunk hash fails to load.
@@ -6669,6 +6673,8 @@ export default function App() {
               <div className="flex items-center justify-end gap-1 sm:gap-2 shrink-0 min-w-0">
                 <PWAInstallButton variant="header" />
 
+                <ScreenCaptureHeaderButton />
+
                 <NotificationBellPanel
                   subscriptions={realtimeNotifications.subscriptions}
                   items={realtimeNotifications.items}
@@ -7502,6 +7508,10 @@ export default function App() {
           </div>
         );
       })()}
+      <ScreenCaptureWidget
+        activePageTitle={activeTab}
+        onShowToast={showToast}
+      />
     </div>
     </ChatLoungeProvider>
   );
