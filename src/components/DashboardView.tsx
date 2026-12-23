@@ -1,5 +1,10 @@
 import React, { useState, useMemo } from 'react';
-import { Order, StaffUser, Customer, Route } from '../types';
+import { Order, StaffUser, Customer, Route, WarehouseRecord } from '../types';
+import {
+  ALL_WAREHOUSES_SCOPE,
+  getWarehouseColorOption,
+  normalizeWarehouseId,
+} from '../services/warehouseService';
 import {
   TrendingUp,
   TrendingDown,
@@ -15,6 +20,7 @@ import {
   ArrowUpRight,
   ArrowRight,
   BarChart3,
+  Warehouse,
 } from 'lucide-react';
 import { doesRouteBelongToUser, isCustomerBelongingToUser } from '../utils/callPlanUtils';
 import {
@@ -45,6 +51,9 @@ interface DashboardViewProps {
   routes?: Route[];
   staffList?: StaffUser[];
   currentUser: StaffUser;
+  warehouses?: WarehouseRecord[];
+  activeWarehouseScope?: string;
+  onSelectWarehouseScope?: (scope: string) => void;
   onOpenExportExcel?: () => void;
   onOpenNewOrder: () => void;
   onNavigateToLogistics?: () => void;
@@ -96,6 +105,9 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
   routes = [],
   staffList,
   currentUser,
+  warehouses = [],
+  activeWarehouseScope,
+  onSelectWarehouseScope,
   onNavigateToLogistics,
   onNavigateToCustomers,
 }) => {
@@ -496,6 +508,60 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
           </div>
         </div>
       </div>
+
+      {/* Multi-Warehouse Executive Breakdown (visible when viewing All Warehouses & 2+ warehouses exist) */}
+      {activeWarehouseScope === ALL_WAREHOUSES_SCOPE && warehouses.length > 1 && (
+        <div className="nordic-card p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Warehouse className="w-4 h-4 text-[#1D5297]" />
+              <h3 className="text-sm font-bold text-[#0F172A] tracking-tight">
+                สรุปยอดขายเปรียบเทียบรายคลังสินค้า (ภาพรวมทุกคลัง)
+              </h3>
+            </div>
+            <span className="text-[11px] text-slate-500">
+              คลิกที่การ์ดคลังเพื่อเจาะดูข้อมูลเฉพาะคลังนั้น
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 tabular-nums">
+            {warehouses
+              .filter((w) => w.status === 'active')
+              .map((wh) => {
+                const whOrders = orders.filter(
+                  (o) => o.status !== 'cancelled' && normalizeWarehouseId(o.warehouseId) === wh.id
+                );
+                const whRevenue = whOrders.reduce((s, o) => s + (o.netAmount || 0), 0);
+                const whCustomers = customers.filter(
+                  (c) => normalizeWarehouseId(c.warehouseId) === wh.id
+                ).length;
+                const tone = getWarehouseColorOption(wh.colorTone);
+                return (
+                  <button
+                    key={wh.id}
+                    type="button"
+                    onClick={() => onSelectWarehouseScope?.(wh.id)}
+                    className="text-left p-3.5 rounded-xl border border-slate-200/80 hover:border-[#1D5297] bg-slate-50/50 hover:bg-blue-50/30 transition-all cursor-pointer group"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-bold ${tone.badgeClass}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${tone.dotClass}`} />
+                        {wh.shortName}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400">{wh.code}</span>
+                    </div>
+                    <div className="mt-2.5 text-lg font-extrabold text-slate-900">
+                      ฿{whRevenue.toLocaleString()}
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+                      <span>{whOrders.length.toLocaleString()} ออเดอร์</span>
+                      <span>{whCustomers.toLocaleString()} ลูกค้า</span>
+                    </div>
+                  </button>
+                );
+              })}
+          </div>
+        </div>
+      )}
 
       {/* =========================================================================
           BENTO ROW 1A: 2-Column Daily Sales Trend (Sale Preorder vs Sale Motocycle)

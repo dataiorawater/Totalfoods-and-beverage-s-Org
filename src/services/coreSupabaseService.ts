@@ -23,6 +23,11 @@ import {
   removeActiveSessionToken,
 } from '../utils/dailySession';
 import { toSafeDateYmd, toSafeIso } from '../utils/supabaseHelpers';
+import {
+  normalizeWarehouseId,
+  resolveUserWarehouseWithFallback,
+  saveUserWarehouseAssignment,
+} from './warehouseService';
 
 export type CoreTableKey =
   | 'staff_roles'
@@ -474,7 +479,37 @@ export async function fetchUsersFromSupabase(): Promise<StaffUser[]> {
   if (error) {
     throw new Error(error.message || 'ไม่สามารถดึงรายชื่อพนักงานจาก Supabase ได้');
   }
-  return (data || []).map((row: any) => mapRowToStaffUser(row));
+  const users = (data || []).map((row: any) => mapRowToStaffUser(row));
+
+  // Best-effort hydration of warehouse_id column (safe if SQL migration hasn't run yet)
+  try {
+    const whRes = await supabase.from('staff_users').select('id,email,warehouse_id');
+    if (!whRes.error && Array.isArray(whRes.data)) {
+      const whById = new Map<string, string>();
+      const whByEmail = new Map<string, string>();
+      for (const r of whRes.data as Array<{ id?: string; email?: string; warehouse_id?: string }>) {
+        if (r.warehouse_id) {
+          if (r.id) whById.set(String(r.id), normalizeWarehouseId(r.warehouse_id));
+          if (r.email) whByEmail.set(String(r.email).trim().toLowerCase(), normalizeWarehouseId(r.warehouse_id));
+        }
+      }
+      return users.map((u) => {
+        const cloudWh =
+          whById.get(u.id) || whByEmail.get(String(u.email || '').trim().toLowerCase());
+        return {
+          ...u,
+          warehouseId: cloudWh || resolveUserWarehouseWithFallback(u),
+        };
+      });
+    }
+  } catch {
+    // Column not migrated yet — fallback cleanly to local assignment map or WH-MAIN
+  }
+
+  return users.map((u) => ({
+    ...u,
+    warehouseId: resolveUserWarehouseWithFallback(u),
+  }));
 }
 
 /**
@@ -533,7 +568,25 @@ export async function upsertUserToSupabase(user: StaffUser): Promise<StaffUser |
     throw new Error(error.message || 'ไม่สามารถบันทึกบัญชีพนักงานลง Supabase ได้');
   }
 
-  return data && typeof data === 'object' ? mapRowToStaffUser(data as Record<string, any>) : null;
+  const assignedWarehouseId = normalizeWarehouseId(user.warehouseId);
+  saveUserWarehouseAssignment(cleanEmail, assignedWarehouseId);
+  if (user.id) saveUserWarehouseAssignment(user.id, assignedWarehouseId);
+
+  // Best-effort persist warehouse_id column on staff_users (safe if column not yet migrated)
+  try {
+    await supabase
+      .from('staff_users')
+      .update({ warehouse_id: assignedWarehouseId })
+      .ilike('email', cleanEmail);
+  } catch {
+    // Ignore if warehouse_id column has not been migrated yet
+  }
+
+  if (data && typeof data === 'object') {
+    const mapped = mapRowToStaffUser(data as Record<string, any>);
+    return { ...mapped, warehouseId: assignedWarehouseId };
+  }
+  return null;
 }
 
 export async function upsertUsersBatchToSupabase(users: StaffUser[]): Promise<number> {

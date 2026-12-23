@@ -6,6 +6,7 @@ export interface Route {
   salespersonId?: string;
   notes?: string;
   color?: string; // รหัสสีแสดงในปฏิทิน
+  warehouseId?: string; // รหัสคลังสินค้าที่ดูแลสายวิ่งนี้ (ค่าเริ่มต้น WH-MAIN)
 }
 
 export interface DailyRouteSchedule {
@@ -18,6 +19,7 @@ export interface DailyRouteSchedule {
   updatedBy?: string; // ผู้ตั้งค่า/แก้ไขล่าสุด
   selfSwitchedRouteIds?: string[]; // รหัสสายที่พนักงานขายกดเปลี่ยนเอง (ใช้ตรวจสถานะเช็คอินไม่ตรงสาย)
   plannedRouteIdsBeforeSwitch?: string[]; // รหัสสายตามแผนเดิมก่อนพนักงานกดเปลี่ยนสายเอง
+  warehouseId?: string;
 }
 
 export type RouteScheduleActionType =
@@ -87,6 +89,7 @@ export interface Customer {
   customerCode?: string; // รหัสลูกค้า เช่น พส0101
   locationArea?: string; // สถานที่/เขตจัดส่ง เช่น ประเวศ, บางเมือง
   oneWayDistanceKm?: number; // ระยะทางขาเดียว (กม.) — ค่าเที่ยวรถร่วมจะคูณ 2 เป็นระยะไป-กลับอัตโนมัติ
+  warehouseId?: string; // รหัสคลังสินค้าที่ดูแลลูกค้านี้ (ค่าเริ่มต้น WH-MAIN)
   sheetsRowIndex?: number;
   syncedToSheets?: boolean;
 }
@@ -155,6 +158,7 @@ export interface Order {
   paymentCollectionMode?: MultiDropPaymentMode; // 'split' (แยกเก็บ) | 'lump_sum' (เก็บรวมจุดเดียว)
   lumpSumStopNumber?: number; // หมายเลขจุดส่งที่เก็บเงินรวมทั้งบิล (เมื่อเลือก lump_sum)
   deliveryStops?: OrderDeliveryStop[]; // รายการจุดส่งย่อยทั้งหมด (เมื่อ deliveryMode === 'multi_drop')
+  warehouseId?: string; // รหัสคลังสินค้าที่รับผิดชอบออเดอร์นี้ (ค่าเริ่มต้น WH-MAIN)
 }
 
 export interface TaxInvoiceDetails {
@@ -191,6 +195,7 @@ export interface StoreCheckIn {
   routeStatus?: string; // 'ตรงสาย' | 'เช็คอินไม่ตรงสาย'
   routeName?: string; // สายของร้านที่เข้าเช็คอิน
   scheduledRouteName?: string; // สายตามแผนเดิมของวันนั้น
+  warehouseId?: string;
 }
 
 export type BuiltInStaffRole =
@@ -287,6 +292,9 @@ export type PermissionKey =
   | 'store_warehouse_sales:edit'
   | 'store_paper_purchase:view'
   | 'store_paper_purchase:edit'
+  | 'store_transfers:view'
+  | 'store_transfers:create'
+  | 'store_transfers:receive'
   // 5. เมนูแอดมินออนไลน์ (Online Admin)
   | 'online_delivery:view'
   | 'online_delivery:check'
@@ -309,6 +317,8 @@ export type PermissionKey =
   | 'chat_lounge:moderate'
   // 8. เมนูการจัดการ (System & Management)
   | 'users:manage'
+  | 'warehouses:manage'
+  | 'warehouses:switch_all'
   | 'routes:manage'
   | 'location_tracking:view'
   | 'export:run'
@@ -351,6 +361,77 @@ export interface StaffUser {
   teamGroup?: TeamGroup;
   secondaryRoles?: StaffRole[]; // บทบาทรอง / ตำแหน่งควบ เช่น หัวหน้างาน (Motocycle) ควบ พนักงานขาย (Pre-Order)
   activeSessionToken?: string; // โทเคนเซสชันล่าสุดสำหรับระบบป้องกันการล็อกอินซ้อนข้ามอุปกรณ์
+  warehouseId?: string; // คลังสินค้าประจำตัวพนักงาน (ค่าเริ่มต้น WH-MAIN)
+}
+
+export type WarehouseColorTone =
+  | 'navy'
+  | 'blue'
+  | 'emerald'
+  | 'amber'
+  | 'purple'
+  | 'rose'
+  | 'teal'
+  | 'slate';
+
+export type WarehouseStatus = 'active' | 'inactive';
+
+export interface WarehouseRecord {
+  id: string; // e.g. 'WH-MAIN', 'WH-KKN', 'WH-CHB'
+  code: string; // รหัสคลัง เช่น 'WH-MAIN', 'WH-02'
+  name: string; // ชื่อเต็ม เช่น 'คลังหลัก (สำนักงานใหญ่)'
+  shortName: string; // ชื่อย่อแสดงบนป้าย/Header เช่น 'คลังหลัก'
+  address?: string;
+  phone?: string;
+  managerName?: string;
+  lat?: number; // พิกัดจุดตั้งคลังสำหรับแผนที่จัดส่ง
+  lng?: number;
+  colorTone: WarehouseColorTone;
+  isMain?: boolean; // คลังหลัก (ห้ามลบ)
+  status: WarehouseStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type StockTransferStatus = 'in_transit' | 'completed' | 'cancelled';
+
+export interface StockTransferItem {
+  id: string;
+  productId?: string;
+  sku?: string;
+  productName: string;
+  unit: string;
+  sentQty: number;
+  receivedQty?: number; // กรอกตอนปลายทางกดตรวจรับ (ค่าเริ่มต้นเท่ากับ sentQty)
+  diffQty?: number; // receivedQty - sentQty
+  note?: string;
+}
+
+export interface StockTransferRecord {
+  id: string;
+  transferNumber: string; // e.g. TRF-20261223-001
+  transferDate: string; // YYYY-MM-DD
+  fromWarehouseId: string;
+  toWarehouseId: string;
+  status: StockTransferStatus;
+  items: StockTransferItem[];
+  totalSentQty: number;
+  totalReceivedQty?: number;
+  vehiclePlate?: string;
+  driverName?: string;
+  dispatchNote?: string;
+  createdByUserId: string;
+  createdByName: string;
+  dispatchedAt: string; // ISO timestamp
+  receivedByUserId?: string;
+  receivedByName?: string;
+  receivedAt?: string; // ISO timestamp
+  receiveNote?: string;
+  cancelledByName?: string;
+  cancelledAt?: string;
+  cancelReason?: string;
+  updatedAt: string;
 }
 
 export interface Product {
@@ -410,6 +491,7 @@ export interface Expense {
   distance?: number; // ระยะทางที่เดินทาง (กม.) = endMileage - startMileage
   startMileagePhoto?: string; // รูปถ่ายหน้าปัดไมล์ไป
   endMileagePhoto?: string; // รูปถ่ายหน้าปัดไมล์กลับ
+  warehouseId?: string;
 }
 
 export type DepositStatus = 'active' | 'refunded' | 'forfeited' | 'partial_refunded';
@@ -438,6 +520,7 @@ export interface DepositRecord {
   refundedBy?: string; // ผู้ทำรายการคืน
   refundReason?: string; // หมายเหตุการคืน/หัก
   notes?: string;
+  warehouseId?: string;
   syncedToSheets?: boolean;
   sheetsRowIndex?: number;
 }
@@ -490,6 +573,7 @@ export interface HiredVehicleTripRecord {
   paymentRef?: string; // เลขที่อ้างอิงโอนเงิน
   notes?: string;
   isCustomManual?: boolean; // บันทึกรอบวิ่งพิเศษ
+  warehouseId?: string;
   syncedToSheets?: boolean;
   sheetsRowIndex?: number;
 }
@@ -538,6 +622,7 @@ export interface VehicleMaintenanceRecord {
   recordedBy: string;              // ผู้บันทึกข้อมูล
   recordedById?: string;
   notes?: string;                  // หมายเหตุเพิ่มเติม
+  warehouseId?: string;
   syncedToSheets?: boolean;
   sheetsRowIndex?: number;
 }
@@ -592,6 +677,7 @@ export interface FleetVehicle {
   assignedRoutes?: string[];      // สายวิ่งประจำของรถคันนี้ (เลือกได้หลายสาย)
   assignedPostalCodes?: string[]; // รหัสไปรษณีย์ประจำเฉพาะเขต (5 หลัก)
   routeRole?: VehicleRouteRole;   // 'primary' (รถประจำสาย) | 'backup' (รถเสริม/ช่วยวิ่ง)
+  warehouseId?: string;           // คลังสินค้าประจำรถคันนี้ (ค่าเริ่มต้น WH-MAIN)
   syncedToSheets?: boolean;
   sheetsRowIndex?: number;
 }
@@ -609,6 +695,7 @@ export interface PartnerDepositVehicle {
   status: PartnerDepositStatus;   // สถานะกองทุน
   notes?: string;                 // หมายเหตุเพิ่มเติม
   fleetVehicleId?: string;        // รหัสอ้างอิงจากเมนูจัดการรถ (FleetVehicle.id)
+  warehouseId?: string;
   syncedToSheets?: boolean;
   sheetsRowIndex?: number;
 }
@@ -843,6 +930,7 @@ export interface HiredTransferSlip {
   webViewLink: string; // Google Drive view link
   uploadedAt: string; // ISO timestamp
   uploadedBy: string; // Staff name
+  warehouseId?: string;
   localPreviewUrl?: string; // Ephemeral in-memory dataUrl for instant rendering / PDF
 }
 
@@ -876,6 +964,7 @@ export interface OnlineCustomerCase {
   createdBy: string;
   updatedAt: string;
   updatedBy: string;
+  warehouseId?: string;
 }
 
 export type OnlineDeliveryPodStatus = 'completed' | 'deferred' | 'cancelled';
@@ -926,6 +1015,7 @@ export interface OnlineDeliveryPodRecord {
   paymentExpectedAmount?: number;
   paymentProofPhotoUrl?: string;
   paymentUnpaidReason?: string;
+  warehouseId?: string;
 }
 
 export interface DailyStockCountRecord {
@@ -943,6 +1033,7 @@ export interface DailyStockCountRecord {
   note: string;
   countedBy: string;
   countedAt: string; // ISO timestamp
+  warehouseId?: string;
   sheetsRowIndex?: number;
 }
 
@@ -975,6 +1066,7 @@ export interface WarehouseSaleRecord {
   recordedBy: string;
   recordedById?: string;
   updatedAt: string;
+  warehouseId?: string;
   sheetsRowIndex?: number;
 }
 
@@ -1028,6 +1120,7 @@ export interface DriverDailyExpenseLogRecord {
   expenseSubmittedAt?: string;
   updatedAt: string;
   updatedBy: string;
+  warehouseId?: string;
   sheetsRowIndex?: number;
 }
 
@@ -1047,6 +1140,7 @@ export interface WaterPaperPurchaseRecord {
   recordedById?: string;
   createdAt: string;
   updatedAt: string;
+  warehouseId?: string;
   sheetsRowIndex?: number;
 }
 

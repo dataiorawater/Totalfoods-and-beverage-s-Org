@@ -10,7 +10,16 @@ import {
   StaffUser,
   TeamGroup,
   UserPermissionOverrides,
+  WarehouseRecord,
 } from '../types';
+import {
+  DEFAULT_WAREHOUSE_ID,
+  getWarehouseById,
+  getWarehouseColorOption,
+  loadLocalWarehouses,
+  normalizeWarehouseId,
+  saveUserWarehouseAssignment,
+} from '../services/warehouseService';
 import { computeAuditDiff, logAuditEvent } from '../services/auditLogger';
 import {
   Users,
@@ -34,6 +43,7 @@ import {
   AlertCircle,
   UploadCloud,
   RotateCcw,
+  Warehouse,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { UserAvatar } from './UserAvatar';
@@ -77,6 +87,7 @@ interface UserManagementViewProps {
   onUpdateRoleList: (roles: RoleDefinition[]) => void;
   currentUser: StaffUser;
   sheetsConfig: SheetsConfig;
+  warehouses?: WarehouseRecord[];
   onShowToast: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
@@ -89,14 +100,21 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   onUpdateRoleList,
   currentUser,
   sheetsConfig,
+  warehouses: warehousesProp,
   onShowToast,
 }) => {
   const [subTab, setSubTab] = useState<ActiveSubTab>('users');
   const [isSyncing, setIsSyncing] = useState(false);
 
+  const warehouses = useMemo(
+    () => (warehousesProp && warehousesProp.length > 0 ? warehousesProp : loadLocalWarehouses()),
+    [warehousesProp]
+  );
+
   // Users tab state
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<string>('all');
+  const [userWarehouseFilter, setUserWarehouseFilter] = useState<string>('all');
   const [isUserFormOpen, setIsUserFormOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<StaffUser | null>(null);
   const [showUserOverrides, setShowUserOverrides] = useState(false);
@@ -106,6 +124,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const [formRole, setFormRole] = useState<StaffRole>('sales_preorder');
   const [formSecondaryRoles, setFormSecondaryRoles] = useState<StaffRole[]>([]);
   const [formTeamGroup, setFormTeamGroup] = useState<TeamGroup>('sales');
+  const [formWarehouseId, setFormWarehouseId] = useState<string>(DEFAULT_WAREHOUSE_ID);
   const [formPhone, setFormPhone] = useState('');
   const [formPosition, setFormPosition] = useState('');
   const [formPassword, setFormPassword] = useState('');
@@ -193,13 +212,20 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       ) {
         return false;
       }
+      const userWhId = normalizeWarehouseId(u.warehouseId);
+      if (userWarehouseFilter !== 'all' && userWhId !== userWarehouseFilter) {
+        return false;
+      }
       if (!q) return true;
+      const whObj = getWarehouseById(warehouses, userWhId);
       const hay = [
         u.name,
         u.email,
         u.phone,
         u.position,
         roleDef.name,
+        whObj.name,
+        whObj.code,
         ...secDefs.map((sd) => sd.name),
       ]
         .filter(Boolean)
@@ -207,7 +233,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [visibleStaffPool, userSearch, userRoleFilter, normalizedRoles]);
+  }, [visibleStaffPool, userSearch, userRoleFilter, userWarehouseFilter, warehouses, normalizedRoles]);
 
   const selectedFormRoleDef = useMemo(
     () => resolveRoleDefinition(formRole, normalizedRoles),
@@ -275,6 +301,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setFormRole(defaultRole.id);
     setFormSecondaryRoles([]);
     setFormTeamGroup(defaultRole.baseTeam);
+    setFormWarehouseId(normalizeWarehouseId(currentUser.warehouseId));
     setFormPhone('');
     setFormPosition('');
     setFormPassword('');
@@ -295,6 +322,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setFormRole(roleDef.id);
     setFormSecondaryRoles(cleanedSecondary);
     setFormTeamGroup(user.teamGroup || roleDef.baseTeam);
+    setFormWarehouseId(normalizeWarehouseId(user.warehouseId));
     setFormPhone(user.phone || '');
     setFormPosition(user.position || '');
     setFormPassword(user.password || '');
@@ -362,6 +390,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       role: roleDef.id,
       secondaryRoles: cleanedSecondaryRoles.length > 0 ? cleanedSecondaryRoles : undefined,
       teamGroup: formTeamGroup,
+      warehouseId: normalizeWarehouseId(formWarehouseId),
       phone: formPhone.trim(),
       position: formPosition.trim(),
       password: formPassword.trim() || (isEdit ? editingUser!.password : undefined),
@@ -374,6 +403,9 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       lastLogin: isEdit ? editingUser!.lastLogin : undefined,
       permissionOverrides: cleanedOverrides,
     };
+
+    saveUserWarehouseAssignment(cleanEmail, userToSave.warehouseId);
+    saveUserWarehouseAssignment(userToSave.id, userToSave.warehouseId);
 
     const duplicateEmailUser = staffList.find(
       (u) => u.id !== userToSave.id && String(u.email || '').trim().toLowerCase() === cleanEmail
@@ -829,17 +861,30 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
           </div>
 
           {subTab === 'users' && (
-            <div className="flex items-center gap-2 flex-1 sm:max-w-md justify-end">
-              <div className="relative flex-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 flex-1 sm:max-w-xl justify-end">
+              <div className="relative flex-1 min-w-[160px]">
                 <input
                   type="text"
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
-                  placeholder="ค้นหาชื่อ, อีเมล, ตำแหน่ง..."
+                  placeholder="ค้นหาชื่อ, อีเมล, ตำแหน่ง, คลัง..."
                   className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                 />
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               </div>
+              <select
+                value={userWarehouseFilter}
+                onChange={(e) => setUserWarehouseFilter(e.target.value)}
+                aria-label="กรองตามคลังสินค้า"
+                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer"
+              >
+                <option value="all">ทุกคลังสินค้า</option>
+                {warehouses.map((wh) => (
+                  <option key={wh.id} value={wh.id}>
+                    {wh.shortName} ({wh.code})
+                  </option>
+                ))}
+              </select>
               <select
                 value={userRoleFilter}
                 onChange={(e) => setUserRoleFilter(e.target.value)}
@@ -910,6 +955,19 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                               <span className="text-sm font-bold text-slate-900 truncate">
                                 {user.name}
                               </span>
+                              {(() => {
+                                const userWh = getWarehouseById(warehouses, user.warehouseId);
+                                const whTone = getWarehouseColorOption(userWh.colorTone);
+                                return (
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${whTone.badgeClass}`}
+                                    title={`คลังประจำตัว: ${userWh.name} (${userWh.code})`}
+                                  >
+                                    <Warehouse className="w-2.5 h-2.5 shrink-0" />
+                                    {userWh.shortName}
+                                  </span>
+                                );
+                              })()}
                               {isCurrent && (
                                 <span className="text-[11px] font-bold text-blue-600">
                                   (คุณกำลังใช้งาน)
@@ -1288,6 +1346,29 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
+                    <Warehouse className="w-3.5 h-3.5 text-[#1D5297]" />
+                    คลังสินค้าประจำตัว (Assigned Warehouse)
+                  </label>
+                  <select
+                    id="select-user-warehouse"
+                    value={formWarehouseId}
+                    onChange={(e) => setFormWarehouseId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-semibold"
+                  >
+                    {warehouses.map((wh) => (
+                      <option key={wh.id} value={wh.id}>
+                        {wh.name} ({wh.code}){wh.isMain ? ' · คลังหลัก' : ''}
+                        {wh.status === 'inactive' ? ' [ปิดใช้งาน]' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    พนักงานทั่วไปจะเห็นเฉพาะข้อมูลของคลังนี้ ส่วนแอดมินและผู้บริหารสลับดูได้ทุกคลัง
+                  </p>
                 </div>
 
                 <div>

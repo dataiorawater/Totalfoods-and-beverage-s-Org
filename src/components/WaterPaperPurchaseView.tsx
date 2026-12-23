@@ -41,12 +41,21 @@ import {
   X,
 } from 'lucide-react';
 
+import {
+  ALL_WAREHOUSES_SCOPE,
+  DEFAULT_WAREHOUSE_ID,
+  matchesWarehouseScope,
+  normalizeWarehouseId,
+} from '../services/warehouseService';
+
 interface WaterPaperPurchaseViewProps {
   fleetVehicles: FleetVehicle[];
   currentUser?: StaffUser;
   coreSpreadsheetId?: string;
   logisticsSpreadsheetId?: string;
   canEdit?: boolean;
+  activeWarehouseScope?: string;
+  writeWarehouseId?: string;
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
@@ -95,6 +104,8 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
   coreSpreadsheetId,
   logisticsSpreadsheetId,
   canEdit = true,
+  activeWarehouseScope,
+  writeWarehouseId,
   onShowToast,
 }) => {
   const todayIso = useMemo(() => getTodayBangkokIso(), []);
@@ -348,6 +359,9 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
   // Filtered records (chronological ascending or descending? Table shows newest first or date ascending — let's keep date ascending inside print or same order as table; actually displaying newest first in UI and numbering 1..N is standard, or chronological)
   const filteredRecords = useMemo(() => {
     return records.filter((r) => {
+      if (!matchesWarehouseScope(r.warehouseId, activeWarehouseScope || ALL_WAREHOUSES_SCOPE)) {
+        return false;
+      }
       if (startDate && r.purchaseDate && r.purchaseDate < startDate) return false;
       if (endDate && r.purchaseDate && r.purchaseDate > endDate) return false;
       if (sellerFilter !== 'all' && r.sellerName !== sellerFilter) return false;
@@ -358,7 +372,7 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
       }
       return true;
     });
-  }, [records, startDate, endDate, sellerFilter, searchQuery]);
+  }, [records, startDate, endDate, sellerFilter, searchQuery, activeWarehouseScope]);
 
   // Summary totals for filtered rows
   const filteredSummary = useMemo(() => {
@@ -427,6 +441,7 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
       recordedById: currentUser?.id,
       createdAt: nowIso,
       updatedAt: nowIso,
+      warehouseId: normalizeWarehouseId(writeWarehouseId || currentUser?.warehouseId || DEFAULT_WAREHOUSE_ID),
     };
 
     commitRecords((prev) => sortRecordsDesc([created, ...prev]));

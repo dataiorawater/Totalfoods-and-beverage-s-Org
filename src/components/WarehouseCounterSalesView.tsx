@@ -27,6 +27,12 @@ import {
   X,
 } from 'lucide-react';
 import type { Product, StaffUser, WarehouseSaleItem, WarehouseSaleRecord } from '../types';
+import {
+  ALL_WAREHOUSES_SCOPE,
+  DEFAULT_WAREHOUSE_ID,
+  matchesWarehouseScope,
+  normalizeWarehouseId,
+} from '../services/warehouseService';
 import { compareProductDisplayOrder } from '../utils/productSortUtils';
 import { logAuditEvent } from '../services/auditLogger';
 import {
@@ -60,6 +66,8 @@ interface WarehouseCounterSalesViewProps {
   currentUser: StaffUser | null;
   coreSpreadsheetId?: string;
   canEdit?: boolean;
+  activeWarehouseScope?: string;
+  writeWarehouseId?: string;
   onRefreshProducts?: () => Promise<void> | void;
   onShowToast?: (
     type: 'success' | 'error' | 'info' | 'warning',
@@ -154,6 +162,8 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
   currentUser,
   coreSpreadsheetId,
   canEdit = true,
+  activeWarehouseScope,
+  writeWarehouseId,
   onRefreshProducts,
   onShowToast,
 }) => {
@@ -638,6 +648,7 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
       recordedBy: currentUser?.name || 'พนักงานสโตร์',
       recordedById: currentUser?.id || '',
       updatedAt: nowIso,
+      warehouseId: normalizeWarehouseId(writeWarehouseId || currentUser?.warehouseId || DEFAULT_WAREHOUSE_ID),
     };
 
     // Optimistic local save
@@ -759,13 +770,17 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
     }
   };
 
-  // Daily filtered data
+  // Daily filtered data (scoped by active warehouse)
   const billsForSelectedDate = useMemo(
     () =>
       allBills
-        .filter((b) => String(b.saleDate || '').slice(0, 10) === selectedDate)
+        .filter(
+          (b) =>
+            String(b.saleDate || '').slice(0, 10) === selectedDate &&
+            matchesWarehouseScope(b.warehouseId, activeWarehouseScope || ALL_WAREHOUSES_SCOPE)
+        )
         .sort((a, b) => (Date.parse(b.soldAt || '') || 0) - (Date.parse(a.soldAt || '') || 0)),
-    [allBills, selectedDate]
+    [allBills, selectedDate, activeWarehouseScope]
   );
 
   const visibleSummaryBills = useMemo(() => {

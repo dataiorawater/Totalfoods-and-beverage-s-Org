@@ -24,7 +24,24 @@ import {
   PartnerCompanyLoan,
   PartnerLoanRepayment,
   RoleDefinition,
+  WarehouseRecord,
+  StockTransferRecord,
 } from './types';
+import {
+  ALL_WAREHOUSES_SCOPE,
+  DEFAULT_WAREHOUSE_ID,
+  fetchStockTransfersFromSupabase,
+  fetchWarehousesFromSupabase,
+  filterByWarehouseScope,
+  loadLocalStockTransfers,
+  loadLocalWarehouses,
+  loadSavedWarehouseScope,
+  normalizeWarehouseId,
+  resolveUserWarehouseWithFallback,
+  resolveWriteWarehouseId,
+  saveWarehouseScopePreference,
+} from './services/warehouseService';
+import { WarehouseHeaderSwitcher } from './components/WarehouseHeaderSwitcher';
 import {
   applyCustomerLogisticsMeta,
   loadCustomerLogisticsDirectory,
@@ -33,6 +50,7 @@ import {
 } from './services/partnerTripFeeService';
 import {
   canAccessTab,
+  canSwitchAllWarehouses,
   getDataScope,
   getDefaultLandingTab,
   getRoleShortDisplayName,
@@ -321,6 +339,8 @@ const DriverExpenseView = lazyWithRetry(() => import('./components/DriverExpense
 const DailyStockCountView = lazyWithRetry(() => import('./components/DailyStockCountView').then((m) => ({ default: m.DailyStockCountView })), 'DailyStockCountView');
 const WarehouseCounterSalesView = lazyWithRetry(() => import('./components/WarehouseCounterSalesView').then((m) => ({ default: m.WarehouseCounterSalesView })), 'WarehouseCounterSalesView');
 const WaterPaperPurchaseView = lazyWithRetry(() => import('./components/WaterPaperPurchaseView').then((m) => ({ default: m.WaterPaperPurchaseView })), 'WaterPaperPurchaseView');
+const WarehouseManagementView = lazyWithRetry(() => import('./components/WarehouseManagementView').then((m) => ({ default: m.WarehouseManagementView })), 'WarehouseManagementView');
+const StockTransferView = lazyWithRetry(() => import('./components/StockTransferView').then((m) => ({ default: m.StockTransferView })), 'StockTransferView');
 const AuditLogView = lazyWithRetry(() => import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView })), 'AuditLogView');
 const ChatLoungeView = lazyWithRetry(() => import('./components/ChatLoungeView').then((m) => ({ default: m.ChatLoungeView })), 'ChatLoungeView');
 const LocationTrackingView = lazyWithRetry(() => import('./components/LocationTrackingView').then((m) => ({ default: m.LocationTrackingView })), 'LocationTrackingView');
@@ -380,6 +400,7 @@ type AppTab =
   | 'sales_mileage'
   | 'expenses'
   | 'users'
+  | 'warehouses'
   | 'routes'
   | 'export'
   | 'new_order'
@@ -394,6 +415,7 @@ type AppTab =
   | 'store_daily_stock'
   | 'store_warehouse_sales'
   | 'store_paper_purchase'
+  | 'store_transfers'
   | 'deposits'
   | 'hired_vehicles'
   | 'partner_trip_fees'
@@ -421,6 +443,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'sales_mileage',
   'expenses',
   'users',
+  'warehouses',
   'routes',
   'export',
   'new_order',
@@ -435,6 +458,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'store_daily_stock',
   'store_warehouse_sales',
   'store_paper_purchase',
+  'store_transfers',
   'deposits',
   'hired_vehicles',
   'partner_trip_fees',
@@ -1395,17 +1419,137 @@ export default function App() {
     roleList
   );
 
+  // =========================================================================
+  // Multi-Warehouse Registry, 2-Step Stock Transfers & Global Scope Context
+  // =========================================================================
+  const [warehouses, setWarehouses] = useState<WarehouseRecord[]>(() => loadLocalWarehouses());
+  const [stockTransfers, setStockTransfers] = useState<StockTransferRecord[]>(() =>
+    loadLocalStockTransfers()
+  );
+  const [selectedWarehouseScope, setSelectedWarehouseScope] = useState<string>(
+    () => loadSavedWarehouseScope() || ALL_WAREHOUSES_SCOPE
+  );
+
+  const canSwitchWarehouses = useMemo(
+    () => canSwitchAllWarehouses(currentUser, roleList),
+    [currentUser, roleList]
+  );
+
+  const userAssignedWarehouseId = useMemo(
+    () => resolveUserWarehouseWithFallback(currentUser),
+    [currentUser]
+  );
+
+  // Regular staff are strictly locked to their assigned warehouse; Admin/Manager can switch freely
+  const activeWarehouseScope = useMemo(() => {
+    if (!canSwitchWarehouses) return userAssignedWarehouseId;
+    if (selectedWarehouseScope === ALL_WAREHOUSES_SCOPE) return ALL_WAREHOUSES_SCOPE;
+    const exists = warehouses.some((w) => w.id === selectedWarehouseScope);
+    return exists ? selectedWarehouseScope : ALL_WAREHOUSES_SCOPE;
+  }, [canSwitchWarehouses, userAssignedWarehouseId, selectedWarehouseScope, warehouses]);
+
+  const activeWriteWarehouseId = useMemo(
+    () => resolveWriteWarehouseId(activeWarehouseScope, currentUser),
+    [activeWarehouseScope, currentUser]
+  );
+
+  const handleSelectWarehouseScope = useCallback(
+    (nextScope: string) => {
+      if (!canSwitchWarehouses) return;
+      const clean =
+        nextScope === ALL_WAREHOUSES_SCOPE
+          ? ALL_WAREHOUSES_SCOPE
+          : normalizeWarehouseId(nextScope);
+      setSelectedWarehouseScope(clean);
+      saveWarehouseScopePreference(clean);
+    },
+    [canSwitchWarehouses]
+  );
+
+  const refreshWarehousesAndTransfers = useCallback(async () => {
+    const [whRes, trfRes] = await Promise.all([
+      fetchWarehousesFromSupabase(),
+      fetchStockTransfersFromSupabase(),
+    ]);
+    setWarehouses(whRes.warehouses);
+    setStockTransfers(trfRes.transfers);
+  }, []);
+
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    void refreshWarehousesAndTransfers();
+  }, [isLoggedIn, refreshWarehousesAndTransfers]);
+
+  // Full-system warehouse-scoped collections (existing data without warehouseId defaults to WH-MAIN)
+  const warehouseOrders = useMemo(
+    () => filterByWarehouseScope(orders, activeWarehouseScope),
+    [orders, activeWarehouseScope]
+  );
+  const warehouseCustomers = useMemo(
+    () => filterByWarehouseScope(customers, activeWarehouseScope),
+    [customers, activeWarehouseScope]
+  );
+  const warehouseEnrichedCustomers = useMemo(
+    () => filterByWarehouseScope(enrichedCustomers, activeWarehouseScope),
+    [enrichedCustomers, activeWarehouseScope]
+  );
+  const warehouseRoutes = useMemo(
+    () => filterByWarehouseScope(routes, activeWarehouseScope),
+    [routes, activeWarehouseScope]
+  );
+  const warehouseCheckIns = useMemo(
+    () => filterByWarehouseScope(checkIns, activeWarehouseScope),
+    [checkIns, activeWarehouseScope]
+  );
+  const warehouseExpenses = useMemo(
+    () => filterByWarehouseScope(expenses, activeWarehouseScope),
+    [expenses, activeWarehouseScope]
+  );
+  const warehouseDeposits = useMemo(
+    () => filterByWarehouseScope(deposits, activeWarehouseScope),
+    [deposits, activeWarehouseScope]
+  );
+  const warehouseHiredVehicles = useMemo(
+    () => filterByWarehouseScope(hiredVehicles, activeWarehouseScope),
+    [hiredVehicles, activeWarehouseScope]
+  );
+  const warehouseFleetVehicles = useMemo(
+    () => filterByWarehouseScope(fleetVehicles, activeWarehouseScope),
+    [fleetVehicles, activeWarehouseScope]
+  );
+  const warehouseMaintenanceRecords = useMemo(
+    () => filterByWarehouseScope(maintenanceRecords, activeWarehouseScope),
+    [maintenanceRecords, activeWarehouseScope]
+  );
+  const warehouseStaffList = useMemo(() => {
+    if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE) return staffList;
+    return staffList.filter(
+      (u) => resolveUserWarehouseWithFallback(u) === activeWarehouseScope
+    );
+  }, [staffList, activeWarehouseScope]);
+
+  const pendingIncomingTransfersCount = useMemo(() => {
+    return stockTransfers.filter((t) => {
+      if (t.status !== 'in_transit') return false;
+      if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE && canSwitchWarehouses) return true;
+      return (
+        normalizeWarehouseId(t.toWarehouseId) ===
+        normalizeWarehouseId(activeWarehouseScope === ALL_WAREHOUSES_SCOPE ? userAssignedWarehouseId : activeWarehouseScope)
+      );
+    }).length;
+  }, [stockTransfers, activeWarehouseScope, canSwitchWarehouses, userAssignedWarehouseId]);
+
   // Division & team-scoped orders exposed to Sales views (OrderList, DashboardView, ExportReportView, Navbar)
   // Supports dual-role users (e.g. supervisor_motorcycle + secondary sales_preorder):
   // - Motocycle division orders are scoped to 'team', while Pre-Order orders are scoped to 'own'
   // - supervisor_preorder sees all Pre-Order orders of Pre-Order team members (including dual-role users), never MC- orders
   const ordersForCurrentView = useMemo(() => {
     const salesScope = getDataScope(currentUser, 'sales', roleList);
-    if (salesScope === 'all') return orders;
-    return orders.filter((o) =>
+    if (salesScope === 'all') return warehouseOrders;
+    return warehouseOrders.filter((o) =>
       isOrderInUserSalesScope(currentUser, o, staffList, roleList)
     );
-  }, [orders, currentUser, staffList, roleList]);
+  }, [warehouseOrders, currentUser, staffList, roleList]);
 
   const handleSelectNotification = useCallback(
     (item: AppNotificationItem) => {
@@ -3540,6 +3684,7 @@ export default function App() {
       ...orderData,
       id: newId,
       orderNumber,
+      warehouseId: normalizeWarehouseId(orderData.warehouseId || activeWriteWarehouseId),
       deliveryStops:
         orderData.deliveryMode === 'multi_drop' && Array.isArray(orderData.deliveryStops)
           ? orderData.deliveryStops.map((stop, idx) => ({
@@ -4067,9 +4212,13 @@ export default function App() {
       return false;
     }
     try {
+      const taggedExpense: import('./types').Expense = {
+        ...expense,
+        warehouseId: normalizeWarehouseId(expense.warehouseId || activeWriteWarehouseId),
+      };
       const salesSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'sales');
-      await syncExpenseToSheets(salesSpreadsheetId, expense);
-      setExpenses((prev) => [expense, ...prev]);
+      await syncExpenseToSheets(salesSpreadsheetId, taggedExpense);
+      setExpenses((prev) => [taggedExpense, ...prev]);
       playNotificationChime('success');
       if (isMileage) {
         const distMsg =
@@ -4467,6 +4616,7 @@ export default function App() {
     }
     const optimisticCheckIn: StoreCheckIn = {
       ...checkIn,
+      warehouseId: normalizeWarehouseId(checkIn.warehouseId || activeWriteWarehouseId),
       syncedToSheets: !sheetsConfig?.spreadsheetId,
     };
 
@@ -5090,6 +5240,7 @@ export default function App() {
           ? custData.oneWayDistanceKm
           : undefined,
       updatedAt: nowUtcPlus7,
+      warehouseId: normalizeWarehouseId(existingCustomer?.warehouseId || activeWriteWarehouseId),
       sheetsRowIndex: existingCustomer?.sheetsRowIndex,
       syncedToSheets: !sheetsConfig?.spreadsheetId,
     };
@@ -5240,15 +5391,23 @@ export default function App() {
     setIsLoadingData(true);
     try {
       const prevRoute = routes.find((r) => r.id === routeData.id);
+      const taggedRoute: import('./types').Route = {
+        ...routeData,
+        warehouseId: normalizeWarehouseId(
+          routeData.warehouseId || prevRoute?.warehouseId || activeWriteWarehouseId
+        ),
+      };
       if (sheetsConfig?.spreadsheetId) {
-        await saveRouteToSheet(sheetsConfig.spreadsheetId, routeData);
+        await saveRouteToSheet(sheetsConfig.spreadsheetId, taggedRoute);
         const fetched = await fetchRoutesFromSheet(sheetsConfig.spreadsheetId);
         setRoutes(fetched);
         showToast('success', 'บันทึกสำเร็จ', 'อัปเดตข้อมูลสายการเข้าเยี่ยมแล้ว');
       } else {
         setRoutes((prev) => {
-          const idx = prev.findIndex((r) => r.id === routeData.id);
-          return idx >= 0 ? prev.map((r, i) => (i === idx ? routeData : r)) : [...prev, routeData];
+          const idx = prev.findIndex((r) => r.id === taggedRoute.id);
+          return idx >= 0
+            ? prev.map((r, i) => (i === idx ? taggedRoute : r))
+            : [...prev, taggedRoute];
         });
         showToast('success', 'บันทึกสำเร็จ', 'บันทึกข้อมูลสายการเข้าเยี่ยมในระบบแล้ว');
       }
@@ -5601,9 +5760,9 @@ export default function App() {
   // Orders visible on the full-page Daily Billing Queue (logistics/admin see all assigned trucks; sales see their scope)
   const billingQueueOrders = useMemo(() => {
     return hasPermission(currentUser, 'logistics:view', roleList)
-      ? orders
+      ? warehouseOrders
       : ordersForCurrentView;
-  }, [currentUser, roleList, orders, ordersForCurrentView]);
+  }, [currentUser, roleList, warehouseOrders, ordersForCurrentView]);
 
   // Daily pending billing badge count for left sidebar & OrderList (strictly today + already assigned to truck)
   const todayPendingBillingCount = useMemo(() => {
@@ -5617,9 +5776,9 @@ export default function App() {
     ).length;
   }, [billingQueueOrders]);
 
-  // Derive Partner Deposit Vehicles directly from FleetVehicles (Single Source of Truth)
+  // Derive Partner Deposit Vehicles directly from warehouse-scoped FleetVehicles (Single Source of Truth)
   const partnerDepositVehicles = useMemo<PartnerDepositVehicle[]>(() => {
-    return fleetVehicles
+    return warehouseFleetVehicles
       .filter((fv) => fv.depositEnabled || Boolean(fv.depositCode))
       .map((fv) => ({
         vehicleId: fv.depositCode || fv.id,
@@ -5632,11 +5791,12 @@ export default function App() {
         status: fv.depositStatus || 'กำลังหักเงิน',
         notes: fv.depositNotes || undefined,
         fleetVehicleId: fv.id,
+        warehouseId: fv.warehouseId,
         syncedToSheets: fv.syncedToSheets,
         sheetsRowIndex: fv.sheetsRowIndex,
       }))
       .sort((a, b) => a.vehicleId.localeCompare(b.vehicleId, 'en', { numeric: true }));
-  }, [fleetVehicles]);
+  }, [warehouseFleetVehicles]);
 
   // Active partner deposit vehicles count for Navbar badge
   const activeDepositsCount = useMemo(() => {
@@ -6172,8 +6332,8 @@ export default function App() {
 
   // Pending hired payouts count for Navbar badge
   const pendingHiredPayoutsCount = useMemo(() => {
-    return hiredVehicles.filter((h) => h.payoutStatus === 'pending').length;
-  }, [hiredVehicles]);
+    return warehouseHiredVehicles.filter((h) => h.payoutStatus === 'pending').length;
+  }, [warehouseHiredVehicles]);
 
   // Hired Vehicle Handlers
   const handleSaveHiredTrip = async (newTrip: HiredVehicleTripRecord) => {
@@ -6181,21 +6341,25 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์บันทึกค่าใช้จ่ายรถจ้าง');
       return;
     }
-    setHiredVehicles((prev) => [newTrip, ...prev]);
-    showToast('success', 'บันทึกสำเร็จ', `บันทึกรอบวิ่งของ ${newTrip.vehiclePlate} เรียบร้อยแล้ว`);
+    const taggedTrip: HiredVehicleTripRecord = {
+      ...newTrip,
+      warehouseId: normalizeWarehouseId(newTrip.warehouseId || activeWriteWarehouseId),
+    };
+    setHiredVehicles((prev) => [taggedTrip, ...prev]);
+    showToast('success', 'บันทึกสำเร็จ', `บันทึกรอบวิ่งของ ${taggedTrip.vehiclePlate} เรียบร้อยแล้ว`);
     logAuditEvent({
       module: 'logistics',
       action: 'CREATE',
       entityType: 'hired_trip',
-      entityId: newTrip.id,
-      entityLabel: `${newTrip.vehiclePlate} (${newTrip.date || '-'})`,
-      summary: `บันทึกรอบวิ่งรถจ้าง ${newTrip.vehiclePlate} ยอดสุทธิ ฿${(newTrip.netPayout || 0).toLocaleString()}`,
+      entityId: taggedTrip.id,
+      entityLabel: `${taggedTrip.vehiclePlate} (${taggedTrip.date || '-'})`,
+      summary: `บันทึกรอบวิ่งรถจ้าง ${taggedTrip.vehiclePlate} ยอดสุทธิ ฿${(taggedTrip.netPayout || 0).toLocaleString()}`,
       source: 'HiredVehicleExpensesView',
     });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
-      syncHiredVehicleTripToSheets(logisticsSpreadsheetId, newTrip).catch((e) => {
+      syncHiredVehicleTripToSheets(logisticsSpreadsheetId, taggedTrip).catch((e) => {
         console.warn('Sync hired vehicle trip error:', e);
       });
     }
@@ -6263,13 +6427,13 @@ export default function App() {
 
   // Active / in-progress maintenance count for Navbar badge
   const activeMaintenanceCount = useMemo(() => {
-    return maintenanceRecords.filter((m) => m.status !== 'completed').length;
-  }, [maintenanceRecords]);
+    return warehouseMaintenanceRecords.filter((m) => m.status !== 'completed').length;
+  }, [warehouseMaintenanceRecords]);
 
   // Fleet compliance alerts count (<= 30 days + expired) for Navbar badge
   const fleetAlertCount = useMemo(() => {
-    return getVehicleComplianceAlerts(fleetVehicles, EXPIRY_WARNING_DAYS).alerts.length;
-  }, [fleetVehicles]);
+    return getVehicleComplianceAlerts(warehouseFleetVehicles, EXPIRY_WARNING_DAYS).alerts.length;
+  }, [warehouseFleetVehicles]);
 
   // Fleet Management Handlers
   const handleSaveFleetVehicle = async (newVehicle: FleetVehicle) => {
@@ -6277,21 +6441,25 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์เพิ่มข้อมูลรถ');
       return;
     }
-    setFleetVehicles((prev) => [newVehicle, ...prev]);
-    showToast('success', 'บันทึกข้อมูลรถสำเร็จ', `เพิ่มทะเบียน ${newVehicle.plateNumber} เข้าสู่กองรถเรียบร้อยแล้ว`);
+    const taggedVehicle: FleetVehicle = {
+      ...newVehicle,
+      warehouseId: normalizeWarehouseId(newVehicle.warehouseId || activeWriteWarehouseId),
+    };
+    setFleetVehicles((prev) => [taggedVehicle, ...prev]);
+    showToast('success', 'บันทึกข้อมูลรถสำเร็จ', `เพิ่มทะเบียน ${taggedVehicle.plateNumber} เข้าสู่กองรถเรียบร้อยแล้ว`);
     logAuditEvent({
       module: 'logistics',
       action: 'CREATE',
       entityType: 'fleet_vehicle',
-      entityId: newVehicle.id,
-      entityLabel: newVehicle.plateNumber,
-      summary: `เพิ่มรถเข้ากองรถ ทะเบียน ${newVehicle.plateNumber} (${newVehicle.driverName || '-'})`,
+      entityId: taggedVehicle.id,
+      entityLabel: taggedVehicle.plateNumber,
+      summary: `เพิ่มรถเข้ากองรถ ทะเบียน ${taggedVehicle.plateNumber} (${taggedVehicle.driverName || '-'})`,
       source: 'FleetManagementView',
     });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
-      syncFleetVehicleToSheets(logisticsSpreadsheetId, newVehicle).catch((e) => {
+      syncFleetVehicleToSheets(logisticsSpreadsheetId, taggedVehicle).catch((e) => {
         console.warn('Sync fleet vehicle error:', e);
       });
     }
@@ -6383,22 +6551,26 @@ export default function App() {
       showToast('error', 'ไม่มีสิทธิ์ดำเนินการ', 'บัญชีของคุณไม่มีสิทธิ์บันทึกงานบำรุงรักษารถ');
       return;
     }
-    setMaintenanceRecords((prev) => [newRecord, ...prev]);
-    syncFleetMileageFromMaintenance(newRecord.vehiclePlate, newRecord.currentMileage);
-    showToast('success', 'บันทึกสำเร็จ', `บันทึกงานบำรุงรักษาของ ${newRecord.vehiclePlate} เรียบร้อยแล้ว`);
+    const taggedRecord: VehicleMaintenanceRecord = {
+      ...newRecord,
+      warehouseId: normalizeWarehouseId(newRecord.warehouseId || activeWriteWarehouseId),
+    };
+    setMaintenanceRecords((prev) => [taggedRecord, ...prev]);
+    syncFleetMileageFromMaintenance(taggedRecord.vehiclePlate, taggedRecord.currentMileage);
+    showToast('success', 'บันทึกสำเร็จ', `บันทึกงานบำรุงรักษาของ ${taggedRecord.vehiclePlate} เรียบร้อยแล้ว`);
     logAuditEvent({
       module: 'logistics',
       action: 'CREATE',
       entityType: 'maintenance',
-      entityId: newRecord.id,
-      entityLabel: newRecord.vehiclePlate,
-      summary: `บันทึกงานบำรุงรักษารถ ${newRecord.vehiclePlate} (${newRecord.title || '-'}) ยอด ฿${(newRecord.totalCost || 0).toLocaleString()}`,
+      entityId: taggedRecord.id,
+      entityLabel: taggedRecord.vehiclePlate,
+      summary: `บันทึกงานบำรุงรักษารถ ${taggedRecord.vehiclePlate} (${taggedRecord.title || '-'}) ยอด ฿${(taggedRecord.totalCost || 0).toLocaleString()}`,
       source: 'VehicleMaintenanceView',
     });
 
     const logisticsSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'logistics');
     if (logisticsSpreadsheetId) {
-      syncMaintenanceToSheets(logisticsSpreadsheetId, newRecord).catch((e) => {
+      syncMaintenanceToSheets(logisticsSpreadsheetId, taggedRecord).catch((e) => {
         console.warn('Sync maintenance error:', e);
       });
     }
@@ -6644,13 +6816,14 @@ export default function App() {
         sheetsConfig={sheetsConfig}
         orderCount={ordersScopedForNavbar.length}
         pendingBillingCount={todayPendingBillingCount}
-        customerCount={customers.length}
+        customerCount={warehouseCustomers.length}
         todaySalesAmount={todaySalesAmount}
         depositCount={activeDepositsCount}
         hiredVehicleCount={pendingHiredPayoutsCount}
-        fleetVehicleCount={fleetVehicles.length}
+        fleetVehicleCount={warehouseFleetVehicles.length}
         fleetAlertCount={fleetAlertCount}
         maintenanceCount={activeMaintenanceCount}
+        pendingTransferCount={pendingIncomingTransfersCount}
         isLoadingData={isLoadingData}
         onRefreshDatabase={handleRefreshDatabaseFromNav}
         isMobileMenuOpen={isMobileMenuOpen}
@@ -6690,6 +6863,7 @@ export default function App() {
             store_daily_stock: 'นับสต๊อคประจำวัน',
             store_warehouse_sales: 'ขายหน้าโกดัง',
             store_paper_purchase: 'กระดาษรองน้ำ',
+            store_transfers: 'โอนย้ายระหว่างคลัง',
             fleet_vehicles: 'จัดการรถขนส่ง',
             deposits: 'เงินประกันรถร่วม',
             hired_vehicles: 'ค่าจ้างรถร่วม',
@@ -6703,6 +6877,7 @@ export default function App() {
             export: 'ส่งออกรายงาน',
             routes: 'สายเยี่ยมลูกค้า',
             users: 'จัดการผู้ใช้งาน',
+            warehouses: 'จัดการคลังสินค้า',
             audit_log: 'ประวัติการใช้งาน',
             settings: 'ตั้งค่าระบบ',
           };
@@ -6733,6 +6908,15 @@ export default function App() {
               </div>
 
               <div className="flex items-center justify-end gap-1 sm:gap-2 shrink-0 min-w-0">
+                <WarehouseHeaderSwitcher
+                  warehouses={warehouses}
+                  activeScope={activeWarehouseScope}
+                  canSwitchAll={canSwitchWarehouses}
+                  canManageWarehouses={hasPermission(currentUser, 'warehouses:manage', roleList)}
+                  onSelectScope={handleSelectWarehouseScope}
+                  onOpenWarehouseManagement={() => handleSelectTab('warehouses')}
+                />
+
                 <PWAInstallButton variant="header" />
 
                 <ScreenCaptureHeaderButton />
@@ -6837,11 +7021,11 @@ export default function App() {
             />
           ) : activeTab === 'customers' ? (
             <CustomerManagementView
-              customers={enrichedCustomers}
+              customers={warehouseEnrichedCustomers}
               currentUser={currentUser}
-              routes={routes}
+              routes={warehouseRoutes}
               dailySchedules={dailySchedules}
-              staffList={staffList}
+              staffList={warehouseStaffList}
               onManageRoutes={() => handleSelectTab('routes')}
               onSaveCustomer={handleSaveCustomer}
               onDeleteCustomer={handleDeleteCustomer}
@@ -6858,10 +7042,10 @@ export default function App() {
             />
           ) : activeTab === 'customer_map' ? (
             <CustomerMapView
-              customers={enrichedCustomers}
-              routes={routes}
+              customers={warehouseEnrichedCustomers}
+              routes={warehouseRoutes}
               dailySchedules={dailySchedules}
-              staffList={staffList}
+              staffList={warehouseStaffList}
               currentUser={currentUser}
               onOpenOrderForCustomer={(cust) => {
                 setPreselectedCustomerForOrder(cust);
@@ -6881,11 +7065,11 @@ export default function App() {
             />
           ) : activeTab === 'checkin' ? (
             <StoreCheckInView
-              customers={customers}
-              checkIns={checkIns}
+              customers={warehouseCustomers}
+              checkIns={warehouseCheckIns}
               currentUser={currentUser}
-              routes={routes}
-              staffList={staffList}
+              routes={warehouseRoutes}
+              staffList={warehouseStaffList}
               onSaveCheckIn={handleSaveCheckIn}
               onOpenOrderForCustomer={(cust) => {
                 setPreselectedCustomerForOrder(cust);
@@ -6904,7 +7088,7 @@ export default function App() {
           ) : activeTab === 'sales_mileage' ? (
             <SalesMileageView
               currentUser={currentUser}
-              expenses={expenses}
+              expenses={warehouseExpenses}
               onSaveExpense={handleSaveExpense}
               onUpdateExpense={handleUpdateExpense}
               onDeleteExpense={handleDeleteExpense}
@@ -6914,7 +7098,7 @@ export default function App() {
           ) : activeTab === 'expenses' ? (
             <ExpenseManagementView
               currentUser={currentUser}
-              expenses={expenses}
+              expenses={warehouseExpenses}
               onSaveExpense={handleSaveExpense}
               onUpdateExpense={handleUpdateExpense}
               onDeleteExpense={handleDeleteExpense}
@@ -6929,14 +7113,31 @@ export default function App() {
               onUpdateRoleList={handleUpdateRoleList}
               currentUser={currentUser}
               sheetsConfig={sheetsConfig}
+              warehouses={warehouses}
+              onShowToast={showToast}
+            />
+          ) : activeTab === 'warehouses' ? (
+            <WarehouseManagementView
+              warehouses={warehouses}
+              onUpdateWarehouses={setWarehouses}
+              staffList={staffList}
+              orders={orders}
+              customers={customers}
+              fleetVehicles={fleetVehicles}
+              stockTransfers={stockTransfers}
+              currentUser={currentUser}
+              activeWarehouseScope={activeWarehouseScope}
+              canSwitchAll={canSwitchWarehouses}
+              onSelectWarehouseScope={handleSelectWarehouseScope}
+              onRefreshWarehouses={refreshWarehousesAndTransfers}
               onShowToast={showToast}
             />
           ) : activeTab === 'routes' ? (
             <RouteManagementView
-              routes={routes}
-              customers={customers}
-              checkIns={checkIns}
-              staffList={staffList}
+              routes={warehouseRoutes}
+              customers={warehouseCustomers}
+              checkIns={warehouseCheckIns}
+              staffList={warehouseStaffList}
               currentUser={currentUser}
               dailySchedules={dailySchedules}
               routeScheduleHistory={routeScheduleHistory}
@@ -6953,22 +7154,22 @@ export default function App() {
           ) : activeTab === 'export' ? (
             <ExportReportView
               orders={ordersForCurrentView}
-              staffList={staffList}
-              checkIns={checkIns}
-              customers={customers}
+              staffList={warehouseStaffList}
+              checkIns={warehouseCheckIns}
+              customers={warehouseCustomers}
               currentUser={currentUser}
               roleList={roleList}
             />
           ) : activeTab === 'logistics_dashboard' ? (
             <LogisticsDashboardView
-              orders={orders}
-              maintenanceRecords={maintenanceRecords}
-              hiredVehicles={hiredVehicles}
-              deposits={deposits}
+              orders={warehouseOrders}
+              maintenanceRecords={warehouseMaintenanceRecords}
+              hiredVehicles={warehouseHiredVehicles}
+              deposits={warehouseDeposits}
               partnerDepositVehicles={partnerDepositVehicles}
               partnerDepositDeductions={partnerDepositDeductions}
               partnerDepositWithdrawals={partnerDepositWithdrawals}
-              fleetVehicles={fleetVehicles}
+              fleetVehicles={warehouseFleetVehicles}
               onNavigateToLogistics={() => handleSelectTab('logistics_sales')}
               onNavigateToMaintenance={() => handleSelectTab('maintenance')}
               onNavigateToHiredVehicles={() => handleSelectTab('hired_vehicles')}
@@ -6981,11 +7182,11 @@ export default function App() {
             <LogisticsManagementView
               planMode={activeTab === 'logistics_online' ? 'online' : 'sales'}
               products={products}
-              salesOrders={orders}
+              salesOrders={warehouseOrders}
               currentUser={currentUser}
-              staffList={staffList}
-              routes={routes}
-              fleetVehicles={fleetVehicles}
+              staffList={warehouseStaffList}
+              routes={warehouseRoutes}
+              fleetVehicles={warehouseFleetVehicles}
               sheetsConnected={!!resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps')}
               spreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps')}
               coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
@@ -7007,7 +7208,7 @@ export default function App() {
               loans={partnerCompanyLoans}
               loanRepayments={partnerLoanRepayments}
               loanTablesMissing={partnerLoanTablesMissing}
-              fleetVehicles={fleetVehicles}
+              fleetVehicles={warehouseFleetVehicles}
               currentUser={currentUser}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               isSyncing={isLoadingData}
@@ -7029,10 +7230,10 @@ export default function App() {
             <PartnerTripFeesView
               currentUser={currentUser}
               roleList={roleList}
-              fleetVehicles={fleetVehicles}
-              staffList={staffList}
-              orders={orders}
-              customers={enrichedCustomers}
+              fleetVehicles={warehouseFleetVehicles}
+              staffList={warehouseStaffList}
+              orders={warehouseOrders}
+              customers={warehouseEnrichedCustomers}
               onCustomerLogisticsUpdated={setCustomerLogisticsMap}
               onShowToast={showToast}
             />
@@ -7040,21 +7241,21 @@ export default function App() {
             <CompanyTripFeesView
               currentUser={currentUser}
               roleList={roleList}
-              fleetVehicles={fleetVehicles}
-              staffList={staffList}
-              orders={orders}
+              fleetVehicles={warehouseFleetVehicles}
+              staffList={warehouseStaffList}
+              orders={warehouseOrders}
               sheetsConfig={sheetsConfig}
               onShowToast={showToast}
             />
           ) : activeTab === 'hired_vehicles' ? (
             <HiredVehicleExpensesView
-              trips={hiredVehicles}
-              orders={orders}
+              trips={warehouseHiredVehicles}
+              orders={warehouseOrders}
               products={products}
-              fleetVehicles={fleetVehicles}
+              fleetVehicles={warehouseFleetVehicles}
               currentUser={currentUser}
-              staffList={staffList}
-              routes={routes}
+              staffList={warehouseStaffList}
+              routes={warehouseRoutes}
               onSaveTrip={handleSaveHiredTrip}
               onUpdateTrip={handleUpdateHiredTrip}
               onDeleteTrip={handleDeleteHiredTrip}
@@ -7066,17 +7267,17 @@ export default function App() {
             <HiredTransferSlipsView
               currentUser={currentUser}
               roleList={roleList}
-              fleetVehicles={fleetVehicles}
+              fleetVehicles={warehouseFleetVehicles}
               sheetsConfig={sheetsConfig}
               onShowToast={showToastFromMessage}
             />
           ) : activeTab === 'fleet_vehicles' ? (
             <FleetManagementView
-              vehicles={fleetVehicles}
-              maintenanceRecords={maintenanceRecords}
+              vehicles={warehouseFleetVehicles}
+              maintenanceRecords={warehouseMaintenanceRecords}
               currentUser={currentUser}
-              staffList={staffList}
-              routes={routes}
+              staffList={warehouseStaffList}
+              routes={warehouseRoutes}
               onSaveVehicle={handleSaveFleetVehicle}
               onUpdateVehicle={handleUpdateFleetVehicle}
               onDeleteVehicle={handleDeleteFleetVehicle}
@@ -7087,11 +7288,11 @@ export default function App() {
             />
           ) : activeTab === 'maintenance' ? (
             <VehicleMaintenanceView
-              records={maintenanceRecords}
-              fleetVehicles={fleetVehicles}
+              records={warehouseMaintenanceRecords}
+              fleetVehicles={warehouseFleetVehicles}
               currentUser={currentUser}
-              staffList={staffList}
-              routes={routes}
+              staffList={warehouseStaffList}
+              routes={warehouseRoutes}
               onSaveRecord={handleSaveMaintenance}
               onUpdateRecord={handleUpdateMaintenance}
               onDeleteRecord={handleDeleteMaintenance}
@@ -7108,10 +7309,10 @@ export default function App() {
             <DriverOnlineDeliveryView
               currentUser={currentUser}
               roleList={roleList}
-              fleetVehicles={fleetVehicles}
+              fleetVehicles={warehouseFleetVehicles}
               products={products}
-              orders={orders}
-              customers={customers}
+              orders={warehouseOrders}
+              customers={warehouseCustomers}
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
@@ -7124,9 +7325,9 @@ export default function App() {
             <DriverDeliveryMapView
               currentUser={currentUser}
               roleList={roleList}
-              fleetVehicles={fleetVehicles}
+              fleetVehicles={warehouseFleetVehicles}
               products={products}
-              orders={orders}
+              orders={warehouseOrders}
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
@@ -7136,7 +7337,7 @@ export default function App() {
             <DriverDeliverySummaryView
               currentUser={currentUser}
               roleList={roleList}
-              fleetVehicles={fleetVehicles}
+              fleetVehicles={warehouseFleetVehicles}
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
               onShowToast={showToast}
@@ -7147,9 +7348,9 @@ export default function App() {
             <DriverExpenseView
               currentUser={currentUser}
               roleList={roleList}
-              fleetVehicles={fleetVehicles}
-              staffList={staffList}
-              orders={orders}
+              fleetVehicles={warehouseFleetVehicles}
+              staffList={warehouseStaffList}
+              orders={warehouseOrders}
               products={products}
               sheetsConfig={sheetsConfig}
               sheetsConnected={!!sheetsConfig?.spreadsheetId}
@@ -7168,6 +7369,8 @@ export default function App() {
               currentUser={currentUser}
               coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
               canEdit={hasPermission(currentUser, 'store_daily_stock:edit', roleList)}
+              activeWarehouseScope={activeWarehouseScope}
+              writeWarehouseId={activeWriteWarehouseId}
               onRefreshProducts={async () => {
                 const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
                 if (coreSpreadsheetId) {
@@ -7183,6 +7386,8 @@ export default function App() {
               currentUser={currentUser}
               coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
               canEdit={hasPermission(currentUser, 'store_warehouse_sales:edit', roleList)}
+              activeWarehouseScope={activeWarehouseScope}
+              writeWarehouseId={activeWriteWarehouseId}
               onRefreshProducts={async () => {
                 const coreSpreadsheetId = resolveDomainSpreadsheetId(sheetsConfig, 'core');
                 if (coreSpreadsheetId) {
@@ -7194,11 +7399,28 @@ export default function App() {
             />
           ) : activeTab === 'store_paper_purchase' ? (
             <WaterPaperPurchaseView
-              fleetVehicles={fleetVehicles}
+              fleetVehicles={warehouseFleetVehicles}
               currentUser={currentUser}
               coreSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'core')}
               logisticsSpreadsheetId={resolveDomainSpreadsheetId(sheetsConfig, 'logistics')}
               canEdit={hasPermission(currentUser, 'store_paper_purchase:edit', roleList)}
+              activeWarehouseScope={activeWarehouseScope}
+              writeWarehouseId={activeWriteWarehouseId}
+              onShowToast={showToast}
+            />
+          ) : activeTab === 'store_transfers' ? (
+            <StockTransferView
+              warehouses={warehouses}
+              transfers={stockTransfers}
+              onUpdateTransfers={setStockTransfers}
+              products={products}
+              fleetVehicles={fleetVehicles}
+              currentUser={currentUser}
+              activeWarehouseScope={activeWarehouseScope}
+              canSwitchAll={canSwitchWarehouses}
+              canCreate={hasPermission(currentUser, 'store_transfers:create', roleList)}
+              canReceive={hasPermission(currentUser, 'store_transfers:receive', roleList)}
+              onRefreshTransfers={refreshWarehousesAndTransfers}
               onShowToast={showToast}
             />
           ) : activeTab === 'customer_receivables' ? (
@@ -7210,7 +7432,7 @@ export default function App() {
             />
           ) : activeTab === 'location_tracking' ? (
             <LocationTrackingView
-              staffList={staffList}
+              staffList={warehouseStaffList}
               roleList={roleList}
               currentUser={currentUser}
               reporterState={staffLocationReporter}
@@ -7246,10 +7468,10 @@ export default function App() {
               isOpen={true}
               currentUser={currentUser}
               products={products}
-              customers={customers}
-              routes={routes}
-              staffList={staffList}
-              existingOrders={orders}
+              customers={warehouseCustomers}
+              routes={warehouseRoutes}
+              staffList={warehouseStaffList}
+              existingOrders={warehouseOrders}
               initialCustomer={preselectedCustomerForOrder}
               editingOrder={editingOrder}
               onClose={() => {
@@ -7289,10 +7511,13 @@ export default function App() {
           ) : (
             <DashboardView
               orders={ordersForCurrentView}
-              customers={customers}
-              routes={routes}
-              staffList={staffList}
+              customers={warehouseCustomers}
+              routes={warehouseRoutes}
+              staffList={warehouseStaffList}
               currentUser={currentUser}
+              warehouses={warehouses}
+              activeWarehouseScope={activeWarehouseScope}
+              onSelectWarehouseScope={canSwitchWarehouses ? handleSelectWarehouseScope : undefined}
               onOpenNewOrder={() => { setEditingOrder(null); setPreselectedCustomerForOrder(null); handleSelectTab('new_order'); }}
               onNavigateToLogistics={() => handleSelectTab('logistics_sales')}
               onNavigateToCustomers={() => handleSelectTab('customers')}

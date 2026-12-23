@@ -293,6 +293,27 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
           },
         ],
       },
+      {
+        id: 'store_transfers',
+        label: 'โอนย้ายสินค้าระหว่างคลัง',
+        description: 'สร้างใบส่งโอนสินค้าจากคลังต้นทาง พิมพ์ใบโอน และตรวจรับสินค้าเข้าคลังปลายทางแบบ 2 ขั้นตอน',
+        viewKey: 'store_transfers:view',
+        actions: [
+          { key: 'store_transfers:view', label: 'ดูรายการและประวัติโอนย้ายสินค้า', shortLabel: 'ดู/พิมพ์' },
+          {
+            key: 'store_transfers:create',
+            label: 'สร้างใบส่งโอนจากคลังต้นทาง',
+            shortLabel: 'ส่งโอนออก',
+            tone: 'accent',
+          },
+          {
+            key: 'store_transfers:receive',
+            label: 'ตรวจรับสินค้าเข้าคลังปลายทาง',
+            shortLabel: 'ตรวจรับเข้า',
+            tone: 'accent',
+          },
+        ],
+      },
     ],
   },
   {
@@ -450,6 +471,16 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
         description: 'เพิ่ม แก้ไข และผูกพนักงานขายเข้ากับสายวิ่ง',
         viewKey: 'routes:manage',
         actions: [{ key: 'routes:manage', label: 'จัดการสายงาน', shortLabel: 'จัดการสาย' }],
+      },
+      {
+        id: 'warehouses',
+        label: 'คลังสินค้าและสิทธิ์สลับคลัง',
+        description: 'เพิ่ม/แก้ไขคลังสินค้าสาขา และอนุญาตให้สลับดูข้อมูลได้ทุกคลังหรือภาพรวมทั้งบริษัท',
+        viewKey: 'warehouses:manage',
+        actions: [
+          { key: 'warehouses:manage', label: 'จัดการทะเบียนคลังสินค้า', shortLabel: 'จัดการคลัง', tone: 'accent' },
+          { key: 'warehouses:switch_all', label: 'สลับดูได้ทุกคลังและภาพรวม', shortLabel: 'สลับดูทุกคลัง', tone: 'accent' },
+        ],
       },
       {
         id: 'location_tracking',
@@ -634,6 +665,9 @@ const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
   'store_warehouse_sales:edit',
   'store_paper_purchase:view',
   'store_paper_purchase:edit',
+  'store_transfers:view',
+  'store_transfers:create',
+  'store_transfers:receive',
   'users:manage',
   'routes:manage',
   'location_tracking:view',
@@ -821,6 +855,9 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_warehouse_sales:edit',
       'store_paper_purchase:view',
       'store_paper_purchase:edit',
+      'store_transfers:view',
+      'store_transfers:create',
+      'store_transfers:receive',
       'chat_lounge:view',
       'chat_lounge:voice',
       'chat_lounge:request_music',
@@ -861,6 +898,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_daily_stock:view',
       'store_warehouse_sales:view',
       'store_paper_purchase:view',
+      'store_transfers:view',
       'export:run',
       'audit_log:view',
       'chat_lounge:view',
@@ -901,6 +939,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_daily_stock:view',
       'store_warehouse_sales:view',
       'store_paper_purchase:view',
+      'store_transfers:view',
       'export:run',
       'chat_lounge:view',
       'chat_lounge:voice',
@@ -1096,6 +1135,7 @@ const CHAT_LOUNGE_MIGRATION_CUTOFF = '2026-12-13T00:00:00.000Z';
 const FINANCE_AND_VOICE_MIGRATION_CUTOFF = '2026-12-13T12:00:00.000Z';
 const LOCATION_TRACKING_MIGRATION_CUTOFF = '2026-12-17T00:00:00.000Z';
 const CUSTOMER_RECEIVABLES_MIGRATION_CUTOFF = '2026-12-18T00:00:00.000Z';
+const MULTI_WAREHOUSE_MIGRATION_CUTOFF = '2026-12-23T12:00:00.000Z';
 
 export function getDefaultRoleTemplate(roleId: string): RoleDefinition | undefined {
   const cleanId = String(roleId || '').trim().toLowerCase();
@@ -1359,6 +1399,39 @@ function migrateLegacyRolePermissions(
       next.has('orders:view')
     ) {
       next.add('customer_receivables:view');
+    }
+  }
+
+  // Roles saved before multi-warehouse was introduced inherit warehouse & transfer permissions cleanly
+  const hasExplicitWarehouseKeys = permissions.some(
+    (p) => p.startsWith('warehouses:') || p.startsWith('store_transfers:')
+  );
+  if (
+    !hasExplicitWarehouseKeys &&
+    (!updatedAt || updatedAt < MULTI_WAREHOUSE_MIGRATION_CUTOFF)
+  ) {
+    if (cleanRoleId === 'admin' || cleanRoleId === 'manager') {
+      next.add('warehouses:manage');
+      next.add('warehouses:switch_all');
+      next.add('store_transfers:view');
+      next.add('store_transfers:create');
+      next.add('store_transfers:receive');
+    } else if (
+      cleanRoleId === 'store' ||
+      cleanRoleId === 'supervisor' ||
+      cleanRoleId === 'supervisor_preorder' ||
+      cleanRoleId === 'supervisor_motorcycle' ||
+      next.has('store_daily_stock:edit')
+    ) {
+      next.add('store_transfers:view');
+      next.add('store_transfers:create');
+      next.add('store_transfers:receive');
+    } else if (
+      cleanRoleId === 'accounting' ||
+      cleanRoleId === 'viewer' ||
+      next.has('store_daily_stock:view')
+    ) {
+      next.add('store_transfers:view');
     }
   }
 
@@ -1948,6 +2021,7 @@ export type AppNavTabId =
   | 'sales_mileage'
   | 'expenses'
   | 'users'
+  | 'warehouses'
   | 'routes'
   | 'export'
   | 'new_order'
@@ -1962,6 +2036,7 @@ export type AppNavTabId =
   | 'store_daily_stock'
   | 'store_warehouse_sales'
   | 'store_paper_purchase'
+  | 'store_transfers'
   | 'deposits'
   | 'hired_vehicles'
   | 'partner_trip_fees'
@@ -2000,6 +2075,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   store_daily_stock: 'store_daily_stock:view',
   store_warehouse_sales: 'store_warehouse_sales:view',
   store_paper_purchase: 'store_paper_purchase:view',
+  store_transfers: 'store_transfers:view',
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
@@ -2012,9 +2088,19 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   export: 'export:run',
   routes: 'routes:manage',
   users: 'users:manage',
+  warehouses: 'warehouses:manage',
   audit_log: 'audit_log:view',
   settings: 'settings:manage',
 };
+
+export function canSwitchAllWarehouses(
+  user: StaffUser | null | undefined,
+  roles?: RoleDefinition[]
+): boolean {
+  if (!user) return false;
+  if (user.role === 'admin' || user.role === 'manager') return true;
+  return hasPermission(user, 'warehouses:switch_all', roles);
+}
 
 const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'dashboard',
@@ -2028,6 +2114,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'store_daily_stock',
   'store_warehouse_sales',
   'store_paper_purchase',
+  'store_transfers',
   'orders',
   'sales_billing',
   'customer_receivables',

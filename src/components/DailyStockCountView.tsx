@@ -29,6 +29,12 @@ import {
 } from 'lucide-react';
 import type { DailyStockCountRecord, Product, StaffUser } from '../types';
 import {
+  ALL_WAREHOUSES_SCOPE,
+  DEFAULT_WAREHOUSE_ID,
+  matchesWarehouseScope,
+  normalizeWarehouseId,
+} from '../services/warehouseService';
+import {
   buildDailyStockRecordKey,
   fetchDailyStockCountsFromSheet,
   loadLocalDailyStockCounts,
@@ -42,6 +48,8 @@ interface DailyStockCountViewProps {
   currentUser: StaffUser | null;
   coreSpreadsheetId?: string;
   canEdit?: boolean;
+  activeWarehouseScope?: string;
+  writeWarehouseId?: string;
   onRefreshProducts?: () => Promise<void> | void;
   onShowToast?: (type: 'success' | 'error' | 'info' | 'warning', title: string, message?: string) => void;
 }
@@ -293,6 +301,8 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
   currentUser,
   coreSpreadsheetId,
   canEdit = true,
+  activeWarehouseScope,
+  writeWarehouseId,
   onRefreshProducts,
   onShowToast,
 }) => {
@@ -407,12 +417,20 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
   }, [loadHistoryFromSheets]);
 
   // Saved records for the currently selected date (indexed by normalized productName + productId + sku)
+  const scopedHistoryRecords = useMemo(
+    () =>
+      historyRecords.filter((rec) =>
+        matchesWarehouseScope(rec.warehouseId, activeWarehouseScope || ALL_WAREHOUSES_SCOPE)
+      ),
+    [historyRecords, activeWarehouseScope]
+  );
+
   const savedRecordsForSelectedDate = useMemo(() => {
     const byName = new Map<string, DailyStockCountRecord>();
     const byId = new Map<string, DailyStockCountRecord>();
     const bySku = new Map<string, DailyStockCountRecord>();
 
-    for (const rec of historyRecords) {
+    for (const rec of scopedHistoryRecords) {
       if (rec.countDate !== selectedDate) continue;
       const nName = normalizeProductNameGroupKey(rec.productName);
       if (nName && !byName.has(nName)) byName.set(nName, rec);
@@ -423,14 +441,14 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
       }
     }
     return { byName, byId, bySku };
-  }, [historyRecords, selectedDate]);
+  }, [scopedHistoryRecords, selectedDate]);
 
   // Latest prior count before selectedDate (per grouped product name) for quick reference
   const latestPriorRecordByProduct = useMemo(() => {
     const byName = new Map<string, DailyStockCountRecord>();
     const byId = new Map<string, DailyStockCountRecord>();
 
-    for (const rec of historyRecords) {
+    for (const rec of scopedHistoryRecords) {
       if (!rec.countDate || rec.countDate >= selectedDate) continue;
       const nName = normalizeProductNameGroupKey(rec.productName);
       if (nName && !byName.has(nName)) byName.set(nName, rec);
@@ -438,7 +456,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
       if (idKey && !byId.has(idKey)) byId.set(idKey, rec);
     }
     return { byName, byId };
-  }, [historyRecords, selectedDate]);
+  }, [scopedHistoryRecords, selectedDate]);
 
   const getSavedRecordForGroup = useCallback(
     (g: GroupedStockProduct): DailyStockCountRecord | undefined => {
@@ -570,8 +588,12 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
     const uncountedCount = Math.max(0, totalProducts - countedCount);
     const progressPct = totalProducts > 0 ? Math.round((countedCount / totalProducts) * 100) : 0;
 
-    // Distinct saved product names for selectedDate
-    const dateRecords = historyRecords.filter((r) => r.countDate === selectedDate);
+    // Distinct saved product names for selectedDate (scoped by active warehouse)
+    const dateRecords = historyRecords.filter(
+      (r) =>
+        r.countDate === selectedDate &&
+        matchesWarehouseScope(r.warehouseId, activeWarehouseScope || ALL_WAREHOUSES_SCOPE)
+    );
     const savedNameSet = new Set<string>();
     let latestSavedAt = '';
     let latestCountedBy = '';
@@ -781,6 +803,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
         note: item.note || '',
         countedBy,
         countedAt: nowIso,
+        warehouseId: normalizeWarehouseId(writeWarehouseId || currentUser?.warehouseId || DEFAULT_WAREHOUSE_ID),
       });
     }
 
@@ -876,7 +899,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
   // Group history records by date (and deduplicate by productName per date)
   const historyGroups = useMemo(() => {
     const byDate = new Map<string, Map<string, DailyStockCountRecord>>();
-    for (const rec of historyRecords) {
+    for (const rec of scopedHistoryRecords) {
       if (!rec.countDate) continue;
       const dateMap = byDate.get(rec.countDate) || new Map<string, DailyStockCountRecord>();
       const nameKey = normalizeProductNameGroupKey(rec.productName) || rec.id;
@@ -923,7 +946,7 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
         prevByName,
       };
     });
-  }, [historyRecords]);
+  }, [scopedHistoryRecords]);
 
   // Export single date's stock count to CSV (Excel-friendly UTF-8 BOM)
   const handleExportDateCsv = (dateIso: string, items: DailyStockCountRecord[]) => {

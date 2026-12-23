@@ -34,6 +34,8 @@ import {
   Sun,
   Radio,
   Briefcase,
+  ArrowLeftRight,
+  Building2,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, RoleDefinition } from '../types';
 import {
@@ -53,6 +55,7 @@ export type NavTabId =
   | 'sales_mileage'
   | 'expenses'
   | 'users'
+  | 'warehouses'
   | 'routes'
   | 'export'
   | 'new_order'
@@ -67,6 +70,7 @@ export type NavTabId =
   | 'store_daily_stock'
   | 'store_warehouse_sales'
   | 'store_paper_purchase'
+  | 'store_transfers'
   | 'deposits'
   | 'hired_vehicles'
   | 'partner_trip_fees'
@@ -103,6 +107,7 @@ interface NavbarProps {
   fleetVehicleCount?: number;
   fleetAlertCount?: number;
   maintenanceCount?: number;
+  pendingTransferCount?: number;
   isLoadingData?: boolean;
   onRefreshDatabase?: () => void;
   isMobileMenuOpen?: boolean;
@@ -156,6 +161,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
   fleetVehicleCount = 0,
   fleetAlertCount = 0,
   maintenanceCount = 0,
+  pendingTransferCount = 0,
   isLoadingData = false,
   onRefreshDatabase,
   isMobileMenuOpen: controlledMobileMenuOpen,
@@ -496,6 +502,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         label: 'สิทธิ์ผู้ใช้งาน',
       },
       {
+        key: 'warehouses',
+        sidebarId: 'sidebar-btn-warehouses',
+        tab: 'warehouses',
+        icon: Building2,
+        title: 'จัดการคลังสินค้า (เพิ่ม/แก้ไขสาขาและพิกัดคลัง)',
+        label: 'จัดการคลังสินค้า',
+      },
+      {
         key: 'routes',
         sidebarId: 'sidebar-btn-routes',
         tab: 'routes',
@@ -570,6 +584,20 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         title: 'รับซื้อกระดาษรองน้ำ',
         label: 'รับซื้อกระดาษรองน้ำ',
       },
+      {
+        key: 'store_transfers',
+        sidebarId: 'sidebar-tab-store-transfers',
+        tab: 'store_transfers',
+        icon: ArrowLeftRight,
+        title:
+          pendingTransferCount > 0
+            ? `โอนย้ายระหว่างคลัง (รอตรวจรับ ${pendingTransferCount} ใบ)`
+            : 'โอนย้ายสินค้าระหว่างคลัง (2 ขั้นตอน)',
+        label: 'โอนย้ายระหว่างคลัง',
+        countText: pendingTransferCount > 0 ? `รับ ${pendingTransferCount}` : undefined,
+        badgeCount: pendingTransferCount > 0 ? pendingTransferCount : undefined,
+        alertTone: pendingTransferCount > 0 ? 'amber' : 'neutral',
+      },
     ];
 
     const allLoungeItems: NavItemConfig[] = [
@@ -633,6 +661,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     fleetVehicleCount,
     fleetAlertCount,
     maintenanceCount,
+    pendingTransferCount,
     onOpenSettings,
   ]);
 

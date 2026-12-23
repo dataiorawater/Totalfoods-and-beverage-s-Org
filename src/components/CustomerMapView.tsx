@@ -20,8 +20,8 @@ import {
   MapPin,
   Maximize2,
   Navigation,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Phone,
   RefreshCw,
   Route as RouteIcon,
@@ -1191,7 +1191,7 @@ export const CustomerMapView: React.FC<CustomerMapViewProps> = ({
               title="ซ่อนแถบตัวกรอง"
               className="hidden lg:inline-flex p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition-colors cursor-pointer"
             >
-              <PanelLeftClose className="w-3.5 h-3.5" />
+              <PanelRightClose className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -1506,15 +1506,8 @@ export const CustomerMapView: React.FC<CustomerMapViewProps> = ({
         </div>
       </div>
 
-      {/* Main Split Workspace */}
+      {/* Main Split Workspace (Center Map + Right Filter Sidebar on Desktop) */}
       <div className="flex-1 min-h-0 flex gap-3 relative overflow-hidden">
-        {/* Desktop Left Filter Panel */}
-        {isDesktopPanelOpen && (
-          <div className="hidden lg:flex w-[340px] xl:w-[360px] shrink-0 h-full min-h-0 flex-col">
-            {renderFilterPanelContent()}
-          </div>
-        )}
-
         {/* Mobile Full-Height Filter Panel */}
         {mobilePanelMode === 'panel' && (
           <div className="flex lg:hidden w-full h-full min-h-0 flex-col">
@@ -1522,7 +1515,7 @@ export const CustomerMapView: React.FC<CustomerMapViewProps> = ({
           </div>
         )}
 
-        {/* Interactive Map Canvas */}
+        {/* Interactive Map Canvas (Center) */}
         <div
           className={`${
             mobilePanelMode === 'panel' ? 'hidden lg:flex' : 'flex'
@@ -1535,21 +1528,8 @@ export const CustomerMapView: React.FC<CustomerMapViewProps> = ({
             }`}
           />
 
-          {/* Top-Left Controls: Expand Sidebar (when collapsed) + Short-Link Resolving Status */}
+          {/* Top-Left Status Badges: Short-Link Resolving & GPS Error */}
           <div className="absolute top-3 left-3 z-[500] flex flex-wrap items-center gap-2 max-w-[calc(100%-10rem)] pointer-events-none">
-            {!isDesktopPanelOpen && (
-              <button
-                type="button"
-                onClick={() => setIsDesktopPanelOpen(true)}
-                className="hidden lg:inline-flex pointer-events-auto items-center gap-1.5 px-3 py-2 rounded-xl bg-white/95 hover:bg-white text-[#0F2747] border border-slate-200 shadow-md text-xs font-semibold cursor-pointer"
-              >
-                <PanelLeftOpen className="w-4 h-4 text-[#1D5297]" />
-                <span>
-                  ตัวกรอง ({pinnedCustomers.length} หมุด)
-                </span>
-              </button>
-            )}
-
             {resolvingShortLinksCount > 0 && (
               <div className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0F2747]/92 text-white text-[11px] font-medium shadow-md">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D99B3E]" />
@@ -1618,6 +1598,18 @@ export const CustomerMapView: React.FC<CustomerMapViewProps> = ({
                 )}
                 <span className="hidden sm:inline">ตำแหน่งฉัน</span>
               </button>
+
+              {!isDesktopPanelOpen && (
+                <button
+                  type="button"
+                  onClick={() => setIsDesktopPanelOpen(true)}
+                  title="เปิดแถบตัวกรองด้านขวา"
+                  className="hidden lg:inline-flex h-8 px-2.5 rounded-xl bg-[#12376A] hover:bg-[#0F2747] text-white border border-[#0C2952] shadow-md items-center gap-1.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <PanelRightOpen className="w-3.5 h-3.5 text-[#D99B3E]" />
+                  <span>ตัวกรอง ({pinnedCustomers.length})</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1870,6 +1862,13 @@ export const CustomerMapView: React.FC<CustomerMapViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* Desktop Right Filter & Store Roster Sidebar */}
+        {isDesktopPanelOpen && (
+          <div className="hidden lg:flex w-[340px] xl:w-[360px] shrink-0 h-full min-h-0 flex-col">
+            {renderFilterPanelContent()}
+          </div>
+        )}
       </div>
 
       {/* Missing Coordinates Inspector Modal (Standard Centered Right-of-Sidebar Modal) */}
