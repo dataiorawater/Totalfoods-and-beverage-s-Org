@@ -501,12 +501,12 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
       },
       {
         id: 'warehouses',
-        label: 'คลังสินค้าและสิทธิ์สลับคลัง',
-        description: 'เพิ่ม/แก้ไขคลังสินค้าสาขา และอนุญาตให้สลับดูข้อมูลได้ทุกคลังหรือภาพรวมทั้งบริษัท',
+        label: 'คลังสินค้าและสิทธิ์สลับหลายคลัง',
+        description: 'เพิ่ม/แก้ไขคลังสินค้าสาขา และอนุญาตให้ระดับหัวหน้างานขึ้นไปสลับดูและใช้งานข้อมูลได้ทุกคลังหรือภาพรวมทั้งบริษัท',
         viewKey: 'warehouses:manage',
         actions: [
           { key: 'warehouses:manage', label: 'จัดการทะเบียนคลังสินค้า', shortLabel: 'จัดการคลัง', tone: 'accent' },
-          { key: 'warehouses:switch_all', label: 'สลับดูได้ทุกคลังและภาพรวม', shortLabel: 'สลับดูทุกคลัง', tone: 'accent' },
+          { key: 'warehouses:switch_all', label: 'สลับดูและใช้งานได้ทุกคลังและภาพรวม', shortLabel: 'สลับดูทุกคลัง', tone: 'accent' },
         ],
       },
       {
@@ -1071,6 +1071,21 @@ export function sanitizeRoleColor(raw: unknown, fallback: RoleColorTone = 'slate
   return fallback;
 }
 
+export function sanitizeAllowedWarehouseIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    const clean = String(item || '').trim();
+    if (!clean || clean === 'all') continue;
+    const key = clean.toUpperCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
+}
+
 export function parsePermissionOverridesJson(raw: unknown): UserPermissionOverrides | undefined {
   if (!raw) return undefined;
   let parsed: any = raw;
@@ -1105,8 +1120,14 @@ export function parsePermissionOverridesJson(raw: unknown): UserPermissionOverri
       scopes.expenses = parsed.scopes.expenses;
     }
   }
+  const allowedWarehouseIds = sanitizeAllowedWarehouseIds(parsed.allowedWarehouseIds);
 
-  if (grant.length === 0 && revoke.length === 0 && Object.keys(scopes).length === 0) {
+  if (
+    grant.length === 0 &&
+    revoke.length === 0 &&
+    Object.keys(scopes).length === 0 &&
+    allowedWarehouseIds.length === 0
+  ) {
     return undefined;
   }
 
@@ -1114,6 +1135,7 @@ export function parsePermissionOverridesJson(raw: unknown): UserPermissionOverri
   if (grant.length > 0) out.grant = grant;
   if (revoke.length > 0) out.revoke = revoke;
   if (Object.keys(scopes).length > 0) out.scopes = scopes;
+  if (allowedWarehouseIds.length > 0) out.allowedWarehouseIds = allowedWarehouseIds;
   return out;
 }
 
@@ -1150,7 +1172,19 @@ export function normalizeUserOverridesAgainstRole(
     scopes.expenses = overrides.scopes.expenses;
   }
 
-  if (grant.length === 0 && revoke.length === 0 && Object.keys(scopes).length === 0) {
+  const hasAllWhAccess =
+    (rolePermSet.has('warehouses:switch_all') && !revoke.includes('warehouses:switch_all')) ||
+    grant.includes('warehouses:switch_all');
+  const allowedWarehouseIds = hasAllWhAccess
+    ? []
+    : sanitizeAllowedWarehouseIds(overrides.allowedWarehouseIds);
+
+  if (
+    grant.length === 0 &&
+    revoke.length === 0 &&
+    Object.keys(scopes).length === 0 &&
+    allowedWarehouseIds.length === 0
+  ) {
     return undefined;
   }
 
@@ -1158,6 +1192,7 @@ export function normalizeUserOverridesAgainstRole(
   if (grant.length > 0) out.grant = grant;
   if (revoke.length > 0) out.revoke = revoke;
   if (Object.keys(scopes).length > 0) out.scopes = scopes;
+  if (allowedWarehouseIds.length > 0) out.allowedWarehouseIds = allowedWarehouseIds;
   return out;
 }
 
@@ -1596,6 +1631,7 @@ export interface EffectiveAccess {
     grantCount: number;
     revokeCount: number;
     scopeOverrideCount: number;
+    warehouseOverrideCount: number;
     totalOverrides: number;
   };
 }
@@ -1709,6 +1745,7 @@ export function computeEffectiveAccess(
         grantCount: 0,
         revokeCount: 0,
         scopeOverrideCount: 0,
+        warehouseOverrideCount: 0,
         totalOverrides: 0,
       },
     };
@@ -1755,6 +1792,7 @@ export function computeEffectiveAccess(
 
   const scopeOverrideCount =
     (overrides?.scopes?.sales ? 1 : 0) + (overrides?.scopes?.expenses ? 1 : 0);
+  const warehouseOverrideCount = (overrides?.allowedWarehouseIds?.length || 0) > 0 ? 1 : 0;
 
   return {
     roleDef,
@@ -1766,7 +1804,8 @@ export function computeEffectiveAccess(
       grantCount: grant.length,
       revokeCount: revoke.length,
       scopeOverrideCount,
-      totalOverrides: grant.length + revoke.length + scopeOverrideCount,
+      warehouseOverrideCount,
+      totalOverrides: grant.length + revoke.length + scopeOverrideCount + warehouseOverrideCount,
     },
   };
 }
@@ -2162,6 +2201,58 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   settings: 'settings:manage',
 };
 
+const SUPERVISOR_OR_ABOVE_ROLE_IDS = new Set([
+  'admin',
+  'manager',
+  'supervisor',
+  'supervisor_preorder',
+  'supervisor_motorcycle',
+]);
+
+/**
+ * Checks whether a user or role is at Supervisor level or above (หัวหน้างานขึ้นไป)
+ * and therefore eligible for multi-warehouse visibility & operation permissions.
+ */
+export function isSupervisorOrAbove(
+  userOrRole: StaffUser | RoleDefinition | string | null | undefined,
+  roles?: RoleDefinition[]
+): boolean {
+  if (!userOrRole) return false;
+  if (typeof userOrRole === 'string') {
+    const clean = userOrRole.trim().toLowerCase();
+    if (SUPERVISOR_OR_ABOVE_ROLE_IDS.has(clean)) return true;
+    const def = resolveRoleDefinition(clean, roles);
+    return (
+      def.baseTeam === 'management' ||
+      def.permissions.includes('warehouses:switch_all') ||
+      def.permissions.includes('warehouses:manage') ||
+      def.permissions.includes('users:manage')
+    );
+  }
+  if ('permissions' in userOrRole && 'baseTeam' in userOrRole) {
+    const clean = String(userOrRole.id || '').trim().toLowerCase();
+    if (SUPERVISOR_OR_ABOVE_ROLE_IDS.has(clean)) return true;
+    return (
+      userOrRole.baseTeam === 'management' ||
+      userOrRole.permissions.includes('warehouses:switch_all') ||
+      userOrRole.permissions.includes('warehouses:manage') ||
+      userOrRole.permissions.includes('users:manage')
+    );
+  }
+  const allRoleIds = getUserAllRoles(userOrRole);
+  for (const rId of allRoleIds) {
+    if (SUPERVISOR_OR_ABOVE_ROLE_IDS.has(rId.toLowerCase())) return true;
+    const def = resolveRoleDefinition(rId, roles);
+    if (def.baseTeam === 'management') return true;
+  }
+  const access = computeEffectiveAccess(userOrRole, roles);
+  return (
+    access.permissions.has('warehouses:switch_all') ||
+    access.permissions.has('warehouses:manage') ||
+    access.permissions.has('users:manage')
+  );
+}
+
 export function canSwitchAllWarehouses(
   user: StaffUser | null | undefined,
   roles?: RoleDefinition[]
@@ -2169,6 +2260,79 @@ export function canSwitchAllWarehouses(
   if (!user) return false;
   if (user.role === 'admin' || user.role === 'manager') return true;
   return hasPermission(user, 'warehouses:switch_all', roles);
+}
+
+export interface UserWarehouseAccessInfo {
+  mode: 'all' | 'multi' | 'single';
+  canSwitchAll: boolean;
+  canSwitchMultiple: boolean;
+  /** null = unrestricted all warehouses; string[] = exact allowed warehouse IDs (always includes primary warehouse) */
+  allowedIds: string[] | null;
+  primaryWarehouseId: string;
+}
+
+/**
+ * Resolves which warehouses a user is allowed to view and operate on.
+ * - Admin / Manager / users with `warehouses:switch_all`: unrestricted ('all', allowedIds: null)
+ * - Supervisor-or-above users with `permissionOverrides.allowedWarehouseIds`: subset ('multi', allowedIds: [...])
+ * - All other users: locked to their primary assigned warehouse ('single', allowedIds: [primaryWarehouseId])
+ */
+export function getUserWarehouseAccess(
+  user: StaffUser | null | undefined,
+  roles?: RoleDefinition[],
+  validWarehouseIds?: string[]
+): UserWarehouseAccessInfo {
+  const primaryWarehouseId = String(user?.warehouseId || '').trim() || 'WH-MAIN';
+  if (!user) {
+    return {
+      mode: 'single',
+      canSwitchAll: false,
+      canSwitchMultiple: false,
+      allowedIds: [primaryWarehouseId],
+      primaryWarehouseId,
+    };
+  }
+
+  if (canSwitchAllWarehouses(user, roles)) {
+    return {
+      mode: 'all',
+      canSwitchAll: true,
+      canSwitchMultiple: true,
+      allowedIds: null,
+      primaryWarehouseId,
+    };
+  }
+
+  if (isSupervisorOrAbove(user, roles)) {
+    const rawExtra = sanitizeAllowedWarehouseIds(user.permissionOverrides?.allowedWarehouseIds);
+    const validSet =
+      validWarehouseIds && validWarehouseIds.length > 0
+        ? new Set(validWarehouseIds.map((id) => String(id).trim()))
+        : null;
+    const merged: string[] = [primaryWarehouseId];
+    for (const id of rawExtra) {
+      if (id === primaryWarehouseId) continue;
+      if (validSet && !validSet.has(id)) continue;
+      if (!merged.includes(id)) merged.push(id);
+    }
+    if (merged.length > 1) {
+      return {
+        mode: 'multi',
+        canSwitchAll: false,
+        canSwitchMultiple: true,
+        allowedIds: merged,
+        primaryWarehouseId,
+      };
+    }
+  }
+
+  return {
+    mode: 'single',
+    canSwitchAll: false,
+    canSwitchMultiple: false,
+    allowedIds: [primaryWarehouseId],
+    primaryWarehouseId,
+  };
 }
 
 const LANDING_TAB_PRIORITY: AppNavTabId[] = [

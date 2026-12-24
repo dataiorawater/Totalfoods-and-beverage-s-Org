@@ -115,20 +115,77 @@ export function getUserWarehouseId(user?: StaffUser | null): string {
   return normalizeWarehouseId(user?.warehouseId);
 }
 
+/**
+ * Active allowed warehouse IDs for the currently logged-in user (synced from App).
+ * - `null` means unrestricted access to all warehouses (Admin / Manager / warehouses:switch_all)
+ * - `string[]` restricts `'all'` scope and single-warehouse checks to the listed warehouses only
+ */
+let activeAllowedWarehouseIds: string[] | null = null;
+
+export function setActiveAllowedWarehouseIds(ids: string[] | null): void {
+  if (ids === null) {
+    activeAllowedWarehouseIds = null;
+    return;
+  }
+  const normalized = Array.from(
+    new Set(ids.map((id) => normalizeWarehouseId(id)).filter(Boolean))
+  );
+  activeAllowedWarehouseIds = normalized.length > 0 ? normalized : [DEFAULT_WAREHOUSE_ID];
+}
+
+export function getActiveAllowedWarehouseIds(): string[] | null {
+  return activeAllowedWarehouseIds;
+}
+
+export function isWarehouseIdAllowed(
+  warehouseId: string | undefined | null,
+  allowedIdsOverride?: string[] | null
+): boolean {
+  const effectiveAllowed =
+    allowedIdsOverride !== undefined ? allowedIdsOverride : activeAllowedWarehouseIds;
+  if (effectiveAllowed === null) return true;
+  return effectiveAllowed.includes(normalizeWarehouseId(warehouseId));
+}
+
 export function matchesWarehouseScope(
   recordWarehouseId: string | undefined | null,
-  activeScope: string
+  activeScope: string,
+  allowedIdsOverride?: string[] | null
 ): boolean {
-  if (!activeScope || activeScope === ALL_WAREHOUSES_SCOPE) return true;
-  return normalizeWarehouseId(recordWarehouseId) === normalizeWarehouseId(activeScope);
+  const effectiveAllowed =
+    allowedIdsOverride !== undefined ? allowedIdsOverride : activeAllowedWarehouseIds;
+  const normalizedRecord = normalizeWarehouseId(recordWarehouseId);
+
+  if (!activeScope || activeScope === ALL_WAREHOUSES_SCOPE) {
+    if (effectiveAllowed === null) return true;
+    return effectiveAllowed.includes(normalizedRecord);
+  }
+
+  const target = normalizeWarehouseId(activeScope);
+  if (effectiveAllowed !== null && !effectiveAllowed.includes(target)) {
+    return false;
+  }
+  return normalizedRecord === target;
 }
 
 export function filterByWarehouseScope<T extends { warehouseId?: string }>(
   items: T[],
-  activeScope: string
+  activeScope: string,
+  allowedIdsOverride?: string[] | null
 ): T[] {
-  if (!activeScope || activeScope === ALL_WAREHOUSES_SCOPE) return items;
+  const effectiveAllowed =
+    allowedIdsOverride !== undefined ? allowedIdsOverride : activeAllowedWarehouseIds;
+
+  if (!activeScope || activeScope === ALL_WAREHOUSES_SCOPE) {
+    if (effectiveAllowed === null) return items;
+    const allowedSet = new Set(effectiveAllowed.map((id) => normalizeWarehouseId(id)));
+    return items.filter((item) => allowedSet.has(normalizeWarehouseId(item.warehouseId)));
+  }
+
   const target = normalizeWarehouseId(activeScope);
+  if (effectiveAllowed !== null && !effectiveAllowed.includes(target)) {
+    return [];
+  }
   return items.filter((item) => normalizeWarehouseId(item.warehouseId) === target);
 }
 
@@ -623,11 +680,22 @@ export interface CreateStockTransferInput {
 export async function createStockTransferDispatch(
   input: CreateStockTransferInput,
   actor: StaffUser,
-  canSwitchAllWarehouses: boolean
+  canSwitchAllWarehouses: boolean,
+  allowedWarehouseIds?: string[] | null
 ): Promise<{ record: StockTransferRecord; transfers: StockTransferRecord[]; syncedToCloud: boolean }> {
-  const fromWh = canSwitchAllWarehouses
-    ? normalizeWarehouseId(input.fromWarehouseId)
-    : getUserWarehouseId(actor);
+  const actorWarehouse = getUserWarehouseId(actor);
+  const requestedFromWh = normalizeWarehouseId(input.fromWarehouseId);
+  const canOperateFromRequested =
+    canSwitchAllWarehouses ||
+    (Array.isArray(allowedWarehouseIds)
+      ? allowedWarehouseIds.map((id) => normalizeWarehouseId(id)).includes(requestedFromWh)
+      : requestedFromWh === actorWarehouse);
+
+  if (!canOperateFromRequested && Array.isArray(allowedWarehouseIds) && allowedWarehouseIds.length > 1) {
+    throw new Error('คุณไม่มีสิทธิ์สร้างใบส่งโอนออกจากคลังต้นทางที่เลือก');
+  }
+
+  const fromWh = canOperateFromRequested ? requestedFromWh : actorWarehouse;
   const toWh = normalizeWarehouseId(input.toWarehouseId);
 
   if (fromWh === toWh) {
@@ -694,7 +762,8 @@ export async function confirmStockTransferReceive(
   receivedByItemId: Record<string, { receivedQty: number; note?: string }>,
   receiveNote: string,
   actor: StaffUser,
-  canSwitchAllWarehouses: boolean
+  canSwitchAllWarehouses: boolean,
+  allowedWarehouseIds?: string[] | null
 ): Promise<{ record: StockTransferRecord; transfers: StockTransferRecord[]; syncedToCloud: boolean }> {
   const existing = loadLocalStockTransfers();
   const target = existing.find((t) => t.id === transferId);
@@ -706,8 +775,15 @@ export async function confirmStockTransferReceive(
   }
 
   const actorWarehouse = getUserWarehouseId(actor);
-  if (!canSwitchAllWarehouses && normalizeWarehouseId(target.toWarehouseId) !== actorWarehouse) {
-    throw new Error('เฉพาะพนักงานประจำคลังปลายทางหรือแอดมินเท่านั้นที่สามารถกดตรวจรับเข้าคลังนี้ได้');
+  const targetToWh = normalizeWarehouseId(target.toWarehouseId);
+  const canReceiveTarget =
+    canSwitchAllWarehouses ||
+    (Array.isArray(allowedWarehouseIds)
+      ? allowedWarehouseIds.map((id) => normalizeWarehouseId(id)).includes(targetToWh)
+      : targetToWh === actorWarehouse);
+
+  if (!canReceiveTarget) {
+    throw new Error('เฉพาะพนักงานหรือผู้ดูแลคลังปลายทางเท่านั้นที่สามารถกดตรวจรับเข้าคลังนี้ได้');
   }
 
   const nowIso = new Date().toISOString();
@@ -762,7 +838,8 @@ export async function cancelStockTransfer(
   transferId: string,
   cancelReason: string,
   actor: StaffUser,
-  canSwitchAllWarehouses: boolean
+  canSwitchAllWarehouses: boolean,
+  allowedWarehouseIds?: string[] | null
 ): Promise<{ record: StockTransferRecord; transfers: StockTransferRecord[]; syncedToCloud: boolean }> {
   const existing = loadLocalStockTransfers();
   const target = existing.find((t) => t.id === transferId);
@@ -774,8 +851,15 @@ export async function cancelStockTransfer(
   }
 
   const actorWarehouse = getUserWarehouseId(actor);
-  if (!canSwitchAllWarehouses && normalizeWarehouseId(target.fromWarehouseId) !== actorWarehouse) {
-    throw new Error('เฉพาะคลังต้นทางหรือแอดมินเท่านั้นที่สามารถยกเลิกใบโอนนี้ได้');
+  const targetFromWh = normalizeWarehouseId(target.fromWarehouseId);
+  const canCancelTarget =
+    canSwitchAllWarehouses ||
+    (Array.isArray(allowedWarehouseIds)
+      ? allowedWarehouseIds.map((id) => normalizeWarehouseId(id)).includes(targetFromWh)
+      : targetFromWh === actorWarehouse);
+
+  if (!canCancelTarget) {
+    throw new Error('เฉพาะผู้ดูแลคลังต้นทางหรือแอดมินเท่านั้นที่สามารถยกเลิกใบโอนนี้ได้');
   }
 
   const nowIso = new Date().toISOString();

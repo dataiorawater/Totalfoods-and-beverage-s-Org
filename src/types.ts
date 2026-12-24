@@ -333,6 +333,7 @@ export interface UserPermissionOverrides {
   grant?: PermissionKey[];
   revoke?: PermissionKey[];
   scopes?: Partial<Record<DataScopeKey, DataScope>>;
+  allowedWarehouseIds?: string[]; // รายชื่อรหัสคลังที่อนุญาตให้มองเห็นและใช้งานได้หลายคลัง (สำหรับระดับหัวหน้างานขึ้นไป)
 }
 
 export interface RoleDefinition {

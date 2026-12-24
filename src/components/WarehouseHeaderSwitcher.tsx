@@ -11,6 +11,7 @@ interface WarehouseHeaderSwitcherProps {
   warehouses: WarehouseRecord[];
   activeScope: string;
   canSwitchAll: boolean;
+  allowedWarehouseIds?: string[] | null;
   canManageWarehouses: boolean;
   onSelectScope: (scope: string) => void;
   onOpenWarehouseManagement?: () => void;
@@ -20,6 +21,7 @@ export const WarehouseHeaderSwitcher: React.FC<WarehouseHeaderSwitcherProps> = (
   warehouses,
   activeScope,
   canSwitchAll,
+  allowedWarehouseIds,
   canManageWarehouses,
   onSelectScope,
   onOpenWarehouseManagement,
@@ -46,11 +48,16 @@ export const WarehouseHeaderSwitcher: React.FC<WarehouseHeaderSwitcherProps> = (
   }, [isOpen]);
 
   const activeWarehouses = warehouses.filter((w) => w.status === 'active');
-  const isAllSelected = activeScope === ALL_WAREHOUSES_SCOPE && canSwitchAll;
+  const visibleWarehouses =
+    canSwitchAll || !allowedWarehouseIds
+      ? activeWarehouses
+      : activeWarehouses.filter((w) => allowedWarehouseIds.includes(w.id));
+  const canSwitch = canSwitchAll || visibleWarehouses.length > 1;
+  const isAllSelected = activeScope === ALL_WAREHOUSES_SCOPE && canSwitch;
   const currentWh = isAllSelected ? null : getWarehouseById(warehouses, activeScope);
   const currentTone = currentWh ? getWarehouseColorOption(currentWh.colorTone) : null;
 
-  if (!canSwitchAll) {
+  if (!canSwitch) {
     return (
       <div
         id="header-warehouse-static-badge"
@@ -71,8 +78,12 @@ export const WarehouseHeaderSwitcher: React.FC<WarehouseHeaderSwitcherProps> = (
         onClick={() => setIsOpen((prev) => !prev)}
         aria-expanded={isOpen}
         aria-haspopup="listbox"
-        title="สลับมุมมองคลังสินค้า"
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer max-w-[140px] sm:max-w-[210px] ${
+        title={
+          canSwitchAll
+            ? 'สลับมุมมองคลังสินค้า (ทุกคลัง)'
+            : `สลับมุมมองคลังสินค้าที่ดูแล (${visibleWarehouses.length} คลัง)`
+        }
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition-all cursor-pointer max-w-[155px] sm:max-w-[220px] ${
           isAllSelected
             ? 'bg-[#C98A2E]/20 border-[#C98A2E]/50 text-amber-100 hover:bg-[#C98A2E]/30'
             : 'bg-white/[0.12] border-white/[0.2] text-white hover:bg-white/[0.18]'
@@ -84,7 +95,11 @@ export const WarehouseHeaderSwitcher: React.FC<WarehouseHeaderSwitcherProps> = (
           <span className={`w-2 h-2 rounded-full shrink-0 ring-2 ring-white/30 ${currentTone?.dotClass || 'bg-blue-400'}`} />
         )}
         <span className="truncate">
-          {isAllSelected ? 'ทุกคลัง (ภาพรวม)' : currentWh?.shortName || 'คลังหลัก'}
+          {isAllSelected
+            ? canSwitchAll
+              ? 'ทุกคลัง (ภาพรวม)'
+              : `${visibleWarehouses.length} คลังที่ดูแล`
+            : currentWh?.shortName || 'คลังหลัก'}
         </span>
         <ChevronDown
           className={`w-3.5 h-3.5 text-blue-200/80 shrink-0 transition-transform ${
@@ -101,15 +116,15 @@ export const WarehouseHeaderSwitcher: React.FC<WarehouseHeaderSwitcherProps> = (
           <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-100 dark:border-slate-700/60 flex items-center justify-between">
             <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide flex items-center gap-1.5">
               <Building2 className="w-3.5 h-3.5 text-[#1D5297]" />
-              เลือกคลังสินค้าที่แสดง
+              {canSwitchAll ? 'เลือกคลังสินค้าที่แสดง' : 'คลังสินค้าที่คุณดูแล'}
             </span>
             <span className="text-[10px] font-bold text-slate-400 tabular-nums">
-              {activeWarehouses.length} คลัง
+              {visibleWarehouses.length} คลัง
             </span>
           </div>
 
           <div className="p-1.5 max-h-72 overflow-y-auto space-y-0.5">
-            {/* Consolidated All Warehouses option */}
+            {/* Consolidated Warehouses option */}
             <button
               type="button"
               id="warehouse-option-all"
@@ -130,13 +145,19 @@ export const WarehouseHeaderSwitcher: React.FC<WarehouseHeaderSwitcherProps> = (
                   }`}
                 />
                 <div className="min-w-0">
-                  <div className="truncate">ทุกคลัง (ภาพรวมทั้งบริษัท)</div>
+                  <div className="truncate">
+                    {canSwitchAll
+                      ? 'ทุกคลัง (ภาพรวมทั้งบริษัท)'
+                      : `คลังที่ดูแลทั้งหมด (${visibleWarehouses.length} คลัง)`}
+                  </div>
                   <div
                     className={`text-[10px] truncate ${
                       isAllSelected ? 'text-blue-200' : 'text-slate-400'
                     }`}
                   >
-                    รวมข้อมูลทุกคลังสินค้าเข้าด้วยกัน
+                    {canSwitchAll
+                      ? 'รวมข้อมูลทุกคลังสินค้าเข้าด้วยกัน'
+                      : 'รวมข้อมูลเฉพาะคลังที่ได้รับสิทธิ์ดูแล'}
                   </div>
                 </div>
               </div>
@@ -145,7 +166,7 @@ export const WarehouseHeaderSwitcher: React.FC<WarehouseHeaderSwitcherProps> = (
 
             <div className="my-1 border-t border-slate-100 dark:border-slate-700/60" />
 
-            {activeWarehouses.map((wh) => {
+            {visibleWarehouses.map((wh) => {
               const selected = !isAllSelected && activeScope === wh.id;
               const tone = getWarehouseColorOption(wh.colorTone);
               return (

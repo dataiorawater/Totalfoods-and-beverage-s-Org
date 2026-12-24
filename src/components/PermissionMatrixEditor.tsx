@@ -54,6 +54,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
         grantCount: 0,
         revokeCount: 0,
         scopeOverrideCount: 0,
+        warehouseOverrideCount: 0,
       };
     }
 
@@ -79,6 +80,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
       grantCount: access.overrideSummary.grantCount,
       revokeCount: access.overrideSummary.revokeCount,
       scopeOverrideCount: access.overrideSummary.scopeOverrideCount,
+      warehouseOverrideCount: access.overrideSummary.warehouseOverrideCount,
     };
   }, [props]);
 
@@ -105,6 +107,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
         grant,
         revoke,
         scopes: props.overrides?.scopes,
+        allowedWarehouseIds: props.overrides?.allowedWarehouseIds,
       },
       props.baseRole
     );
@@ -162,6 +165,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
         grant: props.overrides?.grant,
         revoke: props.overrides?.revoke,
         scopes: nextScopes,
+        allowedWarehouseIds: props.overrides?.allowedWarehouseIds,
       },
       props.baseRole
     );
@@ -169,7 +173,10 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
   };
 
   const totalOverrides =
-    effectiveState.grantCount + effectiveState.revokeCount + effectiveState.scopeOverrideCount;
+    effectiveState.grantCount +
+    effectiveState.revokeCount +
+    effectiveState.scopeOverrideCount +
+    effectiveState.warehouseOverrideCount;
 
   return (
     <div className="space-y-4">
@@ -197,6 +204,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = (pr
                     {effectiveState.scopeOverrideCount > 0
                       ? ` · ขอบเขต ${effectiveState.scopeOverrideCount}`
                       : ''}
+                    {effectiveState.warehouseOverrideCount > 0 ? ' · หลายคลัง' : ''}
                   </span>
                 </>
               ) : (

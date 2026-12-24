@@ -417,10 +417,10 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
               id="notification-center-panel"
               role="dialog"
               aria-label="ศูนย์แจ้งเตือน"
-              className="fixed inset-x-3 top-16 z-[4010] lg:inset-x-auto lg:right-8 lg:top-[68px] lg:w-[420px] bg-white rounded-2xl border border-slate-200/90 shadow-xl shadow-slate-900/15 overflow-hidden flex flex-col max-h-[78dvh] lg:max-h-[580px]"
+              className="fixed inset-x-3 top-16 z-[4010] lg:inset-x-auto lg:right-8 lg:top-[68px] lg:w-[440px] bg-white rounded-2xl border border-slate-200/90 shadow-xl shadow-slate-900/15 overflow-hidden flex flex-col max-h-[78dvh] lg:max-h-[580px]"
             >
           {/* Panel Header */}
-          <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-slate-100">
+          <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-slate-100 shrink-0">
             <div className="min-w-0 flex items-baseline gap-2">
               <h2 className="text-[14px] font-bold text-slate-900 tracking-tight whitespace-nowrap">
                 ศูนย์แจ้งเตือน
@@ -468,7 +468,7 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
           </div>
 
           {/* Quick Preferences Row */}
-          <div className="px-3.5 py-2 bg-slate-50/90 border-b border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+          <div className="px-3.5 py-2 bg-slate-50/90 border-b border-slate-100 flex items-center justify-between gap-2 flex-wrap shrink-0">
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
@@ -573,7 +573,7 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
 
           {/* iPhone Add-to-Home-Screen prompt strip when browsing on iOS Safari */}
           {webPushNeedsIOSHomeScreen && !schemaMissing && (
-            <div className="px-3.5 py-2 bg-blue-50/80 border-b border-blue-100 flex items-center justify-between gap-2">
+            <div className="px-3.5 py-2 bg-blue-50/80 border-b border-blue-100 flex items-center justify-between gap-2 shrink-0">
               <p className="text-[11px] text-blue-900 leading-snug">
                 iPhone ต้องติดตั้งลงหน้าจอโฮมก่อน เพื่อรับแจ้งเตือนตอนล็อกจอ
               </p>
@@ -583,7 +583,7 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
 
           {/* Category Filter Tabs */}
           {availableTabs.length > 2 && !schemaMissing && isSupabaseConfigured && (
-            <div className="px-3 pt-2.5 pb-2 flex items-center gap-1 overflow-x-auto border-b border-slate-100">
+            <div className="px-3 py-2 flex flex-wrap items-center gap-1.5 border-b border-slate-100 bg-white shrink-0">
               {availableTabs.map((tab) => {
                 const active = filter === tab.id;
                 return (
@@ -593,8 +593,8 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
                     onClick={() => setFilter(tab.id)}
                     className={`h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                       active
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:bg-slate-100'
+                        ? 'bg-slate-900 text-white shadow-2xs'
+                        : 'bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-slate-200/70'
                     }`}
                   >
                     {tab.label}
@@ -606,7 +606,7 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
           )}
 
           {/* Notification Feed List */}
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
             {!isSupabaseConfigured ? (
               <div className="px-5 py-8 text-center">
                 <div className="w-11 h-11 rounded-2xl bg-slate-100 text-slate-500 mx-auto mb-3 flex items-center justify-center">
@@ -733,7 +733,7 @@ export const NotificationBellPanel: React.FC<NotificationBellPanelProps> = ({
           </div>
 
           {/* Footer Bar */}
-          <div className="px-4 py-2.5 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between gap-2">
+          <div className="px-4 py-2.5 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between gap-2 shrink-0">
             <p className="text-[11px] text-slate-500 truncate">
               สิทธิ์รับแจ้งเตือน: {scopeSummary}
             </p>

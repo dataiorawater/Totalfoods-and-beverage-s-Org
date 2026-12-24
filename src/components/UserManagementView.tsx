@@ -44,6 +44,8 @@ import {
   UploadCloud,
   RotateCcw,
   Warehouse,
+  Globe2,
+  Building2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { UserAvatar } from './UserAvatar';
@@ -73,10 +75,13 @@ import {
   getScopedTeamMembers,
   getTeamGroupLabel,
   getUserSalesDivision,
+  getUserWarehouseAccess,
+  isSupervisorOrAbove,
   isTeamSupervisorRole,
   mergeRolesWithDefaults,
   normalizeUserOverridesAgainstRole,
   resolveRoleDefinition,
+  sanitizeAllowedWarehouseIds,
   sanitizeSecondaryRoles,
 } from '../services/permissions';
 
@@ -130,6 +135,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const [formPassword, setFormPassword] = useState('');
   const [formStatus, setFormStatus] = useState<'active' | 'inactive'>('active');
   const [formOverrides, setFormOverrides] = useState<UserPermissionOverrides | undefined>(undefined);
+  const [formWarehouseAccessMode, setFormWarehouseAccessMode] = useState<'single' | 'multi' | 'all'>('single');
 
   // Roles tab state
   const [isRoleFormOpen, setIsRoleFormOpen] = useState(false);
@@ -213,11 +219,27 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         return false;
       }
       const userWhId = normalizeWarehouseId(u.warehouseId);
-      if (userWarehouseFilter !== 'all' && userWhId !== userWarehouseFilter) {
-        return false;
+      const whAccess = getUserWarehouseAccess(
+        u,
+        normalizedRoles,
+        warehouses.map((w) => w.id)
+      );
+      if (userWarehouseFilter !== 'all') {
+        const matchesPrimary = userWhId === userWarehouseFilter;
+        const matchesMulti =
+          whAccess.mode === 'multi' &&
+          Array.isArray(whAccess.allowedIds) &&
+          whAccess.allowedIds.includes(userWarehouseFilter);
+        if (!matchesPrimary && !matchesMulti) {
+          return false;
+        }
       }
       if (!q) return true;
       const whObj = getWarehouseById(warehouses, userWhId);
+      const extraWhNames =
+        whAccess.mode === 'multi' && whAccess.allowedIds
+          ? whAccess.allowedIds.map((id) => getWarehouseById(warehouses, id).name)
+          : [];
       const hay = [
         u.name,
         u.email,
@@ -226,6 +248,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         roleDef.name,
         whObj.name,
         whObj.code,
+        ...extraWhNames,
         ...secDefs.map((sd) => sd.name),
       ]
         .filter(Boolean)
@@ -268,6 +291,47 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     };
   }, [selectedFormRoleDef, selectedFormSecondaryRoleDefs]);
 
+  const isFormTargetSupervisorOrAbove = useMemo(
+    () =>
+      isSupervisorOrAbove(selectedFormRoleDef, normalizedRoles) ||
+      selectedFormSecondaryRoleDefs.some((r) => isSupervisorOrAbove(r, normalizedRoles)),
+    [selectedFormRoleDef, selectedFormSecondaryRoleDefs, normalizedRoles]
+  );
+
+  const formSelectedAllowedWarehouses = useMemo<string[]>(() => {
+    const primary = normalizeWarehouseId(formWarehouseId);
+    const raw = sanitizeAllowedWarehouseIds(formOverrides?.allowedWarehouseIds);
+    return Array.from(new Set<string>([primary, ...raw]));
+  }, [formWarehouseId, formOverrides?.allowedWarehouseIds]);
+
+  const formHasAllWarehousePermission = useMemo(() => {
+    if (selectedFormRoleDef.id === 'admin') return true;
+    const baseHas = combinedFormBaseRoleDef.permissions.includes('warehouses:switch_all');
+    const granted = (formOverrides?.grant || []).includes('warehouses:switch_all');
+    const revoked = (formOverrides?.revoke || []).includes('warehouses:switch_all');
+    return (baseHas && !revoked) || granted;
+  }, [selectedFormRoleDef.id, combinedFormBaseRoleDef.permissions, formOverrides]);
+
+  // Keep formWarehouseAccessMode synced if user toggles warehouses:switch_all inside the Permission Matrix
+  useEffect(() => {
+    if (!isUserFormOpen) return;
+    if (formHasAllWarehousePermission && formWarehouseAccessMode !== 'all') {
+      setFormWarehouseAccessMode('all');
+    } else if (!formHasAllWarehousePermission && formWarehouseAccessMode === 'all') {
+      const hasExtra =
+        sanitizeAllowedWarehouseIds(formOverrides?.allowedWarehouseIds).filter(
+          (id) => id !== normalizeWarehouseId(formWarehouseId)
+        ).length > 0;
+      setFormWarehouseAccessMode(hasExtra ? 'multi' : 'single');
+    }
+  }, [
+    isUserFormOpen,
+    formHasAllWarehousePermission,
+    formWarehouseAccessMode,
+    formOverrides?.allowedWarehouseIds,
+    formWarehouseId,
+  ]);
+
   // Close open edit modal on Escape key
   useEffect(() => {
     if (!isUserFormOpen && !isRoleFormOpen) return;
@@ -307,6 +371,11 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setFormPassword('');
     setFormStatus('active');
     setFormOverrides(undefined);
+    setFormWarehouseAccessMode(
+      defaultRole.id === 'admin' || defaultRole.permissions.includes('warehouses:switch_all')
+        ? 'all'
+        : 'single'
+    );
     setShowUserOverrides(false);
     setIsUserFormOpen(true);
     setSubTab('users');
@@ -315,7 +384,23 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const handleStartEditUser = (user: StaffUser) => {
     const roleDef = resolveRoleDefinition(user.role, normalizedRoles);
     const cleanedSecondary = sanitizeSecondaryRoles(user.secondaryRoles, roleDef.id);
-    const cleanedOverrides = normalizeUserOverridesAgainstRole(user.permissionOverrides, roleDef);
+    const combinedPerms = new Set<PermissionKey>(roleDef.permissions);
+    cleanedSecondary.forEach((secId) => {
+      resolveRoleDefinition(secId, normalizedRoles).permissions.forEach((p) => combinedPerms.add(p));
+    });
+    const tempCombinedRole: RoleDefinition = {
+      ...roleDef,
+      permissions: ALL_PERMISSION_KEYS.filter((k) => combinedPerms.has(k)),
+    };
+    const cleanedOverrides = normalizeUserOverridesAgainstRole(
+      user.permissionOverrides,
+      tempCombinedRole
+    );
+    const whAccess = getUserWarehouseAccess(
+      user,
+      normalizedRoles,
+      warehouses.map((w) => w.id)
+    );
     setEditingUser(user);
     setFormEmail(user.email);
     setFormName(user.name);
@@ -328,6 +413,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     setFormPassword(user.password || '');
     setFormStatus(user.status || 'active');
     setFormOverrides(cleanedOverrides);
+    setFormWarehouseAccessMode(whAccess.mode);
     setShowUserOverrides(Boolean(cleanedOverrides));
     setIsUserFormOpen(true);
   };
@@ -335,12 +421,35 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const handleFormRoleChange = (nextRoleId: string) => {
     const prevRoleDef = resolveRoleDefinition(formRole, normalizedRoles);
     const nextRoleDef = resolveRoleDefinition(nextRoleId, normalizedRoles);
+    const nextSecondary = sanitizeSecondaryRoles(formSecondaryRoles, nextRoleDef.id);
+    const nextIsSup =
+      isSupervisorOrAbove(nextRoleDef, normalizedRoles) ||
+      nextSecondary.some((id) =>
+        isSupervisorOrAbove(resolveRoleDefinition(id, normalizedRoles), normalizedRoles)
+      );
+
     setFormRole(nextRoleDef.id);
-    setFormSecondaryRoles((prev) => sanitizeSecondaryRoles(prev, nextRoleDef.id));
+    setFormSecondaryRoles(nextSecondary);
     if (!editingUser || formTeamGroup === prevRoleDef.baseTeam) {
       setFormTeamGroup(nextRoleDef.baseTeam);
     }
-    setFormOverrides((prev) => normalizeUserOverridesAgainstRole(prev, nextRoleDef));
+
+    setFormOverrides((prev) => {
+      const base = prev ? { ...prev } : undefined;
+      if (base && !nextIsSup) {
+        delete base.allowedWarehouseIds;
+        if (base.grant) {
+          base.grant = base.grant.filter((p) => p !== 'warehouses:switch_all');
+        }
+      }
+      return normalizeUserOverridesAgainstRole(base, nextRoleDef);
+    });
+
+    if (nextRoleDef.id === 'admin' || nextRoleDef.permissions.includes('warehouses:switch_all')) {
+      setFormWarehouseAccessMode('all');
+    } else if (!nextIsSup) {
+      setFormWarehouseAccessMode('single');
+    }
   };
 
   const handleToggleSecondaryRole = (roleId: string) => {
@@ -352,6 +461,135 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       }
       return sanitizeSecondaryRoles([...prev, roleId], formRole);
     });
+  };
+
+  const handleChangeWarehouseAccessMode = (mode: 'single' | 'multi' | 'all') => {
+    if (selectedFormRoleDef.id === 'admin' || isTeamScopedManager || !isFormTargetSupervisorOrAbove) {
+      return;
+    }
+    const primary = normalizeWarehouseId(formWarehouseId);
+    const baseHasSwitchAll = combinedFormBaseRoleDef.permissions.includes('warehouses:switch_all');
+    const prevGrant = (formOverrides?.grant || []).filter((p) => p !== 'warehouses:switch_all');
+    const prevRevoke = (formOverrides?.revoke || []).filter((p) => p !== 'warehouses:switch_all');
+
+    setFormWarehouseAccessMode(mode);
+
+    if (mode === 'all') {
+      const nextGrant = baseHasSwitchAll ? prevGrant : [...prevGrant, 'warehouses:switch_all' as PermissionKey];
+      const nextOverrides = normalizeUserOverridesAgainstRole(
+        {
+          grant: nextGrant,
+          revoke: prevRevoke,
+          scopes: formOverrides?.scopes,
+          allowedWarehouseIds: undefined,
+        },
+        combinedFormBaseRoleDef
+      );
+      setFormOverrides(nextOverrides);
+      return;
+    }
+
+    const nextRevoke = baseHasSwitchAll
+      ? [...prevRevoke, 'warehouses:switch_all' as PermissionKey]
+      : prevRevoke;
+
+    if (mode === 'single') {
+      const nextOverrides = normalizeUserOverridesAgainstRole(
+        {
+          grant: prevGrant,
+          revoke: nextRevoke,
+          scopes: formOverrides?.scopes,
+          allowedWarehouseIds: undefined,
+        },
+        combinedFormBaseRoleDef
+      );
+      setFormOverrides(nextOverrides);
+      return;
+    }
+
+    // mode === 'multi'
+    const existingExtra = sanitizeAllowedWarehouseIds(formOverrides?.allowedWarehouseIds).filter(
+      (id) => id !== primary
+    );
+    const nextAllowed = existingExtra.length > 0 ? [primary, ...existingExtra] : [primary];
+    const nextOverrides = normalizeUserOverridesAgainstRole(
+      {
+        grant: prevGrant,
+        revoke: nextRevoke,
+        scopes: formOverrides?.scopes,
+        allowedWarehouseIds: nextAllowed,
+      },
+      combinedFormBaseRoleDef
+    );
+    setFormOverrides(nextOverrides);
+  };
+
+  const handleToggleAllowedWarehouse = (warehouseId: string) => {
+    if (selectedFormRoleDef.id === 'admin' || isTeamScopedManager || !isFormTargetSupervisorOrAbove) {
+      return;
+    }
+    const primary = normalizeWarehouseId(formWarehouseId);
+    const targetId = normalizeWarehouseId(warehouseId);
+    if (targetId === primary) return; // Primary warehouse is always included
+
+    const currentSet = new Set<string>(formSelectedAllowedWarehouses);
+    if (currentSet.has(targetId)) {
+      currentSet.delete(targetId);
+    } else {
+      currentSet.add(targetId);
+    }
+    currentSet.add(primary);
+    const nextIds: string[] = Array.from(currentSet);
+
+    const baseHasSwitchAll = combinedFormBaseRoleDef.permissions.includes('warehouses:switch_all');
+    const prevGrant = (formOverrides?.grant || []).filter((p) => p !== 'warehouses:switch_all');
+    const prevRevoke = (formOverrides?.revoke || []).filter((p) => p !== 'warehouses:switch_all');
+    const nextRevoke = baseHasSwitchAll
+      ? [...prevRevoke, 'warehouses:switch_all' as PermissionKey]
+      : prevRevoke;
+
+    setFormWarehouseAccessMode('multi');
+    setFormOverrides(
+      normalizeUserOverridesAgainstRole(
+        {
+          grant: prevGrant,
+          revoke: nextRevoke,
+          scopes: formOverrides?.scopes,
+          allowedWarehouseIds: nextIds,
+        },
+        combinedFormBaseRoleDef
+      )
+    );
+  };
+
+  const handleSelectAllActiveWarehouses = () => {
+    if (selectedFormRoleDef.id === 'admin' || isTeamScopedManager || !isFormTargetSupervisorOrAbove) {
+      return;
+    }
+    const primary = normalizeWarehouseId(formWarehouseId);
+    const activeIds = warehouses
+      .filter((w) => w.status === 'active' || w.id === primary)
+      .map((w) => w.id);
+    const nextIds = Array.from(new Set([primary, ...activeIds]));
+    const baseHasSwitchAll = combinedFormBaseRoleDef.permissions.includes('warehouses:switch_all');
+    const prevGrant = (formOverrides?.grant || []).filter((p) => p !== 'warehouses:switch_all');
+    const prevRevoke = (formOverrides?.revoke || []).filter((p) => p !== 'warehouses:switch_all');
+    const nextRevoke = baseHasSwitchAll
+      ? [...prevRevoke, 'warehouses:switch_all' as PermissionKey]
+      : prevRevoke;
+
+    setFormWarehouseAccessMode('multi');
+    setFormOverrides(
+      normalizeUserOverridesAgainstRole(
+        {
+          grant: prevGrant,
+          revoke: nextRevoke,
+          scopes: formOverrides?.scopes,
+          allowedWarehouseIds: nextIds,
+        },
+        combinedFormBaseRoleDef
+      )
+    );
   };
 
   const handleSaveUser = async (e: React.FormEvent) => {
@@ -379,9 +617,31 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     const cleanedSecondaryRoles = isTeamScopedManager
       ? sanitizeSecondaryRoles(editingUser?.secondaryRoles, roleDef.id)
       : sanitizeSecondaryRoles(formSecondaryRoles, roleDef.id);
-    const cleanedOverrides = isTeamScopedManager
-      ? editingUser?.permissionOverrides
-      : normalizeUserOverridesAgainstRole(formOverrides, combinedFormBaseRoleDef);
+
+    const normalizedPrimaryWh = normalizeWarehouseId(formWarehouseId);
+    const preparedOverrides: UserPermissionOverrides | undefined = (() => {
+      if (isTeamScopedManager) return editingUser?.permissionOverrides;
+      if (!formOverrides) return undefined;
+      const draft: UserPermissionOverrides = { ...formOverrides };
+      if (!isFormTargetSupervisorOrAbove) {
+        delete draft.allowedWarehouseIds;
+      } else if (formWarehouseAccessMode === 'single') {
+        delete draft.allowedWarehouseIds;
+      } else if (formWarehouseAccessMode === 'multi') {
+        const extraIds = sanitizeAllowedWarehouseIds(draft.allowedWarehouseIds).filter(
+          (id) => id !== normalizedPrimaryWh
+        );
+        if (extraIds.length > 0) {
+          draft.allowedWarehouseIds = [normalizedPrimaryWh, ...extraIds];
+        } else {
+          delete draft.allowedWarehouseIds;
+        }
+      } else {
+        delete draft.allowedWarehouseIds;
+      }
+      return normalizeUserOverridesAgainstRole(draft, combinedFormBaseRoleDef);
+    })();
+    const cleanedOverrides = preparedOverrides;
 
     const userToSave: StaffUser = {
       id: isEdit ? editingUser!.id : `staff-${Date.now()}`,
@@ -465,6 +725,8 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
             'phone',
             'position',
             'teamGroup',
+            'warehouseId',
+            'permissionOverrides',
           ])
         : undefined,
       source: 'UserManagementView',
@@ -958,14 +1220,48 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                               {(() => {
                                 const userWh = getWarehouseById(warehouses, user.warehouseId);
                                 const whTone = getWarehouseColorOption(userWh.colorTone);
+                                const whAccess = getUserWarehouseAccess(
+                                  user,
+                                  normalizedRoles,
+                                  warehouses.map((w) => w.id)
+                                );
+                                const extraWhList =
+                                  whAccess.mode === 'multi' && whAccess.allowedIds
+                                    ? whAccess.allowedIds
+                                        .filter((id) => id !== userWh.id)
+                                        .map((id) => getWarehouseById(warehouses, id))
+                                    : [];
                                 return (
-                                  <span
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${whTone.badgeClass}`}
-                                    title={`คลังประจำตัว: ${userWh.name} (${userWh.code})`}
-                                  >
-                                    <Warehouse className="w-2.5 h-2.5 shrink-0" />
-                                    {userWh.shortName}
-                                  </span>
+                                  <>
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${whTone.badgeClass}`}
+                                      title={`คลังประจำตัว: ${userWh.name} (${userWh.code})`}
+                                    >
+                                      <Warehouse className="w-2.5 h-2.5 shrink-0" />
+                                      {userWh.shortName}
+                                    </span>
+                                    {whAccess.mode === 'all' && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#12376A]/20 bg-[#12376A]/8 text-[#12376A] text-[10px] font-bold"
+                                        title="มองเห็นและสลับใช้งานได้ทุกคลังสินค้าทั้งบริษัท"
+                                      >
+                                        <Globe2 className="w-2.5 h-2.5 shrink-0" />
+                                        ทุกคลัง
+                                      </span>
+                                    )}
+                                    {whAccess.mode === 'multi' && extraWhList.length > 0 && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#C98A2E]/35 bg-[#C98A2E]/10 text-[#9A6518] text-[10px] font-bold tabular-nums"
+                                        title={`ดูแลหลายคลัง (${extraWhList.length + 1} คลัง): ${[
+                                          userWh.shortName,
+                                          ...extraWhList.map((w) => w.shortName),
+                                        ].join(', ')}`}
+                                      >
+                                        <Building2 className="w-2.5 h-2.5 shrink-0" />
+                                        +{extraWhList.length} คลัง
+                                      </span>
+                                    )}
+                                  </>
                                 );
                               })()}
                               {isCurrent && (
@@ -1356,7 +1652,21 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                   <select
                     id="select-user-warehouse"
                     value={formWarehouseId}
-                    onChange={(e) => setFormWarehouseId(e.target.value)}
+                    onChange={(e) => {
+                      const nextPrimary = normalizeWarehouseId(e.target.value);
+                      setFormWarehouseId(nextPrimary);
+                      if (formWarehouseAccessMode === 'multi') {
+                        setFormOverrides((prev) => {
+                          if (!prev) return prev;
+                          const prevIds = sanitizeAllowedWarehouseIds(prev.allowedWarehouseIds);
+                          const merged = Array.from(new Set([nextPrimary, ...prevIds]));
+                          return normalizeUserOverridesAgainstRole(
+                            { ...prev, allowedWarehouseIds: merged },
+                            combinedFormBaseRoleDef
+                          );
+                        });
+                      }
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-slate-900 bg-white font-semibold"
                   >
                     {warehouses.map((wh) => (
@@ -1367,7 +1677,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                     ))}
                   </select>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    พนักงานทั่วไปจะเห็นเฉพาะข้อมูลของคลังนี้ ส่วนแอดมินและผู้บริหารสลับดูได้ทุกคลัง
+                    คลังหลักเริ่มต้นเมื่อเข้าสู่ระบบ (หัวหน้างานขึ้นไปสามารถเปิดสิทธิ์ดูและใช้งานหลายคลังด้านล่างได้)
                   </p>
                 </div>
 
@@ -1427,6 +1737,248 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                     <option value="inactive">ระงับการใช้งาน (Inactive)</option>
                   </select>
                 </div>
+              </div>
+
+              {/* Multi-Warehouse Visibility & Operation Access (Supervisor-level & above) */}
+              <div className="rounded-xl border border-slate-200/90 bg-white p-3.5 sm:p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-lg bg-[#12376A]/10 text-[#12376A] flex items-center justify-center shrink-0 mt-0.5">
+                      <Building2 className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                        <span>สิทธิ์การมองเห็นและใช้งานหลายคลังสินค้า</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#12376A]/8 text-[#12376A]">
+                          ระดับหัวหน้างานขึ้นไป
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        กำหนดให้พนักงานระดับหัวหน้างานขึ้นไปสามารถสลับดูข้อมูลและปฏิบัติงานข้ามคลังที่ดูแลได้จากแถบเลือกคลังด้านบน
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {selectedFormRoleDef.id === 'admin' ? (
+                  <div className="flex items-center gap-2 text-[11px] text-[#12376A] bg-[#12376A]/5 border border-[#12376A]/15 rounded-lg px-3 py-2 font-medium">
+                    <Globe2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      ผู้ดูแลระบบสูงสุด (Admin) มีสิทธิ์มองเห็นและสลับใช้งานได้ทุกคลังสินค้าทั้งบริษัทโดยอัตโนมัติ
+                    </span>
+                  </div>
+                ) : !isFormTargetSupervisorOrAbove ? (
+                  <div className="flex items-start gap-2 text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2.5">
+                    <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                    <span>
+                      บทบาทปัจจุบันต่ำกว่าระดับหัวหน้างาน — บัญชีนี้จะเห็นและทำงานได้เฉพาะในคลังประจำตัว ({getWarehouseById(warehouses, formWarehouseId).shortName}) เท่านั้น หากต้องการเปิดสิทธิ์หลายคลัง กรุณาปรับบทบาทเป็นระดับหัวหน้างานขึ้นไปก่อน
+                    </span>
+                  </div>
+                ) : isTeamScopedManager ? (
+                  <div className="flex items-start gap-2 text-[11px] text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2.5">
+                    <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                    <span>
+                      สิทธิ์คลังปัจจุบัน:{' '}
+                      <strong className="text-slate-900">
+                        {formWarehouseAccessMode === 'all'
+                          ? 'ทุกคลังทั้งบริษัท'
+                          : formWarehouseAccessMode === 'multi'
+                            ? `${formSelectedAllowedWarehouses.length} คลัง (${formSelectedAllowedWarehouses
+                                .map((id) => getWarehouseById(warehouses, id).shortName)
+                                .join(', ')})`
+                            : `เฉพาะคลังประจำตัว (${getWarehouseById(warehouses, formWarehouseId).shortName})`}
+                      </strong>{' '}
+                      · กรุณาติดต่อ Admin หรือผู้จัดการฝ่ายหากต้องการปรับสิทธิ์การเข้าถึงข้ามคลัง
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {/* 3 Access Modes */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        id="btn-wh-access-single"
+                        onClick={() => handleChangeWarehouseAccessMode('single')}
+                        className={`text-left px-3 py-2.5 rounded-xl border transition-all cursor-pointer ${
+                          formWarehouseAccessMode === 'single'
+                            ? 'border-[#1D5297] bg-[#1D5297]/8 ring-1 ring-[#1D5297]/30'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-xs font-bold ${
+                              formWarehouseAccessMode === 'single' ? 'text-[#12376A]' : 'text-slate-800'
+                            }`}
+                          >
+                            เฉพาะคลังประจำตัว
+                          </span>
+                          <span
+                            className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                              formWarehouseAccessMode === 'single'
+                                ? 'border-[#1D5297]'
+                                : 'border-slate-300'
+                            }`}
+                          >
+                            {formWarehouseAccessMode === 'single' && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#1D5297]" />
+                            )}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          เห็นเฉพาะข้อมูลของ {getWarehouseById(warehouses, formWarehouseId).shortName}
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        id="btn-wh-access-multi"
+                        onClick={() => handleChangeWarehouseAccessMode('multi')}
+                        className={`text-left px-3 py-2.5 rounded-xl border transition-all cursor-pointer ${
+                          formWarehouseAccessMode === 'multi'
+                            ? 'border-[#C98A2E] bg-[#C98A2E]/8 ring-1 ring-[#C98A2E]/30'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-xs font-bold ${
+                              formWarehouseAccessMode === 'multi' ? 'text-[#9A6518]' : 'text-slate-800'
+                            }`}
+                          >
+                            เลือกหลายคลังที่ดูแล
+                          </span>
+                          <span
+                            className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                              formWarehouseAccessMode === 'multi'
+                                ? 'border-[#C98A2E]'
+                                : 'border-slate-300'
+                            }`}
+                          >
+                            {formWarehouseAccessMode === 'multi' && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#C98A2E]" />
+                            )}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          ระบุคลังสาขาที่อนุญาตให้ดูและสลับใช้งานได้
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        id="btn-wh-access-all"
+                        onClick={() => handleChangeWarehouseAccessMode('all')}
+                        className={`text-left px-3 py-2.5 rounded-xl border transition-all cursor-pointer ${
+                          formWarehouseAccessMode === 'all'
+                            ? 'border-[#12376A] bg-[#12376A]/8 ring-1 ring-[#12376A]/30'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-xs font-bold ${
+                              formWarehouseAccessMode === 'all' ? 'text-[#12376A]' : 'text-slate-800'
+                            }`}
+                          >
+                            ทุกคลังทั้งบริษัท
+                          </span>
+                          <span
+                            className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                              formWarehouseAccessMode === 'all'
+                                ? 'border-[#12376A]'
+                                : 'border-slate-300'
+                            }`}
+                          >
+                            {formWarehouseAccessMode === 'all' && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#12376A]" />
+                            )}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          ดูภาพรวมและสลับได้ทุกคลัง (รวมคลังใหม่ในอนาคต)
+                        </p>
+                      </button>
+                    </div>
+
+                    {/* Multi-warehouse Checkbox Grid */}
+                    {formWarehouseAccessMode === 'multi' && (
+                      <div className="rounded-xl border border-[#C98A2E]/30 bg-amber-50/35 p-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-[11px] font-bold text-slate-800 tabular-nums">
+                            เลือกคลังสินค้าที่อนุญาตให้มองเห็นและใช้งาน ({formSelectedAllowedWarehouses.length}/{warehouses.filter((w) => w.status === 'active' || formSelectedAllowedWarehouses.includes(w.id)).length} คลัง)
+                          </div>
+                          {warehouses.filter((w) => w.status === 'active').length > 1 && (
+                            <button
+                              type="button"
+                              onClick={handleSelectAllActiveWarehouses}
+                              className="text-[11px] font-semibold text-[#1D5297] hover:underline cursor-pointer"
+                            >
+                              เลือกทุกคลังที่เปิดใช้งาน
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {warehouses
+                            .filter(
+                              (wh) =>
+                                wh.status === 'active' ||
+                                wh.id === normalizeWarehouseId(formWarehouseId) ||
+                                formSelectedAllowedWarehouses.includes(wh.id)
+                            )
+                            .map((wh) => {
+                              const isPrimary = wh.id === normalizeWarehouseId(formWarehouseId);
+                              const checked = isPrimary || formSelectedAllowedWarehouses.includes(wh.id);
+                              const tone = getWarehouseColorOption(wh.colorTone);
+                              return (
+                                <label
+                                  key={wh.id}
+                                  className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border text-xs transition-colors select-none ${
+                                    isPrimary
+                                      ? 'border-[#12376A]/35 bg-[#12376A]/6 text-[#12376A] font-semibold cursor-default'
+                                      : checked
+                                        ? 'border-[#C98A2E] bg-white text-slate-900 font-semibold cursor-pointer shadow-2xs'
+                                        : 'border-slate-200 bg-white/80 hover:bg-white text-slate-700 cursor-pointer'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={isPrimary}
+                                    onChange={() => handleToggleAllowedWarehouse(wh.id)}
+                                    className="w-3.5 h-3.5 rounded border-slate-300 text-[#1D5297] focus:ring-[#1D5297]/30 shrink-0 cursor-pointer disabled:opacity-70"
+                                  />
+                                  <span className={`w-2 h-2 rounded-full shrink-0 ${tone.dotClass}`} />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate leading-tight">
+                                      {wh.shortName}
+                                      {isPrimary && (
+                                        <span className="ml-1 text-[10px] font-bold text-[#1D5297]">
+                                          (คลังประจำตัว)
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 font-mono truncate">
+                                      {wh.code} · {wh.name}
+                                    </div>
+                                  </div>
+                                </label>
+                              );
+                            })}
+                        </div>
+
+                        {formSelectedAllowedWarehouses.length <= 1 && (
+                          <p className="text-[11px] text-amber-800">
+                            {warehouses.filter((w) => w.status === 'active').length <= 1
+                              ? 'ปัจจุบันมี 1 คลังที่เปิดใช้งานในระบบ หากมีการเพิ่มคลังสาขาใหม่ในเมนู "จัดการคลังสินค้า" สามารถกลับมาติ๊กเลือกเพิ่มที่นี่ได้ หรือเลือกโหมด "ทุกคลังทั้งบริษัท"'
+                              : 'กรุณาติ๊กเลือกคลังสินค้าเพิ่มเติมอย่างน้อย 1 คลัง (หากเลือกเฉพาะคลังประจำตัว ระบบจะบันทึกเป็นโหมดเฉพาะคลังประจำตัว)'}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Secondary Roles / Dual-Position Selector */}

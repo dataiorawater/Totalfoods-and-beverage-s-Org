@@ -49,6 +49,7 @@ interface StockTransferViewProps {
   currentUser: StaffUser;
   activeWarehouseScope: string;
   canSwitchAll: boolean;
+  allowedWarehouseIds?: string[] | null;
   canCreate: boolean;
   canReceive: boolean;
   onRefreshTransfers?: () => Promise<void> | void;
@@ -88,6 +89,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
   currentUser,
   activeWarehouseScope,
   canSwitchAll,
+  allowedWarehouseIds,
   canCreate,
   canReceive,
   onRefreshTransfers,
@@ -129,35 +131,77 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
   );
 
   const userWarehouseId = useMemo(() => getUserWarehouseId(currentUser), [currentUser]);
+  const normalizedAllowedSet = useMemo(() => {
+    if (canSwitchAll || !allowedWarehouseIds) return null;
+    return new Set(allowedWarehouseIds.map((id) => normalizeWarehouseId(id)));
+  }, [canSwitchAll, allowedWarehouseIds]);
+
+  const canSwitchMultiple = useMemo(
+    () => canSwitchAll || (normalizedAllowedSet !== null && normalizedAllowedSet.size > 1),
+    [canSwitchAll, normalizedAllowedSet]
+  );
+
+  const isWhPermitted = (whId?: string | null): boolean => {
+    if (canSwitchAll) return true;
+    const norm = normalizeWarehouseId(whId);
+    if (normalizedAllowedSet) return normalizedAllowedSet.has(norm);
+    return norm === userWarehouseId;
+  };
+
+  const permittedSourceWarehouses = useMemo(() => {
+    if (canSwitchAll || !normalizedAllowedSet) return activeWarehouses;
+    const filtered = activeWarehouses.filter((w) => normalizedAllowedSet.has(w.id));
+    return filtered.length > 0 ? filtered : activeWarehouses.filter((w) => w.id === userWarehouseId);
+  }, [activeWarehouses, canSwitchAll, normalizedAllowedSet, userWarehouseId]);
+
   const effectiveFocusWarehouseId =
     activeWarehouseScope !== ALL_WAREHOUSES_SCOPE ? activeWarehouseScope : userWarehouseId;
 
   // Transfers visible to current scope
   const scopedTransfers = useMemo(() => {
-    if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE && canSwitchAll) return transfers;
+    if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE) {
+      if (canSwitchAll) return transfers;
+      if (normalizedAllowedSet) {
+        return transfers.filter(
+          (t) =>
+            normalizedAllowedSet.has(normalizeWarehouseId(t.fromWarehouseId)) ||
+            normalizedAllowedSet.has(normalizeWarehouseId(t.toWarehouseId))
+        );
+      }
+    }
     const target = normalizeWarehouseId(effectiveFocusWarehouseId);
     return transfers.filter(
       (t) =>
         normalizeWarehouseId(t.fromWarehouseId) === target ||
         normalizeWarehouseId(t.toWarehouseId) === target
     );
-  }, [transfers, activeWarehouseScope, canSwitchAll, effectiveFocusWarehouseId]);
+  }, [transfers, activeWarehouseScope, canSwitchAll, normalizedAllowedSet, effectiveFocusWarehouseId]);
 
   const incomingPending = useMemo(() => {
     return scopedTransfers.filter((t) => {
       if (t.status !== 'in_transit') return false;
-      if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE && canSwitchAll) return true;
+      if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE) {
+        if (canSwitchAll) return true;
+        if (normalizedAllowedSet) {
+          return normalizedAllowedSet.has(normalizeWarehouseId(t.toWarehouseId));
+        }
+      }
       return normalizeWarehouseId(t.toWarehouseId) === normalizeWarehouseId(effectiveFocusWarehouseId);
     });
-  }, [scopedTransfers, activeWarehouseScope, canSwitchAll, effectiveFocusWarehouseId]);
+  }, [scopedTransfers, activeWarehouseScope, canSwitchAll, normalizedAllowedSet, effectiveFocusWarehouseId]);
 
   const outgoingPending = useMemo(() => {
     return scopedTransfers.filter((t) => {
       if (t.status !== 'in_transit') return false;
-      if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE && canSwitchAll) return true;
+      if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE) {
+        if (canSwitchAll) return true;
+        if (normalizedAllowedSet) {
+          return normalizedAllowedSet.has(normalizeWarehouseId(t.fromWarehouseId));
+        }
+      }
       return normalizeWarehouseId(t.fromWarehouseId) === normalizeWarehouseId(effectiveFocusWarehouseId);
     });
-  }, [scopedTransfers, activeWarehouseScope, canSwitchAll, effectiveFocusWarehouseId]);
+  }, [scopedTransfers, activeWarehouseScope, canSwitchAll, normalizedAllowedSet, effectiveFocusWarehouseId]);
 
   const kpi = useMemo(() => {
     const completed = scopedTransfers.filter((t) => t.status === 'completed');
@@ -231,7 +275,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
     for (const p of catalogProducts) {
       productKeys.set(p.name.trim().toLowerCase(), { name: p.name, unit: p.unit || 'แพค' });
     }
-    for (const wh of activeWarehouses) {
+    for (const wh of permittedSourceWarehouses) {
       const mv = computeWarehouseTransferMovements(transfers, wh.id);
       byWh[wh.id] = mv;
       Object.values(mv).forEach((m) => {
@@ -242,7 +286,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
     }
     const rows = Array.from(productKeys.entries())
       .map(([key, meta]) => {
-        const hasActivity = activeWarehouses.some((wh) => Boolean(byWh[wh.id]?.[key]));
+        const hasActivity = permittedSourceWarehouses.some((wh) => Boolean(byWh[wh.id]?.[key]));
         return { key, ...meta, hasActivity };
       })
       .sort((a, b) => {
@@ -250,14 +294,15 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
         return a.name.localeCompare(b.name, 'th');
       });
     return { rows, byWh };
-  }, [activeWarehouses, catalogProducts, transfers]);
+  }, [permittedSourceWarehouses, catalogProducts, transfers]);
 
   const openDispatchModal = () => {
-    const defaultFrom = canSwitchAll
-      ? normalizeWarehouseId(
-          activeWarehouseScope !== ALL_WAREHOUSES_SCOPE ? activeWarehouseScope : userWarehouseId
-        )
-      : userWarehouseId;
+    const candidateFrom =
+      activeWarehouseScope !== ALL_WAREHOUSES_SCOPE
+        ? normalizeWarehouseId(activeWarehouseScope)
+        : userWarehouseId;
+    const defaultFrom =
+      canSwitchMultiple && isWhPermitted(candidateFrom) ? candidateFrom : userWarehouseId;
     const otherWh = activeWarehouses.find((w) => w.id !== defaultFrom);
     setDispatchDate(getTodayYmd());
     setFromWhId(defaultFrom);
@@ -328,7 +373,8 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
           dispatchNote,
         },
         currentUser,
-        canSwitchAll
+        canSwitchAll,
+        allowedWarehouseIds
       );
       onUpdateTransfers(nextList);
       setIsDispatchOpen(false);
@@ -369,7 +415,8 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
         receiveInputs,
         receiveNote,
         currentUser,
-        canSwitchAll
+        canSwitchAll,
+        allowedWarehouseIds
       );
       onUpdateTransfers(nextList);
       setReceivingTransfer(null);
@@ -398,7 +445,8 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
         cancellingTransfer.id,
         cancelReason,
         currentUser,
-        canSwitchAll
+        canSwitchAll,
+        allowedWarehouseIds
       );
       onUpdateTransfers(nextList);
       setCancellingTransfer(null);
@@ -442,14 +490,12 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
 
   const canActorReceiveTransfer = (trf: StockTransferRecord): boolean => {
     if (!canReceive || trf.status !== 'in_transit') return false;
-    if (canSwitchAll) return true;
-    return normalizeWarehouseId(trf.toWarehouseId) === userWarehouseId;
+    return isWhPermitted(trf.toWarehouseId);
   };
 
   const canActorCancelTransfer = (trf: StockTransferRecord): boolean => {
     if (!canCreate || trf.status !== 'in_transit') return false;
-    if (canSwitchAll) return true;
-    return normalizeWarehouseId(trf.fromWarehouseId) === userWarehouseId;
+    return isWhPermitted(trf.fromWarehouseId);
   };
 
   const handleRefresh = async () => {
@@ -662,7 +708,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                 <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
                   <th className="py-2.5 px-4 font-bold">สินค้า</th>
                   <th className="py-2.5 px-3 font-bold text-center">หน่วย</th>
-                  {activeWarehouses.map((wh) => {
+                  {permittedSourceWarehouses.map((wh) => {
                     const tone = getWarehouseColorOption(wh.colorTone);
                     return (
                       <th key={wh.id} className="py-2.5 px-3 font-bold text-right min-w-[140px]">
@@ -682,7 +728,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                       {row.name}
                     </td>
                     <td className="py-2.5 px-3 text-center text-slate-500">{row.unit}</td>
-                    {activeWarehouses.map((wh) => {
+                    {permittedSourceWarehouses.map((wh) => {
                       const mv = warehouseMovementMatrix.byWh[wh.id]?.[row.key];
                       if (!mv) {
                         return (
@@ -721,7 +767,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                 ))}
                 {warehouseMovementMatrix.rows.length === 0 && (
                   <tr>
-                    <td colSpan={activeWarehouses.length + 2} className="py-10 text-center text-slate-400">
+                    <td colSpan={permittedSourceWarehouses.length + 2} className="py-10 text-center text-slate-400">
                       ยังไม่มีข้อมูลรายการสินค้า
                     </td>
                   </tr>
@@ -981,7 +1027,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                   <select
                     id="select-transfer-from-wh"
                     value={fromWhId}
-                    disabled={!canSwitchAll}
+                    disabled={!canSwitchMultiple}
                     onChange={(e) => {
                       const nextFrom = e.target.value;
                       setFromWhId(nextFrom);
@@ -992,7 +1038,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                     }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-70"
                   >
-                    {activeWarehouses.map((w) => (
+                    {permittedSourceWarehouses.map((w) => (
                       <option key={w.id} value={w.id}>
                         {w.name} ({w.code})
                       </option>

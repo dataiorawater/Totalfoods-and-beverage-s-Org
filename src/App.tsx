@@ -40,6 +40,7 @@ import {
   resolveUserWarehouseWithFallback,
   resolveWriteWarehouseId,
   saveWarehouseScopePreference,
+  setActiveAllowedWarehouseIds,
 } from './services/warehouseService';
 import { WarehouseHeaderSwitcher } from './components/WarehouseHeaderSwitcher';
 import {
@@ -50,10 +51,10 @@ import {
 } from './services/partnerTripFeeService';
 import {
   canAccessTab,
-  canSwitchAllWarehouses,
   getDataScope,
   getDefaultLandingTab,
   getRoleShortDisplayName,
+  getUserWarehouseAccess,
   hasAnyPermission,
   hasPermission,
   isMotorcycleSalesRole,
@@ -1550,23 +1551,51 @@ export default function App() {
     () => loadSavedWarehouseScope() || ALL_WAREHOUSES_SCOPE
   );
 
-  const canSwitchWarehouses = useMemo(
-    () => canSwitchAllWarehouses(currentUser, roleList),
-    [currentUser, roleList]
-  );
-
   const userAssignedWarehouseId = useMemo(
     () => resolveUserWarehouseWithFallback(currentUser),
     [currentUser]
   );
 
-  // Regular staff are strictly locked to their assigned warehouse; Admin/Manager can switch freely
+  const warehouseAccess = useMemo(() => {
+    const resolvedUser: StaffUser = {
+      ...currentUser,
+      warehouseId: userAssignedWarehouseId,
+    };
+    const info = getUserWarehouseAccess(
+      resolvedUser,
+      roleList,
+      warehouses.map((w) => w.id)
+    );
+    // Sync module-level registry immediately so all downstream views filter accurately on first render
+    setActiveAllowedWarehouseIds(info.allowedIds);
+    return info;
+  }, [currentUser, userAssignedWarehouseId, roleList, warehouses]);
+
+  useEffect(() => {
+    setActiveAllowedWarehouseIds(warehouseAccess.allowedIds);
+  }, [warehouseAccess.allowedIds]);
+
+  const canSwitchWarehouses = warehouseAccess.canSwitchAll;
+  const canSwitchMultipleWarehouses = warehouseAccess.canSwitchMultiple;
+
+  const accessibleWarehouses = useMemo(() => {
+    if (warehouseAccess.allowedIds === null) return warehouses;
+    const allowedSet = new Set(warehouseAccess.allowedIds.map((id) => normalizeWarehouseId(id)));
+    return warehouses.filter((w) => allowedSet.has(w.id));
+  }, [warehouses, warehouseAccess.allowedIds]);
+
+  // Regular staff are locked to their assigned warehouse; multi-warehouse supervisors switch within their permitted subset; Admin/Manager switch all
   const activeWarehouseScope = useMemo(() => {
-    if (!canSwitchWarehouses) return userAssignedWarehouseId;
+    if (!canSwitchMultipleWarehouses) return userAssignedWarehouseId;
     if (selectedWarehouseScope === ALL_WAREHOUSES_SCOPE) return ALL_WAREHOUSES_SCOPE;
-    const exists = warehouses.some((w) => w.id === selectedWarehouseScope);
-    return exists ? selectedWarehouseScope : ALL_WAREHOUSES_SCOPE;
-  }, [canSwitchWarehouses, userAssignedWarehouseId, selectedWarehouseScope, warehouses]);
+    const existsInAllowed = accessibleWarehouses.some((w) => w.id === selectedWarehouseScope);
+    return existsInAllowed ? selectedWarehouseScope : ALL_WAREHOUSES_SCOPE;
+  }, [
+    canSwitchMultipleWarehouses,
+    userAssignedWarehouseId,
+    selectedWarehouseScope,
+    accessibleWarehouses,
+  ]);
 
   const activeWriteWarehouseId = useMemo(
     () => resolveWriteWarehouseId(activeWarehouseScope, currentUser),
@@ -1575,15 +1604,23 @@ export default function App() {
 
   const handleSelectWarehouseScope = useCallback(
     (nextScope: string) => {
-      if (!canSwitchWarehouses) return;
-      const clean =
-        nextScope === ALL_WAREHOUSES_SCOPE
-          ? ALL_WAREHOUSES_SCOPE
-          : normalizeWarehouseId(nextScope);
+      if (!canSwitchMultipleWarehouses) return;
+      if (nextScope === ALL_WAREHOUSES_SCOPE) {
+        setSelectedWarehouseScope(ALL_WAREHOUSES_SCOPE);
+        saveWarehouseScopePreference(ALL_WAREHOUSES_SCOPE);
+        return;
+      }
+      const clean = normalizeWarehouseId(nextScope);
+      if (
+        warehouseAccess.allowedIds !== null &&
+        !warehouseAccess.allowedIds.includes(clean)
+      ) {
+        return;
+      }
       setSelectedWarehouseScope(clean);
       saveWarehouseScopePreference(clean);
     },
-    [canSwitchWarehouses]
+    [canSwitchMultipleWarehouses, warehouseAccess.allowedIds]
   );
 
   const refreshWarehousesAndTransfers = useCallback(async () => {
@@ -1601,63 +1638,84 @@ export default function App() {
   }, [isLoggedIn, refreshWarehousesAndTransfers]);
 
   // Full-system warehouse-scoped collections (existing data without warehouseId defaults to WH-MAIN)
+  const allowedWarehouseIds = warehouseAccess.allowedIds;
   const warehouseOrders = useMemo(
-    () => filterByWarehouseScope(orders, activeWarehouseScope),
-    [orders, activeWarehouseScope]
+    () => filterByWarehouseScope(orders, activeWarehouseScope, allowedWarehouseIds),
+    [orders, activeWarehouseScope, allowedWarehouseIds]
   );
   const warehouseCustomers = useMemo(
-    () => filterByWarehouseScope(customers, activeWarehouseScope),
-    [customers, activeWarehouseScope]
+    () => filterByWarehouseScope(customers, activeWarehouseScope, allowedWarehouseIds),
+    [customers, activeWarehouseScope, allowedWarehouseIds]
   );
   const warehouseEnrichedCustomers = useMemo(
-    () => filterByWarehouseScope(enrichedCustomers, activeWarehouseScope),
-    [enrichedCustomers, activeWarehouseScope]
+    () => filterByWarehouseScope(enrichedCustomers, activeWarehouseScope, allowedWarehouseIds),
+    [enrichedCustomers, activeWarehouseScope, allowedWarehouseIds]
   );
   const warehouseRoutes = useMemo(
-    () => filterByWarehouseScope(routes, activeWarehouseScope),
-    [routes, activeWarehouseScope]
+    () => filterByWarehouseScope(routes, activeWarehouseScope, allowedWarehouseIds),
+    [routes, activeWarehouseScope, allowedWarehouseIds]
   );
   const warehouseCheckIns = useMemo(
-    () => filterByWarehouseScope(checkIns, activeWarehouseScope),
-    [checkIns, activeWarehouseScope]
+    () => filterByWarehouseScope(checkIns, activeWarehouseScope, allowedWarehouseIds),
+    [checkIns, activeWarehouseScope, allowedWarehouseIds]
   );
   const warehouseExpenses = useMemo(
-    () => filterByWarehouseScope(expenses, activeWarehouseScope),
-    [expenses, activeWarehouseScope]
+    () => filterByWarehouseScope(expenses, activeWarehouseScope, allowedWarehouseIds),
+    [expenses, activeWarehouseScope, allowedWarehouseIds]
   );
   const warehouseDeposits = useMemo(
-    () => filterByWarehouseScope(deposits, activeWarehouseScope),
-    [deposits, activeWarehouseScope]
+    () => filterByWarehouseScope(deposits, activeWarehouseScope, allowedWarehouseIds),
+    [deposits, activeWarehouseScope, allowedWarehouseIds]
   );
   const warehouseHiredVehicles = useMemo(
-    () => filterByWarehouseScope(hiredVehicles, activeWarehouseScope),
-    [hiredVehicles, activeWarehouseScope]
+    () => filterByWarehouseScope(hiredVehicles, activeWarehouseScope, allowedWarehouseIds),
+    [hiredVehicles, activeWarehouseScope, allowedWarehouseIds]
   );
   const warehouseFleetVehicles = useMemo(
-    () => filterByWarehouseScope(fleetVehicles, activeWarehouseScope),
-    [fleetVehicles, activeWarehouseScope]
+    () => filterByWarehouseScope(fleetVehicles, activeWarehouseScope, allowedWarehouseIds),
+    [fleetVehicles, activeWarehouseScope, allowedWarehouseIds]
   );
   const warehouseMaintenanceRecords = useMemo(
-    () => filterByWarehouseScope(maintenanceRecords, activeWarehouseScope),
-    [maintenanceRecords, activeWarehouseScope]
+    () => filterByWarehouseScope(maintenanceRecords, activeWarehouseScope, allowedWarehouseIds),
+    [maintenanceRecords, activeWarehouseScope, allowedWarehouseIds]
   );
   const warehouseStaffList = useMemo(() => {
-    if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE) return staffList;
+    if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE) {
+      if (allowedWarehouseIds === null) return staffList;
+      const allowedSet = new Set(allowedWarehouseIds.map((id) => normalizeWarehouseId(id)));
+      return staffList.filter((u) => allowedSet.has(resolveUserWarehouseWithFallback(u)));
+    }
     return staffList.filter(
       (u) => resolveUserWarehouseWithFallback(u) === activeWarehouseScope
     );
-  }, [staffList, activeWarehouseScope]);
+  }, [staffList, activeWarehouseScope, allowedWarehouseIds]);
 
   const pendingIncomingTransfersCount = useMemo(() => {
     return stockTransfers.filter((t) => {
       if (t.status !== 'in_transit') return false;
-      if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE && canSwitchWarehouses) return true;
+      const toWh = normalizeWarehouseId(t.toWarehouseId);
+      if (activeWarehouseScope === ALL_WAREHOUSES_SCOPE) {
+        if (canSwitchWarehouses) return true;
+        if (allowedWarehouseIds) {
+          return allowedWarehouseIds.map((id) => normalizeWarehouseId(id)).includes(toWh);
+        }
+      }
       return (
-        normalizeWarehouseId(t.toWarehouseId) ===
-        normalizeWarehouseId(activeWarehouseScope === ALL_WAREHOUSES_SCOPE ? userAssignedWarehouseId : activeWarehouseScope)
+        toWh ===
+        normalizeWarehouseId(
+          activeWarehouseScope === ALL_WAREHOUSES_SCOPE
+            ? userAssignedWarehouseId
+            : activeWarehouseScope
+        )
       );
     }).length;
-  }, [stockTransfers, activeWarehouseScope, canSwitchWarehouses, userAssignedWarehouseId]);
+  }, [
+    stockTransfers,
+    activeWarehouseScope,
+    canSwitchWarehouses,
+    allowedWarehouseIds,
+    userAssignedWarehouseId,
+  ]);
 
   // Division & team-scoped orders exposed to Sales views (OrderList, DashboardView, ExportReportView, Navbar)
   // Supports dual-role users (e.g. supervisor_motorcycle + secondary sales_preorder):
@@ -7381,6 +7439,7 @@ export default function App() {
                   warehouses={warehouses}
                   activeScope={activeWarehouseScope}
                   canSwitchAll={canSwitchWarehouses}
+                  allowedWarehouseIds={allowedWarehouseIds}
                   canManageWarehouses={hasPermission(currentUser, 'warehouses:manage', roleList)}
                   onSelectScope={handleSelectWarehouseScope}
                   onOpenWarehouseManagement={() => handleSelectTab('warehouses')}
@@ -7921,10 +7980,10 @@ export default function App() {
             />
           ) : activeTab === 'store_inventory' ? (
             <WarehouseInboundOutboundView
-              warehouses={warehouses}
+              warehouses={accessibleWarehouses}
               activeWarehouseScope={activeWarehouseScope}
               writeWarehouseId={activeWriteWarehouseId}
-              canSwitchAll={canSwitchWarehouses}
+              canSwitchAll={canSwitchMultipleWarehouses}
               products={products}
               orders={warehouseOrders}
               transfers={stockTransfers}
@@ -7946,6 +8005,7 @@ export default function App() {
               currentUser={currentUser}
               activeWarehouseScope={activeWarehouseScope}
               canSwitchAll={canSwitchWarehouses}
+              allowedWarehouseIds={allowedWarehouseIds}
               canCreate={hasPermission(currentUser, 'store_transfers:create', roleList)}
               canReceive={hasPermission(currentUser, 'store_transfers:receive', roleList)}
               onRefreshTransfers={refreshWarehousesAndTransfers}
@@ -8043,9 +8103,9 @@ export default function App() {
               routes={warehouseRoutes}
               staffList={warehouseStaffList}
               currentUser={currentUser}
-              warehouses={warehouses}
+              warehouses={accessibleWarehouses}
               activeWarehouseScope={activeWarehouseScope}
-              onSelectWarehouseScope={canSwitchWarehouses ? handleSelectWarehouseScope : undefined}
+              onSelectWarehouseScope={canSwitchMultipleWarehouses ? handleSelectWarehouseScope : undefined}
               onOpenNewOrder={() => { setEditingOrder(null); setPreselectedCustomerForOrder(null); handleSelectTab('new_order'); }}
               onNavigateToLogistics={() => handleSelectTab('logistics_sales')}
               onNavigateToCustomers={() => handleSelectTab('customers')}
