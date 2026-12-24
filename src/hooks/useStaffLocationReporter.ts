@@ -19,12 +19,12 @@ const LOCATION_SHARE_PREF_KEY = 'iora_live_gps_sharing_paused_v1';
 const BROADCAST_MIN_INTERVAL_MS = 15_000;
 const BROADCAST_MIN_DISTANCE_M = 25;
 // Database writes are heavily throttled & skip stationary jitter to slash Supabase Log Ingestion/Egress
-const DB_LIVE_MIN_INTERVAL_MS = 120_000; // 2 minutes
-const DB_LIVE_MIN_DISTANCE_M = 250; // or moved >= 250 m
-const DB_STATIONARY_SKIP_M = 25; // skip DB write if practically stationary (< 25 m) unless heartbeat expires
-const DB_HEARTBEAT_MAX_INTERVAL_MS = 600_000; // 10-min stationary heartbeat so staff stays online in DB
-const HISTORY_MIN_INTERVAL_MS = 300_000; // 5 minutes
-const HISTORY_MIN_DISTANCE_M = 150; // and moved >= 150 m (never insert duplicate stationary points)
+const DB_LIVE_MIN_INTERVAL_MS = 300_000; // 5 minutes (Live map still updates every 15s via Broadcast)
+const DB_LIVE_MIN_DISTANCE_M = 350; // or moved >= 350 m
+const DB_STATIONARY_SKIP_M = 35; // skip DB write if practically stationary (< 35 m) unless heartbeat expires
+const DB_HEARTBEAT_MAX_INTERVAL_MS = 900_000; // 15-min stationary heartbeat so staff stays online in DB
+const HISTORY_MIN_INTERVAL_MS = 600_000; // 10 minutes
+const HISTORY_MIN_DISTANCE_M = 300; // and moved >= 300 m (never insert duplicate stationary points)
 
 export interface StaffLocationReporterState {
   isEligibleRole: boolean;
@@ -160,12 +160,12 @@ export function useStaffLocationReporter(
           : Infinity;
         const elapsedHist = prevHist ? now - prevHist.ts : Infinity;
 
-        // Record history point only on manual ping, first point, or when BOTH moved meaningfully (>=150m)
-        // AND interval elapsed (or moved far >= 500m to keep route geometry accurate)
+        // Record history point only on manual ping, first point, or when BOTH moved meaningfully (>=300m)
+        // AND interval elapsed (or moved far >= 800m to keep route geometry accurate)
         const shouldRecordHistory =
           force ||
           !prevHist ||
-          movedFromHist >= 500 ||
+          movedFromHist >= 800 ||
           (elapsedHist >= HISTORY_MIN_INTERVAL_MS && movedFromHist >= HISTORY_MIN_DISTANCE_M);
 
         if (shouldRecordHistory) {

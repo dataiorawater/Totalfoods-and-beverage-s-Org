@@ -226,6 +226,8 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
   } | null>(null);
   const [pendingDeleteBill, setPendingDeleteBill] = useState<WarehouseSaleRecord | null>(null);
   const [isDeletingBill, setIsDeletingBill] = useState(false);
+  const [isFullHistoryLoaded, setIsFullHistoryLoaded] = useState(false);
+  const isFullHistoryLoadedRef = useRef<boolean>(false);
 
   const allPaymentMethods = useMemo(
     () => [...DEFAULT_PAYMENT_METHODS, ...customPaymentMethods],
@@ -240,18 +242,30 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
     return allPaymentMethods;
   }, [allPaymentMethods, paymentMethod]);
 
-  // Fetch WarehouseSales from Google Sheets
+  // Fetch WarehouseSales from Supabase / Google Sheets (defaults to 14 days for Free-Tier efficiency)
   const loadBillsFromCloud = useCallback(
-    async (silent = false) => {
+    async (silent = false, includeAllHistory = false) => {
       if (!coreSpreadsheetId) return;
+      const shouldLoadAll = includeAllHistory || isFullHistoryLoadedRef.current;
       if (!silent) setIsLoadingBills(true);
       try {
-        const remote = await fetchWarehouseSalesFromSheet(coreSpreadsheetId);
+        const remote = await fetchWarehouseSalesFromSheet(coreSpreadsheetId, {
+          includeAllHistory: shouldLoadAll,
+        });
         setAllBills((prev) => {
           const merged = mergeWarehouseSalesRecords(prev, remote);
           saveLocalWarehouseSales(merged);
           return merged;
         });
+        if (includeAllHistory) {
+          isFullHistoryLoadedRef.current = true;
+          setIsFullHistoryLoaded(true);
+          onShowToast?.(
+            'success',
+            'โหลดประวัติทั้งหมดสำเร็จ',
+            `โหลดบิลขายหน้าโกดังย้อนหลังทั้งหมด (${remote.length.toLocaleString('th-TH')} บิล) แล้ว`
+          );
+        }
       } catch (err) {
         if (!silent) {
           console.warn('Fetch warehouse sales failed:', err);
@@ -878,6 +892,20 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
             <p className="text-xs text-slate-500 mt-0.5 truncate">
               บันทึกขายหน้าร้าน สแกนบาร์โค้ด แนบสลิปโอนเงิน และสรุปยอดขายประจำวัน
             </p>
+            {!isFullHistoryLoaded && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                <span>แสดงประวัติ 14 วันล่าสุด</span>
+                <button
+                  type="button"
+                  onClick={() => void loadBillsFromCloud(false, true)}
+                  disabled={isLoadingBills}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#1D5297] hover:bg-[#12376A] disabled:opacity-50 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isLoadingBills ? 'animate-spin' : ''}`} />
+                  <span>{isLoadingBills ? 'กำลังโหลด...' : 'โหลดประวัติทั้งหมด'}</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

@@ -176,11 +176,16 @@ export function useRealtimeNotifications({
     };
   }, [isLoggedIn, currentUser, roleList, subscriptions, webPushSupported]);
 
-  const loadFromSupabase = useCallback(async () => {
+  const lastLoadSuccessTsRef = useRef<number>(0);
+
+  const loadFromSupabase = useCallback(async (force = false) => {
     const currentKey = activeUserKeyRef.current;
     if (!isLoggedIn || !currentKey || !subscriptionsRef.current.hasAny) return;
     if (!isSupabaseConfigured) return;
     if (inFlightRef.current) return;
+    if (!force && lastLoadSuccessTsRef.current > 0 && Date.now() - lastLoadSuccessTsRef.current < 60_000) {
+      return;
+    }
 
     inFlightRef.current = true;
     setIsChecking(true);
@@ -192,6 +197,7 @@ export function useRealtimeNotifications({
 
       if (activeUserKeyRef.current !== currentKey) return;
 
+      lastLoadSuccessTsRef.current = Date.now();
       setSchemaMissing(false);
       setUserState(state);
       userStateRef.current = state;
@@ -212,7 +218,8 @@ export function useRealtimeNotifications({
   // Initial load on login / user change
   useEffect(() => {
     if (!isLoggedIn || !userKey || !subscriptions.hasAny || !isSupabaseConfigured) return;
-    void loadFromSupabase();
+    lastLoadSuccessTsRef.current = 0;
+    void loadFromSupabase(true);
   }, [isLoggedIn, userKey, subscriptions.hasAny, loadFromSupabase]);
 
   // Supabase Realtime subscription for instant push + cross-device read-state sync
@@ -377,7 +384,7 @@ export function useRealtimeNotifications({
   }, [rawRows, userState, currentUser, roleList, subscriptions]);
 
   const checkNow = useCallback(async () => {
-    await loadFromSupabase();
+    await loadFromSupabase(true);
   }, [loadFromSupabase]);
 
   const persistUserState = useCallback((nextState: SupabaseNotificationUserState) => {

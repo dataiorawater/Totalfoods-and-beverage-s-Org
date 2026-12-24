@@ -16,8 +16,8 @@ const AUDIT_QUEUE_STORAGE_KEY = 'iora_audit_log_pending_queue_v1';
 const AUDIT_RECENT_STORAGE_KEY = 'iora_audit_log_recent_cache_v1';
 const MAX_PENDING_QUEUE = 500;
 const MAX_RECENT_CACHE = 400;
-const BATCH_FLUSH_DELAY_MS = 15000;
-const BATCH_IMMEDIATE_THRESHOLD = 25;
+const BATCH_FLUSH_DELAY_MS = 60000;
+const BATCH_IMMEDIATE_THRESHOLD = 30;
 
 const SENSITIVE_FIELD_PATTERN = /(password|passwd|token|secret|apikey|api_key|credential|auth)/i;
 

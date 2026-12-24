@@ -249,6 +249,33 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
     description: 'ตรวจนับสต๊อคประจำวัน ขายหน้าโกดัง และรับซื้อกระดาษรองน้ำ',
     rows: [
       {
+        id: 'store_inventory',
+        label: 'รับเข้า–จ่ายออก & สต๊อค (Inbound / Outbound)',
+        description: 'บันทึกรับสินค้าเข้า-จ่ายออก ยืนยันตัดสต๊อคจากคิวงาน ดูสต๊อคคงเหลือ Stock Card แจ้งเตือนสต๊อคต่ำ พิมพ์ใบรับ/ใบเบิก และส่งออก Excel',
+        viewKey: 'store_inventory:view',
+        actions: [
+          { key: 'store_inventory:view', label: 'ดูสต๊อคคงเหลือ, Stock Card และส่งออก Excel', shortLabel: 'ดู/ส่งออก' },
+          {
+            key: 'store_inventory:inbound',
+            label: 'บันทึกรับสินค้าเข้าคลังและยืนยันคิวรับเข้า',
+            shortLabel: 'รับเข้า (IN)',
+            tone: 'accent',
+          },
+          {
+            key: 'store_inventory:outbound',
+            label: 'บันทึกจ่ายสินค้าออกคลังและยืนยันคิวตัดสต๊อค',
+            shortLabel: 'จ่ายออก (OUT)',
+            tone: 'accent',
+          },
+          {
+            key: 'store_inventory:manage',
+            label: 'ปรับยอด ยกเลิกเอกสาร และตั้งค่าเกณฑ์ Min Stock',
+            shortLabel: 'ปรับยอด/ตั้งค่า',
+            tone: 'danger',
+          },
+        ],
+      },
+      {
         id: 'store_daily_stock',
         label: 'นับสต๊อครายวัน',
         description: 'ตรวจนับสต๊อครายวัน ใช้เครื่องคิดเลขพาเลท บันทึกประวัติรายวัน และส่งออก CSV',
@@ -659,6 +686,10 @@ const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
   'driver_map:view',
   'driver_summary:view',
   'driver_expenses:view',
+  'store_inventory:view',
+  'store_inventory:inbound',
+  'store_inventory:outbound',
+  'store_inventory:manage',
   'store_daily_stock:view',
   'store_daily_stock:edit',
   'store_warehouse_sales:view',
@@ -849,6 +880,10 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
     isSystem: true,
     baseTeam: 'store',
     permissions: [
+      'store_inventory:view',
+      'store_inventory:inbound',
+      'store_inventory:outbound',
+      'store_inventory:manage',
       'store_daily_stock:view',
       'store_daily_stock:edit',
       'store_warehouse_sales:view',
@@ -895,6 +930,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'online_delivery:view',
       'online_delivery:check',
       'online_customer_cases:view',
+      'store_inventory:view',
       'store_daily_stock:view',
       'store_warehouse_sales:view',
       'store_paper_purchase:view',
@@ -936,6 +972,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_map:view',
       'driver_summary:view',
       'driver_expenses:view',
+      'store_inventory:view',
       'store_daily_stock:view',
       'store_warehouse_sales:view',
       'store_paper_purchase:view',
@@ -1432,6 +1469,36 @@ function migrateLegacyRolePermissions(
       next.has('store_daily_stock:view')
     ) {
       next.add('store_transfers:view');
+    }
+  }
+
+  // Roles saved before store_inventory (Inbound/Outbound) was introduced inherit permissions cleanly
+  const hasExplicitStoreInventoryKeys = permissions.some((p) => p.startsWith('store_inventory:'));
+  if (!hasExplicitStoreInventoryKeys) {
+    if (cleanRoleId === 'admin' || cleanRoleId === 'manager') {
+      next.add('store_inventory:view');
+      next.add('store_inventory:inbound');
+      next.add('store_inventory:outbound');
+      next.add('store_inventory:manage');
+    } else if (
+      cleanRoleId === 'store' ||
+      cleanRoleId === 'supervisor' ||
+      cleanRoleId === 'supervisor_preorder' ||
+      cleanRoleId === 'supervisor_motorcycle' ||
+      next.has('store_daily_stock:edit') ||
+      next.has('store_transfers:create')
+    ) {
+      next.add('store_inventory:view');
+      next.add('store_inventory:inbound');
+      next.add('store_inventory:outbound');
+      next.add('store_inventory:manage');
+    } else if (
+      cleanRoleId === 'accounting' ||
+      cleanRoleId === 'viewer' ||
+      next.has('store_daily_stock:view') ||
+      next.has('store_transfers:view')
+    ) {
+      next.add('store_inventory:view');
     }
   }
 
@@ -2033,6 +2100,7 @@ export type AppNavTabId =
   | 'driver_map'
   | 'driver_summary'
   | 'driver_expenses'
+  | 'store_inventory'
   | 'store_daily_stock'
   | 'store_warehouse_sales'
   | 'store_paper_purchase'
@@ -2072,6 +2140,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   driver_map: 'driver_map:view',
   driver_summary: 'driver_summary:view',
   driver_expenses: 'driver_expenses:view',
+  store_inventory: 'store_inventory:view',
   store_daily_stock: 'store_daily_stock:view',
   store_warehouse_sales: 'store_warehouse_sales:view',
   store_paper_purchase: 'store_paper_purchase:view',
@@ -2111,6 +2180,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'driver_map',
   'driver_summary',
   'driver_expenses',
+  'store_inventory',
   'store_daily_stock',
   'store_warehouse_sales',
   'store_paper_purchase',

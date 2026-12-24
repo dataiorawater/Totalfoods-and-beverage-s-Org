@@ -292,6 +292,10 @@ export type PermissionKey =
   | 'store_warehouse_sales:edit'
   | 'store_paper_purchase:view'
   | 'store_paper_purchase:edit'
+  | 'store_inventory:view'
+  | 'store_inventory:inbound'
+  | 'store_inventory:outbound'
+  | 'store_inventory:manage'
   | 'store_transfers:view'
   | 'store_transfers:create'
   | 'store_transfers:receive'
@@ -1521,4 +1525,158 @@ export interface PartnerTripLedgerSummary {
   monthlyTotalPacks: number;
   monthlyTotalTripFeesWithIncentive: number;
 }
+
+// ============================================================================
+// Warehouse Inbound / Outbound & Stock Card Management
+// ============================================================================
+
+export type WarehouseMovementDirection = 'inbound' | 'outbound';
+
+export type WarehouseInboundType =
+  | 'factory_in'
+  | 'customer_return'
+  | 'transfer_in'
+  | 'adjust_in';
+
+export type WarehouseOutboundType =
+  | 'truck_dispatch'
+  | 'sales_order_out'
+  | 'counter_sale_out'
+  | 'transfer_out'
+  | 'damaged_sample'
+  | 'adjust_out';
+
+export type WarehouseMovementType = WarehouseInboundType | WarehouseOutboundType;
+
+export type WarehouseMovementSourceType =
+  | 'manual'
+  | 'delivery_plan'
+  | 'sales_order'
+  | 'counter_sale'
+  | 'stock_transfer'
+  | 'daily_stock_adjust';
+
+export type WarehouseMovementStatus = 'posted' | 'voided';
+
+export interface WarehouseStockMovementItem {
+  productId?: string;
+  sku?: string;
+  productName: string;
+  unit: string;
+  pallets: number;
+  perPallet: number;
+  looseQty: number;
+  totalQty: number;
+  lotNumber?: string;
+  mfgDate?: string; // YYYY-MM-DD (optional)
+  expDate?: string; // YYYY-MM-DD (optional)
+  note?: string;
+}
+
+export interface WarehouseStockMovement {
+  id: string;
+  documentNumber: string; // IN-YYYYMMDD-001 or OUT-YYYYMMDD-001
+  direction: WarehouseMovementDirection;
+  movementType: WarehouseMovementType;
+  status: WarehouseMovementStatus;
+  movementDate: string; // YYYY-MM-DD
+  warehouseId: string;
+  counterpartyName?: string; // โรงงาน / ลูกค้า / สายรถ / คลังคู่ค้า
+  vehiclePlate?: string;
+  driverName?: string;
+  referenceCode?: string; // เลขใบส่งของโรงงาน / เลขออเดอร์ / เลขใบโอน
+  sourceType: WarehouseMovementSourceType;
+  sourceRefKey?: string; // Idempotency key preventing duplicate posting from Sync Queue
+  items: WarehouseStockMovementItem[];
+  totalQty: number;
+  photoUrls?: string[];
+  note?: string;
+  createdBy: string;
+  createdById?: string;
+  createdAt: string;
+  updatedAt?: string;
+  voidedBy?: string;
+  voidedAt?: string;
+  voidReason?: string;
+}
+
+export interface WarehouseMinStockRule {
+  id: string; // `${warehouseId}::${productKey}`
+  warehouseId: string;
+  productKey: string;
+  productName: string;
+  minQty: number;
+  reorderTargetQty?: number;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface WarehousePendingSyncItem {
+  id: string;
+  sourceType: Exclude<WarehouseMovementSourceType, 'manual' | 'daily_stock_adjust'>;
+  sourceRefKey: string;
+  direction: WarehouseMovementDirection;
+  suggestedMovementType: WarehouseMovementType;
+  date: string; // YYYY-MM-DD
+  warehouseId: string;
+  title: string;
+  subtitle: string;
+  counterpartyName: string;
+  vehiclePlate?: string;
+  driverName?: string;
+  referenceCode: string;
+  items: WarehouseStockMovementItem[];
+  totalQty: number;
+  sourceCount: number;
+}
+
+export interface WarehouseStockBalanceRow {
+  productKey: string;
+  productId?: string;
+  sku?: string;
+  productName: string;
+  category?: string;
+  unit: string;
+  warehouseId: string;
+  inboundQty: number;
+  outboundQty: number;
+  systemBalance: number;
+  latestDailyCountQty: number | null;
+  latestDailyCountDate: string | null;
+  varianceVsDailyCount: number | null; // latestDailyCountQty - systemBalance
+  minStockQty: number | null;
+  reorderTargetQty: number | null;
+  isBelowMinStock: boolean;
+  shortageToMin: number;
+  lastMovementAt: string | null;
+  activeLots: string[];
+}
+
+export interface WarehouseStockCardEntry {
+  entryId: string;
+  movementId: string;
+  documentNumber: string;
+  movementDate: string;
+  createdAt: string;
+  warehouseId: string;
+  direction: WarehouseMovementDirection;
+  movementType: WarehouseMovementType;
+  counterpartyName?: string;
+  vehiclePlate?: string;
+  referenceCode?: string;
+  productName: string;
+  unit: string;
+  pallets: number;
+  perPallet: number;
+  looseQty: number;
+  inQty: number;
+  outQty: number;
+  runningBalance: number;
+  lotNumber?: string;
+  mfgDate?: string;
+  expDate?: string;
+  note?: string;
+  createdBy: string;
+}
+
 

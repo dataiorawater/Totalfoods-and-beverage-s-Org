@@ -3548,10 +3548,14 @@ export const fetchAllDeliveryPlansFromSheet = async (
  */
 export const fetchPiggybackSalesDeliveryPlanFromSheet = async (
   spreadsheetId: string,
-  options?: { forceSheets?: boolean; bypassCache?: boolean }
+  options?: { forceSheets?: boolean; bypassCache?: boolean; includeAllHistory?: boolean; daysBack?: number }
 ): Promise<OnlineOrderRawRow[]> => {
   if (!options?.forceSheets && (await isSupabaseOnlineOpsPrimaryActive())) {
-    return await fetchPiggybackSalesDeliveryPlanFromSupabase({ bypassCache: options?.bypassCache });
+    return await fetchPiggybackSalesDeliveryPlanFromSupabase({
+      bypassCache: options?.bypassCache,
+      includeAllHistory: options?.includeAllHistory,
+      daysBack: options?.daysBack,
+    });
   }
   return await fetchAllDeliveryPlansFromSheet(spreadsheetId, {
     ...options,
@@ -8408,11 +8412,14 @@ async function ensureDailyStockCountsTabReady(spreadsheetId: string): Promise<an
 
 export const fetchDailyStockCountsFromSheet = async (
   spreadsheetId: string,
-  options?: { forceSheets?: boolean }
+  options?: { forceSheets?: boolean; includeAllHistory?: boolean; daysBack?: number }
 ): Promise<DailyStockCountRecord[]> => {
   if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
     try {
-      return await fetchDailyStockCountsFromSupabase();
+      return await fetchDailyStockCountsFromSupabase({
+        includeAllHistory: options?.includeAllHistory,
+        daysBack: options?.daysBack,
+      });
     } catch {
       return [];
     }
@@ -8732,11 +8739,14 @@ async function ensureWarehouseSalesTabReady(spreadsheetId: string): Promise<any[
 
 export const fetchWarehouseSalesFromSheet = async (
   spreadsheetId: string,
-  options?: { forceSheets?: boolean }
+  options?: { forceSheets?: boolean; includeAllHistory?: boolean; daysBack?: number }
 ): Promise<WarehouseSaleRecord[]> => {
   if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
     try {
-      return await fetchWarehouseSalesFromSupabase();
+      return await fetchWarehouseSalesFromSupabase({
+        includeAllHistory: options?.includeAllHistory,
+        daysBack: options?.daysBack,
+      });
     } catch {
       return [];
     }
@@ -9464,11 +9474,14 @@ async function ensureWaterPaperPurchasesTabReady(spreadsheetId: string): Promise
 
 export const fetchWaterPaperPurchasesFromSheet = async (
   spreadsheetId: string,
-  options?: { forceSheets?: boolean }
+  options?: { forceSheets?: boolean; includeAllHistory?: boolean; daysBack?: number }
 ): Promise<WaterPaperPurchaseRecord[]> => {
   if (!options?.forceSheets && (await isSupabaseCorePrimaryActive())) {
     try {
-      return await fetchWaterPaperPurchasesFromSupabase();
+      return await fetchWaterPaperPurchasesFromSupabase({
+        includeAllHistory: options?.includeAllHistory,
+        daysBack: options?.daysBack,
+      });
     } catch {
       return [];
     }

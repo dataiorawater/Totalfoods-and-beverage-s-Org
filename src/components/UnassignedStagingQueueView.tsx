@@ -11,17 +11,25 @@ import {
   Cloud,
   ExternalLink,
   GitBranch,
+  GripVertical,
   Inbox,
   Layers,
   List,
   Loader2,
+  Lock,
   MapPin,
   Package,
+  PanelRightClose,
+  PanelRightOpen,
   Truck,
   Upload,
   Wand2,
   X,
 } from 'lucide-react';
+import {
+  SalesPendingDragSidebar,
+  SalesStagingDragPayload,
+} from './SalesPendingDragSidebar';
 import { FleetVehicle } from '../types';
 import {
   DEFAULT_VEHICLE_MAX_PACKS,
@@ -97,6 +105,10 @@ interface UnassignedStagingQueueViewProps {
   onSwitchSalesOrderRound?: (
     order: OnlineGroupedOrder,
     targetRound: SalesDeliveryRoundName
+  ) => Promise<void> | void;
+  onBatchUpdateSalesOrderBuckets?: (
+    updates: Array<{ order: OnlineGroupedOrder; targetBucket: SalesStagingRoundBucket }>,
+    toastInfo?: { title: string; message: string }
   ) => Promise<void> | void;
   onSplitSalesOrder?: (order: OnlineGroupedOrder) => void;
 }
@@ -174,6 +186,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
   isTransferringOrderKey = null,
   onOpenOrderDetail,
   onSwitchSalesOrderRound,
+  onBatchUpdateSalesOrderBuckets,
   onSplitSalesOrder,
 }) => {
   const isSalesPlanMode = planMode === 'sales';
@@ -195,6 +208,33 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
   const [salesOrderVehicleOverrides, setSalesOrderVehicleOverrides] = useState<
     Record<string, string>
   >({});
+  // Toggleable Right-Side Pending Round Cards Rail (Sales Delivery Plan -> รอจัดแผน)
+  const [isRightRailOpen, setIsRightRailOpen] = useState<boolean>(() => {
+    if (planMode !== 'sales') return false;
+    try {
+      return localStorage.getItem('sales_plan_right_rail_open_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [activeDragItem, setActiveDragItem] = useState<SalesStagingDragPayload | null>(null);
+  const [dragOverTargetKey, setDragOverTargetKey] = useState<string | null>(null);
+  const [isSidebarReturnHover, setIsSidebarReturnHover] = useState<boolean>(false);
+
+  const toggleRightRail = (nextOpen?: boolean) => {
+    setIsRightRailOpen((prev) => {
+      const resolved = typeof nextOpen === 'boolean' ? nextOpen : !prev;
+      try {
+        localStorage.setItem('sales_plan_right_rail_open_v1', resolved ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      if (resolved) {
+        setSalesBucketFilter((cur) => (cur === SALES_NORMAL_ROUND_BUCKET ? 'ALL' : cur));
+      }
+      return resolved;
+    });
+  };
 
   // Prune selection when orders are matched/removed
   useEffect(() => {
@@ -707,15 +747,23 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
     });
   }, [isSalesPlanMode, unassignedOrders, salesRoundSlotGroupMap, availableTodayVehicles.length]);
 
+  const normalWaitingEntries = useMemo(
+    () =>
+      salesWaitingRoundGroups.find((g) => g.bucket === SALES_NORMAL_ROUND_BUCKET)?.entries ?? [],
+    [salesWaitingRoundGroups]
+  );
+
+  const normalWaitingCount = normalWaitingEntries.length;
+
   const visibleSalesWaitingRoundGroups = useMemo(() => {
     return salesWaitingRoundGroups.filter((g) => {
-      // Always display all 3 sales rounds (showing N daily vehicle slots even if 0 orders booked yet);
-      // only hide the "ตามรอบปกติ" bucket when it has no waiting orders.
-      if (g.isNormalBucket && g.entries.length === 0) return false;
+      // When the right rail is open, pending-round ("ตามรอบปกติ") orders live in the right sidebar
+      // so hide the bottom box to avoid duplicate cards.
+      if (g.isNormalBucket && (isRightRailOpen || g.entries.length === 0)) return false;
       if (salesBucketFilter !== 'ALL' && g.bucket !== salesBucketFilter) return false;
       return true;
     });
-  }, [salesWaitingRoundGroups, salesBucketFilter]);
+  }, [salesWaitingRoundGroups, salesBucketFilter, isRightRailOpen]);
 
   const salesRoundSummary = useMemo(() => {
     return SALES_DELIVERY_ROUNDS.map((roundName) => {
@@ -734,12 +782,167 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
     });
   }, [salesRoundSlotGroupMap, salesWaitingRoundGroups, availableTodayVehicles.length]);
 
-  const normalWaitingCount = useMemo(
-    () =>
-      salesWaitingRoundGroups.find((g) => g.bucket === SALES_NORMAL_ROUND_BUCKET)?.entries.length ??
-      0,
-    [salesWaitingRoundGroups]
-  );
+  const clearDragState = () => {
+    setActiveDragItem(null);
+    setDragOverTargetKey(null);
+    setIsSidebarReturnHover(false);
+  };
+
+  const parseDragPayload = (e: React.DragEvent): SalesStagingDragPayload | null => {
+    if (activeDragItem) return activeDragItem;
+    try {
+      const raw = e.dataTransfer.getData('application/x-sales-staging-drag');
+      if (!raw) return null;
+      return JSON.parse(raw) as SalesStagingDragPayload;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleStartStagingDrag = (
+    e: React.DragEvent,
+    payload: SalesStagingDragPayload
+  ) => {
+    e.dataTransfer.effectAllowed = 'move';
+    try {
+      e.dataTransfer.setData('application/x-sales-staging-drag', JSON.stringify(payload));
+      e.dataTransfer.setData('text/plain', payload.orderNumber);
+    } catch {
+      // Ignore browser dataTransfer restrictions
+    }
+    setActiveDragItem(payload);
+  };
+
+  const applyBucketUpdates = (
+    updates: Array<{ order: OnlineGroupedOrder; targetBucket: SalesStagingRoundBucket }>,
+    toastInfo?: { title: string; message: string }
+  ) => {
+    if (updates.length === 0) return;
+    setSalesOrderRoundOverrides((prev) => {
+      const next = { ...prev };
+      for (const u of updates) {
+        if (u.targetBucket === SALES_NORMAL_ROUND_BUCKET) {
+          delete next[u.order.orderGroupKey];
+        } else {
+          next[u.order.orderGroupKey] = u.targetBucket as SalesDeliveryRoundName;
+        }
+      }
+      return next;
+    });
+    setSalesOrderVehicleOverrides((prev) => {
+      const next = { ...prev };
+      for (const u of updates) {
+        delete next[u.order.orderGroupKey];
+      }
+      return next;
+    });
+
+    if (onBatchUpdateSalesOrderBuckets) {
+      void onBatchUpdateSalesOrderBuckets(updates, toastInfo);
+    } else if (
+      onSwitchSalesOrderRound &&
+      updates.length === 1 &&
+      updates[0].targetBucket !== SALES_NORMAL_ROUND_BUCKET
+    ) {
+      void onSwitchSalesOrderRound(
+        updates[0].order,
+        updates[0].targetBucket as SalesDeliveryRoundName
+      );
+    }
+  };
+
+  // 1 & 2. Drop onto a VACANT slot in Round 1–4 -> reserve that round (waiting for vehicle confirmation)
+  const handleDropOnVacantRoundSlot = (
+    e: React.DragEvent,
+    targetRound: SalesDeliveryRoundName
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const payload = parseDragPayload(e);
+    clearDragState();
+    if (!payload || isMatching || isTransferringOrderKey !== null) return;
+    if (payload.source === 'round_slot' && payload.sourceRoundName === targetRound) return;
+
+    const draggedOrd = unassignedOrders.find((o) => o.orderGroupKey === payload.orderGroupKey);
+    if (!draggedOrd) return;
+
+    applyBucketUpdates(
+      [{ order: draggedOrd, targetBucket: targetRound }],
+      {
+        title:
+          payload.source === 'pending_sidebar'
+            ? 'จองรอบจัดส่งเรียบร้อย'
+            : 'ย้ายรอบจองเรียบร้อย',
+        message: `จัด #${draggedOrd.orderNumber} เข้าช่อง ${targetRound} (รอจัดรถ)`,
+      }
+    );
+  };
+
+  // 3. Drop onto an EXISTING booked waiting card in Round 1–4 -> Swap rounds OR Replace & return to sidebar
+  const handleDropOnBookedOrderCard = (
+    e: React.DragEvent,
+    targetOrder: OnlineGroupedOrder,
+    targetRound: SalesDeliveryRoundName
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const payload = parseDragPayload(e);
+    clearDragState();
+    if (!payload || isMatching || isTransferringOrderKey !== null) return;
+    if (payload.orderGroupKey === targetOrder.orderGroupKey) return;
+
+    const draggedOrd = unassignedOrders.find((o) => o.orderGroupKey === payload.orderGroupKey);
+    if (!draggedOrd) return;
+
+    if (payload.source === 'pending_sidebar') {
+      applyBucketUpdates(
+        [
+          { order: draggedOrd, targetBucket: targetRound },
+          { order: targetOrder, targetBucket: SALES_NORMAL_ROUND_BUCKET },
+        ],
+        {
+          title: 'แทนที่และคืนคิวเรียบร้อย',
+          message: `จอง #${draggedOrd.orderNumber} ลง ${targetRound} และคืน #${targetOrder.orderNumber} กลับแถบขวาแล้ว`,
+        }
+      );
+      return;
+    }
+
+    if (payload.source === 'round_slot' && payload.sourceRoundName) {
+      if (payload.sourceRoundName === targetRound) return;
+      applyBucketUpdates(
+        [
+          { order: draggedOrd, targetBucket: targetRound },
+          { order: targetOrder, targetBucket: payload.sourceRoundName },
+        ],
+        {
+          title: 'สลับรอบจองเรียบร้อย',
+          message: `สลับ #${draggedOrd.orderNumber} (${targetRound}) ↔ #${targetOrder.orderNumber} (${payload.sourceRoundName})`,
+        }
+      );
+    }
+  };
+
+  // 4. Drop a booked Round 1–4 card onto the Right Pending Sidebar -> return to "รอระบุรอบ / ตามรอบปกติ"
+  const handleDropReturnToPendingSidebar = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const payload = parseDragPayload(e);
+    clearDragState();
+    if (!payload || payload.source !== 'round_slot' || isMatching || isTransferringOrderKey !== null) {
+      return;
+    }
+    const draggedOrd = unassignedOrders.find((o) => o.orderGroupKey === payload.orderGroupKey);
+    if (!draggedOrd) return;
+
+    applyBucketUpdates(
+      [{ order: draggedOrd, targetBucket: SALES_NORMAL_ROUND_BUCKET }],
+      {
+        title: 'คืนเป็นงานรอระบุรอบแล้ว',
+        message: `ย้าย #${draggedOrd.orderNumber} กลับไปพักในแถบขวา (รอระบุรอบ) เรียบร้อย`,
+      }
+    );
+  };
 
   const getSalesRoundForOrder = (ord: OnlineGroupedOrder): SalesDeliveryRoundName => {
     if (salesOrderRoundOverrides[ord.orderGroupKey]) {
@@ -1163,7 +1366,37 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
           </div>
         </div>
 
-        {!isSalesPlanMode && (
+        {isSalesPlanMode ? (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => toggleRightRail()}
+              title={
+                isRightRailOpen
+                  ? 'พับปิดแถบขวาเพื่อดูตารางรอบแบบเต็มหน้าจอ'
+                  : 'เปิดแถบงานรอระบุรอบด้านขวามือเพื่อลากวางจองช่องในรอบ 1–4'
+              }
+              className={`h-8.5 px-3 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                isRightRailOpen
+                  ? 'bg-[#12376A] hover:bg-[#1D5297] text-white border-[#12376A]'
+                  : normalWaitingCount > 0
+                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                  : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
+              }`}
+            >
+              {isRightRailOpen ? (
+                <PanelRightClose className="w-4 h-4 shrink-0" />
+              ) : (
+                <PanelRightOpen className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {isRightRailOpen
+                  ? `ซ่อนแถบขวา (${normalWaitingCount})`
+                  : `เปิดแถบขวา (${normalWaitingCount})`}
+              </span>
+            </button>
+          </div>
+        ) : (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {zoneGroups.length > 1 && (
               <select
@@ -1212,10 +1445,10 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
         )}
       </div>
 
-      {/* 3B. Sales Plan 3-Round Daily Vehicle Quota & Filter Strip */}
+      {/* 3B. Sales Plan 4-Round Daily Vehicle Quota & Filter Strip */}
       {isSalesPlanMode && (
         <div className="space-y-2">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             {salesRoundSummary.map((r, idx) => {
               const isSelected = salesBucketFilter === r.roundName;
               const isFull = r.dailyVehicleQuota > 0 && r.vacantCount === 0;
@@ -1287,7 +1520,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
               >
                 แสดงทุกกลุ่ม ({unassignedOrders.length})
               </button>
-              {normalWaitingCount > 0 && (
+              {normalWaitingCount > 0 && !isRightRailOpen && (
                 <button
                   type="button"
                   onClick={() =>
@@ -2013,6 +2246,54 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
             );
           })()}
 
+          {(() => {
+            const pendingSidebarNode = (
+              <SalesPendingDragSidebar
+                selectedPlanDate={selectedPlanDate}
+                formatThaiShortDate={formatThaiShortDate}
+                pendingRoundOrders={normalWaitingEntries}
+                priorDayWaitingCount={priorDayUnassignedEntries.length}
+                activeDragItem={activeDragItem}
+                isSidebarReturnHover={isSidebarReturnHover}
+                isBusy={isMatching || isTransferringOrderKey !== null}
+                isTransferringOrderKey={isTransferringOrderKey}
+                onClose={() => toggleRightRail(false)}
+                onStartDragPendingOrder={(e, payload) => handleStartStagingDrag(e, payload)}
+                onEndDrag={clearDragState}
+                onSidebarDragOver={(e) => {
+                  if (activeDragItem?.source !== 'round_slot') return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (!isSidebarReturnHover) setIsSidebarReturnHover(true);
+                }}
+                onSidebarDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setIsSidebarReturnHover(false);
+                  }
+                }}
+                onSidebarDropReturn={handleDropReturnToPendingSidebar}
+                onOpenOrderDetail={onOpenOrderDetail}
+                onSplitSalesOrder={onSplitSalesOrder}
+                onTransferOrderToPiggyback={onTransferOrderToPiggyback}
+                onPullPriorDayToStaging={
+                  priorDayUnassignedEntries.length > 0
+                    ? () => onPullPriorDayUnassigned(priorDayUnassignedEntries, 'to_staging')
+                    : undefined
+                }
+                resolveProductDisplay={resolveProductDisplay}
+                renderOrderTaxBadge={renderOrderTaxBadge}
+              />
+            );
+
+            return (
+              <div
+                className={
+                  isRightRailOpen
+                    ? 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] 2xl:grid-cols-[minmax(0,1fr)_370px] gap-4 items-stretch xl:min-h-[520px]'
+                    : 'space-y-4'
+                }
+              >
+                <div className="min-w-0 space-y-4">
           {visibleSalesWaitingRoundGroups.map((group) => {
             const groupOrders = group.entries.map((e) => e.ord);
             const over550GroupOrders = groupOrders.filter(
@@ -2163,7 +2444,13 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                       ยังไม่ได้เปิดรถเข้าวิ่งงานวันนี้ — กรุณากดปุ่ม &ldquo;รถวิ่งวันนี้&rdquo; ด้านบนเพื่อกำหนดจำนวนช่องของแต่ละรอบ
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5">
+                    <div
+                      className={`grid gap-2.5 ${
+                        isRightRailOpen
+                          ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4'
+                          : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5'
+                      }`}
+                    >
                       {/* 1. Booked / Waiting Order Cards */}
                       {group.entries.map(({ ord, timeSlotLabel }, entryIdx) => {
                         const slotNum = entryIdx + 1;
@@ -2196,26 +2483,110 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                           group.dailyVehicleQuota > 0 &&
                           slotNum > group.dailyVehicleQuota;
 
+                        const canDragCard =
+                          !isMatching &&
+                          isTransferringOrderKey === null &&
+                          Boolean(targetRoundForBatch);
+                        const isDraggingThisCard =
+                          activeDragItem?.orderGroupKey === ord.orderGroupKey;
+                        const cardTargetKey = `booked-${ord.orderGroupKey}`;
+                        const canAcceptDropOnCard =
+                          Boolean(targetRoundForBatch) &&
+                          Boolean(activeDragItem) &&
+                          !isDraggingThisCard &&
+                          (activeDragItem?.source === 'pending_sidebar' ||
+                            (activeDragItem?.source === 'round_slot' &&
+                              activeDragItem.sourceRoundName !== targetRoundForBatch));
+                        const isDropHoverCard =
+                          canAcceptDropOnCard && dragOverTargetKey === cardTargetKey;
+
                         return (
                           <div
                             key={ord.orderGroupKey}
+                            draggable={canDragCard}
+                            onDragStart={(e) => {
+                              if (!canDragCard || !targetRoundForBatch) {
+                                e.preventDefault();
+                                return;
+                              }
+                              handleStartStagingDrag(e, {
+                                source: 'round_slot',
+                                orderGroupKey: ord.orderGroupKey,
+                                orderNumber: ord.orderNumber,
+                                totalPacks: ord.totalPacks,
+                                sourceBucket: group.bucket,
+                                sourceRoundName: targetRoundForBatch,
+                              });
+                            }}
+                            onDragEnd={clearDragState}
+                            onDragOver={(e) => {
+                              if (!canAcceptDropOnCard) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'move';
+                              if (dragOverTargetKey !== cardTargetKey) {
+                                setDragOverTargetKey(cardTargetKey);
+                              }
+                            }}
+                            onDragLeave={(e) => {
+                              if (
+                                !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                                dragOverTargetKey === cardTargetKey
+                              ) {
+                                setDragOverTargetKey(null);
+                              }
+                            }}
+                            onDrop={(e) => {
+                              if (!canAcceptDropOnCard || !targetRoundForBatch) return;
+                              handleDropOnBookedOrderCard(e, ord, targetRoundForBatch);
+                            }}
                             className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition-all text-xs ${
-                              isChecked
+                              isDraggingThisCard
+                                ? 'opacity-45 scale-[0.98] border-[#1D5297] bg-blue-50/35'
+                                : isDropHoverCard
+                                ? activeDragItem?.source === 'round_slot'
+                                  ? 'border-[#1D5297] bg-blue-50/40 ring-2 ring-blue-300/70'
+                                  : 'border-[#C98A2E] bg-amber-50/40 ring-2 ring-amber-300/70'
+                                : isChecked
                                 ? 'bg-teal-50/50 border-[#0F766E] ring-1 ring-[#0F766E]/30'
                                 : isOverQuotaSlot
                                 ? 'bg-rose-50/40 border-rose-300'
                                 : isCarryoverRow
                                 ? 'bg-amber-50/40 border-amber-300'
                                 : 'bg-white border-slate-200 hover:border-teal-300 shadow-2xs'
-                            }`}
+                            } ${canDragCard ? 'cursor-grab active:cursor-grabbing' : ''}`}
                           >
+                            {/* Dynamic Swap / Replace Banner when dragging another card over */}
+                            {isDropHoverCard && (
+                              <div
+                                className={`-mx-1 -mt-1 px-2 py-1 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 text-center ${
+                                  activeDragItem?.source === 'round_slot'
+                                    ? 'bg-[#1D5297] text-white'
+                                    : 'bg-[#C98A2E] text-white'
+                                }`}
+                              >
+                                <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                                <span className="truncate">
+                                  {activeDragItem?.source === 'round_slot'
+                                    ? `สลับรอบกับ #${ord.orderNumber}`
+                                    : `แทนที่และคืน #${ord.orderNumber} กลับแถบขวา`}
+                                </span>
+                              </div>
+                            )}
+
                             {/* Top Row: Slot #, Checkbox & Packs */}
                             <div className="space-y-1.5">
                               <div className="flex items-center justify-between gap-1.5">
-                                <div className="flex items-center gap-1.5 min-w-0">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  {canDragCard && (
+                                    <GripVertical
+                                      className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  )}
                                   <input
                                     type="checkbox"
                                     checked={isChecked}
+                                    onMouseDown={(e) => e.stopPropagation()}
                                     onChange={() => toggleSelectOrder(ord.orderGroupKey)}
                                     aria-label={`เลือกออเดอร์ ${ord.orderNumber}`}
                                     className="w-3.5 h-3.5 rounded border-slate-300 text-[#0F766E] focus:ring-teal-500 cursor-pointer shrink-0"
@@ -2485,17 +2856,50 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                         );
                       })}
 
-                      {/* 2. Already Dispatched Slots in this Round (so user sees true N-slot occupancy) */}
+                      {/* 2. Already Dispatched Slots in this Round (Locked from drag overwrite) */}
                       {!group.isNormalBucket &&
                         assignedSlotsInRound.map((slot, aIdx) => {
                           const slotNum = group.entries.length + aIdx + 1;
                           const trip = slot.trip!;
                           const firstOrd = trip.orders[0];
+                          const lockedKey = `locked-${slot.slotKey}`;
+                          const isLockedHover =
+                            Boolean(activeDragItem) && dragOverTargetKey === lockedKey;
                           return (
                             <div
                               key={`assigned-${slot.slotKey}`}
-                              className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 flex flex-col justify-between gap-2 text-xs"
+                              onDragOver={(e) => {
+                                if (!activeDragItem) return;
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = 'none';
+                                if (dragOverTargetKey !== lockedKey) {
+                                  setDragOverTargetKey(lockedKey);
+                                }
+                              }}
+                              onDragLeave={(e) => {
+                                if (
+                                  !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                                  dragOverTargetKey === lockedKey
+                                ) {
+                                  setDragOverTargetKey(null);
+                                }
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                clearDragState();
+                              }}
+                              className={`rounded-xl border p-3 flex flex-col justify-between gap-2 text-xs transition-all ${
+                                isLockedHover
+                                  ? 'border-rose-400 bg-rose-50/50 ring-2 ring-rose-200'
+                                  : 'border-emerald-200 bg-emerald-50/40'
+                              }`}
                             >
+                              {isLockedHover && (
+                                <div className="-mx-1 -mt-1 px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center gap-1">
+                                  <Lock className="w-3 h-3 shrink-0" />
+                                  <span>ล็อกอยู่ · ช่องนี้จัดลงรถแล้ว</span>
+                                </div>
+                              )}
                               <div className="space-y-1">
                                 <div className="flex items-center justify-between gap-1">
                                   <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold tabular-nums">
@@ -2544,21 +2948,72 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                           );
                         })}
 
-                      {/* 3. Remaining Vacant Daily Vehicle Slots (e.g. Slots 6–10 when 10 vehicles & 5 booked) */}
+                      {/* 3. Remaining Vacant Daily Vehicle Slots (Drop Zones to Reserve Round) */}
                       {!group.isNormalBucket &&
+                        targetRoundForBatch &&
                         Array.from({ length: emptySlotCount }).map((_, eIdx) => {
                           const slotNum = totalBookedOrAssigned + eIdx + 1;
                           const sampleVeh = vacantInGroupRound[eIdx];
+                          const emptyKey = `empty-${group.bucket}-${slotNum}`;
+                          const canAcceptVacantDrop =
+                            Boolean(activeDragItem) &&
+                            !(
+                              activeDragItem?.source === 'round_slot' &&
+                              activeDragItem.sourceRoundName === targetRoundForBatch
+                            );
+                          const isVacantHover =
+                            canAcceptVacantDrop && dragOverTargetKey === emptyKey;
+
                           return (
                             <div
-                              key={`empty-${group.bucket}-${slotNum}`}
-                              className="rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-3 flex flex-col items-center justify-center text-center gap-1 min-h-[140px] text-xs"
+                              key={emptyKey}
+                              onDragOver={(e) => {
+                                if (!canAcceptVacantDrop) return;
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = 'move';
+                                if (dragOverTargetKey !== emptyKey) {
+                                  setDragOverTargetKey(emptyKey);
+                                }
+                              }}
+                              onDragLeave={(e) => {
+                                if (
+                                  !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                                  dragOverTargetKey === emptyKey
+                                ) {
+                                  setDragOverTargetKey(null);
+                                }
+                              }}
+                              onDrop={(e) => {
+                                if (!canAcceptVacantDrop) return;
+                                handleDropOnVacantRoundSlot(e, targetRoundForBatch);
+                              }}
+                              className={`rounded-xl border-2 border-dashed p-3 flex flex-col items-center justify-center text-center gap-1 min-h-[140px] text-xs transition-all ${
+                                isVacantHover
+                                  ? 'border-[#12376A] bg-blue-50/75 ring-2 ring-[#1D5297]/30 scale-[1.01]'
+                                  : canAcceptVacantDrop
+                                  ? 'border-teal-400/70 bg-teal-50/20'
+                                  : 'border-slate-300 bg-slate-50/50'
+                              }`}
                             >
-                              <span className="px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-600 text-[10px] font-bold tabular-nums">
-                                ช่องที่ {slotNum}
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                                  isVacantHover
+                                    ? 'bg-[#12376A] text-white'
+                                    : 'bg-slate-200/80 text-slate-600'
+                                }`}
+                              >
+                                {isVacantHover ? 'ปล่อยเพื่อจองช่องนี้' : `ช่องที่ ${slotNum}`}
                               </span>
-                              <div className="font-semibold text-slate-500 mt-0.5">
-                                ช่องว่าง (0/1 งาน)
+                              <div
+                                className={`font-semibold mt-0.5 ${
+                                  isVacantHover ? 'text-[#12376A]' : 'text-slate-500'
+                                }`}
+                              >
+                                {isVacantHover && activeDragItem
+                                  ? `จอง #${activeDragItem.orderNumber} ลง${targetRoundForBatch}`
+                                  : canAcceptVacantDrop
+                                  ? 'วางการ์ดที่นี่เพื่อจองรอบ'
+                                  : 'ช่องว่าง (0/1 งาน)'}
                               </div>
                               {sampleVeh && (
                                 <div className="text-[10.5px] text-slate-400 truncate max-w-full">
@@ -2575,6 +3030,34 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
               </section>
             );
           })}
+                </div>
+
+                {/* Desktop Full-Height Right-Side Pending Orders Rail (anchored to left round slots height) */}
+                {isRightRailOpen && (
+                  <div className="hidden xl:block min-w-0 relative">
+                    <div className="absolute inset-0 flex flex-col">
+                      {pendingSidebarNode}
+                    </div>
+                  </div>
+                )}
+
+                {/* Tablet / Mobile Slide-Over Drawer for Right-Side Pending Orders Rail */}
+                {isRightRailOpen && (
+                  <div className="fixed inset-0 z-40 xl:hidden flex justify-end">
+                    <div
+                      className="fixed inset-0 bg-slate-900/35"
+                      onClick={() => toggleRightRail(false)}
+                    />
+                    <div className="relative z-10 w-[92vw] max-w-[380px] h-full p-2.5 flex flex-col">
+                      <div className="flex-1 min-h-0 flex flex-col [&>aside]:flex-1 [&>aside]:max-h-full">
+                        {pendingSidebarNode}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       ) : (
         /* 6B. FLAT LIST VIEW (Optional Flat View for Online Plan) */

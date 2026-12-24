@@ -317,6 +317,8 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
     loadLocalDailyStockCounts()
   );
   const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
+  const [isFullHistoryLoaded, setIsFullHistoryLoaded] = useState<boolean>(false);
+  const isFullHistoryLoadedRef = useRef<boolean>(false);
   const [isRefreshingProducts, setIsRefreshingProducts] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
 
@@ -387,16 +389,28 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
     return Array.from(map.values());
   }, [products]);
 
-  // Fetch DailyStockCounts from Google Sheets on mount / spreadsheet change
+  // Fetch DailyStockCounts from Supabase / Google Sheets (defaults to 14 days for Free-Tier egress efficiency)
   const loadHistoryFromSheets = useCallback(
-    async (silent = false) => {
+    async (silent = false, includeAllHistory = false) => {
       if (!coreSpreadsheetId) return;
+      const shouldLoadAll = includeAllHistory || isFullHistoryLoadedRef.current;
       if (!silent) setIsLoadingHistory(true);
       try {
-        const remote = await fetchDailyStockCountsFromSheet(coreSpreadsheetId);
+        const remote = await fetchDailyStockCountsFromSheet(coreSpreadsheetId, {
+          includeAllHistory: shouldLoadAll,
+        });
         const merged = mergeDailyStockCountRecords(loadLocalDailyStockCounts(), remote);
         setHistoryRecords(merged);
         saveLocalDailyStockCounts(merged);
+        if (includeAllHistory) {
+          isFullHistoryLoadedRef.current = true;
+          setIsFullHistoryLoaded(true);
+          onShowToast?.(
+            'success',
+            'โหลดประวัติทั้งหมดสำเร็จ',
+            `โหลดประวัตินับสต๊อคครบ ${merged.length.toLocaleString('th-TH')} รายการแล้ว`
+          );
+        }
       } catch (err: any) {
         if (!silent) {
           onShowToast?.(
@@ -1057,6 +1071,23 @@ export const DailyStockCountView: React.FC<DailyStockCountViewProps> = ({
             </button>
           </div>
         </div>
+
+        {!isFullHistoryLoaded && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs">
+            <span className="text-slate-600">
+              แสดงประวัตินับสต๊อค <span className="font-semibold text-slate-900">14 วันล่าสุด</span> (โหมดประหยัดโควต้า)
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadHistoryFromSheets(false, true)}
+              disabled={isLoadingHistory}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5297] hover:bg-[#12376A] disabled:opacity-50 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>{isLoadingHistory ? 'กำลังโหลด...' : 'โหลดประวัติทั้งหมด'}</span>
+            </button>
+          </div>
+        )}
 
         {/* Date Selector & Progress Bar (Only on Count Tab) */}
         {activeSubTab === 'count' && (

@@ -1110,4 +1110,67 @@ ALTER TABLE IF EXISTS public.sales_delivery_plan ADD COLUMN IF NOT EXISTS wareho
 ALTER TABLE IF EXISTS public.online_delivery_pods ADD COLUMN IF NOT EXISTS warehouse_id TEXT DEFAULT 'WH-MAIN';
 ALTER TABLE IF EXISTS public.driver_daily_expense_logs ADD COLUMN IF NOT EXISTS warehouse_id TEXT DEFAULT 'WH-MAIN';
 ALTER TABLE IF EXISTS public.online_customer_cases ADD COLUMN IF NOT EXISTS warehouse_id TEXT DEFAULT 'WH-MAIN';
+
+-- 4. ตารางรับเข้า-จ่ายออกสินค้า (warehouse_stock_movements) และเกณฑ์สต๊อคขั้นต่ำ (warehouse_min_stock_rules)
+CREATE TABLE IF NOT EXISTS public.warehouse_stock_movements (
+  id TEXT PRIMARY KEY,
+  document_number TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+  movement_type TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'posted' CHECK (status IN ('posted', 'voided')),
+  movement_date DATE NOT NULL,
+  warehouse_id TEXT NOT NULL DEFAULT 'WH-MAIN',
+  counterparty_name TEXT,
+  vehicle_plate TEXT,
+  driver_name TEXT,
+  reference_code TEXT,
+  source_type TEXT NOT NULL DEFAULT 'manual',
+  source_ref_key TEXT,
+  items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  total_qty NUMERIC NOT NULL DEFAULT 0,
+  photo_urls JSONB NOT NULL DEFAULT '[]'::jsonb,
+  note TEXT,
+  created_by TEXT NOT NULL,
+  created_by_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  voided_by TEXT,
+  voided_at TIMESTAMPTZ,
+  void_reason TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_wh_movements_date_wh
+  ON public.warehouse_stock_movements (movement_date DESC, warehouse_id);
+
+CREATE INDEX IF NOT EXISTS idx_wh_movements_source_ref
+  ON public.warehouse_stock_movements (source_ref_key)
+  WHERE source_ref_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS public.warehouse_min_stock_rules (
+  id TEXT PRIMARY KEY,
+  warehouse_id TEXT NOT NULL DEFAULT 'WH-MAIN',
+  product_key TEXT NOT NULL,
+  product_name TEXT NOT NULL,
+  min_qty NUMERIC NOT NULL DEFAULT 0,
+  reorder_target_qty NUMERIC,
+  updated_by TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_wh_min_stock_wh
+  ON public.warehouse_min_stock_rules (warehouse_id);
+
+ALTER TABLE public.warehouse_stock_movements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.warehouse_min_stock_rules ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "wh_movements_all_access" ON public.warehouse_stock_movements;
+CREATE POLICY "wh_movements_all_access"
+  ON public.warehouse_stock_movements
+  FOR ALL USING (true) WITH CHECK (char_length(trim(id)) >= 1);
+
+DROP POLICY IF EXISTS "wh_min_stock_all_access" ON public.warehouse_min_stock_rules;
+CREATE POLICY "wh_min_stock_all_access"
+  ON public.warehouse_min_stock_rules
+  FOR ALL USING (true) WITH CHECK (char_length(trim(id)) >= 1);
 `;
+

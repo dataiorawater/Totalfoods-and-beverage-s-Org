@@ -207,6 +207,7 @@ import {
   verifyStaffLoginViaSupabase,
 } from './services/coreSupabaseService';
 import {
+  DEFAULT_SALES_HISTORY_DAYS,
   fetchCheckInsFromSupabase,
   fetchCustomersFromSupabase,
   fetchDepositsFromSupabase,
@@ -226,6 +227,7 @@ import {
   subscribeLogisticsRealtime,
 } from './services/logisticsSupabaseService';
 import { isSupabaseOnlineOpsPrimaryActive } from './services/onlineOpsSupabaseService';
+import { isSupabaseConfigured } from './services/supabaseClient';
 import { playNotificationChime } from './utils/audio';
 import { extractCustomerCoords } from './utils/geoUtils';
 import {
@@ -341,6 +343,7 @@ const WarehouseCounterSalesView = lazyWithRetry(() => import('./components/Wareh
 const WaterPaperPurchaseView = lazyWithRetry(() => import('./components/WaterPaperPurchaseView').then((m) => ({ default: m.WaterPaperPurchaseView })), 'WaterPaperPurchaseView');
 const WarehouseManagementView = lazyWithRetry(() => import('./components/WarehouseManagementView').then((m) => ({ default: m.WarehouseManagementView })), 'WarehouseManagementView');
 const StockTransferView = lazyWithRetry(() => import('./components/StockTransferView').then((m) => ({ default: m.StockTransferView })), 'StockTransferView');
+const WarehouseInboundOutboundView = lazyWithRetry(() => import('./components/WarehouseInboundOutboundView').then((m) => ({ default: m.WarehouseInboundOutboundView })), 'WarehouseInboundOutboundView');
 const AuditLogView = lazyWithRetry(() => import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView })), 'AuditLogView');
 const ChatLoungeView = lazyWithRetry(() => import('./components/ChatLoungeView').then((m) => ({ default: m.ChatLoungeView })), 'ChatLoungeView');
 const LocationTrackingView = lazyWithRetry(() => import('./components/LocationTrackingView').then((m) => ({ default: m.LocationTrackingView })), 'LocationTrackingView');
@@ -359,6 +362,7 @@ import {
   Loader2,
   RefreshCw,
   Truck,
+  History,
 } from 'lucide-react';
 
 // Re-export shared date utilities for backwards compatibility with any child modules
@@ -388,6 +392,103 @@ type PendingSyncJob =
     };
 
 const PENDING_SYNC_QUEUE_KEY = 'iora_pending_sync_queue';
+const SALES_DELTA_WATERMARK_KEY = 'iora_sales_delta_watermark_v1';
+const SALES_DELTA_WATERMARK_MAX_AGE_MS = 12 * 60 * 60_000; // 12 hours
+
+type LazyLogisticsDomain =
+  | 'fleet'
+  | 'maintenance'
+  | 'hiredTrips'
+  | 'partnerDeposits'
+  | 'routeHistory';
+
+const SALES_HISTORY_BANNER_TABS = new Set<string>([
+  'orders',
+  'dashboard',
+  'checkin',
+  'expenses',
+  'sales_mileage',
+  'deposits',
+  'sales_billing',
+  'export',
+]);
+
+function readFreshSalesDeltaWatermark(): string | null {
+  try {
+    const raw = localStorage.getItem(SALES_DELTA_WATERMARK_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { iso?: string; savedAt?: number };
+    if (
+      parsed?.iso &&
+      typeof parsed.savedAt === 'number' &&
+      Date.now() - parsed.savedAt < SALES_DELTA_WATERMARK_MAX_AGE_MS
+    ) {
+      return parsed.iso;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeSalesDeltaWatermark(iso: string): void {
+  try {
+    localStorage.setItem(
+      SALES_DELTA_WATERMARK_KEY,
+      JSON.stringify({ iso, savedAt: Date.now() })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function mergeRecordsByKey<T>(
+  existing: T[],
+  incoming: T[],
+  getKey: (item: T) => string,
+  sortFn?: (a: T, b: T) => number
+): T[] {
+  if (!incoming || incoming.length === 0) return existing;
+  const map = new Map<string, T>();
+  for (const item of existing) {
+    const k = getKey(item);
+    if (k) map.set(k, item);
+  }
+  for (const item of incoming) {
+    const k = getKey(item);
+    if (k) map.set(k, item);
+  }
+  const merged = Array.from(map.values());
+  return sortFn ? merged.sort(sortFn) : merged;
+}
+
+function getTabRequiredLazyDomains(tab: string): LazyLogisticsDomain[] {
+  switch (tab) {
+    case 'logistics_dashboard':
+      return ['fleet', 'maintenance', 'hiredTrips', 'partnerDeposits'];
+    case 'fleet_vehicles':
+    case 'company_trip_fees':
+    case 'store_inventory':
+    case 'store_transfers':
+    case 'warehouses':
+    case 'water_paper_purchases':
+      return ['fleet'];
+    case 'maintenance':
+      return ['fleet', 'maintenance'];
+    case 'hired_vehicles':
+    case 'hired_transfer_slips':
+      return ['fleet', 'hiredTrips'];
+    case 'partner_deposits':
+    case 'partner_trip_fees':
+      return ['fleet', 'partnerDeposits'];
+    case 'routes':
+    case 'checkin':
+    case 'customers':
+      return ['routeHistory'];
+    default:
+      return [];
+  }
+}
 
 type AppTab =
   | 'orders'
@@ -412,6 +513,7 @@ type AppTab =
   | 'driver_map'
   | 'driver_summary'
   | 'driver_expenses'
+  | 'store_inventory'
   | 'store_daily_stock'
   | 'store_warehouse_sales'
   | 'store_paper_purchase'
@@ -455,6 +557,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'driver_map',
   'driver_summary',
   'driver_expenses',
+  'store_inventory',
   'store_daily_stock',
   'store_warehouse_sales',
   'store_paper_purchase',
@@ -1263,6 +1366,23 @@ export default function App() {
     getTodayThailandDateIso()
   );
   const [isRefreshingBillingOrders, setIsRefreshingBillingOrders] = useState(false);
+
+  // Supabase Free-Tier Quota Optimization: 14-day default window + Delta Sync + Lazy Back-Office Loading
+  const [salesHistoryMode, setSalesHistoryMode] = useState<'14_days' | 'all_history'>('14_days');
+  const [isLoadingFullSalesHistory, setIsLoadingFullSalesHistory] = useState(false);
+  const [loadingLazyDomain, setLoadingLazyDomain] = useState<string | null>(null);
+  const loadedLazyDomainsRef = useRef<Set<LazyLogisticsDomain>>(new Set());
+  const inFlightLazyDomainsRef = useRef<Set<LazyLogisticsDomain>>(new Set());
+  const lastSalesSyncIsoRef = useRef<string | null>(readFreshSalesDeltaWatermark());
+  const ordersSnapshotRef = useRef<Order[]>(orders);
+  const customersSnapshotRef = useRef<Customer[]>(customers);
+  useEffect(() => {
+    ordersSnapshotRef.current = orders;
+  }, [orders]);
+  useEffect(() => {
+    customersSnapshotRef.current = customers;
+  }, [customers]);
+
   const [savedCustomerSuccessPopup, setSavedCustomerSuccessPopup] = useState<{
     customer: Customer;
     isEdit: boolean;
@@ -2184,6 +2304,8 @@ export default function App() {
         let sheetOnlinePlanRows: any[] | null = null;
 
         let useSupabaseOnlineOps = false;
+        let usedSalesDeltaBoot = false;
+        let skipLazyLogisticsFallback = false;
         const isCurrentlySalesMotocycle = effectiveUser?.role === 'sales_motorcycle';
 
         try {
@@ -2213,6 +2335,17 @@ export default function App() {
             logisticsId !== salesId;
           const shouldFetchOnlinePlanInStep2 =
             canAccessSalesTables && (Boolean(onlineOpsId) || useSupabaseOnlineOps);
+          const deferredLazyLogistics = useSupabaseLogistics;
+          const salesSyncStartIso = new Date().toISOString();
+          const canRunSalesDeltaSync =
+            useSupabaseSales &&
+            salesHistoryMode === '14_days' &&
+            Boolean(lastSalesSyncIsoRef.current) &&
+            ordersSnapshotRef.current.length > 0 &&
+            customersSnapshotRef.current.length > 0;
+          const salesDeltaOpts = canRunSalesDeltaSync
+            ? { updatedAfterIso: lastSalesSyncIsoRef.current || undefined }
+            : { daysBack: DEFAULT_SALES_HISTORY_DAYS };
 
           const [
             coreBulkRes,
@@ -2249,36 +2382,65 @@ export default function App() {
             useSupabaseCore ? fetchProductsFromSupabase() : Promise.resolve(null),
             useSupabaseCore ? fetchRoutesFromSupabase() : Promise.resolve(null),
             useSupabaseSales && canAccessSalesTables && !isCurrentlySalesMotocycle
-              ? fetchOrdersFromSupabase()
+              ? fetchOrdersFromSupabase(salesDeltaOpts)
               : Promise.resolve(null),
-            useSupabaseSales && canAccessSalesTables ? fetchCustomersFromSupabase() : Promise.resolve(null),
-            useSupabaseSales && canAccessSalesTables ? fetchCheckInsFromSupabase() : Promise.resolve(null),
-            useSupabaseSales && canAccessSalesTables ? fetchExpensesFromSupabase() : Promise.resolve(null),
+            useSupabaseSales && canAccessSalesTables
+              ? fetchCustomersFromSupabase(
+                  canRunSalesDeltaSync
+                    ? { updatedAfterIso: lastSalesSyncIsoRef.current || undefined }
+                    : undefined
+                )
+              : Promise.resolve(null),
+            useSupabaseSales && canAccessSalesTables
+              ? fetchCheckInsFromSupabase(salesDeltaOpts)
+              : Promise.resolve(null),
+            useSupabaseSales && canAccessSalesTables
+              ? fetchExpensesFromSupabase(salesDeltaOpts)
+              : Promise.resolve(null),
             useSupabaseSales && (canAccessSalesTables || canAccessLogisticsTables)
-              ? fetchDepositsFromSupabase()
+              ? fetchDepositsFromSupabase(salesDeltaOpts)
               : Promise.resolve(null),
-            useSupabaseLogistics && canAccessLogisticsTables
+            // Heavy back-office logistics tables are Lazy-Loaded on tab visit when Supabase is primary
+            useSupabaseLogistics && !deferredLazyLogistics && canAccessLogisticsTables
               ? fetchHiredVehicleTripsFromSupabase()
               : Promise.resolve(null),
-            useSupabaseLogistics && canAccessLogisticsTables
+            useSupabaseLogistics && !deferredLazyLogistics && canAccessLogisticsTables
               ? fetchMaintenanceFromSupabase()
               : Promise.resolve(null),
-            useSupabaseLogistics && canAccessLogisticsTables
+            useSupabaseLogistics && !deferredLazyLogistics && canAccessLogisticsTables
               ? fetchFleetVehiclesFromSupabase()
               : Promise.resolve(null),
-            useSupabaseLogistics && canAccessLogisticsTables
+            useSupabaseLogistics && !deferredLazyLogistics && canAccessLogisticsTables
               ? fetchPartnerDepositDataFromSupabase()
               : Promise.resolve(null),
             useSupabaseLogistics && canAccessCallPlanSchedules
               ? fetchDailyRouteSchedulesFromSupabase()
               : Promise.resolve(null),
-            useSupabaseLogistics && canAccessCallPlanSchedules
+            useSupabaseLogistics && !deferredLazyLogistics && canAccessCallPlanSchedules
               ? fetchRouteScheduleHistoryFromSupabase()
               : Promise.resolve(null),
             shouldFetchOnlinePlanInStep2
-              ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId)
+              ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId, {
+                  daysBack: DEFAULT_SALES_HISTORY_DAYS,
+                })
               : Promise.resolve(null),
           ]);
+
+          if (useSupabaseSales && canAccessSalesTables) {
+            if (canRunSalesDeltaSync) {
+              usedSalesDeltaBoot = true;
+            }
+            const salesSucceeded =
+              (sbOrdersRes.status === 'fulfilled' && Array.isArray(sbOrdersRes.value)) ||
+              (sbCustomersRes.status === 'fulfilled' && Array.isArray(sbCustomersRes.value));
+            if (salesSucceeded) {
+              lastSalesSyncIsoRef.current = salesSyncStartIso;
+              writeSalesDeltaWatermark(salesSyncStartIso);
+            }
+          }
+          if (deferredLazyLogistics) {
+            skipLazyLogisticsFallback = true;
+          }
 
           if (onlinePlanStep2Res.status === 'fulfilled' && Array.isArray(onlinePlanStep2Res.value)) {
             sheetOnlinePlanRows = onlinePlanStep2Res.value;
@@ -2443,12 +2605,17 @@ export default function App() {
         const needsCheckIns = canAccessSalesTables && !sheetCheckIns;
         const needsExpenses = canAccessSalesTables && !sheetExpenses;
         const needsDeposits = (canAccessSalesTables || canAccessLogisticsTables) && !sheetDeposits;
-        const needsHiredVehicles = canAccessLogisticsTables && !sheetHiredVehicles;
-        const needsMaintenance = canAccessLogisticsTables && !sheetMaintenance;
-        const needsFleetVehicles = canAccessLogisticsTables && !sheetFleetVehicles;
+        const needsHiredVehicles =
+          !skipLazyLogisticsFallback && canAccessLogisticsTables && !sheetHiredVehicles;
+        const needsMaintenance =
+          !skipLazyLogisticsFallback && canAccessLogisticsTables && !sheetMaintenance;
+        const needsFleetVehicles =
+          !skipLazyLogisticsFallback && canAccessLogisticsTables && !sheetFleetVehicles;
         const needsDailySchedules = canAccessCallPlanSchedules && !sheetDailySchedules;
-        const needsRouteHistory = canAccessCallPlanSchedules && !sheetRouteHistory;
+        const needsRouteHistory =
+          !skipLazyLogisticsFallback && canAccessCallPlanSchedules && !sheetRouteHistory;
         const needsPartnerDeposits =
+          !skipLazyLogisticsFallback &&
           canAccessLogisticsTables &&
           (!sheetPartnerDepositDeductions || !sheetPartnerDepositWithdrawals);
 
@@ -2472,7 +2639,9 @@ export default function App() {
         ] = await Promise.allSettled([
           needsOrders ? fetchOrdersFromSheet(sheetsConfig) : Promise.resolve(sheetOrders),
           needsOnlinePlanForSales
-            ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId)
+            ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId, {
+                daysBack: DEFAULT_SALES_HISTORY_DAYS,
+              })
             : Promise.resolve(sheetOnlinePlanRows),
           needsUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(sheetUsers),
           needsRoles ? fetchRolesFromSheets(coreId) : Promise.resolve(sheetRoles),
@@ -2489,14 +2658,16 @@ export default function App() {
           needsRouteHistory ? fetchRouteScheduleHistoryFromSheet(logisticsId) : Promise.resolve(sheetRouteHistory),
           needsPartnerDeposits
             ? fetchPartnerDepositDataFromSheet(logisticsId)
-            : Promise.resolve({
-                vehicles: [],
-                deductions: sheetPartnerDepositDeductions || [],
-                withdrawals: sheetPartnerDepositWithdrawals || [],
-                loans: sheetPartnerCompanyLoans,
-                loanRepayments: sheetPartnerLoanRepayments,
-                loanTablesMissing: sheetPartnerLoanTablesMissing,
-              }),
+            : skipLazyLogisticsFallback
+              ? Promise.resolve(null)
+              : Promise.resolve({
+                  vehicles: [],
+                  deductions: sheetPartnerDepositDeductions || [],
+                  withdrawals: sheetPartnerDepositWithdrawals || [],
+                  loans: sheetPartnerCompanyLoans,
+                  loanRepayments: sheetPartnerLoanRepayments,
+                  loanTablesMissing: sheetPartnerLoanTablesMissing,
+                }),
         ]);
 
         options?.onProgress?.('กำลังประมวลผลข้อมูลและเตรียมระบบ...', 88);
@@ -2571,26 +2742,82 @@ export default function App() {
           effectiveRole
         );
         if (mergedInitialOrders !== null) {
-          setOrders(mergedInitialOrders);
+          if (usedSalesDeltaBoot) {
+            setOrders((prev) =>
+              mergeRecordsByKey<Order>(
+                prev,
+                mergedInitialOrders,
+                (o) => String(o.orderNumber || o.id || '').trim().toUpperCase(),
+                (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+              )
+            );
+          } else {
+            setOrders(mergedInitialOrders);
+          }
         }
 
         if (productsRes.status === 'fulfilled' && Array.isArray(productsRes.value)) {
           setProducts(productsRes.value);
         }
         if (customersRes.status === 'fulfilled' && Array.isArray(customersRes.value)) {
-          setCustomers(sanitizeCustomerData(customersRes.value));
+          if (usedSalesDeltaBoot) {
+            const incomingCusts = customersRes.value;
+            setCustomers((prev) =>
+              sanitizeCustomerData(
+                mergeRecordsByKey(prev, incomingCusts, (c) => String(c.id || c.name || '').trim())
+              )
+            );
+          } else {
+            setCustomers(sanitizeCustomerData(customersRes.value));
+          }
         }
         if (routesRes.status === 'fulfilled' && Array.isArray(routesRes.value)) {
           setRoutes(routesRes.value);
         }
         if (checkInsRes.status === 'fulfilled' && Array.isArray(checkInsRes.value)) {
-          setCheckIns(checkInsRes.value);
+          if (usedSalesDeltaBoot) {
+            const incomingCi = checkInsRes.value;
+            setCheckIns((prev) =>
+              mergeRecordsByKey(
+                prev,
+                incomingCi,
+                (c) => String(c.id || '').trim(),
+                (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+              )
+            );
+          } else {
+            setCheckIns(checkInsRes.value);
+          }
         }
         if (expensesRes.status === 'fulfilled' && Array.isArray(expensesRes.value)) {
-          setExpenses(expensesRes.value);
+          if (usedSalesDeltaBoot) {
+            const incomingExp = expensesRes.value;
+            setExpenses((prev) =>
+              mergeRecordsByKey(
+                prev,
+                incomingExp,
+                (e) => String(e.id || '').trim(),
+                (a, b) => String(b.date || b.createdAt || '').localeCompare(String(a.date || a.createdAt || ''))
+              )
+            );
+          } else {
+            setExpenses(expensesRes.value);
+          }
         }
         if (depositsRes.status === 'fulfilled' && Array.isArray(depositsRes.value)) {
-          setDeposits(depositsRes.value);
+          if (usedSalesDeltaBoot) {
+            const incomingDep = depositsRes.value;
+            setDeposits((prev) =>
+              mergeRecordsByKey(
+                prev,
+                incomingDep,
+                (d) => String(d.id || '').trim(),
+                (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+              )
+            );
+          } else {
+            setDeposits(depositsRes.value);
+          }
         }
         if (hiredRes.status === 'fulfilled' && Array.isArray(hiredRes.value)) {
           setHiredVehicles(hiredRes.value);
@@ -2651,7 +2878,145 @@ export default function App() {
     });
     inFlightLoadRef.current = promise;
     return promise;
-  }, [sheetsConfig]);
+  }, [sheetsConfig, salesHistoryMode]);
+
+  // Lazy-load heavy back-office logistics tables strictly on first visit to their tabs
+  const loadLazyLogisticsDomains = useCallback(
+    async (domains: LazyLogisticsDomain[], force = false) => {
+      if (!isLoggedIn || publicTrackingState.active || domains.length === 0) return;
+      const toLoad = domains.filter((d) => {
+        if (!force && loadedLazyDomainsRef.current.has(d)) return false;
+        if (inFlightLazyDomainsRef.current.has(d)) return false;
+        return true;
+      });
+      if (toLoad.length === 0) return;
+
+      const useSupabaseLogistics = await isSupabaseLogisticsPrimaryActive();
+      if (!useSupabaseLogistics) return;
+
+      toLoad.forEach((d) => inFlightLazyDomainsRef.current.add(d));
+      setLoadingLazyDomain(toLoad[0]);
+      try {
+        await Promise.allSettled(
+          toLoad.map(async (domain) => {
+            try {
+              if (domain === 'fleet') {
+                const list = await fetchFleetVehiclesFromSupabase();
+                if (Array.isArray(list)) setFleetVehicles(list);
+              } else if (domain === 'maintenance') {
+                const list = await fetchMaintenanceFromSupabase();
+                if (Array.isArray(list)) setMaintenanceRecords(list);
+              } else if (domain === 'hiredTrips') {
+                const list = await fetchHiredVehicleTripsFromSupabase();
+                if (Array.isArray(list)) setHiredVehicles(list);
+              } else if (domain === 'partnerDeposits') {
+                const pd = await fetchPartnerDepositDataFromSupabase();
+                if (pd) {
+                  if (Array.isArray(pd.deductions)) setPartnerDepositDeductions(pd.deductions);
+                  if (Array.isArray(pd.withdrawals)) setPartnerDepositWithdrawals(pd.withdrawals);
+                  setPartnerLoanTablesMissing(Boolean(pd.loanTablesMissing));
+                  if (!pd.loanTablesMissing) {
+                    setPartnerCompanyLoans(pd.loans || []);
+                    setPartnerLoanRepayments(pd.loanRepayments || []);
+                  }
+                }
+              } else if (domain === 'routeHistory') {
+                const list = await fetchRouteScheduleHistoryFromSupabase();
+                if (Array.isArray(list)) setRouteScheduleHistory(list);
+              }
+              loadedLazyDomainsRef.current.add(domain);
+            } catch (err) {
+              console.warn(`[LazyLoad:${domain}] fetch failed:`, err);
+            }
+          })
+        );
+      } finally {
+        toLoad.forEach((d) => inFlightLazyDomainsRef.current.delete(d));
+        setLoadingLazyDomain(null);
+      }
+    },
+    [isLoggedIn, publicTrackingState.active]
+  );
+
+  useEffect(() => {
+    if (!isLoggedIn || publicTrackingState.active) return;
+    const needed = getTabRequiredLazyDomains(activeTab);
+    if (needed.length > 0) {
+      void loadLazyLogisticsDomains(needed, false);
+    }
+  }, [isLoggedIn, publicTrackingState.active, activeTab, loadLazyLogisticsDomains]);
+
+  // On-demand 1-click Full Sales History loader (when user needs reports older than 14 days)
+  const handleLoadFullSalesHistory = useCallback(async () => {
+    if (isLoadingFullSalesHistory) return;
+    setIsLoadingFullSalesHistory(true);
+    try {
+      const onlineOpsId = resolveDomainSpreadsheetId(sheetsConfig, 'onlineOps');
+      const [useSbSales, useSbOnlineOps] = await Promise.all([
+        isSupabaseSalesPrimaryActive(),
+        isSupabaseOnlineOpsPrimaryActive(),
+      ]);
+      if (!useSbSales && !useSbOnlineOps) {
+        setSalesHistoryMode('all_history');
+        return;
+      }
+
+      const [ordersAll, checkInsAll, expensesAll, depositsAll, piggybackAll] =
+        await Promise.allSettled([
+          useSbSales ? fetchOrdersFromSupabase({ includeAllHistory: true }) : Promise.resolve(null),
+          useSbSales ? fetchCheckInsFromSupabase({ includeAllHistory: true }) : Promise.resolve(null),
+          useSbSales ? fetchExpensesFromSupabase({ includeAllHistory: true }) : Promise.resolve(null),
+          useSbSales ? fetchDepositsFromSupabase({ includeAllHistory: true }) : Promise.resolve(null),
+          useSbOnlineOps || onlineOpsId
+            ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId, {
+                includeAllHistory: true,
+                bypassCache: true,
+              })
+            : Promise.resolve(null),
+        ]);
+
+      const rawOrders =
+        ordersAll.status === 'fulfilled' && Array.isArray(ordersAll.value) ? ordersAll.value : null;
+      const onlineMcOrders =
+        piggybackAll.status === 'fulfilled' && Array.isArray(piggybackAll.value)
+          ? buildSalesOrdersFromOnlineDeliveryPlanRows(piggybackAll.value, products, staffList)
+          : null;
+      const mergedOrders = mergeOrdersWithOnlineMotocycle(
+        rawOrders,
+        onlineMcOrders,
+        currentUser?.role
+      );
+
+      if (mergedOrders !== null) setOrders(mergedOrders);
+      if (checkInsAll.status === 'fulfilled' && Array.isArray(checkInsAll.value)) {
+        setCheckIns(checkInsAll.value);
+      }
+      if (expensesAll.status === 'fulfilled' && Array.isArray(expensesAll.value)) {
+        setExpenses(expensesAll.value);
+      }
+      if (depositsAll.status === 'fulfilled' && Array.isArray(depositsAll.value)) {
+        setDeposits(depositsAll.value);
+      }
+      setSalesHistoryMode('all_history');
+      showToast(
+        'success',
+        'โหลดประวัติย้อนหลังครบแล้ว',
+        `แสดงข้อมูลทั้งหมด (ออเดอร์ ${mergedOrders?.length ?? ordersSnapshotRef.current.length} รายการ)`
+      );
+    } catch (err: any) {
+      showToast('error', 'โหลดประวัติไม่สำเร็จ', err?.message || 'กรุณาลองใหม่อีกครั้ง');
+    } finally {
+      setIsLoadingFullSalesHistory(false);
+    }
+  }, [
+    isLoadingFullSalesHistory,
+    sheetsConfig,
+    products,
+    staffList,
+    currentUser?.role,
+    mergeOrdersWithOnlineMotocycle,
+    showToast,
+  ]);
 
   // Fast post-login bootstrap: resolves any unknown custom role, starts scoped full sync immediately,
   // and enters the workspace within <= 550ms while any slower tables finish seamlessly in the background.
@@ -3531,7 +3896,7 @@ export default function App() {
         return;
       }
       const now = Date.now();
-      if (!force && now - lastRemoteCheckAt < 120_000) return;
+      if (!force && now - lastRemoteCheckAt < 180_000) return;
       lastRemoteCheckAt = now;
 
       try {
@@ -3567,18 +3932,15 @@ export default function App() {
       void verifyRemoteSheetSession(true);
     }, 8_000);
 
-    // Periodic durable check every 5 minutes (Realtime Broadcast/Presence already handles instant kickout)
+    // Periodic durable check every 10 minutes (Realtime Broadcast/Presence already handles instant kickout)
     const sheetPollIntervalId = window.setInterval(() => {
       void verifyRemoteSheetSession(false);
-    }, 300_000);
+    }, 600_000);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         void verifyRemoteSheetSession(false);
       }
-    };
-    const handleWindowFocus = () => {
-      void verifyRemoteSheetSession(false);
     };
     const handleOnline = () => {
       void verifyRemoteSheetSession(true);
@@ -3611,7 +3973,6 @@ export default function App() {
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('focus', handleWindowFocus);
     window.addEventListener('online', handleOnline);
     window.addEventListener('storage', handleStorageSync);
 
@@ -3621,7 +3982,6 @@ export default function App() {
       window.clearTimeout(initialCheckTimer);
       window.clearInterval(sheetPollIntervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('storage', handleStorageSync);
     };
@@ -4807,6 +5167,8 @@ export default function App() {
       let fetchedPartnerLoanTablesMissing = false;
 
       let useSupabaseOnlineOpsRefresh = false;
+      let usedSalesDeltaRefresh = false;
+      let skipLazyRefreshFallback = false;
 
       try {
         const [useSupabaseCore, useSupabaseSales, useSupabaseLogistics, onlineOpsActive] =
@@ -4833,6 +5195,20 @@ export default function App() {
           (canAccessLogisticsTables || canAccessCallPlanSchedules) &&
           logisticsId !== coreId &&
           logisticsId !== salesId;
+
+        const refreshSyncStartIso = new Date().toISOString();
+        const canDeltaRefreshSales =
+          useSupabaseSales &&
+          salesHistoryMode === '14_days' &&
+          Boolean(lastSalesSyncIsoRef.current) &&
+          ordersSnapshotRef.current.length > 0 &&
+          customersSnapshotRef.current.length > 0;
+        const refreshSalesOpts = canDeltaRefreshSales
+          ? { updatedAfterIso: lastSalesSyncIsoRef.current || undefined }
+          : salesHistoryMode === 'all_history'
+            ? { includeAllHistory: true }
+            : { daysBack: DEFAULT_SALES_HISTORY_DAYS };
+        const loadedLazySet = loadedLazyDomainsRef.current;
 
         const [
           coreBulk,
@@ -4874,39 +5250,54 @@ export default function App() {
           useSupabaseCore ? fetchProductsFromSupabase().catch(() => null) : Promise.resolve(null),
           useSupabaseCore ? fetchRoutesFromSupabase().catch(() => null) : Promise.resolve(null),
           useSupabaseSales && canAccessSalesTables
-            ? fetchOrdersFromSupabase().catch(() => null)
+            ? fetchOrdersFromSupabase(refreshSalesOpts).catch(() => null)
             : Promise.resolve(null),
           useSupabaseSales && canAccessSalesTables
-            ? fetchCustomersFromSupabase().catch(() => null)
+            ? fetchCustomersFromSupabase(
+                canDeltaRefreshSales
+                  ? { updatedAfterIso: lastSalesSyncIsoRef.current || undefined }
+                  : undefined
+              ).catch(() => null)
             : Promise.resolve(null),
           useSupabaseSales && canAccessSalesTables
-            ? fetchCheckInsFromSupabase().catch(() => null)
+            ? fetchCheckInsFromSupabase(refreshSalesOpts).catch(() => null)
             : Promise.resolve(null),
           useSupabaseSales && canAccessSalesTables
-            ? fetchExpensesFromSupabase().catch(() => null)
+            ? fetchExpensesFromSupabase(refreshSalesOpts).catch(() => null)
             : Promise.resolve(null),
           useSupabaseSales && (canAccessSalesTables || canAccessLogisticsTables)
-            ? fetchDepositsFromSupabase().catch(() => null)
+            ? fetchDepositsFromSupabase(refreshSalesOpts).catch(() => null)
             : Promise.resolve(null),
-          useSupabaseLogistics && canAccessLogisticsTables
+          useSupabaseLogistics && canAccessLogisticsTables && loadedLazySet.has('hiredTrips')
             ? fetchHiredVehicleTripsFromSupabase().catch(() => null)
             : Promise.resolve(null),
-          useSupabaseLogistics && canAccessLogisticsTables
+          useSupabaseLogistics && canAccessLogisticsTables && loadedLazySet.has('maintenance')
             ? fetchMaintenanceFromSupabase().catch(() => null)
             : Promise.resolve(null),
-          useSupabaseLogistics && canAccessLogisticsTables
+          useSupabaseLogistics && canAccessLogisticsTables && loadedLazySet.has('fleet')
             ? fetchFleetVehiclesFromSupabase().catch(() => null)
             : Promise.resolve(null),
-          useSupabaseLogistics && canAccessLogisticsTables
+          useSupabaseLogistics && canAccessLogisticsTables && loadedLazySet.has('partnerDeposits')
             ? fetchPartnerDepositDataFromSupabase().catch(() => null)
             : Promise.resolve(null),
           useSupabaseLogistics && canAccessCallPlanSchedules
             ? fetchDailyRouteSchedulesFromSupabase().catch(() => null)
             : Promise.resolve(null),
-          useSupabaseLogistics && canAccessCallPlanSchedules
+          useSupabaseLogistics && canAccessCallPlanSchedules && loadedLazySet.has('routeHistory')
             ? fetchRouteScheduleHistoryFromSupabase().catch(() => null)
             : Promise.resolve(null),
         ]);
+
+        if (useSupabaseSales && canAccessSalesTables) {
+          if (canDeltaRefreshSales) usedSalesDeltaRefresh = true;
+          if (Array.isArray(sbOrders) || Array.isArray(sbCustomers)) {
+            lastSalesSyncIsoRef.current = refreshSyncStartIso;
+            writeSalesDeltaWatermark(refreshSyncStartIso);
+          }
+        }
+        if (useSupabaseLogistics) {
+          skipLazyRefreshFallback = true;
+        }
 
         const salesBulk = salesId === coreId ? coreBulk : salesBulkRaw;
         const logisticsBulk =
@@ -5049,7 +5440,11 @@ export default function App() {
           ? fetchOrdersFromSheet(sheetsConfig)
           : Promise.resolve(fetchedOrders),
         canAccessSalesTables && (Boolean(onlineOpsId) || useSupabaseOnlineOpsRefresh)
-          ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId, { bypassCache: true })
+          ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId, {
+              bypassCache: true,
+              includeAllHistory: salesHistoryMode === 'all_history',
+              daysBack: salesHistoryMode === 'all_history' ? undefined : DEFAULT_SALES_HISTORY_DAYS,
+            })
           : Promise.resolve(null),
         !fetchedProducts ? fetchProductsFromSheet(coreId) : Promise.resolve(fetchedProducts),
         !fetchedUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(fetchedUsers),
@@ -5061,21 +5456,33 @@ export default function App() {
         (canAccessSalesTables || canAccessLogisticsTables) && !fetchedDeposits
           ? fetchDepositsFromSheet(salesId)
           : Promise.resolve(fetchedDeposits),
-        canAccessLogisticsTables && (!fetchedPartnerDeductions || !fetchedPartnerWithdrawals)
+        !skipLazyRefreshFallback &&
+        canAccessLogisticsTables &&
+        (!fetchedPartnerDeductions || !fetchedPartnerWithdrawals)
           ? fetchPartnerDepositDataFromSheet(logisticsId)
-          : Promise.resolve({
-              vehicles: [],
-              deductions: fetchedPartnerDeductions || [],
-              withdrawals: fetchedPartnerWithdrawals || [],
-              loans: fetchedPartnerLoans,
-              loanRepayments: fetchedPartnerLoanRepayments,
-              loanTablesMissing: fetchedPartnerLoanTablesMissing,
-            }),
-        canAccessLogisticsTables && !fetchedHired ? fetchHiredVehicleTripsFromSheet(logisticsId) : Promise.resolve(fetchedHired),
-        canAccessLogisticsTables && !fetchedMaintenance ? fetchMaintenanceFromSheet(logisticsId) : Promise.resolve(fetchedMaintenance),
-        canAccessLogisticsTables && !fetchedFleet ? fetchFleetVehiclesFromSheet(logisticsId) : Promise.resolve(fetchedFleet),
+          : skipLazyRefreshFallback && !fetchedPartnerDeductions
+            ? Promise.resolve(null)
+            : Promise.resolve({
+                vehicles: [],
+                deductions: fetchedPartnerDeductions || [],
+                withdrawals: fetchedPartnerWithdrawals || [],
+                loans: fetchedPartnerLoans,
+                loanRepayments: fetchedPartnerLoanRepayments,
+                loanTablesMissing: fetchedPartnerLoanTablesMissing,
+              }),
+        !skipLazyRefreshFallback && canAccessLogisticsTables && !fetchedHired
+          ? fetchHiredVehicleTripsFromSheet(logisticsId)
+          : Promise.resolve(fetchedHired),
+        !skipLazyRefreshFallback && canAccessLogisticsTables && !fetchedMaintenance
+          ? fetchMaintenanceFromSheet(logisticsId)
+          : Promise.resolve(fetchedMaintenance),
+        !skipLazyRefreshFallback && canAccessLogisticsTables && !fetchedFleet
+          ? fetchFleetVehiclesFromSheet(logisticsId)
+          : Promise.resolve(fetchedFleet),
         canAccessCallPlanSchedules && !fetchedDaily ? fetchDailyRouteSchedulesFromSheet(logisticsId) : Promise.resolve(fetchedDaily),
-        canAccessCallPlanSchedules && !fetchedHist ? fetchRouteScheduleHistoryFromSheet(logisticsId) : Promise.resolve(fetchedHist),
+        !skipLazyRefreshFallback && canAccessCallPlanSchedules && !fetchedHist
+          ? fetchRouteScheduleHistoryFromSheet(logisticsId)
+          : Promise.resolve(fetchedHist),
       ]);
 
       const rawSalesOrders = ordersRes.status === 'fulfilled' && Array.isArray(ordersRes.value) ? ordersRes.value : null;
@@ -5104,19 +5511,78 @@ export default function App() {
         setActiveRolesRegistry(mergedRoles);
         setRoleList(mergedRoles);
       }
-      if (finalOrders !== null) setOrders(finalOrders);
+      if (finalOrders !== null) {
+        if (usedSalesDeltaRefresh) {
+          setOrders((prev) =>
+            mergeRecordsByKey<Order>(
+              prev,
+              finalOrders,
+              (o) => String(o.orderNumber || o.id || '').trim().toUpperCase(),
+              (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+            )
+          );
+        } else {
+          setOrders(finalOrders);
+        }
+      }
       if (finalProducts) setProducts(finalProducts);
       if (finalUsers && finalUsers.length > 0) setStaffList(finalUsers);
-      if (finalCustomers) setCustomers(sanitizeCustomerData(finalCustomers));
+      if (finalCustomers) {
+        if (usedSalesDeltaRefresh) {
+          setCustomers((prev) =>
+            sanitizeCustomerData(
+              mergeRecordsByKey(prev, finalCustomers, (c) => String(c.id || c.name || '').trim())
+            )
+          );
+        } else {
+          setCustomers(sanitizeCustomerData(finalCustomers));
+        }
+      }
       if (finalRoutes) setRoutes(finalRoutes);
       if (checkInsRes.status === 'fulfilled' && Array.isArray(checkInsRes.value)) {
-        setCheckIns(checkInsRes.value);
+        if (usedSalesDeltaRefresh) {
+          const incomingCi = checkInsRes.value;
+          setCheckIns((prev) =>
+            mergeRecordsByKey(
+              prev,
+              incomingCi,
+              (c) => String(c.id || '').trim(),
+              (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+            )
+          );
+        } else {
+          setCheckIns(checkInsRes.value);
+        }
       }
       if (expensesRes.status === 'fulfilled' && Array.isArray(expensesRes.value)) {
-        setExpenses(expensesRes.value);
+        if (usedSalesDeltaRefresh) {
+          const incomingExp = expensesRes.value;
+          setExpenses((prev) =>
+            mergeRecordsByKey(
+              prev,
+              incomingExp,
+              (e) => String(e.id || '').trim(),
+              (a, b) => String(b.date || b.createdAt || '').localeCompare(String(a.date || a.createdAt || ''))
+            )
+          );
+        } else {
+          setExpenses(expensesRes.value);
+        }
       }
       if (depositsRes.status === 'fulfilled' && Array.isArray(depositsRes.value)) {
-        setDeposits(depositsRes.value);
+        if (usedSalesDeltaRefresh) {
+          const incomingDep = depositsRes.value;
+          setDeposits((prev) =>
+            mergeRecordsByKey(
+              prev,
+              incomingDep,
+              (d) => String(d.id || '').trim(),
+              (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+            )
+          );
+        } else {
+          setDeposits(depositsRes.value);
+        }
       }
       if (partnerDepositsRes.status === 'fulfilled' && partnerDepositsRes.value) {
         if (Array.isArray(partnerDepositsRes.value.deductions)) {
@@ -5153,8 +5619,10 @@ export default function App() {
 
       showToast(
         'success',
-        'ซิงค์ข้อมูลสำเร็จ',
-        `ออเดอร์ ${finalOrders?.length || 0} รายการ, สินค้า ${finalProducts?.length || 0} รายการ, ลูกค้า ${finalCustomers?.length || 0} ราย`
+        usedSalesDeltaRefresh ? 'อัปเดตข้อมูลล่าสุดแล้ว (Delta Sync)' : 'ซิงค์ข้อมูลสำเร็จ',
+        usedSalesDeltaRefresh
+          ? `อัปเดตเฉพาะรายการเปลี่ยนแปลง (ออเดอร์ +${finalOrders?.length || 0}, ลูกค้า +${finalCustomers?.length || 0})`
+          : `ออเดอร์ ${finalOrders?.length || 0} รายการ, สินค้า ${finalProducts?.length || 0} รายการ, ลูกค้า ${finalCustomers?.length || 0} ราย`
       );
     } catch (err: any) {
       if (err.message === 'HTML_RESPONSE' || err.message === 'GAS_HTML_LOGIN_REQUIRED') {
@@ -6860,6 +7328,7 @@ export default function App() {
             driver_map: 'แผนที่ลูกค้า',
             driver_summary: 'สรุปผลการจัดส่ง',
             driver_expenses: 'บันทึกค่าใช้จ่าย',
+            store_inventory: 'รับเข้า–จ่ายออก & สต๊อค',
             store_daily_stock: 'นับสต๊อคประจำวัน',
             store_warehouse_sales: 'ขายหน้าโกดัง',
             store_paper_purchase: 'กระดาษรองน้ำ',
@@ -6989,6 +7458,48 @@ export default function App() {
               : 'flex-1 min-w-0 w-full max-w-none px-3 sm:px-5 lg:px-6 pt-3 sm:pt-5 lg:pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] lg:pb-8 overflow-x-clip'
           }
         >
+          {loadingLazyDomain && (
+            <div className="mb-3 flex items-center gap-2 rounded-xl border border-blue-200/80 bg-blue-50/80 px-3.5 py-2 text-xs font-medium text-[#12376A]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1D5297]" />
+              <span>กำลังโหลดข้อมูลเมนูนี้จากฐานข้อมูล...</span>
+            </div>
+          )}
+          {isSupabaseConfigured &&
+            salesHistoryMode === '14_days' &&
+            SALES_HISTORY_BANNER_TABS.has(activeTab) && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white/95 px-3.5 py-2 shadow-xs">
+                <div className="flex items-center gap-2 text-xs text-slate-600">
+                  <History className="h-3.5 w-3.5 shrink-0 text-[#1D5297]" />
+                  <span>
+                    กำลังแสดงข้อมูล{' '}
+                    <strong className="font-semibold text-[#12376A]">
+                      {DEFAULT_SALES_HISTORY_DAYS} วันล่าสุด
+                    </strong>{' '}
+                    <span className="hidden sm:inline text-slate-500">
+                      (โหมดประหยัดโควต้า · รวมงานค้างทั้งหมด)
+                    </span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={isLoadingFullSalesHistory}
+                  onClick={() => void handleLoadFullSalesHistory()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#1D5297]/25 bg-[#12376A]/5 px-2.5 py-1 text-xs font-semibold text-[#12376A] transition hover:bg-[#12376A] hover:text-white disabled:opacity-60"
+                >
+                  {isLoadingFullSalesHistory ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      <span>กำลังโหลด...</span>
+                    </>
+                  ) : (
+                    <>
+                      <History className="h-3 w-3" />
+                      <span>โหลดประวัติทั้งหมด</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           <Suspense fallback={<ViewLoadingFallback />}>
           {activeTab === 'orders' ? (
             <OrderList
@@ -7406,6 +7917,23 @@ export default function App() {
               canEdit={hasPermission(currentUser, 'store_paper_purchase:edit', roleList)}
               activeWarehouseScope={activeWarehouseScope}
               writeWarehouseId={activeWriteWarehouseId}
+              onShowToast={showToast}
+            />
+          ) : activeTab === 'store_inventory' ? (
+            <WarehouseInboundOutboundView
+              warehouses={warehouses}
+              activeWarehouseScope={activeWarehouseScope}
+              writeWarehouseId={activeWriteWarehouseId}
+              canSwitchAll={canSwitchWarehouses}
+              products={products}
+              orders={warehouseOrders}
+              transfers={stockTransfers}
+              fleetVehicles={warehouseFleetVehicles}
+              sheetsConfig={sheetsConfig}
+              currentUser={currentUser}
+              canInbound={hasPermission(currentUser, 'store_inventory:inbound', roleList)}
+              canOutbound={hasPermission(currentUser, 'store_inventory:outbound', roleList)}
+              canManage={hasPermission(currentUser, 'store_inventory:manage', roleList)}
               onShowToast={showToast}
             />
           ) : activeTab === 'store_transfers' ? (

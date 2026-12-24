@@ -93,6 +93,145 @@ export interface SupabaseSalesReadyState {
 const SALES_ACTIVATED_STORAGE_KEY = 'iora_supabase_sales_activated';
 const SALES_PRIMARY_SESSION_CACHE_KEY = 'iora_sb_sales_primary_ok_v1';
 const READY_CACHE_TTL_MS = 6 * 60 * 60_000; // 6 hours — migration modal uses forceRefresh=true
+export const DEFAULT_SALES_HISTORY_DAYS = 14;
+
+export interface SalesFetchOptions {
+  /** Override default 14-day window (e.g., 30, 60) */
+  daysBack?: number;
+  /** When true, fetches complete unbounded history */
+  includeAllHistory?: boolean;
+  /** Delta Sync: fetch only rows with updated_at (or created_at) strictly newer than this ISO timestamp */
+  updatedAfterIso?: string;
+}
+
+function resolveSalesCutoff(
+  options?: SalesFetchOptions,
+  defaultDays = DEFAULT_SALES_HISTORY_DAYS
+): { iso: string; ymd: string } | null {
+  if (options?.includeAllHistory) return null;
+  const days =
+    typeof options?.daysBack === 'number' && Number.isFinite(options.daysBack) && options.daysBack > 0
+      ? Math.floor(options.daysBack)
+      : defaultDays;
+  const dt = new Date(Date.now() - days * 86_400_000);
+  const bangkok = new Date(dt.getTime() + 7 * 60 * 60 * 1000);
+  return {
+    iso: dt.toISOString(),
+    ymd: bangkok.toISOString().slice(0, 10),
+  };
+}
+
+/** Guard against storing huge inline base64 data URLs inside Postgres (prevents TOAST bloat & Egress spikes) */
+function sanitizeUrlForDb(value?: string | null): string {
+  const safe = toSafeUrl(value);
+  if (!safe) return '';
+  if (safe.toLowerCase().startsWith('data:') && safe.length > 4096) {
+    return '';
+  }
+  return safe;
+}
+
+const ORDER_SELECT_COLUMNS = [
+  'order_number',
+  'id',
+  'created_at',
+  'salesperson_id',
+  'salesperson_email',
+  'salesperson_name',
+  'customer_name',
+  'customer_phone',
+  'items',
+  'freebies',
+  'total_amount',
+  'discount',
+  'net_amount',
+  'note',
+  'requested_delivery_date',
+  'payment_method',
+  'location',
+  'status',
+  'require_tax_invoice',
+  'tax_invoice_details',
+  'delivery_driver_id',
+  'delivery_driver_name',
+  'delivery_vehicle',
+  'delivery_sequence',
+  'delivery_proof_photo',
+  'delivery_proof_note',
+  'delivered_at',
+  'sales_channel',
+  'bill_number',
+  'delivery_plan_date',
+  'is_assigned_to_truck',
+  'delivery_mode',
+  'payment_collection_mode',
+  'lump_sum_stop_number',
+  'delivery_stops',
+  'updated_at',
+].join(',');
+
+const CUSTOMER_SELECT_COLUMNS = [
+  'id',
+  'name',
+  'phone',
+  'address',
+  'route_name',
+  'route_id',
+  'salesperson_name',
+  'maps_url',
+  'latitude',
+  'longitude',
+  'notes',
+  'photo_urls',
+  'updated_at',
+].join(',');
+
+const EXPENSE_SELECT_COLUMNS = [
+  'id',
+  'created_at',
+  'expense_date',
+  'salesperson_id',
+  'salesperson_name',
+  'expense_type',
+  'amount',
+  'receipt_url',
+  'note',
+  'status',
+  'start_mileage',
+  'end_mileage',
+  'distance',
+  'start_mileage_photo',
+  'end_mileage_photo',
+  'updated_at',
+].join(',');
+
+const DEPOSIT_SELECT_COLUMNS = [
+  'id',
+  'deposit_number',
+  'created_at',
+  'customer_id',
+  'customer_name',
+  'customer_phone',
+  'customer_address',
+  'route_name',
+  'item_type',
+  'quantity',
+  'unit_price',
+  'total_amount',
+  'refunded_amount',
+  'deducted_amount',
+  'status',
+  'payment_method',
+  'slip_photo_url',
+  'received_by',
+  'received_by_id',
+  'refunded_at',
+  'refunded_by',
+  'refund_reason',
+  'notes',
+  'updated_at',
+].join(',');
+
 let cachedSalesReady: SupabaseSalesReadyState | null = null;
 let cachedSalesPrimaryOkTs = 0;
 let inFlightSalesCheck: Promise<SupabaseSalesReadyState> | null = null;
@@ -463,7 +602,7 @@ function toOrderRow(order: Order): Record<string, any> {
     delivery_driver_name: String(order.deliveryDriverName || ''),
     delivery_vehicle: String(order.deliveryVehicle || ''),
     delivery_sequence: toSafeOptionalNumber(order.deliverySequence),
-    delivery_proof_photo: toSafeUrl(order.deliveryProofPhoto),
+    delivery_proof_photo: sanitizeUrlForDb(order.deliveryProofPhoto),
     delivery_proof_note: String(order.deliveryProofNote || ''),
     delivered_at: toSafeIso(order.deliveredAt),
     sales_channel: String(order.salesChannel || ''),
@@ -478,20 +617,34 @@ function toOrderRow(order: Order): Record<string, any> {
   };
 }
 
-export async function fetchOrdersFromSupabase(): Promise<Order[]> {
+export async function fetchOrdersFromSupabase(options?: SalesFetchOptions): Promise<Order[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
+
+  const updatedAfter = String(options?.updatedAfterIso || '').trim();
+  const cutoff = updatedAfter ? null : resolveSalesCutoff(options, DEFAULT_SALES_HISTORY_DAYS);
 
   const collected: Order[] = [];
   const pageSize = 1000;
   let offset = 0;
 
   while (offset < 30000) {
-    const { data, error } = await supabase
+    let query = supabase
       .from('sales_orders')
-      .select('*')
+      .select(ORDER_SELECT_COLUMNS)
       .order('created_at', { ascending: false })
       .range(offset, offset + pageSize - 1);
+
+    if (updatedAfter) {
+      query = query.gt('updated_at', updatedAfter);
+    } else if (cutoff) {
+      // Always include open/in-progress orders alongside recent 14-day history so pending jobs never vanish
+      query = query.or(
+        `created_at.gte.${cutoff.iso},updated_at.gte.${cutoff.iso},status.in.(pending,confirmed,delivering)`
+      );
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       throw new Error(error.message || 'ไม่สามารถดึงรายการออเดอร์จาก Supabase ได้');
@@ -721,7 +874,7 @@ function toCustomerRow(customer: Customer, index = 0): Record<string, any> {
   const nowIso = new Date().toISOString();
   const id = buildDeterministicCustomerId(customer, index);
   const photos = Array.isArray(customer.photoUrls)
-    ? customer.photoUrls.map((u) => toSafeUrl(u)).filter(Boolean).slice(0, 5)
+    ? customer.photoUrls.map((u) => sanitizeUrlForDb(u)).filter(Boolean).slice(0, 5)
     : [];
 
   return {
@@ -741,20 +894,29 @@ function toCustomerRow(customer: Customer, index = 0): Record<string, any> {
   };
 }
 
-export async function fetchCustomersFromSupabase(): Promise<Customer[]> {
+export async function fetchCustomersFromSupabase(
+  options?: Pick<SalesFetchOptions, 'updatedAfterIso'>
+): Promise<Customer[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
 
+  const updatedAfter = String(options?.updatedAfterIso || '').trim();
   const collected: Customer[] = [];
   const pageSize = 1000;
   let offset = 0;
 
   while (offset < 30000) {
-    const { data, error } = await supabase
+    let query = supabase
       .from('sales_customers')
-      .select('*')
+      .select(CUSTOMER_SELECT_COLUMNS)
       .order('name', { ascending: true })
       .range(offset, offset + pageSize - 1);
+
+    if (updatedAfter) {
+      query = query.gt('updated_at', updatedAfter);
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       throw new Error(error.message || 'ไม่สามารถดึงข้อมูลลูกค้าจาก Supabase ได้');
@@ -1043,11 +1205,22 @@ const isStatementTimeoutError = (error: any): boolean => {
   return code === '57014' || message.includes('statement timeout') || message.includes('canceling statement');
 };
 
-let inFlightCheckInsFetch: Promise<StoreCheckIn[]> | null = null;
+const inFlightCheckInsFetchByKey = new Map<string, Promise<StoreCheckIn[]>>();
 
-export async function fetchCheckInsFromSupabase(): Promise<StoreCheckIn[]> {
-  if (inFlightCheckInsFetch) {
-    return inFlightCheckInsFetch;
+export async function fetchCheckInsFromSupabase(
+  options?: SalesFetchOptions
+): Promise<StoreCheckIn[]> {
+  const updatedAfter = String(options?.updatedAfterIso || '').trim();
+  const cutoff = updatedAfter ? null : resolveSalesCutoff(options, DEFAULT_SALES_HISTORY_DAYS);
+  const dedupScopeKey = updatedAfter
+    ? `delta:${updatedAfter}`
+    : cutoff
+      ? `cutoff:${cutoff.ymd}`
+      : 'ALL';
+
+  const existingInFlight = inFlightCheckInsFetchByKey.get(dedupScopeKey);
+  if (existingInFlight) {
+    return existingInFlight;
   }
 
   const run = (async (): Promise<StoreCheckIn[]> => {
@@ -1074,6 +1247,12 @@ export async function fetchCheckInsFromSupabase(): Promise<StoreCheckIn[]> {
           .select(CHECKIN_SELECT_COLUMNS)
           .order('created_at', { ascending: false })
           .limit(pageSize);
+
+        if (updatedAfter) {
+          query = query.gt('created_at', updatedAfter);
+        } else if (cutoff) {
+          query = query.gte('created_at', cutoff.iso);
+        }
 
         if (cursorCreatedAt) {
           query = useStrictLessThan
@@ -1140,12 +1319,12 @@ export async function fetchCheckInsFromSupabase(): Promise<StoreCheckIn[]> {
     return collected;
   })();
 
-  inFlightCheckInsFetch = run;
+  inFlightCheckInsFetchByKey.set(dedupScopeKey, run);
   try {
     return await run;
   } finally {
-    if (inFlightCheckInsFetch === run) {
-      inFlightCheckInsFetch = null;
+    if (inFlightCheckInsFetchByKey.get(dedupScopeKey) === run) {
+      inFlightCheckInsFetchByKey.delete(dedupScopeKey);
     }
   }
 }
@@ -1228,33 +1407,46 @@ function toExpenseRow(e: Expense, index = 0): Record<string, any> {
     salesperson_name: String(e.salespersonName || ''),
     expense_type: String(e.expenseType || ''),
     amount: toSafeNumber(e.amount, 0),
-    receipt_url: toSafeUrl(e.receiptUrl),
+    receipt_url: sanitizeUrlForDb(e.receiptUrl),
     note: String(e.note || ''),
     status: String(e.status || 'รออนุมัติ'),
     start_mileage: toSafeOptionalNumber(e.startMileage),
     end_mileage: toSafeOptionalNumber(e.endMileage),
     distance: toSafeOptionalNumber(e.distance),
-    start_mileage_photo: toSafeUrl(e.startMileagePhoto),
-    end_mileage_photo: toSafeUrl(e.endMileagePhoto),
+    start_mileage_photo: sanitizeUrlForDb(e.startMileagePhoto),
+    end_mileage_photo: sanitizeUrlForDb(e.endMileagePhoto),
     updated_at: nowIso,
   };
 }
 
-export async function fetchExpensesFromSupabase(): Promise<Expense[]> {
+export async function fetchExpensesFromSupabase(
+  options?: SalesFetchOptions
+): Promise<Expense[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
+
+  const updatedAfter = String(options?.updatedAfterIso || '').trim();
+  const cutoff = updatedAfter ? null : resolveSalesCutoff(options, DEFAULT_SALES_HISTORY_DAYS);
 
   const collected: Expense[] = [];
   const pageSize = 1000;
   let offset = 0;
 
   while (offset < 20000) {
-    const { data, error } = await supabase
+    let query = supabase
       .from('sales_expenses')
-      .select('*')
+      .select(EXPENSE_SELECT_COLUMNS)
       .order('expense_date', { ascending: false })
       .order('created_at', { ascending: false })
       .range(offset, offset + pageSize - 1);
+
+    if (updatedAfter) {
+      query = query.gt('updated_at', updatedAfter);
+    } else if (cutoff) {
+      query = query.or(`expense_date.gte.${cutoff.ymd},created_at.gte.${cutoff.iso},status.eq.รออนุมัติ`);
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       throw new Error(error.message || 'ไม่สามารถดึงข้อมูลค่าใช้จ่ายจาก Supabase ได้');
@@ -1388,7 +1580,7 @@ function toDepositRow(d: DepositRecord, index = 0): Record<string, any> {
     deducted_amount: toSafeNumber(d.deductedAmount, 0),
     status: toSafeDepositStatus(d.status),
     payment_method: toSafePaymentMethod(d.paymentMethod),
-    slip_photo_url: toSafeUrl(d.slipPhotoUrl),
+    slip_photo_url: sanitizeUrlForDb(d.slipPhotoUrl),
     received_by: String(d.receivedBy || ''),
     received_by_id: String(d.receivedById || ''),
     refunded_at: toSafeIso(d.refundedAt),
@@ -1399,20 +1591,36 @@ function toDepositRow(d: DepositRecord, index = 0): Record<string, any> {
   };
 }
 
-export async function fetchDepositsFromSupabase(): Promise<DepositRecord[]> {
+export async function fetchDepositsFromSupabase(
+  options?: SalesFetchOptions
+): Promise<DepositRecord[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
+
+  const updatedAfter = String(options?.updatedAfterIso || '').trim();
+  const cutoff = updatedAfter ? null : resolveSalesCutoff(options, DEFAULT_SALES_HISTORY_DAYS);
 
   const collected: DepositRecord[] = [];
   const pageSize = 1000;
   let offset = 0;
 
   while (offset < 20000) {
-    const { data, error } = await supabase
+    let query = supabase
       .from('sales_deposits')
-      .select('*')
+      .select(DEPOSIT_SELECT_COLUMNS)
       .order('created_at', { ascending: false })
       .range(offset, offset + pageSize - 1);
+
+    if (updatedAfter) {
+      query = query.gt('updated_at', updatedAfter);
+    } else if (cutoff) {
+      // Keep all currently active/partially-refunded deposits alongside recent 14-day history
+      query = query.or(
+        `created_at.gte.${cutoff.iso},updated_at.gte.${cutoff.iso},status.in.(active,partial_refunded)`
+      );
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       throw new Error(error.message || 'ไม่สามารถดึงข้อมูลเงินประกันจาก Supabase ได้');

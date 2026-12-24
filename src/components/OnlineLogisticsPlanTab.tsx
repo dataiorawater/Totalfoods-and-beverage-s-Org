@@ -54,6 +54,7 @@ import {
   GitBranch,
   Inbox,
   Link2,
+  GripVertical,
 } from 'lucide-react';
 import {
   DeliveryPlanOrderDetailModal,
@@ -102,6 +103,7 @@ import {
   SalesDeliveryRoundName,
   SalesRoundSlotGroup,
   SalesRoundVehicleSlot,
+  SalesStagingRoundBucket,
   SkuPackRule,
   SlaPriorityLevel,
   TripVehicleMatchReason,
@@ -898,6 +900,8 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
   const [isSyncingInline, setIsSyncingInline] = useState<boolean>(false);
   const [savingTripId, setSavingTripId] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
+  const [isFullPlanHistoryLoaded, setIsFullPlanHistoryLoaded] = useState<boolean>(false);
+  const isFullPlanHistoryLoadedRef = useRef<boolean>(false);
   const activeMutationCountRef = useRef<number>(0);
   const mutationEpochRef = useRef<number>(0);
 
@@ -926,6 +930,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     | 'held_excluded'
     | 'all_rows'
   >(isSalesPlanMode ? 'unassigned' : 'by_truck');
+  // Truck-to-truck drag state inside "จัดลงรถแล้ว" (Sales Delivery Plan)
+  const [salesDragItem, setSalesDragItem] = useState<{
+    source: 'truck_slot';
+    orderGroupKey: string;
+    orderNumber: string;
+    sourceTripId: string;
+    sourceRoundName: SalesDeliveryRoundName;
+    sourceVehicleId?: string;
+    sourceSlotKey: string;
+  } | null>(null);
+  const [salesDragOverSlotKey, setSalesDragOverSlotKey] = useState<string | null>(null);
   const [mcDateFilter, setMcDateFilter] = useState<'all' | 'selected_date'>('all');
   const [cancelledDateFilter, setCancelledDateFilter] = useState<'all' | 'selected_date'>('all');
   const [selectedMcOrderKeys, setSelectedMcOrderKeys] = useState<Set<string>>(() => new Set());
@@ -1629,10 +1644,19 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     async (
       silent = false,
       mode: 'full' | 'plan_only' = 'full',
-      options?: { bypassMutationGuard?: boolean; skipOppositeTab?: boolean }
+      options?: {
+        bypassMutationGuard?: boolean;
+        skipOppositeTab?: boolean;
+        includeAllHistory?: boolean;
+      }
     ) => {
       if (!spreadsheetId && !supabaseOnlineOpsActive) return;
       if (isLoadingSheetsRef.current && silent && !options?.bypassMutationGuard) return;
+      const useAllHistory = Boolean(options?.includeAllHistory || isFullPlanHistoryLoadedRef.current);
+      const planFetchOpts = {
+        includeAllHistory: useAllHistory,
+        bypassCache: !silent || Boolean(options?.includeAllHistory),
+      };
       const startEpoch = mutationEpochRef.current;
       isLoadingSheetsRef.current = true;
       if (!silent) {
@@ -1642,10 +1666,14 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       try {
         if (mode === 'plan_only') {
           const [planRows, oppositePlanRows] = await Promise.all([
-            fetchOnlineDeliveryPlanFromSheet(spreadsheetId, activeSheetTabName),
+            fetchOnlineDeliveryPlanFromSheet(spreadsheetId, activeSheetTabName, planFetchOpts),
             options?.skipOppositeTab
               ? Promise.resolve<OnlineOrderRawRow[] | null>(null)
-              : fetchOnlineDeliveryPlanFromSheet(spreadsheetId, oppositeSheetTabName).catch(() => []),
+              : fetchOnlineDeliveryPlanFromSheet(
+                  spreadsheetId,
+                  oppositeSheetTabName,
+                  planFetchOpts
+                ).catch(() => []),
           ]);
           // Guard against stale background poll overwriting an in-flight or newer optimistic mutation
           if (
@@ -1675,8 +1703,12 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
             fetchedProducts,
             sharedConfig,
           ] = await Promise.all([
-            fetchOnlineDeliveryPlanFromSheet(spreadsheetId, activeSheetTabName),
-            fetchOnlineDeliveryPlanFromSheet(spreadsheetId, oppositeSheetTabName).catch(() => []),
+            fetchOnlineDeliveryPlanFromSheet(spreadsheetId, activeSheetTabName, planFetchOpts),
+            fetchOnlineDeliveryPlanFromSheet(
+              spreadsheetId,
+              oppositeSheetTabName,
+              planFetchOpts
+            ).catch(() => []),
             fetchOnlinePostalRoutesFromSheet(spreadsheetId),
             isSalesPlanMode
               ? Promise.resolve<ShopeeTaxInvoiceRecord[]>([])
@@ -1739,6 +1771,15 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               return merged;
             });
           }
+        }
+        if (options?.includeAllHistory) {
+          isFullPlanHistoryLoadedRef.current = true;
+          setIsFullPlanHistoryLoaded(true);
+          onShowToast?.(
+            'success',
+            'โหลดประวัติแผนจัดส่งทั้งหมดแล้ว',
+            'ดึงข้อมูลย้อนหลังเกิน 14 วันครบทุกรายการเรียบร้อย'
+          );
         }
         lastPlanSyncTsRef.current = Date.now();
         setLastSyncedAt(
@@ -3215,37 +3256,101 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     ]
   );
 
-  // Real-time 1-click round switch for an unassigned Sales order in the staging queue ("รอจัดแผน")
-  const handleSwitchUnassignedSalesOrderRound = useCallback(
-    async (order: OnlineGroupedOrder, targetRound: SalesDeliveryRoundName) => {
-      if (!isSalesPlanMode) return;
+  // Batch reserve / move / swap / return-to-pending buckets for unassigned Sales orders in "รอจัดแผน"
+  const handleBatchUpdateUnassignedSalesOrderBuckets = useCallback(
+    async (
+      updates: Array<{ order: OnlineGroupedOrder; targetBucket: SalesStagingRoundBucket }>,
+      toastInfo?: { title: string; message: string }
+    ) => {
+      if (!isSalesPlanMode || updates.length === 0) return;
       const nowStr = new Date().toLocaleString('th-TH');
+      const targetByGroupKey = new Map<string, SalesStagingRoundBucket>();
+      for (const u of updates) {
+        const gk =
+          u.order.orderGroupKey ||
+          buildOrderGroupKey(
+            u.order.orderNumber,
+            u.order.recipientName,
+            u.order.postalCode
+          );
+        if (gk) targetByGroupKey.set(gk, u.targetBucket);
+      }
+      if (targetByGroupKey.size === 0) return;
+
       const applyUpdate = (row: OnlineOrderRawRow): OnlineOrderRawRow => {
         if (row.planDate !== selectedPlanDate) return row;
-        if (row.deliveryStatus !== 'unassigned') return row;
+        if (!isUnassignedStagingRow(row)) return row;
         const gk =
           row.orderGroupKey ||
           buildOrderGroupKey(row.orderNumber, row.recipientName, row.postalCode);
-        if (gk !== order.orderGroupKey) return row;
-        if (row.assignedRoute === targetRound) return row;
+        const targetBucket = targetByGroupKey.get(gk);
+        if (!targetBucket) return row;
+        if (row.assignedRoute === targetBucket) return row;
         return {
           ...row,
-          assignedRoute: targetRound,
+          assignedRoute: targetBucket,
           updatedAt: nowStr,
         };
       };
 
-      setPendingRows((prev) => prev.map(applyUpdate));
+      const collectVirtualRowsToMaterialize = (
+        existingSourceRows: OnlineOrderRawRow[]
+      ): OnlineOrderRawRow[] => {
+        const existingKeys = new Set<string>();
+        for (const r of existingSourceRows) {
+          if (r.planDate !== selectedPlanDate) continue;
+          const gk =
+            r.orderGroupKey ||
+            buildOrderGroupKey(r.orderNumber, r.recipientName, r.postalCode);
+          if (gk) existingKeys.add(gk);
+        }
+
+        const materialized: OnlineOrderRawRow[] = [];
+        for (const u of updates) {
+          const gk =
+            u.order.orderGroupKey ||
+            buildOrderGroupKey(
+              u.order.orderNumber,
+              u.order.recipientName,
+              u.order.postalCode
+            );
+          if (!gk || existingKeys.has(gk)) continue;
+          const normNo = String(u.order.orderNumber || '').trim().toUpperCase();
+          const vRows = normNo ? virtualSalesPlanRowsByOrderNum.get(normNo) : undefined;
+          if (vRows && vRows.length > 0) {
+            for (const vr of vRows) {
+              materialized.push({
+                ...vr,
+                planDate: selectedPlanDate,
+                deliveryStatus: 'unassigned' as OnlineDeliveryStatus,
+                assignedRoute: u.targetBucket,
+                assignedDriver: '',
+                sourceSheetTab: activeSheetTabName,
+                updatedAt: nowStr,
+              });
+            }
+            existingKeys.add(gk);
+          }
+        }
+        return materialized;
+      };
+
+      const defaultTitle = 'อัปเดตรอบจัดส่งเรียบร้อย';
+      const defaultMessage =
+        updates.length === 1
+          ? `ย้ายออเดอร์ #${updates[0].order.orderNumber} → ${updates[0].targetBucket}`
+          : `อัปเดตรอบจัดส่ง ${updates.length} ออเดอร์เรียบร้อยแล้ว`;
+
+      if (pendingRows.length > 0) {
+        setPendingRows((prev) => prev.map(applyUpdate));
+      }
 
       if (!canUseSheets || !spreadsheetId) {
-        const nextLocal = localCarryoverRows.map(applyUpdate);
+        const newVirtualRows = collectVirtualRowsToMaterialize(localCarryoverRows);
+        const nextLocal = [...localCarryoverRows.map(applyUpdate), ...newVirtualRows];
         setLocalCarryoverRows(nextLocal);
         saveLocalCarryoverRows(nextLocal, localCarryoverStorageKey);
-        onShowToast?.(
-          'success',
-          'สลับรอบจัดส่งเรียบร้อย',
-          `ย้ายออเดอร์ #${order.orderNumber} → ${targetRound}`
-        );
+        onShowToast?.('success', toastInfo?.title || defaultTitle, toastInfo?.message || defaultMessage);
         return;
       }
 
@@ -3254,31 +3359,36 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
         const updated = applyUpdate(r);
         if (updated !== r) affectedRows.push(updated);
       }
+      const newVirtualRows = collectVirtualRowsToMaterialize(sheetAllRows);
 
-      if (affectedRows.length === 0) {
-        onShowToast?.(
-          'success',
-          'สลับรอบจัดส่งเรียบร้อย',
-          `ย้ายออเดอร์ #${order.orderNumber} → ${targetRound}`
-        );
+      if (affectedRows.length === 0 && newVirtualRows.length === 0) {
+        onShowToast?.('success', toastInfo?.title || defaultTitle, toastInfo?.message || defaultMessage);
         return;
       }
 
-      setSheetAllRows((prev) => prev.map(applyUpdate));
+      setSheetAllRows((prev) => [...prev.map(applyUpdate), ...newVirtualRows]);
       activeMutationCountRef.current += 1;
       mutationEpochRef.current += 1;
       try {
-        await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
+        if (affectedRows.length > 0) {
+          await updateOnlinePlanRowsInSheet(spreadsheetId, affectedRows, activeSheetTabName);
+        }
+        if (newVirtualRows.length > 0) {
+          await saveOnlineDeliveryPlanBatchToSheet(
+            spreadsheetId,
+            selectedPlanDate,
+            newVirtualRows,
+            {},
+            {},
+            { skipMasked: false, skipNonWater: false, sheetTabName: activeSheetTabName }
+          );
+        }
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
-        onShowToast?.(
-          'success',
-          'สลับรอบจัดส่งเรียบร้อย',
-          `ย้ายออเดอร์ #${order.orderNumber} → ${targetRound}`
-        );
+        onShowToast?.('success', toastInfo?.title || defaultTitle, toastInfo?.message || defaultMessage);
       } catch (err: any) {
         onShowToast?.(
           'error',
-          'สลับรอบจัดส่งไม่สำเร็จ',
+          'อัปเดตรอบจัดส่งไม่สำเร็จ',
           err?.message || 'กรุณาลองใหม่อีกครั้ง'
         );
         await loadFromGoogleSheets(true, 'plan_only', { bypassMutationGuard: true });
@@ -3289,15 +3399,31 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
     [
       isSalesPlanMode,
       selectedPlanDate,
+      pendingRows.length,
       canUseSheets,
       spreadsheetId,
       localCarryoverRows,
       localCarryoverStorageKey,
       sheetAllRows,
+      virtualSalesPlanRowsByOrderNum,
       activeSheetTabName,
       loadFromGoogleSheets,
       onShowToast,
     ]
+  );
+
+  // Real-time 1-click round switch for an unassigned Sales order in the staging queue ("รอจัดแผน")
+  const handleSwitchUnassignedSalesOrderRound = useCallback(
+    async (order: OnlineGroupedOrder, targetRound: SalesDeliveryRoundName) => {
+      await handleBatchUpdateUnassignedSalesOrderBuckets(
+        [{ order, targetBucket: targetRound }],
+        {
+          title: 'สลับรอบจัดส่งเรียบร้อย',
+          message: `ย้ายออเดอร์ #${order.orderNumber} → ${targetRound}`,
+        }
+      );
+    },
+    [handleBatchUpdateUnassignedSalesOrderBuckets]
   );
 
   // Auto-Route action: re-matches ONLY unsaved draft orders (Sales = 3 fixed rounds; Online = regular routes & postal codes)
@@ -3668,6 +3794,245 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       });
     }
     void persistTripReassignments(persistMap);
+  };
+
+  // ============================================================================
+  // SALES DELIVERY PLAN ("จัดลงรถแล้ว"): TRUCK-TO-TRUCK MOVE & SWAP HANDLERS
+  // ============================================================================
+  const clearSalesDragState = useCallback(() => {
+    setSalesDragItem(null);
+    setSalesDragOverSlotKey(null);
+  }, []);
+
+  const parseSalesDragPayloadFromEvent = (e: React.DragEvent) => {
+    if (salesDragItem) return salesDragItem;
+    try {
+      const raw = e.dataTransfer.getData('application/x-sales-board-drag');
+      if (!raw) return null;
+      return JSON.parse(raw) as NonNullable<typeof salesDragItem>;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleStartSalesDrag = useCallback(
+    (
+      e: React.DragEvent,
+      payload: {
+        source: 'truck_slot';
+        orderGroupKey: string;
+        orderNumber: string;
+        sourceTripId: string;
+        sourceRoundName: SalesDeliveryRoundName;
+        sourceVehicleId?: string;
+        sourceSlotKey: string;
+      }
+    ) => {
+      e.dataTransfer.effectAllowed = 'move';
+      try {
+        e.dataTransfer.setData('application/x-sales-board-drag', JSON.stringify(payload));
+        e.dataTransfer.setData('text/plain', payload.orderNumber);
+      } catch {
+        // Ignore browser-specific dataTransfer restrictions
+      }
+      setSalesDragItem(payload);
+    },
+    []
+  );
+
+  // Move an assigned Sales truck slot to a specific vacant truck slot (same round or cross-round 1–4)
+  const handleMoveSalesTripToVacantSlot = (
+    sourceTrip: PlannedTruckTrip,
+    targetRound: SalesDeliveryRoundName,
+    targetVehicle: FleetVehicle
+  ) => {
+    if (!isSalesPlanMode || sourceTrip.orders.length === 0) return;
+    if (sourceTrip.orders.some((o) => o.deliveryStatus === 'completed')) {
+      onShowToast?.(
+        'info',
+        'รายการนี้ส่งสำเร็จแล้ว',
+        'ไม่สามารถลากย้ายออเดอร์ที่ส่งสำเร็จแล้วได้ เพื่อป้องกันข้อมูลจัดส่งและ POD คลาดเคลื่อน'
+      );
+      return;
+    }
+
+    const currentRound = resolveSalesDeliveryRound(sourceTrip.baseZone || sourceTrip.tripId);
+    if (currentRound === targetRound && sourceTrip.vehicleId === targetVehicle.id) {
+      return;
+    }
+
+    const ownerInTargetRound = salesOccupiedVehicleIdsByRound
+      .get(targetRound)
+      ?.get(targetVehicle.id);
+    if (ownerInTargetRound && ownerInTargetRound !== sourceTrip.tripId) {
+      onShowToast?.(
+        'error',
+        'ช่องปลายทางมีงานอยู่แล้ว',
+        `${targetVehicle.plateNumber} ถูกใช้งานแล้วใน ${targetRound}`
+      );
+      return;
+    }
+
+    const nextSlotTripId = buildSalesSlotTripId(targetRound, targetVehicle.id);
+    const nextDriver = targetVehicle.driverName || targetVehicle.plateNumber || '';
+    const maxPacks = targetVehicle.maxPacksPerDay ?? 450;
+
+    setOrderTripOverrides((prev) => {
+      const next = { ...prev };
+      for (const ord of sourceTrip.orders) {
+        next[ord.orderGroupKey] = nextSlotTripId;
+      }
+      return next;
+    });
+    setTripVehicleOverrides((prev) => {
+      const next = { ...prev };
+      delete next[sourceTrip.tripId];
+      next[nextSlotTripId] = targetVehicle.id;
+      return next;
+    });
+
+    const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
+    for (const ord of sourceTrip.orders) {
+      persistMap.set(ord.orderGroupKey, {
+        assignedRoute: targetRound,
+        assignedDriver: nextDriver,
+      });
+    }
+    void persistTripReassignments(persistMap);
+
+    const firstOrd = sourceTrip.orders[0];
+    const capacityWarn =
+      sourceTrip.totalPacks > maxPacks
+        ? ` (เตือน: ${sourceTrip.totalPacks.toLocaleString()} แพค เกินพิกัด ${maxPacks.toLocaleString()} แพค)`
+        : '';
+    onShowToast?.(
+      'success',
+      'ย้ายช่องรถเรียบร้อย',
+      `ย้าย #${firstOrd.orderNumber} → ${targetRound} (${targetVehicle.plateNumber})${capacityWarn}`
+    );
+  };
+
+  // Atomically swap two occupied Sales truck slots (across vehicles and/or rounds 1–4)
+  const handleSwapTwoSalesTrips = (
+    sourceTrip: PlannedTruckTrip,
+    targetTrip: PlannedTruckTrip
+  ) => {
+    if (!isSalesPlanMode || sourceTrip.tripId === targetTrip.tripId) return;
+    if (sourceTrip.orders.length === 0 || targetTrip.orders.length === 0) return;
+
+    if (
+      sourceTrip.orders.some((o) => o.deliveryStatus === 'completed') ||
+      targetTrip.orders.some((o) => o.deliveryStatus === 'completed')
+    ) {
+      onShowToast?.(
+        'info',
+        'ไม่สามารถสลับงานที่ส่งสำเร็จแล้วได้',
+        'รายการที่สถานะ "ส่งสำเร็จ" ถูกล็อกไว้เพื่อป้องกันข้อมูลการจัดส่งและหลักฐาน POD คลาดเคลื่อน'
+      );
+      return;
+    }
+
+    const sourceRound =
+      resolveSalesDeliveryRound(sourceTrip.baseZone || sourceTrip.tripId) ||
+      SALES_DELIVERY_ROUNDS[0];
+    const targetRound =
+      resolveSalesDeliveryRound(targetTrip.baseZone || targetTrip.tripId) ||
+      SALES_DELIVERY_ROUNDS[0];
+
+    const sourceVeh = sourceTrip.vehicleId
+      ? fleetVehicles.find((v) => v.id === sourceTrip.vehicleId)
+      : undefined;
+    const targetVeh = targetTrip.vehicleId
+      ? fleetVehicles.find((v) => v.id === targetTrip.vehicleId)
+      : undefined;
+
+    const nextSlotForSource = targetVeh
+      ? buildSalesSlotTripId(targetRound, targetVeh.id)
+      : targetRound;
+    const nextDriverForSource =
+      targetVeh?.driverName ||
+      targetVeh?.plateNumber ||
+      targetTrip.driverName ||
+      targetTrip.vehiclePlate ||
+      '';
+
+    const nextSlotForTarget = sourceVeh
+      ? buildSalesSlotTripId(sourceRound, sourceVeh.id)
+      : sourceRound;
+    const nextDriverForTarget =
+      sourceVeh?.driverName ||
+      sourceVeh?.plateNumber ||
+      sourceTrip.driverName ||
+      sourceTrip.vehiclePlate ||
+      '';
+
+    setOrderTripOverrides((prev) => {
+      const next = { ...prev };
+      for (const ord of sourceTrip.orders) {
+        next[ord.orderGroupKey] = nextSlotForSource;
+      }
+      for (const ord of targetTrip.orders) {
+        next[ord.orderGroupKey] = nextSlotForTarget;
+      }
+      return next;
+    });
+
+    setTripVehicleOverrides((prev) => {
+      const next = { ...prev };
+      if (targetVeh) next[nextSlotForSource] = targetVeh.id;
+      if (sourceVeh) next[nextSlotForTarget] = sourceVeh.id;
+      return next;
+    });
+
+    const persistMap = new Map<string, { assignedRoute: string; assignedDriver: string }>();
+    for (const ord of sourceTrip.orders) {
+      persistMap.set(ord.orderGroupKey, {
+        assignedRoute: targetRound,
+        assignedDriver: nextDriverForSource,
+      });
+    }
+    for (const ord of targetTrip.orders) {
+      persistMap.set(ord.orderGroupKey, {
+        assignedRoute: sourceRound,
+        assignedDriver: nextDriverForTarget,
+      });
+    }
+    void persistTripReassignments(persistMap);
+
+    const srcNum = sourceTrip.orders[0]?.orderNumber || '';
+    const dstNum = targetTrip.orders[0]?.orderNumber || '';
+    onShowToast?.(
+      'success',
+      'สลับตำแหน่งเรียบร้อย',
+      `สลับ #${srcNum} (${targetRound}${targetVeh ? ` · ${targetVeh.plateNumber}` : ''}) ↔ #${dstNum} (${sourceRound}${sourceVeh ? ` · ${sourceVeh.plateNumber}` : ''})`
+    );
+  };
+
+  // Drop handler onto any Sales vehicle slot (vacant move OR occupied swap)
+  const handleDropOnSalesSlot = (
+    e: React.DragEvent,
+    targetRound: SalesDeliveryRoundName,
+    targetSlot: SalesRoundVehicleSlot
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const payload = parseSalesDragPayloadFromEvent(e);
+    clearSalesDragState();
+    if (!payload || !isSalesPlanMode || isMatchingUnassigned || isSavingToSheets) return;
+
+    if (payload.source !== 'truck_slot' || !payload.sourceTripId) return;
+    const sourceTrip = plannedTrips.find((t) => t.tripId === payload.sourceTripId);
+    if (!sourceTrip) return;
+
+    if (targetSlot.isEmpty && targetSlot.vehicle) {
+      handleMoveSalesTripToVacantSlot(sourceTrip, targetRound, targetSlot.vehicle);
+      return;
+    }
+
+    if (!targetSlot.isEmpty && targetSlot.trip) {
+      if (payload.sourceTripId === targetSlot.trip.tripId) return;
+      handleSwapTwoSalesTrips(sourceTrip, targetSlot.trip);
+    }
   };
 
   // Save a single truck trip (route + driver + any pending uploaded rows on that truck) to Google Sheets
@@ -6849,11 +7214,13 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
       {/* 1. Compact Header Card: Title + Date Picker + Primary Actions + Tools Dropdown */}
       <div
         onDragOver={(e) => {
+          if (salesDragItem || !e.dataTransfer.types.includes('Files')) return;
           e.preventDefault();
           setIsDragging(true);
         }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={(e) => {
+          if (salesDragItem || !e.dataTransfer.types.includes('Files')) return;
           e.preventDefault();
           setIsDragging(false);
           const dropped = e.dataTransfer.files?.[0];
@@ -7056,13 +7423,31 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               </button>
             )}
 
+            {canUseSheets && !isFullPlanHistoryLoaded && (
+              <button
+                type="button"
+                onClick={() =>
+                  void loadFromGoogleSheets(false, 'plan_only', {
+                    includeAllHistory: true,
+                    bypassMutationGuard: true,
+                  })
+                }
+                disabled={isLoadingSheets}
+                className="h-8 inline-flex items-center gap-1 px-2.5 rounded-lg bg-slate-50 hover:bg-blue-50 text-[#12376A] border border-slate-200 hover:border-blue-200 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                title="กำลังแสดงข้อมูล 14 วันล่าสุด (โหมดประหยัดโควต้า) — กดเพื่อโหลดประวัติทั้งหมด"
+              >
+                <History className="w-3.5 h-3.5 text-[#1D5297]" />
+                <span>โหลดประวัติทั้งหมด</span>
+              </button>
+            )}
+
             {canUseSheets && (
               <button
                 type="button"
                 onClick={() => loadFromGoogleSheets(false)}
                 disabled={isLoadingSheets}
                 className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-                title="ดึงข้อมูลล่าสุดจาก Google Sheets"
+                title="ดึงข้อมูลล่าสุดจากฐานข้อมูล"
                 aria-label="รีเฟรชข้อมูล"
               >
                 <RefreshCw
@@ -8216,6 +8601,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
               planMode={planMode}
               onTransferOrderToPiggyback={isSalesPlanMode ? handleTransferOrderToPiggyback : undefined}
               onSwitchSalesOrderRound={isSalesPlanMode ? handleSwitchUnassignedSalesOrderRound : undefined}
+              onBatchUpdateSalesOrderBuckets={
+                isSalesPlanMode ? handleBatchUpdateUnassignedSalesOrderBuckets : undefined
+              }
               onSplitSalesOrder={isSalesPlanMode ? (ord) => setSplitTargetOrder(ord) : undefined}
               isTransferringOrderKey={transferringOrderKey}
               onOpenOrderDetail={(ord) => openOrderDetailModal(ord, selectedPlanDate)}
@@ -8345,15 +8733,17 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                       );
                     })}
                 {isSalesPlanMode && (
-                  <button
-                    type="button"
-                    onClick={() => setIsSalesPickListModalOpen(true)}
-                    title="เลือกหลายรอบจัดส่งเพื่อพิมพ์ใบ Pick List รวมในชุดเดียว"
-                    className="ml-auto h-8 px-2.5 rounded-lg text-xs font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Printer className="w-3.5 h-3.5 text-slate-700" />
-                    <span>พิมพ์ใบ Pick List (เลือกรอบ)</span>
-                  </button>
+                  <div className="ml-auto flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setIsSalesPickListModalOpen(true)}
+                      title="เลือกหลายรอบจัดส่งเพื่อพิมพ์ใบ Pick List รวมในชุดเดียว"
+                      className="h-8 px-2.5 rounded-lg text-xs font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-slate-700" />
+                      <span>พิมพ์ใบ Pick List (เลือกรอบ)</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -9479,7 +9869,7 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
                                 <span className="text-[11px] text-slate-500 hidden sm:inline">
-                                  กดปุ่ม รอบ 1 / 2 / 3 / 4 บนการ์ดเพื่อสลับรอบทันที
+                                  ลากการ์ดลงกรอบรถ / สลับตำแหน่ง หรือกดปุ่มรอบ 1–4 ได้ทันที
                                 </span>
                                 {group.dailyVehicleQuota === 0 && (
                                   <button
@@ -9525,6 +9915,21 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                       const isCompleted = ord.deliveryStatus === 'completed';
                                       const isDelivering = ord.deliveryStatus === 'delivering';
                                       const isCarryover = ord.deliveryStatus === 'carryover';
+                                      const hasCompletedInTrip = trip.orders.some(
+                                        (o) => o.deliveryStatus === 'completed'
+                                      );
+                                      const canDragThisTrip =
+                                        !hasCompletedInTrip &&
+                                        !isSyncingInline &&
+                                        !isMatchingUnassigned &&
+                                        !isSavingToSheets;
+                                      const isDraggingThisSlot =
+                                        salesDragItem?.source === 'truck_slot' &&
+                                        salesDragItem.sourceTripId === trip.tripId;
+                                      const isDropHoverOccupied =
+                                        Boolean(salesDragItem) &&
+                                        salesDragOverSlotKey === slot.slotKey &&
+                                        !isDraggingThisSlot;
 
                                       const statusLabel = isCompleted
                                         ? 'ส่งสำเร็จ'
@@ -9546,27 +9951,103 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                       return (
                                         <div
                                           key={slot.slotKey}
+                                          draggable={canDragThisTrip}
+                                          onDragStart={(e) => {
+                                            if (!canDragThisTrip) {
+                                              e.preventDefault();
+                                              return;
+                                            }
+                                            handleStartSalesDrag(e, {
+                                              source: 'truck_slot',
+                                              orderGroupKey: ord.orderGroupKey,
+                                              orderNumber: ord.orderNumber,
+                                              sourceTripId: trip.tripId,
+                                              sourceRoundName: group.roundName,
+                                              sourceVehicleId: trip.vehicleId,
+                                              sourceSlotKey: slot.slotKey,
+                                            });
+                                          }}
+                                          onDragEnd={clearSalesDragState}
+                                          onDragOver={(e) => {
+                                            if (!salesDragItem || isDraggingThisSlot) return;
+                                            e.preventDefault();
+                                            e.dataTransfer.dropEffect = hasCompletedInTrip
+                                              ? 'none'
+                                              : 'move';
+                                            if (salesDragOverSlotKey !== slot.slotKey) {
+                                              setSalesDragOverSlotKey(slot.slotKey);
+                                            }
+                                          }}
+                                          onDragLeave={(e) => {
+                                            if (
+                                              !e.currentTarget.contains(
+                                                e.relatedTarget as Node | null
+                                              ) &&
+                                              salesDragOverSlotKey === slot.slotKey
+                                            ) {
+                                              setSalesDragOverSlotKey(null);
+                                            }
+                                          }}
+                                          onDrop={(e) =>
+                                            handleDropOnSalesSlot(e, group.roundName, slot)
+                                          }
                                           className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition-all bg-white tabular-nums ${
-                                            isOverLimit
+                                            isDraggingThisSlot
+                                              ? 'opacity-45 scale-[0.98] border-[#1D5297] ring-1 ring-blue-200'
+                                              : isDropHoverOccupied
+                                              ? hasCompletedInTrip
+                                                ? 'border-rose-400 bg-rose-50/40 ring-2 ring-rose-200'
+                                                : 'border-[#1D5297] bg-blue-50/35 ring-2 ring-blue-300/70'
+                                              : isOverLimit
                                               ? 'border-rose-300 ring-1 ring-rose-100'
                                               : isCompleted
                                               ? 'border-emerald-200 bg-emerald-50/20'
-                                              : 'border-slate-200 hover:border-teal-300'
+                                              : 'border-slate-200 hover:border-[#1D5297]/60'
+                                          } ${
+                                            canDragThisTrip
+                                              ? 'cursor-grab active:cursor-grabbing'
+                                              : ''
                                           }`}
                                         >
+                                          {/* Dynamic Drag-Over Swap / Lock Banner */}
+                                          {isDropHoverOccupied && (
+                                            <div
+                                              className={`-mx-1 -mt-1 px-2 py-1 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 text-center ${
+                                                hasCompletedInTrip
+                                                  ? 'bg-rose-600 text-white'
+                                                  : 'bg-[#1D5297] text-white'
+                                              }`}
+                                            >
+                                              <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                                              <span className="truncate">
+                                                {hasCompletedInTrip
+                                                  ? 'ล็อกอยู่ · งานนี้ส่งสำเร็จแล้ว'
+                                                  : `สลับตำแหน่งกับ #${ord.orderNumber}`}
+                                              </span>
+                                            </div>
+                                          )}
+
                                           {/* Top: Slot Index + Status */}
                                           <div className="space-y-1.5 min-w-0">
                                             <div className="flex items-center justify-between gap-1.5">
                                               <span
-                                                className={`text-[11px] font-bold truncate ${
+                                                className={`inline-flex items-center gap-1 text-[11px] font-bold truncate ${
                                                   slot.isOverflow
                                                     ? 'text-rose-700'
                                                     : 'text-slate-500'
                                                 }`}
                                               >
-                                                {slot.isOverflow
-                                                  ? `เกินโควต้า #${slot.slotIndex}`
-                                                  : `ช่องที่ ${slot.slotIndex}`}
+                                                {canDragThisTrip && (
+                                                  <GripVertical
+                                                    className="w-3 h-3 text-slate-400 shrink-0"
+                                                    aria-hidden="true"
+                                                  />
+                                                )}
+                                                <span className="truncate">
+                                                  {slot.isOverflow
+                                                    ? `เกินโควต้า #${slot.slotIndex}`
+                                                    : `ช่องที่ ${slot.slotIndex}`}
+                                                </span>
                                               </span>
                                               <span
                                                 className={`px-1.5 py-0.5 rounded-md border text-[10px] font-bold whitespace-nowrap shrink-0 ${statusStyle}`}
@@ -9865,13 +10346,41 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                     if (!slot.vehicle) return null;
                                     const isQuickPickerOpen =
                                       activeQuickAssignSlotKey === slot.slotKey;
+                                    const isVacantDropHover =
+                                      Boolean(salesDragItem) &&
+                                      salesDragOverSlotKey === slot.slotKey;
 
                                     return (
                                       <div
                                         key={slot.slotKey}
-                                        className={`rounded-xl border border-dashed p-3 flex flex-col justify-between gap-2.5 min-h-[218px] transition-colors tabular-nums ${
-                                          isQuickPickerOpen
+                                        onDragOver={(e) => {
+                                          if (!salesDragItem) return;
+                                          e.preventDefault();
+                                          e.dataTransfer.dropEffect = 'move';
+                                          if (salesDragOverSlotKey !== slot.slotKey) {
+                                            setSalesDragOverSlotKey(slot.slotKey);
+                                          }
+                                        }}
+                                        onDragLeave={(e) => {
+                                          if (
+                                            !e.currentTarget.contains(
+                                              e.relatedTarget as Node | null
+                                            ) &&
+                                            salesDragOverSlotKey === slot.slotKey
+                                          ) {
+                                            setSalesDragOverSlotKey(null);
+                                          }
+                                        }}
+                                        onDrop={(e) =>
+                                          handleDropOnSalesSlot(e, group.roundName, slot)
+                                        }
+                                        className={`rounded-xl border-2 border-dashed p-3 flex flex-col justify-between gap-2.5 min-h-[218px] transition-all tabular-nums ${
+                                          isVacantDropHover
+                                            ? 'border-[#12376A] bg-blue-50/75 ring-2 ring-[#1D5297]/30 scale-[1.01]'
+                                            : isQuickPickerOpen
                                             ? 'border-[#0F766E] bg-teal-50/50 ring-1 ring-teal-200'
+                                            : salesDragItem
+                                            ? 'border-teal-400/70 bg-teal-50/20'
                                             : 'border-slate-300 bg-slate-50/50 hover:border-teal-300 hover:bg-teal-50/20'
                                         }`}
                                       >
@@ -9879,13 +10388,27 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                           <span className="text-[11px] font-bold text-slate-600">
                                             ช่องที่ {slot.slotIndex}
                                           </span>
-                                          <span className="px-1.5 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-teal-700">
-                                            ว่าง (0/1 งาน)
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded-md border text-[10px] font-semibold ${
+                                              isVacantDropHover
+                                                ? 'bg-[#12376A] text-white border-[#12376A]'
+                                                : 'bg-white border-slate-200 text-teal-700'
+                                            }`}
+                                          >
+                                            {isVacantDropHover
+                                              ? 'ปล่อยเพื่อวางงาน'
+                                              : 'ว่าง (0/1 งาน)'}
                                           </span>
                                         </div>
 
                                         <div className="flex flex-col items-center text-center gap-1 py-2">
-                                          <div className="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-400 flex items-center justify-center">
+                                          <div
+                                            className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors ${
+                                              isVacantDropHover
+                                                ? 'bg-[#12376A] border-[#12376A] text-white'
+                                                : 'bg-white border-slate-200 text-slate-400'
+                                            }`}
+                                          >
                                             <Truck className="w-4 h-4" />
                                           </div>
                                           <div className="text-xs font-bold text-slate-800 truncate max-w-full">
@@ -9904,7 +10427,11 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                         </div>
 
                                         <div>
-                                          {waitingPool.length > 0 ? (
+                                          {isVacantDropHover && salesDragItem ? (
+                                            <div className="h-8 px-2 rounded-lg bg-[#12376A] text-white text-[11px] font-bold flex items-center justify-center truncate">
+                                              วาง #{salesDragItem.orderNumber} ลง{group.roundName}
+                                            </div>
+                                          ) : waitingPool.length > 0 ? (
                                             <button
                                               type="button"
                                               disabled={isMatchingUnassigned || isSavingToSheets}
@@ -9933,7 +10460,9 @@ export const OnlineLogisticsPlanTab: React.FC<OnlineLogisticsPlanTabProps> = ({
                                             </button>
                                           ) : (
                                             <div className="h-8 rounded-lg bg-slate-100/70 text-[11px] text-slate-400 font-medium flex items-center justify-center">
-                                              ช่องว่างพร้อมรับงาน
+                                              {salesDragItem
+                                                ? 'ลากมาวางที่นี่เพื่อย้ายรถ'
+                                                : 'ช่องว่างพร้อมรับงาน'}
                                             </div>
                                           )}
                                         </div>

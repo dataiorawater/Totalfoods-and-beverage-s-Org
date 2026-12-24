@@ -560,10 +560,11 @@ export interface OnlineOpsFetchOptions {
   bypassCache?: boolean;
 }
 
-const DEFAULT_DELIVERY_PLAN_DAYS_BACK = 45;
-const DEFAULT_POD_DAYS_BACK = 45;
-const DEFAULT_EXPENSE_LOG_DAYS_BACK = 60;
-const ONLINE_OPS_MEM_CACHE_TTL_MS = 25_000;
+const DEFAULT_DELIVERY_PLAN_DAYS_BACK = 14;
+const DEFAULT_POD_DAYS_BACK = 14;
+const DEFAULT_EXPENSE_LOG_DAYS_BACK = 14;
+const ONLINE_OPS_MEM_CACHE_TTL_MS = 5 * 60_000; // 5 minutes (Realtime handles live row deltas)
+const ADDRESS_PINS_MEM_CACHE_TTL_MS = 30 * 60_000; // 30 minutes (address pins rarely change)
 
 interface OnlineOpsMemCacheEntry<T> {
   ts: number;
@@ -607,12 +608,13 @@ function resolveCutoffIso(options: OnlineOpsFetchOptions | undefined, defaultDay
 async function runCachedOnlineOpsRead<T>(
   cacheKey: string,
   bypassCache: boolean,
-  fetcher: () => Promise<T>
+  fetcher: () => Promise<T>,
+  ttlMs: number = ONLINE_OPS_MEM_CACHE_TTL_MS
 ): Promise<T> {
   const now = Date.now();
   const existing = onlineOpsMemCache.get(cacheKey);
   if (!bypassCache && existing) {
-    if (existing.data !== undefined && now - existing.ts < ONLINE_OPS_MEM_CACHE_TTL_MS) {
+    if (existing.data !== undefined && now - existing.ts < ttlMs) {
       return existing.data as T;
     }
     if (existing.inFlight) {
@@ -701,17 +703,22 @@ export async function fetchAllDeliveryPlansFromSupabase(
  * Fetches `sales_delivery_plan` + ONLY piggyback sales rows from `online_delivery_plan` (skipping 95%+ Shopee/TikTok/Lazada rows).
  */
 export async function fetchPiggybackSalesDeliveryPlanFromSupabase(
-  options?: { bypassCache?: boolean }
+  options?: OnlineOpsFetchOptions
 ): Promise<OnlineOrderRawRow[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
 
+  const cutoffIso = resolveCutoffIso(options, DEFAULT_DELIVERY_PLAN_DAYS_BACK);
+  const cacheKey = `piggyback_sales_plan::${cutoffIso ?? 'ALL'}`;
+
   return runCachedOnlineOpsRead(
-    'piggyback_sales_plan::ALL',
+    cacheKey,
     Boolean(options?.bypassCache),
     async () => {
       const fetchSalesPlanAll = fetchDeliveryPlanFromSupabase('SalesDeliveryPlan', {
-        includeAllHistory: true,
+        daysBack: options?.daysBack,
+        sinceDate: options?.sinceDate,
+        includeAllHistory: options?.includeAllHistory,
         bypassCache: options?.bypassCache,
       }).catch(() => []);
 
@@ -720,7 +727,7 @@ export async function fetchPiggybackSalesDeliveryPlanFromSupabase(
         const pageSize = 1000;
         let offset = 0;
         while (true) {
-          const { data, error } = await supabase
+          let query = supabase
             .from('online_delivery_plan')
             .select('*')
             .or(
@@ -728,6 +735,12 @@ export async function fetchPiggybackSalesDeliveryPlanFromSupabase(
             )
             .order('id', { ascending: true })
             .range(offset, offset + pageSize - 1);
+
+          if (cutoffIso) {
+            query = query.gte('plan_date', cutoffIso);
+          }
+
+          const { data, error } = await query;
 
           if (error) {
             throw new Error(error.message || 'ไม่สามารถดึงออเดอร์เซลล์ฝากส่งจาก Supabase ได้');
@@ -1272,7 +1285,8 @@ export async function fetchOnlineAddressPinsFromSupabase(
       }
 
       return allRows;
-    }
+    },
+    ADDRESS_PINS_MEM_CACHE_TTL_MS
   );
 }
 

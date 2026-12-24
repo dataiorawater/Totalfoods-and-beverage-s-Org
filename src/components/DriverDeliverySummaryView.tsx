@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -165,6 +165,8 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
   const [adminDriverFilter, setAdminDriverFilter] = useState<string>('__all__');
   const [copiedFlag, setCopiedFlag] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [isFullHistoryLoaded, setIsFullHistoryLoaded] = useState<boolean>(false);
+  const isFullHistoryLoadedRef = useRef<boolean>(false);
 
   const driverIdentity = useMemo(() => {
     const nameTok = normalizeMatchToken(currentUser.name);
@@ -216,24 +218,34 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
   );
 
   const loadData = useCallback(
-    async (silent = false) => {
+    async (silent = false, includeAllHistory = false) => {
       const useSupabase = await isSupabaseOnlineOpsPrimaryActive();
       if (!onlineOpsSpreadsheetId && !useSupabase) {
         setLoadError('ยังไม่ได้เชื่อมต่อฐานข้อมูลจัดส่งออนไลน์ กรุณาติดต่อผู้ดูแลระบบ');
         return;
       }
+      const shouldLoadAll = includeAllHistory || isFullHistoryLoadedRef.current;
+      const fetchOpts = {
+        includeAllHistory: shouldLoadAll,
+        bypassCache: !silent || includeAllHistory,
+      };
       if (!silent) setIsLoading(true);
       setLoadError(null);
       try {
         const [planRows, remotePodsResult, remoteTax] = await Promise.all([
-          fetchAllDeliveryPlansFromSheet(onlineOpsSpreadsheetId),
-          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId, { throwOnError: true }).catch(
-            () => null
-          ),
+          fetchAllDeliveryPlansFromSheet(onlineOpsSpreadsheetId, fetchOpts),
+          fetchOnlineDeliveryPodsFromSheet(onlineOpsSpreadsheetId, {
+            ...fetchOpts,
+            throwOnError: true,
+          }).catch(() => null),
           fetchOnlineTaxInvoicesFromSheet(onlineOpsSpreadsheetId).catch(() => []),
         ]);
 
         setAllPlanRows(planRows);
+        if (includeAllHistory) {
+          isFullHistoryLoadedRef.current = true;
+          setIsFullHistoryLoaded(true);
+        }
 
         const mergedPods = mergeOnlineDeliveryPods(
           remotePodsResult ?? [],
@@ -787,6 +799,20 @@ export const DriverDeliverySummaryView: React.FC<DriverDeliverySummaryViewProps>
                   อัปเดตล่าสุด {lastRefreshedAt}
                   {canViewAllDrivers ? ' · เลือกดูสรุปรายสายรถได้' : ''}
                 </p>
+              )}
+              {!isFullHistoryLoaded && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                  <span>แสดงข้อมูล 14 วันล่าสุด (โหมดประหยัดโควต้า)</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadData(false, true)}
+                    disabled={isLoading}
+                    className="inline-flex items-center gap-1 rounded-md bg-[#1D5297] hover:bg-[#12376A] disabled:opacity-50 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                  >
+                    <Clock className="w-3 h-3" />
+                    <span>{isLoading ? 'กำลังโหลด...' : 'โหลดประวัติทั้งหมด'}</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>

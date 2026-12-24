@@ -1143,21 +1143,59 @@ export async function saveWaterPaperPricePerSheetToSupabase(price: number): Prom
  * 6. DAILY STOCK COUNTS (`public.daily_stock_counts`)
  * ========================================================================== */
 
-export async function fetchDailyStockCountsFromSupabase(): Promise<DailyStockCountRecord[]> {
+export const DEFAULT_STORE_HISTORY_DAYS = 14;
+
+export interface StoreFetchOptions {
+  daysBack?: number;
+  includeAllHistory?: boolean;
+}
+
+function resolveStoreCutoffYmd(
+  options?: StoreFetchOptions,
+  defaultDays = DEFAULT_STORE_HISTORY_DAYS
+): string | null {
+  if (options?.includeAllHistory) return null;
+  const days =
+    typeof options?.daysBack === 'number' && Number.isFinite(options.daysBack) && options.daysBack > 0
+      ? Math.floor(options.daysBack)
+      : defaultDays;
+  const dt = new Date(Date.now() - days * 86_400_000 + 7 * 60 * 60 * 1000);
+  return dt.toISOString().slice(0, 10);
+}
+
+function sanitizeCoreUrlForDb(value?: string | null): string {
+  const str = String(value || '').trim();
+  if (!str) return '';
+  if (str.toLowerCase().startsWith('data:') && str.length > 4096) {
+    return '';
+  }
+  return str;
+}
+
+export async function fetchDailyStockCountsFromSupabase(
+  options?: StoreFetchOptions
+): Promise<DailyStockCountRecord[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
 
+  const cutoffYmd = resolveStoreCutoffYmd(options, DEFAULT_STORE_HISTORY_DAYS);
   const collected: DailyStockCountRecord[] = [];
   const pageSize = 1000;
   let offset = 0;
 
   while (offset < 20000) {
-    const { data, error } = await supabase
+    let query = supabase
       .from('daily_stock_counts')
-      .select('*')
+      .select('id,count_date,product_id,sku,product_name,category,unit,system_stock,counted_qty,diff_qty,breakdown_text,note,counted_by,counted_at')
       .order('count_date', { ascending: false })
       .order('product_name', { ascending: true })
       .range(offset, offset + pageSize - 1);
+
+    if (cutoffYmd) {
+      query = query.gte('count_date', cutoffYmd);
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       throw new Error(error.message || 'ไม่สามารถดึงข้อมูลนับสต๊อกประจำวันจาก Supabase ได้');
@@ -1275,7 +1313,7 @@ function toWarehouseSaleRow(rec: WarehouseSaleRecord): Record<string, any> {
     discount: Number(rec.discount) || 0,
     net_amount: Number(rec.netAmount) || 0,
     payment_method: String(rec.paymentMethod || ''),
-    slip_photo_url: String(rec.slipPhotoUrl || ''),
+    slip_photo_url: sanitizeCoreUrlForDb(rec.slipPhotoUrl),
     note: String(rec.note || ''),
     recorded_by: String(rec.recordedBy || ''),
     recorded_by_id: String(rec.recordedById || ''),
@@ -1283,21 +1321,30 @@ function toWarehouseSaleRow(rec: WarehouseSaleRecord): Record<string, any> {
   };
 }
 
-export async function fetchWarehouseSalesFromSupabase(): Promise<WarehouseSaleRecord[]> {
+export async function fetchWarehouseSalesFromSupabase(
+  options?: StoreFetchOptions
+): Promise<WarehouseSaleRecord[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
 
+  const cutoffYmd = resolveStoreCutoffYmd(options, DEFAULT_STORE_HISTORY_DAYS);
   const collected: WarehouseSaleRecord[] = [];
   const pageSize = 1000;
   let offset = 0;
 
   while (offset < 20000) {
-    const { data, error } = await supabase
+    let query = supabase
       .from('warehouse_sales')
-      .select('*')
+      .select('id,bill_number,sale_date,sold_at,customer_name,customer_phone,items,total_qty,subtotal,discount,net_amount,payment_method,slip_photo_url,note,recorded_by,recorded_by_id,updated_at')
       .order('sale_date', { ascending: false })
       .order('sold_at', { ascending: false })
       .range(offset, offset + pageSize - 1);
+
+    if (cutoffYmd) {
+      query = query.gte('sale_date', cutoffYmd);
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       throw new Error(error.message || 'ไม่สามารถดึงข้อมูลขายหน้าโกดังจาก Supabase ได้');
@@ -1430,21 +1477,30 @@ function toWaterPaperPurchaseRow(rec: WaterPaperPurchaseRecord): Record<string, 
   };
 }
 
-export async function fetchWaterPaperPurchasesFromSupabase(): Promise<WaterPaperPurchaseRecord[]> {
+export async function fetchWaterPaperPurchasesFromSupabase(
+  options?: StoreFetchOptions
+): Promise<WaterPaperPurchaseRecord[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
 
+  const cutoffYmd = resolveStoreCutoffYmd(options, DEFAULT_STORE_HISTORY_DAYS);
   const collected: WaterPaperPurchaseRecord[] = [];
   const pageSize = 1000;
   let offset = 0;
 
   while (offset < 20000) {
-    const { data, error } = await supabase
+    let query = supabase
       .from('water_paper_purchases')
-      .select('*')
+      .select('id,purchase_date,vehicle_id,plate_number,seller_name,bank_name,bank_account_number,sheet_count,price_per_sheet,total_amount,note,recorded_by,recorded_by_id,created_at,updated_at')
       .order('purchase_date', { ascending: false })
       .order('created_at', { ascending: false })
       .range(offset, offset + pageSize - 1);
+
+    if (cutoffYmd) {
+      query = query.gte('purchase_date', cutoffYmd);
+    }
+
+    const { data, error } = await query;
 
     if (error) {
       throw new Error(error.message || 'ไม่สามารถดึงข้อมูลรับซื้อกระดาษห่อน้ำจาก Supabase ได้');

@@ -139,6 +139,16 @@ export function extractSalesPreferredTimeSlot(
     detectedTimeLabel = `เวลา ${hh}:${mm} น.`;
   }
 
+  // 0. Explicit normal/unassigned-round tag (when dispatcher drags an order back to "รอระบุรอบ / ตามรอบปกติ")
+  if (String(ord.assignedRoute || '').trim() === SALES_NORMAL_ROUND_BUCKET) {
+    return {
+      bucket: SALES_NORMAL_ROUND_BUCKET,
+      suggestedRound: null,
+      timeSlotLabel: detectedTimeLabel || 'ตามรอบปกติ (รอระบุรอบ)',
+      kind: 'normal',
+    };
+  }
+
   // 1. Explicit round already assigned on route (e.g. moved/returned from a specific round)
   const fromRoute = resolveSalesDeliveryRound(ord.assignedRoute);
   if (fromRoute) {

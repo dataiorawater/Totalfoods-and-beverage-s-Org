@@ -35,6 +35,7 @@ import {
   Radio,
   Briefcase,
   ArrowLeftRight,
+  ArrowUpDown,
   Building2,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, RoleDefinition } from '../types';
@@ -67,6 +68,7 @@ export type NavTabId =
   | 'driver_map'
   | 'driver_summary'
   | 'driver_expenses'
+  | 'store_inventory'
   | 'store_daily_stock'
   | 'store_warehouse_sales'
   | 'store_paper_purchase'
@@ -560,6 +562,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     ];
 
     const allStoreItems: NavItemConfig[] = [
+      {
+        key: 'store_inventory',
+        sidebarId: 'sidebar-tab-store-inventory',
+        tab: 'store_inventory',
+        icon: ArrowUpDown,
+        title: 'รับเข้า–จ่ายออก & สต๊อค (Inbound / Outbound)',
+        label: 'รับเข้า–จ่ายออก',
+      },
       {
         key: 'store_daily_stock',
         sidebarId: 'sidebar-tab-store-daily-stock',

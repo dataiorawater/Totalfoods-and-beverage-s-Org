@@ -241,10 +241,13 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
 
   // Delete Modal state
   const [deletingRecord, setDeletingRecord] = useState<WaterPaperPurchaseRecord | null>(null);
+  const [isFullHistoryLoaded, setIsFullHistoryLoaded] = useState<boolean>(false);
+  const isFullHistoryLoadedRef = useRef<boolean>(false);
 
-  // Load purchases, price setting, and vehicles (if needed)
+  // Load purchases, price setting, and vehicles (defaults to 14 days for Free-Tier efficiency)
   const loadData = useCallback(
-    async (forceRefresh = false) => {
+    async (forceRefresh = false, includeAllHistory = false) => {
+      const shouldLoadAll = includeAllHistory || isFullHistoryLoadedRef.current;
       if (forceRefresh) setIsRefreshing(true);
       else setIsLoading(true);
       setLoadError(null);
@@ -256,7 +259,9 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
 
         const [fetchedRecords, fetchedPrice, fetchedVehicles] = await Promise.all([
           coreSpreadsheetId
-            ? fetchWaterPaperPurchasesFromSheet(coreSpreadsheetId)
+            ? fetchWaterPaperPurchasesFromSheet(coreSpreadsheetId, {
+                includeAllHistory: shouldLoadAll,
+              })
             : Promise.resolve(null),
           coreSpreadsheetId
             ? fetchWaterPaperPricePerSheetFromSheet(coreSpreadsheetId)
@@ -290,10 +295,14 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
           recordsRef.current = sorted;
           setRecords(sorted);
           saveLocalWaterPaperPurchases(sorted);
-          if (forceRefresh) {
+          if (includeAllHistory) {
+            isFullHistoryLoadedRef.current = true;
+            setIsFullHistoryLoaded(true);
+          }
+          if (forceRefresh || includeAllHistory) {
             onShowToast?.(
               'success',
-              'อัปเดตข้อมูลสำเร็จ',
+              includeAllHistory ? 'โหลดประวัติทั้งหมดสำเร็จ' : 'อัปเดตข้อมูลสำเร็จ',
               `โหลดรายการรับซื้อกระดาษรองน้ำทั้งหมด ${sorted.length.toLocaleString('th-TH')} รายการแล้ว`
             );
           }
@@ -782,6 +791,20 @@ export const WaterPaperPurchaseView: React.FC<WaterPaperPurchaseViewProps> = ({
                 ราคามาตรฐาน ฿{formatMoney(defaultPricePerSheet)}/แผ่น
               </span>
               </p>
+              {!isFullHistoryLoaded && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                  <span>แสดงข้อมูล 14 วันล่าสุด (โหมดประหยัดโควต้า)</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadData(true, true)}
+                    disabled={isRefreshing || isLoading}
+                    className="inline-flex items-center gap-1 rounded-md bg-[#1D5297] hover:bg-[#12376A] disabled:opacity-50 px-2 py-0.5 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshing ? 'กำลังโหลด...' : 'โหลดประวัติทั้งหมด'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
