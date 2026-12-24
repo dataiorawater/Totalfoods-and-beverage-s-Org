@@ -2289,7 +2289,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
               <div
                 className={
                   isRightRailOpen
-                    ? 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] 2xl:grid-cols-[minmax(0,1fr)_370px] gap-4 items-stretch xl:min-h-[520px]'
+                    ? 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_240px] 2xl:grid-cols-[minmax(0,1fr)_260px] gap-3 items-stretch xl:min-h-[520px]'
                     : 'space-y-4'
                 }
               >
@@ -2436,7 +2436,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                 </div>
 
                 {/* Slot Grid Body */}
-                <div className="p-3 sm:p-4">
+                <div className={isRightRailOpen ? 'p-2.5 sm:p-3' : 'p-3 sm:p-4'}>
                   {!group.isNormalBucket &&
                   group.dailyVehicleQuota === 0 &&
                   totalBookedOrAssigned === 0 ? (
@@ -2445,10 +2445,8 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                     </div>
                   ) : (
                     <div
-                      className={`grid gap-2.5 ${
-                        isRightRailOpen
-                          ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4'
-                          : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5'
+                      className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 ${
+                        isRightRailOpen ? 'gap-2' : 'gap-2.5'
                       }`}
                     >
                       {/* 1. Booked / Waiting Order Cards */}
@@ -2539,7 +2537,9 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                               if (!canAcceptDropOnCard || !targetRoundForBatch) return;
                               handleDropOnBookedOrderCard(e, ord, targetRoundForBatch);
                             }}
-                            className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition-all text-xs ${
+                            className={`rounded-xl border flex flex-col justify-between transition-all text-xs ${
+                              isRightRailOpen ? 'p-2.5 gap-2' : 'p-3 gap-2.5'
+                            } ${
                               isDraggingThisCard
                                 ? 'opacity-45 scale-[0.98] border-[#1D5297] bg-blue-50/35'
                                 : isDropHoverCard
@@ -3048,7 +3048,7 @@ export const UnassignedStagingQueueView: React.FC<UnassignedStagingQueueViewProp
                       className="fixed inset-0 bg-slate-900/35"
                       onClick={() => toggleRightRail(false)}
                     />
-                    <div className="relative z-10 w-[92vw] max-w-[380px] h-full p-2.5 flex flex-col">
+                    <div className="relative z-10 w-[86vw] max-w-[300px] h-full p-2.5 flex flex-col">
                       <div className="flex-1 min-h-0 flex flex-col [&>aside]:flex-1 [&>aside]:max-h-full">
                         {pendingSidebarNode}
                       </div>

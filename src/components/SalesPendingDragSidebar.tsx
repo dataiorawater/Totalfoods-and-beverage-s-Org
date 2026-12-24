@@ -119,24 +119,24 @@ export const SalesPendingDragSidebar: React.FC<SalesPendingDragSidebarProps> = (
       }`}
     >
       {/* 1. Compact Header */}
-      <div className="px-3 py-2.5 bg-[#F8FAFC] border-b border-slate-200 space-y-2 shrink-0">
-        <div className="flex items-start justify-between gap-2">
+      <div className="px-2.5 py-2 bg-[#F8FAFC] border-b border-slate-200 space-y-1.5 shrink-0">
+        <div className="flex items-start justify-between gap-1.5">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <div className="w-5 h-5 rounded-md bg-[#C98A2E] text-white flex items-center justify-center shrink-0">
                 <Inbox className="w-3 h-3" />
               </div>
-              <h3 className="text-xs font-bold text-slate-900 truncate">
+              <h3 className="text-[11.5px] font-bold text-slate-900 whitespace-nowrap truncate">
                 งานรอระบุรอบทั้งหมด
               </h3>
             </div>
-            <p className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+            <p className="text-[10.5px] text-slate-500 mt-0.5 leading-tight">
               <strong className="font-mono text-slate-800">{pendingRoundOrders.length}</strong>{' '}
               รายการ ·{' '}
               <strong className="font-mono text-[#12376A]">
                 {totalPendingPacks.toLocaleString()}
               </strong>{' '}
-              แพค · ลากวางจองรอบ 1–4 ได้ทันที
+              แพค
             </p>
           </div>
           <button
@@ -144,30 +144,30 @@ export const SalesPendingDragSidebar: React.FC<SalesPendingDragSidebarProps> = (
             onClick={onClose}
             title="พับปิดแถบขวา"
             aria-label="พับปิดแถบขวา"
-            className="h-7 w-7 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+            className="h-6 w-6 rounded-md bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
           >
-            <PanelRightClose className="w-4 h-4" />
+            <PanelRightClose className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* Search Input */}
         <div className="relative">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="ค้นหาเลขออเดอร์, ชื่อร้าน, สินค้า, บิล..."
-            className="w-full h-7.5 pl-8 pr-7 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-[#1D5297] focus:ring-1 focus:ring-[#1D5297]/20"
+            placeholder="ค้นหาออเดอร์, ชื่อร้าน, บิล..."
+            className="w-full h-7 pl-7 pr-6 text-[11px] bg-white border border-slate-200 rounded-lg text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-[#1D5297] focus:ring-1 focus:ring-[#1D5297]/20"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
               aria-label="ล้างคำค้นหา"
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
             </button>
           )}
         </div>
@@ -216,7 +216,7 @@ export const SalesPendingDragSidebar: React.FC<SalesPendingDragSidebarProps> = (
       )}
 
       {/* 3. Scrollable Ultra-Compact Pending Cards List (No Customer Address) */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1.5">
+      <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
         {sortedFilteredEntries.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-8 text-center space-y-2">
             <div className="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-400 flex items-center justify-center mx-auto">
@@ -324,7 +324,7 @@ export const SalesPendingDragSidebar: React.FC<SalesPendingDragSidebarProps> = (
                 </div>
 
                 {/* Row 2 & 3: Customer Name + Product Summary (No Customer Address) */}
-                <div className="mt-0.5 pl-4 space-y-0.5 min-w-0 leading-tight">
+                <div className="mt-0.5 pl-3.5 space-y-0.5 min-w-0 leading-tight">
                   <div className="text-[11px] font-semibold text-slate-900 truncate">
                     {ord.recipientName || '-'}
                   </div>
@@ -338,14 +338,14 @@ export const SalesPendingDragSidebar: React.FC<SalesPendingDragSidebarProps> = (
 
                 {/* Row 4: Bill/Tax Badges + Quick Actions on One Line */}
                 <div
-                  className="mt-1 pt-1 border-t border-slate-100 flex items-center justify-between gap-1 pl-4"
+                  className="mt-1 pt-1 border-t border-slate-100 flex items-center justify-between gap-1 pl-3.5"
                   onMouseDown={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-center gap-1 min-w-0 overflow-hidden">
                     {ord.billNumber ? (
                       <span
                         title={`หมายเลขบิล: ${ord.billNumber}`}
-                        className="px-1 py-0.25 rounded bg-teal-50 border border-teal-200 font-mono text-[9px] font-bold text-teal-800 truncate max-w-[82px]"
+                        className="px-1 py-0.25 rounded bg-teal-50 border border-teal-200 font-mono text-[9px] font-bold text-teal-800 truncate max-w-[68px]"
                       >
                         บิล: {ord.billNumber}
                       </span>
@@ -397,8 +397,8 @@ export const SalesPendingDragSidebar: React.FC<SalesPendingDragSidebarProps> = (
       </div>
 
       {/* 4. Compact Micro-Hint Footer */}
-      <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-200 text-[10px] text-slate-500 text-center shrink-0">
-        ลากลงช่องว่างเพื่อจองรอบ · ลากทับการ์ดเพื่อสลับ/แทนที่ · ลากกลับแถบนี้เพื่อคืนคิว
+      <div className="px-2 py-1.5 bg-slate-50 border-t border-slate-200 text-[9.5px] leading-snug text-slate-500 text-center shrink-0">
+        ลากลงช่องว่างเพื่อจอง · ทับการ์ดเพื่อสลับ · คืนแถบนี้เพื่อถอด
       </div>
     </aside>
   );
