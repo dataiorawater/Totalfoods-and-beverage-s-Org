@@ -41,6 +41,7 @@ import {
   resolveWriteWarehouseId,
   saveWarehouseScopePreference,
   setActiveAllowedWarehouseIds,
+  subscribeWarehousesRealtime,
 } from './services/warehouseService';
 import { WarehouseHeaderSwitcher } from './components/WarehouseHeaderSwitcher';
 import {
@@ -1630,11 +1631,39 @@ export default function App() {
     ]);
     setWarehouses(whRes.warehouses);
     setStockTransfers(trfRes.transfers);
+    // Re-hydrate staff warehouse assignments once cloud map is loaded
+    setStaffList((prev) => {
+      let changed = false;
+      const next = prev.map((u) => {
+        const resolvedWh = resolveUserWarehouseWithFallback(u);
+        if (resolvedWh !== normalizeWarehouseId(u.warehouseId)) {
+          changed = true;
+          return { ...u, warehouseId: resolvedWh };
+        }
+        return u;
+      });
+      return changed ? next : prev;
+    });
   }, []);
 
   useEffect(() => {
     if (!isLoggedIn) return;
     void refreshWarehousesAndTransfers();
+    const unsubscribeRealtime = subscribeWarehousesRealtime((nextWarehouses) => {
+      setWarehouses(nextWarehouses);
+    });
+    let lastVisRefresh = Date.now();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastVisRefresh > 60_000) {
+        lastVisRefresh = Date.now();
+        void refreshWarehousesAndTransfers();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      unsubscribeRealtime();
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [isLoggedIn, refreshWarehousesAndTransfers]);
 
   // Full-system warehouse-scoped collections (existing data without warehouseId defaults to WH-MAIN)

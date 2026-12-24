@@ -19,6 +19,7 @@ import {
   loadLocalWarehouses,
   normalizeWarehouseId,
   saveUserWarehouseAssignment,
+  syncUserWarehouseAssignmentToCloud,
 } from '../services/warehouseService';
 import { computeAuditDiff, logAuditEvent } from '../services/auditLogger';
 import {
@@ -690,6 +691,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     }
 
     onUpdateStaffList(updatedList);
+    void syncUserWarehouseAssignmentToCloud(cleanEmail, userToSave.id, userToSave.warehouseId);
     setIsUserFormOpen(false);
     setEditingUser(null);
 

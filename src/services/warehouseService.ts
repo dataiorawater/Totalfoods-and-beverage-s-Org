@@ -16,6 +16,8 @@ export const ALL_WAREHOUSES_SCOPE = 'all';
 const WAREHOUSES_STORAGE_KEY = 'iora_warehouses_v1';
 const STOCK_TRANSFERS_STORAGE_KEY = 'iora_stock_transfers_v1';
 const ACTIVE_WAREHOUSE_STORAGE_KEY = 'iora_active_warehouse_scope_v1';
+export const SYSTEM_CONFIG_WAREHOUSES_KEY = 'warehouses_registry_json';
+export const SYSTEM_CONFIG_USER_WH_MAP_KEY = 'user_warehouse_assignments_json';
 
 export const DEFAULT_MAIN_WAREHOUSE: WarehouseRecord = {
   id: DEFAULT_WAREHOUSE_ID,
@@ -322,6 +324,23 @@ export function loadUserWarehouseAssignments(): Record<string, string> {
   }
 }
 
+export function saveUserWarehouseAssignmentsMap(map: Record<string, string>): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(map || {})) {
+    const cleanKey = String(k || '').trim().toLowerCase();
+    const cleanVal = String(v || '').trim();
+    if (cleanKey && cleanVal) {
+      clean[cleanKey] = normalizeWarehouseId(cleanVal);
+    }
+  }
+  try {
+    localStorage.setItem(USER_WAREHOUSE_MAP_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore storage errors
+  }
+  return clean;
+}
+
 export function saveUserWarehouseAssignment(emailOrId: string, warehouseId?: string): void {
   const key = String(emailOrId || '').trim().toLowerCase();
   if (!key) return;
@@ -334,13 +353,86 @@ export function saveUserWarehouseAssignment(emailOrId: string, warehouseId?: str
   }
 }
 
-export function resolveUserWarehouseWithFallback(user: StaffUser): string {
-  if (user.warehouseId && user.warehouseId.trim()) {
-    return normalizeWarehouseId(user.warehouseId);
+export async function fetchUserWarehouseAssignmentsFromSupabase(): Promise<Record<string, string>> {
+  const local = loadUserWarehouseAssignments();
+  if (!isSupabaseConfigured) return local;
+  const sb = getSupabaseClient();
+  if (!sb) return local;
+
+  try {
+    const { data, error } = await sb
+      .from('system_config')
+      .select('config_value')
+      .eq('config_key', SYSTEM_CONFIG_USER_WH_MAP_KEY)
+      .maybeSingle();
+
+    if (error || !data?.config_value) return local;
+    const parsed = JSON.parse(String(data.config_value));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return local;
+
+    const merged: Record<string, string> = { ...local };
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const cleanKey = String(k || '').trim().toLowerCase();
+      const cleanVal = String(v || '').trim();
+      if (cleanKey && cleanVal) {
+        merged[cleanKey] = normalizeWarehouseId(cleanVal);
+      }
+    }
+    return saveUserWarehouseAssignmentsMap(merged);
+  } catch {
+    return local;
   }
+}
+
+export async function syncUserWarehouseAssignmentToCloud(
+  email?: string,
+  userId?: string,
+  warehouseId?: string
+): Promise<boolean> {
+  const normalizedWh = normalizeWarehouseId(warehouseId);
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanId = String(userId || '').trim().toLowerCase();
+  if (cleanEmail) saveUserWarehouseAssignment(cleanEmail, normalizedWh);
+  if (cleanId) saveUserWarehouseAssignment(cleanId, normalizedWh);
+
+  if (!isSupabaseConfigured) return false;
+  const sb = getSupabaseClient();
+  if (!sb) return false;
+
+  try {
+    const currentCloud = await fetchUserWarehouseAssignmentsFromSupabase();
+    const nextMap: Record<string, string> = { ...currentCloud };
+    if (cleanEmail) nextMap[cleanEmail] = normalizedWh;
+    if (cleanId) nextMap[cleanId] = normalizedWh;
+    saveUserWarehouseAssignmentsMap(nextMap);
+
+    const { error } = await sb.from('system_config').upsert(
+      {
+        config_key: SYSTEM_CONFIG_USER_WH_MAP_KEY,
+        config_value: JSON.stringify(nextMap),
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'config_key' }
+    );
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveUserWarehouseWithFallback(user: StaffUser): string {
   const map = loadUserWarehouseAssignments();
   const byEmail = user.email ? map[user.email.trim().toLowerCase()] : undefined;
   const byId = user.id ? map[user.id.trim().toLowerCase()] : undefined;
+  if (user.warehouseId && user.warehouseId.trim()) {
+    const explicit = normalizeWarehouseId(user.warehouseId);
+    // If user.warehouseId defaulted to WH-MAIN while shared cloud map has a specific non-main branch, prefer the cloud map
+    if (explicit === DEFAULT_WAREHOUSE_ID) {
+      const mapped = byEmail || byId;
+      if (mapped && mapped !== DEFAULT_WAREHOUSE_ID) return normalizeWarehouseId(mapped);
+    }
+    return explicit;
+  }
   return normalizeWarehouseId(byEmail || byId || DEFAULT_WAREHOUSE_ID);
 }
 
@@ -386,8 +478,123 @@ function isMissingRelationError(err: unknown): boolean {
 }
 
 // ============================================================================
-// Supabase Sync (Graceful Fallback when tables are not yet migrated)
+// Supabase Sync (Dual-Layer: public.warehouses + public.system_config fallback)
+// Guarantees instant cross-device sync even before optional SQL migration runs
 // ============================================================================
+
+function mergeWarehouseLists(
+  baseList: WarehouseRecord[],
+  incomingList: WarehouseRecord[]
+): WarehouseRecord[] {
+  const map = new Map<string, WarehouseRecord>();
+  const put = (item: WarehouseRecord) => {
+    if (!item || !item.id) return;
+    const id = normalizeWarehouseId(item.id);
+    const normalized: WarehouseRecord = {
+      ...item,
+      id,
+      code: (item.code || id).trim().toUpperCase(),
+      name: (item.name || id).trim(),
+      shortName: (item.shortName || item.name || id).trim(),
+      colorTone: item.colorTone || (id === DEFAULT_WAREHOUSE_ID ? 'navy' : 'blue'),
+      isMain: id === DEFAULT_WAREHOUSE_ID ? true : Boolean(item.isMain),
+      status: item.status === 'inactive' && id !== DEFAULT_WAREHOUSE_ID ? 'inactive' : 'active',
+      createdAt: item.createdAt || '2026-01-01T00:00:00.000Z',
+      updatedAt: item.updatedAt || item.createdAt || '2026-01-01T00:00:00.000Z',
+    };
+    const existing = map.get(id);
+    if (!existing) {
+      map.set(id, normalized);
+      return;
+    }
+    if (String(normalized.updatedAt) >= String(existing.updatedAt)) {
+      map.set(id, normalized);
+    }
+  };
+  for (const item of baseList) put(item);
+  for (const item of incomingList) put(item);
+  return ensureMainWarehousePresent(Array.from(map.values()));
+}
+
+async function fetchWarehousesFromSystemConfig(): Promise<WarehouseRecord[] | null> {
+  if (!isSupabaseConfigured) return null;
+  const sb = getSupabaseClient();
+  if (!sb) return null;
+  try {
+    const { data, error } = await sb
+      .from('system_config')
+      .select('config_value')
+      .eq('config_key', SYSTEM_CONFIG_WAREHOUSES_KEY)
+      .maybeSingle();
+
+    if (error || !data?.config_value) return null;
+    const parsed = JSON.parse(String(data.config_value));
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    return ensureMainWarehousePresent(parsed as WarehouseRecord[]);
+  } catch {
+    return null;
+  }
+}
+
+async function saveWarehousesToSystemConfig(list: WarehouseRecord[]): Promise<boolean> {
+  if (!isSupabaseConfigured) return false;
+  const sb = getSupabaseClient();
+  if (!sb) return false;
+  try {
+    const normalized = ensureMainWarehousePresent(list);
+    const { error } = await sb.from('system_config').upsert(
+      {
+        config_key: SYSTEM_CONFIG_WAREHOUSES_KEY,
+        config_value: JSON.stringify(normalized),
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'config_key' }
+    );
+    if (error) {
+      console.warn('[WarehouseService] saveWarehousesToSystemConfig error:', error.message);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('[WarehouseService] saveWarehousesToSystemConfig exception:', err);
+    return false;
+  }
+}
+
+async function upsertWarehouseRowsToSupabaseTable(
+  records: WarehouseRecord[]
+): Promise<{ ok: boolean; needsMigration?: boolean }> {
+  if (!isSupabaseConfigured || records.length === 0) return { ok: false };
+  const sb = getSupabaseClient();
+  if (!sb) return { ok: false };
+  try {
+    const payload = records.map((prepared) => ({
+      id: prepared.id,
+      code: prepared.code,
+      name: prepared.name,
+      short_name: prepared.shortName,
+      address: prepared.address || null,
+      phone: prepared.phone || null,
+      manager_name: prepared.managerName || null,
+      lat: typeof prepared.lat === 'number' ? prepared.lat : null,
+      lng: typeof prepared.lng === 'number' ? prepared.lng : null,
+      color_tone: prepared.colorTone,
+      is_main: Boolean(prepared.isMain),
+      status: prepared.status,
+      notes: prepared.notes || null,
+      created_at: prepared.createdAt,
+      updated_at: prepared.updatedAt,
+    }));
+    const { error } = await sb.from('warehouses').upsert(payload, { onConflict: 'id' });
+    if (!error) return { ok: true };
+    if (isMissingRelationError(error)) return { ok: false, needsMigration: true };
+    console.warn('[WarehouseService] upsertWarehouseRows error:', error.message);
+    return { ok: false };
+  } catch (err) {
+    console.warn('[WarehouseService] upsertWarehouseRows exception:', err);
+    return { ok: false };
+  }
+}
 
 export async function fetchWarehousesFromSupabase(): Promise<{
   warehouses: WarehouseRecord[];
@@ -401,49 +608,160 @@ export async function fetchWarehousesFromSupabase(): Promise<{
   const sb = getSupabaseClient();
   if (!sb) return { warehouses: local, syncedFromCloud: false };
 
-  try {
-    const { data, error } = await sb
-      .from('warehouses')
-      .select('*')
-      .order('is_main', { ascending: false })
-      .order('code', { ascending: true });
+  let tableRows: WarehouseRecord[] = [];
+  let tableAvailable = false;
+  let needsMigration = false;
 
-    if (error) {
-      if (isMissingRelationError(error)) {
-        return { warehouses: local, syncedFromCloud: false, needsMigration: true };
+  const [tableOutcome, configWarehouses] = await Promise.all([
+    (async () => {
+      try {
+        const { data, error } = await sb
+          .from('warehouses')
+          .select('*')
+          .order('is_main', { ascending: false })
+          .order('code', { ascending: true });
+
+        if (error) {
+          if (isMissingRelationError(error)) {
+            return { rows: [] as WarehouseRecord[], available: false, missing: true };
+          }
+          console.warn('[WarehouseService] fetchWarehouses error:', error.message);
+          return { rows: [] as WarehouseRecord[], available: false, missing: false };
+        }
+
+        const mapped: WarehouseRecord[] = (data || []).map((row: Record<string, unknown>) => ({
+          id: normalizeWarehouseId(String(row.id || '')),
+          code: String(row.code || row.id || '').trim().toUpperCase(),
+          name: String(row.name || row.id || '').trim(),
+          shortName: String(row.short_name || row.name || row.id || '').trim(),
+          address: row.address ? String(row.address) : undefined,
+          phone: row.phone ? String(row.phone) : undefined,
+          managerName: row.manager_name ? String(row.manager_name) : undefined,
+          lat: typeof row.lat === 'number' && Number.isFinite(row.lat) ? row.lat : undefined,
+          lng: typeof row.lng === 'number' && Number.isFinite(row.lng) ? row.lng : undefined,
+          colorTone: (row.color_tone as WarehouseColorTone) || 'navy',
+          isMain: Boolean(row.is_main) || String(row.id) === DEFAULT_WAREHOUSE_ID,
+          status: (row.status as WarehouseStatus) === 'inactive' ? 'inactive' : 'active',
+          notes: row.notes ? String(row.notes) : undefined,
+          createdAt: String(row.created_at || new Date().toISOString()),
+          updatedAt: String(row.updated_at || new Date().toISOString()),
+        }));
+        return { rows: mapped, available: true, missing: false };
+      } catch (err) {
+        console.warn('[WarehouseService] fetchWarehouses exception:', err);
+        return { rows: [] as WarehouseRecord[], available: false, missing: false };
       }
-      console.warn('[WarehouseService] fetchWarehouses error:', error.message);
-      return { warehouses: local, syncedFromCloud: false };
-    }
+    })(),
+    fetchWarehousesFromSystemConfig(),
+    fetchUserWarehouseAssignmentsFromSupabase(),
+  ]);
 
-    if (!data || data.length === 0) {
-      return { warehouses: local, syncedFromCloud: true };
-    }
+  tableRows = tableOutcome.rows;
+  tableAvailable = tableOutcome.available;
+  needsMigration = tableOutcome.missing;
 
-    const mapped: WarehouseRecord[] = data.map((row: Record<string, unknown>) => ({
-      id: normalizeWarehouseId(String(row.id || '')),
-      code: String(row.code || row.id || '').trim().toUpperCase(),
-      name: String(row.name || row.id || '').trim(),
-      shortName: String(row.short_name || row.name || row.id || '').trim(),
-      address: row.address ? String(row.address) : undefined,
-      phone: row.phone ? String(row.phone) : undefined,
-      managerName: row.manager_name ? String(row.manager_name) : undefined,
-      lat: typeof row.lat === 'number' && Number.isFinite(row.lat) ? row.lat : undefined,
-      lng: typeof row.lng === 'number' && Number.isFinite(row.lng) ? row.lng : undefined,
-      colorTone: (row.color_tone as WarehouseColorTone) || 'navy',
-      isMain: Boolean(row.is_main) || String(row.id) === DEFAULT_WAREHOUSE_ID,
-      status: (row.status as WarehouseStatus) === 'inactive' ? 'inactive' : 'active',
-      notes: row.notes ? String(row.notes) : undefined,
-      createdAt: String(row.created_at || new Date().toISOString()),
-      updatedAt: String(row.updated_at || new Date().toISOString()),
-    }));
+  const hasCloudData = tableRows.length > 0 || (configWarehouses && configWarehouses.length > 0);
+  const cloudMerged = hasCloudData
+    ? mergeWarehouseLists(configWarehouses || [], tableRows)
+    : [];
 
-    const merged = saveLocalWarehouses(mapped);
-    return { warehouses: merged, syncedFromCloud: true };
-  } catch (err) {
-    console.warn('[WarehouseService] fetchWarehouses exception:', err);
-    return { warehouses: local, syncedFromCloud: false };
+  // Merge local + cloud so any warehouse previously saved only in localStorage is preserved and auto-backfilled to cloud
+  const finalMerged = mergeWarehouseLists(local, cloudMerged);
+
+  const cloudIdSet = new Set(cloudMerged.map((w) => w.id));
+  const localHasUnsyncedBranch = local.some(
+    (w) =>
+      !cloudIdSet.has(w.id) ||
+      (w.id !== DEFAULT_WAREHOUSE_ID &&
+        cloudMerged.some((cw) => cw.id === w.id && String(w.updatedAt) > String(cw.updatedAt)))
+  );
+  const configNeedsBackfill =
+    !configWarehouses ||
+    finalMerged.some((w) => !configWarehouses.some((cw) => cw.id === w.id));
+
+  let pushedToCloud = false;
+  if (localHasUnsyncedBranch || (tableRows.length > 1 && configNeedsBackfill)) {
+    const [cfgOk, tblRes] = await Promise.all([
+      saveWarehousesToSystemConfig(finalMerged),
+      tableAvailable ? upsertWarehouseRowsToSupabaseTable(finalMerged) : Promise.resolve({ ok: false }),
+    ]);
+    pushedToCloud = cfgOk || tblRes.ok;
   }
+
+  const saved = saveLocalWarehouses(finalMerged);
+  return {
+    warehouses: saved,
+    syncedFromCloud: Boolean(hasCloudData || pushedToCloud),
+    needsMigration,
+  };
+}
+
+export async function syncAllLocalWarehousesToCloud(): Promise<{
+  warehouses: WarehouseRecord[];
+  syncedToCloud: boolean;
+}> {
+  const local = loadLocalWarehouses();
+  const fetched = await fetchWarehousesFromSupabase();
+  const merged = mergeWarehouseLists(local, fetched.warehouses);
+  const [cfgOk, tblRes] = await Promise.all([
+    saveWarehousesToSystemConfig(merged),
+    upsertWarehouseRowsToSupabaseTable(merged),
+  ]);
+  const saved = saveLocalWarehouses(merged);
+  return {
+    warehouses: saved,
+    syncedToCloud: cfgOk || tblRes.ok || fetched.syncedFromCloud,
+  };
+}
+
+export function subscribeWarehousesRealtime(
+  onWarehousesUpdated: (list: WarehouseRecord[]) => void
+): () => void {
+  if (!isSupabaseConfigured) return () => {};
+  const sb = getSupabaseClient();
+  if (!sb) return () => {};
+
+  let disposed = false;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const triggerSync = () => {
+    if (disposed) return;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      if (disposed) return;
+      void fetchWarehousesFromSupabase().then((res) => {
+        if (!disposed) onWarehousesUpdated(res.warehouses);
+      });
+    }, 350);
+  };
+
+  const channel = sb
+    .channel(`warehouses_sync_${Date.now()}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'warehouses' },
+      () => triggerSync()
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'system_config',
+        filter: `config_key=eq.${SYSTEM_CONFIG_WAREHOUSES_KEY}`,
+      },
+      () => triggerSync()
+    )
+    .subscribe();
+
+  return () => {
+    disposed = true;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    try {
+      void sb.removeChannel(channel);
+    } catch {
+      // ignore cleanup error
+    }
+  };
 }
 
 export async function upsertWarehouseRecord(
@@ -475,38 +793,11 @@ export async function upsertWarehouseRecord(
 
   let syncedToCloud = false;
   if (isSupabaseConfigured) {
-    const sb = getSupabaseClient();
-    if (sb) {
-      try {
-        const { error } = await sb.from('warehouses').upsert(
-          {
-            id: prepared.id,
-            code: prepared.code,
-            name: prepared.name,
-            short_name: prepared.shortName,
-            address: prepared.address || null,
-            phone: prepared.phone || null,
-            manager_name: prepared.managerName || null,
-            lat: typeof prepared.lat === 'number' ? prepared.lat : null,
-            lng: typeof prepared.lng === 'number' ? prepared.lng : null,
-            color_tone: prepared.colorTone,
-            is_main: Boolean(prepared.isMain),
-            status: prepared.status,
-            notes: prepared.notes || null,
-            created_at: prepared.createdAt,
-            updated_at: prepared.updatedAt,
-          },
-          { onConflict: 'id' }
-        );
-        if (!error) {
-          syncedToCloud = true;
-        } else if (!isMissingRelationError(error)) {
-          console.warn('[WarehouseService] upsertWarehouse error:', error.message);
-        }
-      } catch (err) {
-        console.warn('[WarehouseService] upsertWarehouse exception:', err);
-      }
-    }
+    const [tableRes, sysConfigOk] = await Promise.all([
+      upsertWarehouseRowsToSupabaseTable([prepared]),
+      saveWarehousesToSystemConfig(savedLocal),
+    ]);
+    syncedToCloud = tableRes.ok || sysConfigOk;
   }
 
   logAuditEvent({
@@ -1244,8 +1535,20 @@ CREATE TABLE IF NOT EXISTS public.warehouse_min_stock_rules (
 CREATE INDEX IF NOT EXISTS idx_wh_min_stock_wh
   ON public.warehouse_min_stock_rules (warehouse_id);
 
+ALTER TABLE public.warehouses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.stock_transfers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.warehouse_stock_movements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.warehouse_min_stock_rules ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "warehouses_all_access" ON public.warehouses;
+CREATE POLICY "warehouses_all_access"
+  ON public.warehouses
+  FOR ALL USING (true) WITH CHECK (char_length(trim(id)) >= 1);
+
+DROP POLICY IF EXISTS "stock_transfers_all_access" ON public.stock_transfers;
+CREATE POLICY "stock_transfers_all_access"
+  ON public.stock_transfers
+  FOR ALL USING (true) WITH CHECK (char_length(trim(id)) >= 1);
 
 DROP POLICY IF EXISTS "wh_movements_all_access" ON public.warehouse_stock_movements;
 CREATE POLICY "wh_movements_all_access"
@@ -1256,5 +1559,33 @@ DROP POLICY IF EXISTS "wh_min_stock_all_access" ON public.warehouse_min_stock_ru
 CREATE POLICY "wh_min_stock_all_access"
   ON public.warehouse_min_stock_rules
   FOR ALL USING (true) WITH CHECK (char_length(trim(id)) >= 1);
+
+-- 5. เปิดสิทธิ์ SELECT/UPDATE คอลัมน์ warehouse_id บน public.staff_users (สำหรับฐานข้อมูลที่มี column-level grant)
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'staff_users' AND column_name = 'warehouse_id'
+  ) THEN
+    EXECUTE 'GRANT SELECT (warehouse_id), UPDATE (warehouse_id) ON public.staff_users TO anon, authenticated';
+  END IF;
+END $$;
+
+-- 6. เปิด Realtime สำหรับตาราง warehouses และ stock_transfers
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'warehouses'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.warehouses;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'stock_transfers'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.stock_transfers;
+  END IF;
+END $$;
 `;
 

@@ -35,6 +35,7 @@ import {
   WAREHOUSE_COLOR_OPTIONS,
   getWarehouseColorOption,
   normalizeWarehouseId,
+  syncAllLocalWarehousesToCloud,
   upsertWarehouseRecord,
 } from '../services/warehouseService';
 
@@ -253,7 +254,7 @@ export const WarehouseManagementView: React.FC<WarehouseManagementViewProps> = (
       onShowToast(
         'success',
         isNew ? 'เพิ่มคลังสินค้าใหม่สำเร็จ' : 'บันทึกข้อมูลคลังสินค้าสำเร็จ',
-        `${record.name} (${record.code})${syncedToCloud ? '' : ' · บันทึกในเครื่องแล้ว'}`
+        `${record.name} (${record.code})${syncedToCloud ? ' · ซิงค์ขึ้นคลาวด์ให้ทุกคนแล้ว' : ' · บันทึกในเครื่องแล้ว (รอซิงค์คลาวด์)'}`
       );
     } catch (err) {
       onShowToast(
@@ -267,11 +268,19 @@ export const WarehouseManagementView: React.FC<WarehouseManagementViewProps> = (
   };
 
   const handleRefresh = async () => {
-    if (!onRefreshWarehouses) return;
     setIsRefreshing(true);
     try {
-      await onRefreshWarehouses();
-      onShowToast('info', 'อัปเดตข้อมูลคลังสินค้าแล้ว');
+      const syncRes = await syncAllLocalWarehousesToCloud();
+      onUpdateWarehouses(syncRes.warehouses);
+      if (onRefreshWarehouses) {
+        await onRefreshWarehouses();
+      }
+      onShowToast(
+        syncRes.syncedToCloud ? 'success' : 'info',
+        syncRes.syncedToCloud
+          ? `ซิงค์ข้อมูลคลังสินค้า ${syncRes.warehouses.length} คลังขึ้นคลาวด์แล้ว`
+          : 'อัปเดตข้อมูลคลังสินค้าแล้ว'
+      );
     } finally {
       setIsRefreshing(false);
     }

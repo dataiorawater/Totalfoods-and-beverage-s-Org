@@ -24,9 +24,11 @@ import {
 } from '../utils/dailySession';
 import { toSafeDateYmd, toSafeIso } from '../utils/supabaseHelpers';
 import {
+  fetchUserWarehouseAssignmentsFromSupabase,
   normalizeWarehouseId,
   resolveUserWarehouseWithFallback,
   saveUserWarehouseAssignment,
+  syncUserWarehouseAssignmentToCloud,
 } from './warehouseService';
 
 export type CoreTableKey =
@@ -481,6 +483,9 @@ export async function fetchUsersFromSupabase(): Promise<StaffUser[]> {
   }
   const users = (data || []).map((row: any) => mapRowToStaffUser(row));
 
+  // Hydrate shared cloud user->warehouse assignment map (works even before staff_users.warehouse_id grant)
+  await fetchUserWarehouseAssignmentsFromSupabase();
+
   // Best-effort hydration of warehouse_id column (safe if SQL migration hasn't run yet)
   try {
     const whRes = await supabase.from('staff_users').select('id,email,warehouse_id');
@@ -498,12 +503,15 @@ export async function fetchUsersFromSupabase(): Promise<StaffUser[]> {
           whById.get(u.id) || whByEmail.get(String(u.email || '').trim().toLowerCase());
         return {
           ...u,
-          warehouseId: cloudWh || resolveUserWarehouseWithFallback(u),
+          warehouseId:
+            cloudWh && cloudWh !== 'WH-MAIN'
+              ? cloudWh
+              : resolveUserWarehouseWithFallback({ ...u, warehouseId: cloudWh || u.warehouseId }),
         };
       });
     }
   } catch {
-    // Column not migrated yet — fallback cleanly to local assignment map or WH-MAIN
+    // Column not migrated yet — fallback cleanly to shared cloud/local assignment map or WH-MAIN
   }
 
   return users.map((u) => ({
@@ -572,15 +580,14 @@ export async function upsertUserToSupabase(user: StaffUser): Promise<StaffUser |
   saveUserWarehouseAssignment(cleanEmail, assignedWarehouseId);
   if (user.id) saveUserWarehouseAssignment(user.id, assignedWarehouseId);
 
-  // Best-effort persist warehouse_id column on staff_users (safe if column not yet migrated)
-  try {
-    await supabase
+  // Persist to shared system_config map (works immediately across all devices) + staff_users.warehouse_id column
+  await Promise.allSettled([
+    syncUserWarehouseAssignmentToCloud(cleanEmail, user.id, assignedWarehouseId),
+    supabase
       .from('staff_users')
       .update({ warehouse_id: assignedWarehouseId })
-      .ilike('email', cleanEmail);
-  } catch {
-    // Ignore if warehouse_id column has not been migrated yet
-  }
+      .ilike('email', cleanEmail),
+  ]);
 
   if (data && typeof data === 'object') {
     const mapped = mapRowToStaffUser(data as Record<string, any>);
