@@ -73,6 +73,7 @@ export type NavTabId =
   | 'store_warehouse_sales'
   | 'store_paper_purchase'
   | 'store_transfers'
+  | 'cashvan'
   | 'deposits'
   | 'hired_vehicles'
   | 'partner_trip_fees'
@@ -610,6 +611,17 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       },
     ];
 
+    const allCashvanItems: NavItemConfig[] = [
+      {
+        key: 'cashvan',
+        sidebarId: 'sidebar-tab-cashvan',
+        tab: 'cashvan',
+        icon: Truck,
+        title: 'หน่วยรถขายเงินสด (เบิกขึ้นรถ · ขายหน้ารถ · โปรโมชั่น · คืนคลัง)',
+        label: 'หน่วยรถขายเงินสด',
+      },
+    ];
+
     const allLoungeItems: NavItemConfig[] = [
       {
         key: 'chat_lounge',
@@ -628,6 +640,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     };
 
     const salesItems = allSalesItems.filter(isItemPermitted);
+    const cashvanItems = allCashvanItems.filter(isItemPermitted);
     const logisticsItems = allLogisticsItems.filter(isItemPermitted);
     const financeItems = allFinanceItems.filter(isItemPermitted);
     const onlineItems = allOnlineItems.filter(isItemPermitted);
@@ -648,6 +661,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
     };
 
     pushGroup('sales', 'เมนูงานขาย', salesItems);
+    pushGroup('cashvan', 'หน่วยรถขายเงินสด', cashvanItems);
     pushGroup('logistics', 'เมนูโลจิสติกส์', logisticsItems);
     pushGroup('finance', 'เมนูการเงิน-ค่าใช้จ่าย', financeItems);
     pushGroup('store', 'เมนูสโตร์', storeItems);

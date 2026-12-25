@@ -346,6 +346,7 @@ const WaterPaperPurchaseView = lazyWithRetry(() => import('./components/WaterPap
 const WarehouseManagementView = lazyWithRetry(() => import('./components/WarehouseManagementView').then((m) => ({ default: m.WarehouseManagementView })), 'WarehouseManagementView');
 const StockTransferView = lazyWithRetry(() => import('./components/StockTransferView').then((m) => ({ default: m.StockTransferView })), 'StockTransferView');
 const WarehouseInboundOutboundView = lazyWithRetry(() => import('./components/WarehouseInboundOutboundView').then((m) => ({ default: m.WarehouseInboundOutboundView })), 'WarehouseInboundOutboundView');
+const CashvanManagementView = lazyWithRetry(() => import('./components/CashvanManagementView').then((m) => ({ default: m.CashvanManagementView })), 'CashvanManagementView');
 const AuditLogView = lazyWithRetry(() => import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView })), 'AuditLogView');
 const ChatLoungeView = lazyWithRetry(() => import('./components/ChatLoungeView').then((m) => ({ default: m.ChatLoungeView })), 'ChatLoungeView');
 const LocationTrackingView = lazyWithRetry(() => import('./components/LocationTrackingView').then((m) => ({ default: m.LocationTrackingView })), 'LocationTrackingView');
@@ -472,6 +473,7 @@ function getTabRequiredLazyDomains(tab: string): LazyLogisticsDomain[] {
     case 'company_trip_fees':
     case 'store_inventory':
     case 'store_transfers':
+    case 'cashvan':
     case 'warehouses':
     case 'water_paper_purchases':
       return ['fleet'];
@@ -520,6 +522,7 @@ type AppTab =
   | 'store_warehouse_sales'
   | 'store_paper_purchase'
   | 'store_transfers'
+  | 'cashvan'
   | 'deposits'
   | 'hired_vehicles'
   | 'partner_trip_fees'
@@ -564,6 +567,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'store_warehouse_sales',
   'store_paper_purchase',
   'store_transfers',
+  'cashvan',
   'deposits',
   'hired_vehicles',
   'partner_trip_fees',
@@ -7420,6 +7424,7 @@ export default function App() {
             store_warehouse_sales: 'ขายหน้าโกดัง',
             store_paper_purchase: 'กระดาษรองน้ำ',
             store_transfers: 'โอนย้ายระหว่างคลัง',
+            cashvan: 'หน่วยรถขายเงินสด (Cashvan)',
             fleet_vehicles: 'จัดการรถขนส่ง',
             deposits: 'เงินประกันรถร่วม',
             hired_vehicles: 'ค่าจ้างรถร่วม',
@@ -8038,6 +8043,25 @@ export default function App() {
               canCreate={hasPermission(currentUser, 'store_transfers:create', roleList)}
               canReceive={hasPermission(currentUser, 'store_transfers:receive', roleList)}
               onRefreshTransfers={refreshWarehousesAndTransfers}
+              onShowToast={showToast}
+            />
+          ) : activeTab === 'cashvan' ? (
+            <CashvanManagementView
+              currentUser={currentUser}
+              products={products}
+              customers={warehouseCustomers}
+              fleetVehicles={warehouseFleetVehicles}
+              routes={warehouseRoutes}
+              staffList={staffList}
+              warehouses={accessibleWarehouses}
+              activeWarehouseScope={activeWarehouseScope}
+              writeWarehouseId={activeWriteWarehouseId}
+              canLoad={hasPermission(currentUser, 'cashvan:load', roleList)}
+              canApproveStock={hasPermission(currentUser, 'cashvan:approve_stock', roleList)}
+              canSell={hasPermission(currentUser, 'cashvan:sell', roleList)}
+              canManagePromos={hasPermission(currentUser, 'cashvan:promo_manage', roleList)}
+              canCloseDay={hasPermission(currentUser, 'cashvan:close_day', roleList)}
+              canApproveSettlement={hasPermission(currentUser, 'cashvan:approve_settlement', roleList)}
               onShowToast={showToast}
             />
           ) : activeTab === 'customer_receivables' ? (

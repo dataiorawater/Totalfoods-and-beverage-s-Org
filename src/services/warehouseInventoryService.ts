@@ -152,6 +152,10 @@ export function getSourceTypeLabel(sourceType: WarehouseMovementSourceType): str
       return 'โอนระหว่างคลัง';
     case 'daily_stock_adjust':
       return 'ปรับเทียบยอดนับ';
+    case 'cashvan_load':
+      return 'เบิกขึ้นรถ Cashvan';
+    case 'cashvan_return':
+      return 'คืนคลังจาก Cashvan';
     default:
       return 'บันทึกเอง';
   }

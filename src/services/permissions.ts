@@ -27,7 +27,7 @@ export interface PermissionRowDef {
 }
 
 export interface PermissionModuleDef {
-  id: 'sales' | 'logistics' | 'finance' | 'store' | 'online' | 'driver' | 'lounge' | 'system';
+  id: 'sales' | 'cashvan' | 'logistics' | 'finance' | 'store' | 'online' | 'driver' | 'lounge' | 'system';
   title: string;
   description: string;
   rows: PermissionRowDef[];
@@ -481,8 +481,30 @@ export const PERMISSION_MODULES: PermissionModuleDef[] = [
     ],
   },
   {
+    id: 'cashvan',
+    title: '8. เมนูหน่วยรถขายเงินสด (Cashvan)',
+    description: 'เบิกสินค้าขึ้นรถเชื่อมสต็อกคลัง ขายหน้ารถ เซ็ตโปรโมชั่น คืนคลังแยกของดี-ชำรุด-ยกยอด และกระทบยอดปิดรอบ',
+    rows: [
+      {
+        id: 'cashvan_ops',
+        label: 'หน่วยรถขายเงินสด (Cashvan)',
+        description: 'ควบคุมสิทธิ์เบิกสินค้า อนุมัติรับ-จ่ายสโตร์ ขายหน้ารถ จัดเซ็ตโปรโมชั่น ปิดรอบคืนคลัง และตรวจรับยอดเงิน',
+        viewKey: 'cashvan:view',
+        actions: [
+          { key: 'cashvan:view', label: 'เข้าดูภาพรวมและรายงานหน่วยรถขายเงินสด', shortLabel: 'ดู/รายงาน' },
+          { key: 'cashvan:load', label: 'เปิดรอบวิ่งและขอเบิกสินค้าขึ้นรถ', shortLabel: 'เบิกขึ้นรถ', tone: 'accent' },
+          { key: 'cashvan:approve_stock', label: 'สโตร์ตรวจนับและอนุมัติรับ-จ่ายสต็อกรถ', shortLabel: 'สโตร์อนุมัติ', tone: 'accent' },
+          { key: 'cashvan:sell', label: 'ขายหน้ารถ ออกใบเสร็จ และยกเลิกบิล', shortLabel: 'ขายหน้ารถ', tone: 'accent' },
+          { key: 'cashvan:promo_manage', label: 'สร้าง แก้ไข และเปิด-ปิดเซ็ตโปรโมชั่น', shortLabel: 'จัดโปรโมชั่น', tone: 'accent' },
+          { key: 'cashvan:close_day', label: 'ส่งยอดคืนคลัง (ดี/ชำรุด/ยกยอด) และส่งยอดเงินปิดรอบ', shortLabel: 'ปิดรอบคืนคลัง' },
+          { key: 'cashvan:approve_settlement', label: 'หัวหน้า/บัญชียืนยันรับเงินและปิดรอบสมบูรณ์', shortLabel: 'อนุมัติยอดเงิน', tone: 'accent' },
+        ],
+      },
+    ],
+  },
+  {
     id: 'system',
-    title: '8. เมนูการจัดการ (System & Management)',
+    title: '9. เมนูการจัดการ (System & Management)',
     description: 'สิทธิ์ผู้ใช้งาน สายการเข้าเยี่ยม ส่งออกรายงาน ประวัติการใช้งาน และตั้งค่าระบบ',
     rows: [
       {
@@ -643,6 +665,10 @@ const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
   'expenses:edit',
   'online_delivery:view',
   'online_customer_cases:view',
+  'cashvan:view',
+  'cashvan:load',
+  'cashvan:sell',
+  'cashvan:close_day',
   'chat_lounge:view',
   'chat_lounge:voice',
   'chat_lounge:request_music',
@@ -699,6 +725,13 @@ const DEFAULT_SUPERVISOR_PERMISSIONS: PermissionKey[] = [
   'store_transfers:view',
   'store_transfers:create',
   'store_transfers:receive',
+  'cashvan:view',
+  'cashvan:load',
+  'cashvan:approve_stock',
+  'cashvan:sell',
+  'cashvan:promo_manage',
+  'cashvan:close_day',
+  'cashvan:approve_settlement',
   'users:manage',
   'routes:manage',
   'location_tracking:view',
@@ -838,6 +871,10 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'driver_map:view',
       'driver_summary:view',
       'driver_expenses:view',
+      'cashvan:view',
+      'cashvan:load',
+      'cashvan:sell',
+      'cashvan:close_day',
       'chat_lounge:view',
       'chat_lounge:voice',
       'chat_lounge:request_music',
@@ -893,6 +930,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_transfers:view',
       'store_transfers:create',
       'store_transfers:receive',
+      'cashvan:view',
+      'cashvan:approve_stock',
       'chat_lounge:view',
       'chat_lounge:voice',
       'chat_lounge:request_music',
@@ -935,6 +974,8 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_warehouse_sales:view',
       'store_paper_purchase:view',
       'store_transfers:view',
+      'cashvan:view',
+      'cashvan:approve_settlement',
       'export:run',
       'audit_log:view',
       'chat_lounge:view',
@@ -977,6 +1018,7 @@ export const DEFAULT_ROLES: RoleDefinition[] = [
       'store_warehouse_sales:view',
       'store_paper_purchase:view',
       'store_transfers:view',
+      'cashvan:view',
       'export:run',
       'chat_lounge:view',
       'chat_lounge:voice',
@@ -1534,6 +1576,45 @@ function migrateLegacyRolePermissions(
       next.has('store_transfers:view')
     ) {
       next.add('store_inventory:view');
+    }
+  }
+
+  // Roles saved before Cashvan module was introduced inherit sensible defaults cleanly
+  const hasExplicitCashvanKeys = permissions.some((p) => p.startsWith('cashvan:'));
+  if (!hasExplicitCashvanKeys) {
+    if (
+      cleanRoleId === 'admin' ||
+      cleanRoleId === 'manager' ||
+      cleanRoleId === 'supervisor' ||
+      cleanRoleId === 'supervisor_preorder' ||
+      cleanRoleId === 'supervisor_motorcycle'
+    ) {
+      next.add('cashvan:view');
+      next.add('cashvan:load');
+      next.add('cashvan:approve_stock');
+      next.add('cashvan:sell');
+      next.add('cashvan:promo_manage');
+      next.add('cashvan:close_day');
+      next.add('cashvan:approve_settlement');
+    } else if (cleanRoleId === 'store') {
+      next.add('cashvan:view');
+      next.add('cashvan:approve_stock');
+    } else if (cleanRoleId === 'accounting') {
+      next.add('cashvan:view');
+      next.add('cashvan:approve_settlement');
+    } else if (
+      cleanRoleId === 'sales' ||
+      cleanRoleId === 'sales_preorder' ||
+      cleanRoleId === 'sales_motorcycle' ||
+      cleanRoleId === 'driver' ||
+      next.has('orders:create')
+    ) {
+      next.add('cashvan:view');
+      next.add('cashvan:load');
+      next.add('cashvan:sell');
+      next.add('cashvan:close_day');
+    } else if (cleanRoleId === 'viewer') {
+      next.add('cashvan:view');
     }
   }
 
@@ -2144,6 +2225,7 @@ export type AppNavTabId =
   | 'store_warehouse_sales'
   | 'store_paper_purchase'
   | 'store_transfers'
+  | 'cashvan'
   | 'deposits'
   | 'hired_vehicles'
   | 'partner_trip_fees'
@@ -2184,6 +2266,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   store_warehouse_sales: 'store_warehouse_sales:view',
   store_paper_purchase: 'store_paper_purchase:view',
   store_transfers: 'store_transfers:view',
+  cashvan: 'cashvan:view',
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
@@ -2349,6 +2432,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'store_warehouse_sales',
   'store_paper_purchase',
   'store_transfers',
+  'cashvan',
   'orders',
   'sales_billing',
   'customer_receivables',

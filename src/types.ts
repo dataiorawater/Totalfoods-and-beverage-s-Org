@@ -319,7 +319,15 @@ export type PermissionKey =
   | 'chat_lounge:request_music'
   | 'chat_lounge:control_music'
   | 'chat_lounge:moderate'
-  // 8. เมนูการจัดการ (System & Management)
+  // 8. เมนูหน่วยรถขายเงินสด (Cashvan)
+  | 'cashvan:view'
+  | 'cashvan:load'
+  | 'cashvan:approve_stock'
+  | 'cashvan:sell'
+  | 'cashvan:promo_manage'
+  | 'cashvan:close_day'
+  | 'cashvan:approve_settlement'
+  // 9. เมนูการจัดการ (System & Management)
   | 'users:manage'
   | 'warehouses:manage'
   | 'warehouses:switch_all'
@@ -1555,7 +1563,9 @@ export type WarehouseMovementSourceType =
   | 'sales_order'
   | 'counter_sale'
   | 'stock_transfer'
-  | 'daily_stock_adjust';
+  | 'daily_stock_adjust'
+  | 'cashvan_load'
+  | 'cashvan_return';
 
 export type WarehouseMovementStatus = 'posted' | 'voided';
 
@@ -1679,5 +1689,297 @@ export interface WarehouseStockCardEntry {
   note?: string;
   createdBy: string;
 }
+
+// ============================================================================
+// Cashvan (หน่วยรถขายเงินสด) Domain Models
+// ============================================================================
+
+export type CashvanTripStatus =
+  | 'draft'
+  | 'pending_load'
+  | 'active'
+  | 'pending_return'
+  | 'pending_settlement'
+  | 'closed';
+
+export type CashvanLoadStatus = 'pending' | 'approved' | 'rejected';
+
+export type CashvanPromotionType =
+  | 'bundle'
+  | 'buy_x_get_y'
+  | 'tiered_price'
+  | 'bill_discount';
+
+export type CashvanPaymentMethod = 'cash' | 'transfer';
+
+export interface CashvanStockItem {
+  productId?: string;
+  sku?: string;
+  productName: string;
+  unit: string;
+  qty: number;
+  unitPrice?: number;
+}
+
+export interface CashvanPromotionBundleComponent {
+  productId?: string;
+  sku?: string;
+  productName: string;
+  unit: string;
+  qty: number;
+  regularUnitPrice: number;
+}
+
+export interface CashvanTierRule {
+  minQty: number;
+  unitPrice: number;
+}
+
+export interface CashvanPromotion {
+  id: string;
+  code: string;
+  name: string;
+  description?: string;
+  type: CashvanPromotionType;
+  isActive: boolean;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  warehouseIds: string[]; // [] = ทุกคลัง
+  routeIds: string[]; // [] = ทุกสายรถ
+  maxPerBill?: number; // จำกัดสิทธิ์ต่อบิล (0 หรือ undefined = ไม่จำกัด)
+  // 1) bundle: จัดเซ็ตคละสินค้าในราคาเหมาพิเศษ
+  bundleItems?: CashvanPromotionBundleComponent[];
+  bundlePrice?: number;
+  // 2) buy_x_get_y: ซื้อครบ X แถมฟรี Y
+  buyProductId?: string;
+  buyProductName?: string;
+  buyUnit?: string;
+  buyQty?: number;
+  freeProductId?: string;
+  freeProductName?: string;
+  freeUnit?: string;
+  freeQty?: number;
+  // 3) tiered_price: ราคาขั้นบันไดตามจำนวนซื้อ
+  tierProductId?: string;
+  tierProductName?: string;
+  tierUnit?: string;
+  tiers?: CashvanTierRule[];
+  // 4) bill_discount: ส่วนลดท้ายบิลเป็นบาทหรือเปอร์เซ็นต์
+  minBillAmount?: number;
+  discountMode?: 'amount' | 'percent';
+  discountValue?: number;
+  maxDiscountAmount?: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CashvanLoadRequestItem {
+  productId?: string;
+  sku?: string;
+  productName: string;
+  unit: string;
+  requestedQty: number;
+  approvedQty: number;
+  unitPrice?: number;
+  note?: string;
+}
+
+export interface CashvanLoadRequest {
+  id: string;
+  documentNumber: string; // CVL-YYYYMMDD-001
+  tripId: string;
+  warehouseId: string;
+  vehiclePlate: string;
+  driverName: string;
+  requestType: 'initial' | 'topup';
+  status: CashvanLoadStatus;
+  items: CashvanLoadRequestItem[];
+  totalRequestedQty: number;
+  totalApprovedQty: number;
+  note?: string;
+  storeNote?: string;
+  inventoryMovementId?: string;
+  inventoryDocumentNumber?: string;
+  requestedBy: string;
+  requestedById?: string;
+  requestedAt: string;
+  approvedBy?: string;
+  approvedById?: string;
+  approvedAt?: string;
+  rejectedReason?: string;
+}
+
+export interface CashvanSaleLineItem {
+  id: string;
+  lineType: 'product' | 'bundle' | 'freebie';
+  productId?: string;
+  sku?: string;
+  productName: string;
+  unit: string;
+  qty: number;
+  regularUnitPrice: number;
+  unitPrice: number;
+  lineTotal: number;
+  discountAmount: number;
+  promotionId?: string;
+  promotionName?: string;
+  bundleComponents?: Array<{
+    productId?: string;
+    sku?: string;
+    productName: string;
+    unit: string;
+    qtyPerBundle: number;
+    totalQty: number;
+  }>;
+}
+
+export interface CashvanAppliedPromotionSummary {
+  promotionId: string;
+  promotionName: string;
+  promotionType: CashvanPromotionType;
+  discountAmount: number;
+  freebieSummary?: string;
+  timesApplied: number;
+}
+
+export interface CashvanSaleRecord {
+  id: string;
+  receiptNumber: string; // CVB-YYYYMMDD-001
+  tripId: string;
+  warehouseId: string;
+  saleDate: string; // YYYY-MM-DD
+  createdAt: string;
+  vehiclePlate: string;
+  routeName?: string;
+  salespersonId?: string;
+  salespersonName: string;
+  customerId?: string;
+  customerName: string;
+  customerPhone?: string;
+  isWalkIn: boolean;
+  items: CashvanSaleLineItem[];
+  appliedPromotions: CashvanAppliedPromotionSummary[];
+  subtotalBeforeDiscount: number;
+  promoDiscountTotal: number;
+  manualBillDiscount: number;
+  manualBillDiscountMode?: 'amount' | 'percent';
+  manualBillDiscountInput?: number;
+  netTotal: number;
+  paymentMethod: CashvanPaymentMethod;
+  cashReceived?: number;
+  cashChange?: number;
+  transferSlipUrl?: string;
+  transferRef?: string;
+  note?: string;
+  status: 'completed' | 'voided';
+  voidedBy?: string;
+  voidedAt?: string;
+  voidReason?: string;
+}
+
+export interface CashvanReturnLineItem {
+  productKey: string;
+  productId?: string;
+  sku?: string;
+  productName: string;
+  unit: string;
+  openingCarryOverQty: number;
+  approvedLoadQty: number;
+  soldNormalQty: number;
+  soldBundleQty: number;
+  freebieQty: number;
+  systemRemainingQty: number;
+  goodReturnQty: number;
+  damagedQty: number;
+  damagedReason?: string;
+  carryOverQty: number;
+  varianceQty: number; // (goodReturn + damaged + carryOver) - systemRemaining
+  storeVerifiedGoodQty?: number;
+  storeVerifiedDamagedQty?: number;
+}
+
+export interface CashvanReturnRecord {
+  id: string;
+  documentNumber: string; // CVR-YYYYMMDD-001
+  tripId: string;
+  warehouseId: string;
+  returnDate: string; // YYYY-MM-DD
+  vehiclePlate: string;
+  driverName: string;
+  lines: CashvanReturnLineItem[];
+  totalGoodReturnQty: number;
+  totalDamagedQty: number;
+  totalCarryOverQty: number;
+  totalVarianceQty: number;
+  damagedPhotoUrls?: string[];
+  salesNote?: string;
+  storeStatus: 'pending' | 'approved';
+  storeNote?: string;
+  storeApprovedBy?: string;
+  storeApprovedAt?: string;
+  inventoryMovementId?: string;
+  inventoryDocumentNumber?: string;
+  submittedBy: string;
+  submittedAt: string;
+}
+
+export interface CashvanSettlementInfo {
+  expectedCash: number;
+  actualCashHanded: number;
+  cashVariance: number;
+  expectedTransfer: number;
+  verifiedTransfer: number;
+  transferSlipCount: number;
+  tripExpenseNote?: string;
+  tripExpenseAmount?: number;
+  submittedBy?: string;
+  submittedAt?: string;
+  settlementStatus: 'pending' | 'approved';
+  approvedBy?: string;
+  approvedAt?: string;
+  approverNote?: string;
+}
+
+export interface CashvanTripRecord {
+  id: string;
+  tripCode: string; // CV-YYYYMMDD-001
+  tripDate: string; // YYYY-MM-DD
+  warehouseId: string;
+  vehicleId?: string;
+  vehiclePlate: string;
+  vehicleName?: string;
+  routeId?: string;
+  routeName?: string;
+  salespersonId?: string;
+  salespersonName: string;
+  status: CashvanTripStatus;
+  carryOverFromTripId?: string;
+  carryOverItems: CashvanStockItem[];
+  settlement?: CashvanSettlementInfo;
+  note?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  closedAt?: string;
+}
+
+export interface CashvanVanStockRow {
+  productKey: string;
+  productId?: string;
+  sku?: string;
+  productName: string;
+  unit: string;
+  unitPrice: number;
+  openingCarryOverQty: number;
+  approvedLoadQty: number;
+  pendingLoadQty: number;
+  soldNormalQty: number;
+  soldBundleQty: number;
+  freebieQty: number;
+  totalOutQty: number;
+  systemRemainingQty: number;
+}
+
 
 
