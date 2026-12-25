@@ -2226,6 +2226,7 @@ export type AppNavTabId =
   | 'store_paper_purchase'
   | 'store_transfers'
   | 'cashvan'
+  | 'cashvan_promotions'
   | 'deposits'
   | 'hired_vehicles'
   | 'partner_trip_fees'
@@ -2267,6 +2268,7 @@ export const TAB_REQUIRED_PERMISSION: Record<AppNavTabId, PermissionKey> = {
   store_paper_purchase: 'store_paper_purchase:view',
   store_transfers: 'store_transfers:view',
   cashvan: 'cashvan:view',
+  cashvan_promotions: 'cashvan:promo_manage',
   fleet_vehicles: 'fleet_vehicles:view',
   deposits: 'deposits:view',
   hired_vehicles: 'hired_vehicles:view',
@@ -2453,6 +2455,7 @@ const LANDING_TAB_PRIORITY: AppNavTabId[] = [
   'chat_lounge',
   'export',
   'routes',
+  'cashvan_promotions',
   'users',
   'audit_log',
   'settings',

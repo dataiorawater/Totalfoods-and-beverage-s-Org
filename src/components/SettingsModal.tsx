@@ -57,6 +57,7 @@ import { CoreDbSupabaseSection } from './CoreDbMigrationModals';
 import { SalesDbSupabaseSection } from './SalesDbMigrationModals';
 import { LogisticsDbSupabaseSection } from './LogisticsDbMigrationModals';
 import { OnlineOpsDbSupabaseSection } from './OnlineOpsDbMigrationModals';
+import { CashvanDbSupabaseSection } from './CashvanDbMigrationSection';
 
 interface SettingsModalProps {
   isOpen?: boolean;
@@ -797,6 +798,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onlineOpsSpreadsheetId={
                       extractSheetId(sheetsConfig?.onlineOpsSpreadsheetId || '') || fallbackCoreId
                     }
+                    onAfterMigration={onRefreshFromSheets}
+                    onShowToast={onShowToast}
+                  />
+
+                  <CashvanDbSupabaseSection
                     onAfterMigration={onRefreshFromSheets}
                     onShowToast={onShowToast}
                   />

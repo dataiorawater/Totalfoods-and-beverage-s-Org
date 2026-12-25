@@ -347,6 +347,7 @@ const WarehouseManagementView = lazyWithRetry(() => import('./components/Warehou
 const StockTransferView = lazyWithRetry(() => import('./components/StockTransferView').then((m) => ({ default: m.StockTransferView })), 'StockTransferView');
 const WarehouseInboundOutboundView = lazyWithRetry(() => import('./components/WarehouseInboundOutboundView').then((m) => ({ default: m.WarehouseInboundOutboundView })), 'WarehouseInboundOutboundView');
 const CashvanManagementView = lazyWithRetry(() => import('./components/CashvanManagementView').then((m) => ({ default: m.CashvanManagementView })), 'CashvanManagementView');
+const CashvanPromotionManagementView = lazyWithRetry(() => import('./components/CashvanPromotionManagementView').then((m) => ({ default: m.CashvanPromotionManagementView })), 'CashvanPromotionManagementView');
 const AuditLogView = lazyWithRetry(() => import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView })), 'AuditLogView');
 const ChatLoungeView = lazyWithRetry(() => import('./components/ChatLoungeView').then((m) => ({ default: m.ChatLoungeView })), 'ChatLoungeView');
 const LocationTrackingView = lazyWithRetry(() => import('./components/LocationTrackingView').then((m) => ({ default: m.LocationTrackingView })), 'LocationTrackingView');
@@ -523,6 +524,7 @@ type AppTab =
   | 'store_paper_purchase'
   | 'store_transfers'
   | 'cashvan'
+  | 'cashvan_promotions'
   | 'deposits'
   | 'hired_vehicles'
   | 'partner_trip_fees'
@@ -568,6 +570,7 @@ const VALID_APP_TABS: readonly AppTab[] = [
   'store_paper_purchase',
   'store_transfers',
   'cashvan',
+  'cashvan_promotions',
   'deposits',
   'hired_vehicles',
   'partner_trip_fees',
@@ -7425,6 +7428,7 @@ export default function App() {
             store_paper_purchase: 'กระดาษรองน้ำ',
             store_transfers: 'โอนย้ายระหว่างคลัง',
             cashvan: 'หน่วยรถขายเงินสด (Cashvan)',
+            cashvan_promotions: 'เซ็ตโปรโมชั่น',
             fleet_vehicles: 'จัดการรถขนส่ง',
             deposits: 'เงินประกันรถร่วม',
             hired_vehicles: 'ค่าจ้างรถร่วม',
@@ -8059,9 +8063,17 @@ export default function App() {
               canLoad={hasPermission(currentUser, 'cashvan:load', roleList)}
               canApproveStock={hasPermission(currentUser, 'cashvan:approve_stock', roleList)}
               canSell={hasPermission(currentUser, 'cashvan:sell', roleList)}
-              canManagePromos={hasPermission(currentUser, 'cashvan:promo_manage', roleList)}
               canCloseDay={hasPermission(currentUser, 'cashvan:close_day', roleList)}
               canApproveSettlement={hasPermission(currentUser, 'cashvan:approve_settlement', roleList)}
+              onShowToast={showToast}
+            />
+          ) : activeTab === 'cashvan_promotions' ? (
+            <CashvanPromotionManagementView
+              currentUser={currentUser}
+              products={products}
+              warehouses={accessibleWarehouses}
+              routes={warehouseRoutes}
+              canManage={hasPermission(currentUser, 'cashvan:promo_manage', roleList)}
               onShowToast={showToast}
             />
           ) : activeTab === 'customer_receivables' ? (

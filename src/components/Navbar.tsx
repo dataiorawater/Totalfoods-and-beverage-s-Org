@@ -37,6 +37,7 @@ import {
   ArrowLeftRight,
   ArrowUpDown,
   Building2,
+  Tag,
 } from 'lucide-react';
 import { StaffUser, SheetsConfig, RoleDefinition } from '../types';
 import {
@@ -74,6 +75,7 @@ export type NavTabId =
   | 'store_paper_purchase'
   | 'store_transfers'
   | 'cashvan'
+  | 'cashvan_promotions'
   | 'deposits'
   | 'hired_vehicles'
   | 'partner_trip_fees'
@@ -521,6 +523,14 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         label: 'สายการเข้าเยี่ยม',
       },
       {
+        key: 'cashvan_promotions',
+        sidebarId: 'sidebar-btn-cashvan-promotions',
+        tab: 'cashvan_promotions',
+        icon: Tag,
+        title: 'จัดการเซ็ตโปรโมชั่น (หน่วยรถขายเงินสด)',
+        label: 'เซ็ตโปรโมชั่น',
+      },
+      {
         key: 'customer_map',
         sidebarId: 'sidebar-tab-customer-map',
         tab: 'customer_map',
@@ -617,7 +627,7 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
         sidebarId: 'sidebar-tab-cashvan',
         tab: 'cashvan',
         icon: Truck,
-        title: 'หน่วยรถขายเงินสด (เบิกขึ้นรถ · ขายหน้ารถ · โปรโมชั่น · คืนคลัง)',
+        title: 'หน่วยรถขายเงินสด (เบิกขึ้นรถ · ขายหน้ารถ · คืนคลัง)',
         label: 'หน่วยรถขายเงินสด',
       },
     ];

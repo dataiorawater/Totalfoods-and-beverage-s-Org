@@ -1,20 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   BarChart3,
-  Check,
-  CheckCircle2,
   ClipboardCheck,
-  Copy,
-  Database,
   Download,
   Package,
   RefreshCw,
   ShoppingCart,
-  Tag,
   Truck,
-  UploadCloud,
-  X,
 } from 'lucide-react';
 import type {
   CashvanLoadRequest,
@@ -36,24 +28,16 @@ import type {
   WarehouseStockMovement,
 } from '../types';
 import {
-  CASHVAN_DB_SCHEMA_SQL,
-  CASHVAN_TABLE_NAMES,
-  type CashvanStorageMode,
-  type CashvanTableStatus,
   approveCashvanLoadWithInventoryCut,
   approveCashvanReturnWithInventoryRestock,
   computeVanStockLedger,
-  deleteCashvanPromotionRecord,
   exportCashvanReportToExcel,
   fetchCashvanSnapshotFromCloud,
   findLatestVehicleCarryOver,
   generateCashvanDocNumber,
   loadLocalCashvanSnapshot,
-  migrateCashvanDataToDedicatedTables,
-  probeCashvanTableStatus,
   subscribeCashvanRealtime,
   upsertCashvanLoadRecord,
-  upsertCashvanPromotionRecord,
   upsertCashvanReturnRecord,
   upsertCashvanSaleRecord,
   upsertCashvanTripRecord,
@@ -74,9 +58,8 @@ import {
 import { CashvanLoadTab } from './CashvanLoadTab';
 import { CashvanPosTab } from './CashvanPosTab';
 import { CashvanClosingTab } from './CashvanClosingTab';
-import { CashvanPromotionStudioTab } from './CashvanPromotionStudioTab';
 
-type CashvanSubTab = 'overview' | 'load' | 'pos' | 'closing' | 'promotions';
+type CashvanSubTab = 'overview' | 'load' | 'pos' | 'closing';
 
 interface CashvanManagementViewProps {
   currentUser: StaffUser;
@@ -92,7 +75,6 @@ interface CashvanManagementViewProps {
   canLoad: boolean;
   canApproveStock: boolean;
   canSell: boolean;
-  canManagePromos: boolean;
   canCloseDay: boolean;
   canApproveSettlement: boolean;
   onShowToast?: (
@@ -125,7 +107,6 @@ export const CashvanManagementView: React.FC<CashvanManagementViewProps> = ({
   canLoad,
   canApproveStock,
   canSell,
-  canManagePromos,
   canCloseDay,
   canApproveSettlement,
   onShowToast,
@@ -148,32 +129,13 @@ export const CashvanManagementView: React.FC<CashvanManagementViewProps> = ({
   const [overviewDate, setOverviewDate] = useState<string>(getTodayYmdLocal());
   const [isSyncing, setIsSyncing] = useState(false);
 
-  // Dedicated DB SQL Setup & Migration Modal State
-  const [showDbModal, setShowDbModal] = useState(false);
-  const [storageMode, setStorageMode] = useState<CashvanStorageMode>('system_config');
-  const [tableStatus, setTableStatus] = useState<CashvanTableStatus | null>(null);
-  const [isCheckingTables, setIsCheckingTables] = useState(false);
-  const [isMigrating, setIsMigrating] = useState(false);
-  const [copiedSql, setCopiedSql] = useState(false);
-  const [migrationReport, setMigrationReport] = useState<{
-    ok: boolean;
-    message: string;
-  } | null>(null);
-
-  const canManageDatabase =
-    currentUser.role === 'admin' ||
-    currentUser.role === 'manager' ||
-    canManagePromos ||
-    canApproveSettlement;
-
   const syncAllFromCloud = useCallback(async () => {
     setIsSyncing(true);
     try {
-      const [{ snapshot, storageMode: nextMode }, movRes] = await Promise.all([
+      const [{ snapshot }, movRes] = await Promise.all([
         fetchCashvanSnapshotFromCloud(),
         fetchWarehouseStockMovementsFromSupabase({ daysBack: 30 }).catch(() => null),
       ]);
-      setStorageMode(nextMode);
       setTrips(snapshot.trips);
       setLoads(snapshot.loads);
       setSales(snapshot.sales);
@@ -191,8 +153,7 @@ export const CashvanManagementView: React.FC<CashvanManagementViewProps> = ({
   useEffect(() => {
     void syncAllFromCloud();
     const unsub = subscribeCashvanRealtime(() => {
-      void fetchCashvanSnapshotFromCloud().then(({ snapshot, storageMode: nextMode }) => {
-        setStorageMode(nextMode);
+      void fetchCashvanSnapshotFromCloud().then(({ snapshot }) => {
         setTrips(snapshot.trips);
         setLoads(snapshot.loads);
         setSales(snapshot.sales);
@@ -202,103 +163,6 @@ export const CashvanManagementView: React.FC<CashvanManagementViewProps> = ({
     });
     return unsub;
   }, [syncAllFromCloud]);
-
-  const handleCheckTables = useCallback(
-    async (refreshAfterReady = false) => {
-      setIsCheckingTables(true);
-      try {
-        const status = await probeCashvanTableStatus();
-        setTableStatus(status);
-        setStorageMode(status.mode);
-        if (refreshAfterReady && status.mode === 'dedicated_tables') {
-          await syncAllFromCloud();
-          onShowToast?.(
-            'success',
-            'ตารางฐานข้อมูล Cashvan ทั้ง 5 ตารางพร้อมใช้งานแล้ว',
-            'ระบบสลับไปบันทึกลงตารางเฉพาะอัตโนมัติ'
-          );
-        } else if (refreshAfterReady) {
-          onShowToast?.(
-            'info',
-            `พบตารางแล้ว ${status.readyTables.length}/5 ตาราง`,
-            status.missingTables.length > 0
-              ? `ยังขาด: ${status.missingTables.join(', ')}`
-              : undefined
-          );
-        }
-      } finally {
-        setIsCheckingTables(false);
-      }
-    },
-    [onShowToast, syncAllFromCloud]
-  );
-
-  const handleOpenDbModal = () => {
-    setMigrationReport(null);
-    setShowDbModal(true);
-    void handleCheckTables(false);
-  };
-
-  const handleCopySql = async () => {
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(CASHVAN_DB_SCHEMA_SQL);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = CASHVAN_DB_SCHEMA_SQL;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-      }
-      setCopiedSql(true);
-      onShowToast?.(
-        'success',
-        'คัดลอก SQL แล้ว',
-        'นำไปวางใน Supabase → SQL Editor แล้วกด Run ได้เลย'
-      );
-      window.setTimeout(() => setCopiedSql(false), 2500);
-    } catch {
-      onShowToast?.('error', 'คัดลอกไม่สำเร็จ', 'กรุณาเลือกข้อความ SQL ด้านล่างแล้วคัดลอกด้วยตนเอง');
-    }
-  };
-
-  const handleMigrateData = async () => {
-    setIsMigrating(true);
-    setMigrationReport(null);
-    try {
-      const res = await migrateCashvanDataToDedicatedTables({
-        trips,
-        loads,
-        sales,
-        returns,
-        promotions,
-      });
-      if (!res.ok) {
-        const msg = res.error || 'ย้ายข้อมูลไม่สำเร็จ';
-        setMigrationReport({ ok: false, message: msg });
-        onShowToast?.('error', 'ย้ายข้อมูลไม่สำเร็จ', msg);
-        return;
-      }
-      setTrips(res.mergedSnapshot.trips);
-      setLoads(res.mergedSnapshot.loads);
-      setSales(res.mergedSnapshot.sales);
-      setReturns(res.mergedSnapshot.returns);
-      setPromotions(res.mergedSnapshot.promotions);
-      await handleCheckTables(false);
-
-      const summary =
-        res.totalMigrated > 0
-          ? `ย้ายข้อมูลเข้า 5 ตารางสำเร็จรวม ${res.totalMigrated} รายการ (รอบวิ่ง ${res.counts.trips}, ใบเบิก ${res.counts.loads}, บิลขาย ${res.counts.sales}, ใบคืนคลัง ${res.counts.returns}, โปรโมชั่น ${res.counts.promotions})`
-          : 'ตรวจสอบเรียบร้อย — ตารางทั้ง 5 พร้อมใช้งาน (ยังไม่มีข้อมูลเดิมที่ต้องย้าย)';
-      setMigrationReport({ ok: true, message: summary });
-      onShowToast?.('success', 'ย้ายข้อมูลเข้าตารางเฉพาะเรียบร้อย', summary);
-    } finally {
-      setIsMigrating(false);
-    }
-  };
 
   // Scope filtering by activeWarehouseScope
   const scopedTrips = useMemo(
@@ -747,37 +611,6 @@ export const CashvanManagementView: React.FC<CashvanManagementViewProps> = ({
     onShowToast?.('success', `ยืนยันรับยอดเงินรอบ ${params.trip.tripCode} เรียบร้อย`);
   };
 
-  const handleSavePromotion = async (promo: CashvanPromotion) => {
-    const exists = promotions.some((p) => p.id === promo.id);
-    const next = exists
-      ? promotions.map((p) => (p.id === promo.id ? promo : p))
-      : [promo, ...promotions];
-    setPromotions(next);
-    await upsertCashvanPromotionRecord(promo, next, currentUser.name);
-    onShowToast?.('success', `บันทึกโปรโมชั่น "${promo.name}" แล้ว`);
-  };
-
-  const handleDeletePromotion = async (promoId: string) => {
-    const next = promotions.filter((p) => p.id !== promoId);
-    setPromotions(next);
-    await deleteCashvanPromotionRecord(promoId, next, currentUser.name);
-    onShowToast?.('info', 'ลบโปรโมชั่นเรียบร้อย');
-  };
-
-  const handleTogglePromoActive = async (promoId: string, nextActive: boolean) => {
-    const target = promotions.find((p) => p.id === promoId);
-    if (!target) return;
-    const nowIso = new Date().toISOString();
-    const updatedPromo: CashvanPromotion = {
-      ...target,
-      isActive: nextActive,
-      updatedAt: nowIso,
-    };
-    const next = promotions.map((p) => (p.id === promoId ? updatedPromo : p));
-    setPromotions(next);
-    await upsertCashvanPromotionRecord(updatedPromo, next, currentUser.name);
-  };
-
   // ============================================================================
   // Overview Analytics (for selected overviewDate or all recent)
   // ============================================================================
@@ -841,7 +674,6 @@ export const CashvanManagementView: React.FC<CashvanManagementViewProps> = ({
       icon: ClipboardCheck,
       badge: canApproveStock && pendingReturnsQueue.length > 0 ? pendingReturnsQueue.length : undefined,
     },
-    { id: 'promotions', label: 'เซ็ตโปรโมชั่น', icon: Tag },
   ];
 
   return (
@@ -907,17 +739,6 @@ export const CashvanManagementView: React.FC<CashvanManagementViewProps> = ({
               <Download className="w-3.5 h-3.5" />
               ส่งออก Excel
             </button>
-
-            {canManageDatabase && (
-              <button
-                type="button"
-                onClick={handleOpenDbModal}
-                className="nordic-btn-soft px-3 py-2 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <Database className="w-3.5 h-3.5" />
-                ฐานข้อมูล SQL
-              </button>
-            )}
           </div>
         </div>
 
@@ -1196,205 +1017,6 @@ export const CashvanManagementView: React.FC<CashvanManagementViewProps> = ({
           onApproveSettlement={handleApproveSettlement}
           onSelectTrip={(id) => setSelectedTripId(id)}
         />
-      )}
-
-      {/* Tab 5: Promotion Studio */}
-      {subTab === 'promotions' && (
-        <CashvanPromotionStudioTab
-          promotions={promotions}
-          products={products}
-          warehouses={warehouses}
-          routes={routes}
-          currentUser={currentUser}
-          canManage={canManagePromos}
-          onSavePromotion={handleSavePromotion}
-          onDeletePromotion={handleDeletePromotion}
-          onToggleActive={handleTogglePromoActive}
-        />
-      )}
-
-      {/* Dedicated Supabase Tables Setup & Zero-Downtime Migration Modal */}
-      {showDbModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
-            {/* Modal Header */}
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-[#12376A]/10 text-[#12376A] flex items-center justify-center shrink-0">
-                  <Database className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-base font-bold text-slate-900 truncate">
-                    แยกฐานข้อมูลหน่วยรถขายเงินสด (5 ตาราง Supabase ถาวร)
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    รองรับการบันทึกแบบแยกรายแถว (Row-level), ค้นหาเร็วด้วย Index, RLS และ Realtime Sync
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowDbModal(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="p-5 overflow-y-auto space-y-4">
-              {/* Storage Mode & 5-Table Checklist */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold">
-                    {storageMode === 'dedicated_tables' ? (
-                      <>
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                        <span className="text-emerald-700">
-                          กำลังใช้งานตารางเฉพาะทั้ง 5 ตารางแล้ว (พร้อมใช้งานระยะยาว)
-                        </span>
-                      </>
-                    ) : storageMode === 'local_only' ? (
-                      <>
-                        <AlertTriangle className="w-4 h-4 text-amber-600" />
-                        <span className="text-amber-700">
-                          ยังไม่ได้เชื่อมต่อ Supabase (บันทึกไว้ในเครื่องชั่วคราว)
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <AlertTriangle className="w-4 h-4 text-amber-600" />
-                        <span className="text-amber-800">
-                          ยังใช้โหมดสำรอง (system_config) — รัน SQL ด้านล่างเพื่อสลับเป็น 5 ตารางแยกถาวร
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  <span className="text-[11px] font-mono text-slate-500">
-                    พร้อม {tableStatus ? tableStatus.readyTables.length : 0}/5 ตาราง
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {[
-                    { key: CASHVAN_TABLE_NAMES.trips, label: 'รอบวิ่งรายวัน' },
-                    { key: CASHVAN_TABLE_NAMES.loads, label: 'ใบเบิกสินค้าขึ้นรถ' },
-                    { key: CASHVAN_TABLE_NAMES.sales, label: 'บิลขายหน้ารถ (POS)' },
-                    { key: CASHVAN_TABLE_NAMES.returns, label: 'ใบส่งคืนคลัง / ปิดรอบ' },
-                    { key: CASHVAN_TABLE_NAMES.promotions, label: 'เซ็ตโปรโมชั่น' },
-                  ].map((item) => {
-                    const ready = tableStatus?.readyTables.includes(item.key) ?? false;
-                    return (
-                      <div
-                        key={item.key}
-                        className={`px-3 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 ${
-                          ready
-                            ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-                            : 'bg-white border-slate-200 text-slate-600'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="font-mono font-semibold truncate">{item.key}</div>
-                          <div className="text-[11px] text-slate-500 truncate">{item.label}</div>
-                        </div>
-                        <span
-                          className={`text-[11px] font-semibold shrink-0 ${
-                            ready ? 'text-emerald-700' : 'text-amber-600'
-                          }`}
-                        >
-                          {ready ? 'พร้อม' : 'ยังไม่สร้าง'}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 3-Step Self-Service Guide */}
-              <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-3.5 text-xs text-slate-700 space-y-1.5">
-                <div className="font-semibold text-[#12376A]">ขั้นตอนเปิดใช้งาน 5 ตารางแยกถาวร:</div>
-                <ol className="list-decimal list-inside space-y-1">
-                  <li>
-                    กดปุ่ม <strong>คัดลอก SQL</strong> ด้านล่าง แล้วนำไปวางใน{' '}
-                    <strong>Supabase Dashboard → SQL Editor → Run</strong> (รันซ้ำได้ปลอดภัย)
-                  </li>
-                  <li>
-                    กลับมากดปุ่ม <strong>ตรวจสอบตาราง</strong> เพื่อยืนยันว่าสร้างครบทั้ง 5 ตาราง
-                  </li>
-                  <li>
-                    กดปุ่ม <strong>ย้ายข้อมูลเดิมเข้าตารางใหม่</strong> (หากมีข้อมูลเก่าในระบบ ระบบจะย้ายเข้า 5 ตารางให้อัตโนมัติโดยไม่สูญหาย)
-                  </li>
-                </ol>
-              </div>
-
-              {/* Action Toolbar */}
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleCopySql()}
-                  className="nordic-btn-dark px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5"
-                >
-                  {copiedSql ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                  {copiedSql ? 'คัดลอก SQL แล้ว' : 'คัดลอก SQL (5 ตาราง)'}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isCheckingTables}
-                  onClick={() => void handleCheckTables(true)}
-                  className="nordic-btn-soft px-3.5 py-2 text-xs font-semibold inline-flex items-center gap-1.5"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isCheckingTables ? 'animate-spin' : ''}`} />
-                  ตรวจสอบตาราง
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isMigrating || storageMode !== 'dedicated_tables'}
-                  onClick={() => void handleMigrateData()}
-                  className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <UploadCloud className="w-4 h-4" />
-                  {isMigrating ? 'กำลังย้ายข้อมูล...' : 'ย้ายข้อมูลเดิมเข้าตารางใหม่'}
-                </button>
-              </div>
-
-              {migrationReport && (
-                <div
-                  className={`rounded-lg px-3.5 py-2.5 text-xs border ${
-                    migrationReport.ok
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      : 'bg-rose-50 border-rose-200 text-rose-800'
-                  }`}
-                >
-                  {migrationReport.message}
-                </div>
-              )}
-
-              {/* SQL Script Code Box */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span className="font-semibold text-slate-700">สคริปต์ SQL สำหรับ Supabase SQL Editor</span>
-                  <span className="font-mono text-[11px]">PostgreSQL · Idempotent</span>
-                </div>
-                <pre className="p-3.5 rounded-xl bg-slate-900 text-slate-100 text-[11px] leading-relaxed font-mono overflow-x-auto max-h-72 border border-slate-800 select-all">
-                  {CASHVAN_DB_SCHEMA_SQL}
-                </pre>
-              </div>
-            </div>
-
-            {/* Modal Footer */}
-            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-end">
-              <button
-                type="button"
-                onClick={() => setShowDbModal(false)}
-                className="nordic-btn-soft px-4 py-2 text-xs font-semibold"
-              >
-                ปิดหน้าต่าง
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );
