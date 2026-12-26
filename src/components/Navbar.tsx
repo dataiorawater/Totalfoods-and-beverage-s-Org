@@ -8,7 +8,6 @@ import {
   BarChart3,
   ListOrdered,
   Users,
-  RefreshCw,
   MapPin,
   Navigation,
   Wallet,
@@ -39,7 +38,8 @@ import {
   Building2,
   Tag,
 } from 'lucide-react';
-import { StaffUser, SheetsConfig, RoleDefinition } from '../types';
+import { StaffUser, SheetsConfig, RoleDefinition, WarehouseRecord } from '../types';
+import { WarehouseHeaderSwitcher } from './WarehouseHeaderSwitcher';
 import {
   canAccessTab,
   getActiveRolesRegistry,
@@ -115,6 +115,13 @@ interface NavbarProps {
   pendingTransferCount?: number;
   isLoadingData?: boolean;
   onRefreshDatabase?: () => void;
+  warehouses?: WarehouseRecord[];
+  activeWarehouseScope?: string;
+  canSwitchAllWarehouses?: boolean;
+  allowedWarehouseIds?: string[] | null;
+  canManageWarehouses?: boolean;
+  onSelectWarehouseScope?: (scope: string) => void;
+  onOpenWarehouseManagement?: () => void;
   isMobileMenuOpen?: boolean;
   onSetMobileMenuOpen?: (open: boolean) => void;
   roleList?: RoleDefinition[];
@@ -167,8 +174,13 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
   fleetAlertCount = 0,
   maintenanceCount = 0,
   pendingTransferCount = 0,
-  isLoadingData = false,
-  onRefreshDatabase,
+  warehouses = [],
+  activeWarehouseScope = 'WH-MAIN',
+  canSwitchAllWarehouses = false,
+  allowedWarehouseIds = null,
+  canManageWarehouses = false,
+  onSelectWarehouseScope,
+  onOpenWarehouseManagement,
   isMobileMenuOpen: controlledMobileMenuOpen,
   onSetMobileMenuOpen,
   roleList,
@@ -955,27 +967,17 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
             </button>
           )}
 
-          {sheetsConfig?.spreadsheetId && onRefreshDatabase && (
-            <button
-              id={isSidebarCollapsed ? 'sidebar-btn-refresh-db-collapsed' : 'sidebar-btn-refresh-db'}
-              type="button"
-              onClick={onRefreshDatabase}
-              disabled={isLoadingData}
-              title={isLoadingData ? 'กำลังซิงค์ฐานข้อมูล...' : 'รีเฟรชฐานข้อมูล'}
-              className={`${
-                isSidebarCollapsed ? 'w-10 h-10 p-0 justify-center' : 'w-full py-2 px-3 justify-between'
-              } flex items-center rounded-xl text-xs font-medium text-blue-100/75 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer disabled:opacity-50`}
-            >
-              <span className="inline-flex items-center gap-2 truncate">
-                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isLoadingData ? 'animate-spin text-[#E6B86A]' : 'text-blue-200/75'}`} />
-                {!isSidebarCollapsed && (
-                  <span className="truncate">{isLoadingData ? 'กำลังซิงค์ข้อมูล...' : 'รีเฟรชฐานข้อมูล'}</span>
-                )}
-              </span>
-              {!isSidebarCollapsed && (
-                <span className="text-[10px] text-blue-200/50 shrink-0">Sheets</span>
-              )}
-            </button>
+          {warehouses.length > 0 && onSelectWarehouseScope && (
+            <WarehouseHeaderSwitcher
+              variant={isSidebarCollapsed ? 'sidebar-collapsed' : 'sidebar'}
+              warehouses={warehouses}
+              activeScope={activeWarehouseScope}
+              canSwitchAll={canSwitchAllWarehouses}
+              allowedWarehouseIds={allowedWarehouseIds}
+              canManageWarehouses={canManageWarehouses}
+              onSelectScope={onSelectWarehouseScope}
+              onOpenWarehouseManagement={onOpenWarehouseManagement}
+            />
           )}
         </div>
       </aside>
@@ -1134,20 +1136,18 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
                 </button>
               )}
 
-              {sheetsConfig?.spreadsheetId && onRefreshDatabase && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onRefreshDatabase();
-                    setIsMobileMenuOpen(false);
-                  }}
-                  disabled={isLoadingData}
-                  tabIndex={isMobileMenuOpen ? 0 : -1}
-                  className="w-full py-2.5 bg-white/[0.08] hover:bg-white/[0.14] rounded-xl text-xs font-semibold text-white flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 text-[#E6B86A] ${isLoadingData ? 'animate-spin' : ''}`} />
-                  <span>{isLoadingData ? 'กำลังซิงค์ฐานข้อมูล...' : 'รีเฟรชฐานข้อมูล'}</span>
-                </button>
+              {warehouses.length > 0 && onSelectWarehouseScope && (
+                <WarehouseHeaderSwitcher
+                  variant="mobile-drawer"
+                  warehouses={warehouses}
+                  activeScope={activeWarehouseScope}
+                  canSwitchAll={canSwitchAllWarehouses}
+                  allowedWarehouseIds={allowedWarehouseIds}
+                  canManageWarehouses={canManageWarehouses}
+                  onSelectScope={onSelectWarehouseScope}
+                  onOpenWarehouseManagement={onOpenWarehouseManagement}
+                  onAfterAction={() => setIsMobileMenuOpen(false)}
+                />
               )}
             </div>
           </div>

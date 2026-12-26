@@ -43,7 +43,6 @@ import {
   setActiveAllowedWarehouseIds,
   subscribeWarehousesRealtime,
 } from './services/warehouseService';
-import { WarehouseHeaderSwitcher } from './components/WarehouseHeaderSwitcher';
 import {
   applyCustomerLogisticsMeta,
   loadCustomerLogisticsDirectory,
@@ -7218,14 +7217,6 @@ export default function App() {
     handleSelectTab('settings');
   }, [handleSelectTab]);
 
-  const handleRefreshDatabaseFromNav = useCallback(async () => {
-    showToast('info', 'กำลังซิงค์ฐานข้อมูล', 'กำลังดึงข้อมูลอัปเดตล่าสุดทั้งหมดจาก Google Sheets...');
-    const res = await loadAllDataFromDatabase();
-    if (res.success) {
-      showToast('success', 'ซิงค์สำเร็จ', 'ข้อมูลระบบทั้งหมดเป็นปัจจุบันพร้อมใช้งานแล้ว');
-    }
-  }, [loadAllDataFromDatabase, showToast]);
-
   // Public Parcel Tracking View (?track=... or /track or triggered from login screen)
   if (publicTrackingState.active) {
     return (
@@ -7386,8 +7377,13 @@ export default function App() {
         fleetAlertCount={fleetAlertCount}
         maintenanceCount={activeMaintenanceCount}
         pendingTransferCount={pendingIncomingTransfersCount}
-        isLoadingData={isLoadingData}
-        onRefreshDatabase={handleRefreshDatabaseFromNav}
+        warehouses={warehouses}
+        activeWarehouseScope={activeWarehouseScope}
+        canSwitchAllWarehouses={canSwitchWarehouses}
+        allowedWarehouseIds={allowedWarehouseIds}
+        canManageWarehouses={hasPermission(currentUser, 'warehouses:manage', roleList)}
+        onSelectWarehouseScope={handleSelectWarehouseScope}
+        onOpenWarehouseManagement={() => handleSelectTab('warehouses')}
         isMobileMenuOpen={isMobileMenuOpen}
         onSetMobileMenuOpen={setIsMobileMenuOpen}
         isDarkMode={isDarkMode}
@@ -7473,16 +7469,6 @@ export default function App() {
               </div>
 
               <div className="flex items-center justify-end gap-1 sm:gap-2 shrink-0 min-w-0">
-                <WarehouseHeaderSwitcher
-                  warehouses={warehouses}
-                  activeScope={activeWarehouseScope}
-                  canSwitchAll={canSwitchWarehouses}
-                  allowedWarehouseIds={allowedWarehouseIds}
-                  canManageWarehouses={hasPermission(currentUser, 'warehouses:manage', roleList)}
-                  onSelectScope={handleSelectWarehouseScope}
-                  onOpenWarehouseManagement={() => handleSelectTab('warehouses')}
-                />
-
                 <PWAInstallButton variant="header" />
 
                 <ScreenCaptureHeaderButton />
