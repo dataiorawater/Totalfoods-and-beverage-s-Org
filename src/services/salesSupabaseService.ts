@@ -934,6 +934,41 @@ export async function fetchCustomersFromSupabase(
 }
 
 /**
+ * Lightweight primary-key snapshot for deletion reconciliation during customer delta sync.
+ * Fetches only the `id` column so hard-deleted records are reliably pruned from local caches.
+ */
+export async function fetchExistingCustomerIdsFromSupabase(): Promise<Set<string>> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return new Set();
+
+  const ids = new Set<string>();
+  const pageSize = 1000;
+  let offset = 0;
+
+  while (offset < 30000) {
+    const { data, error } = await supabase
+      .from('sales_customers')
+      .select('id')
+      .order('id', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+
+    if (error) {
+      throw new Error(error.message || 'ไม่สามารถตรวจสอบรายการลูกค้าที่คงอยู่บน Supabase ได้');
+    }
+
+    const rows = data || [];
+    for (const row of rows as Array<{ id?: string | null }>) {
+      const id = String(row.id || '').trim();
+      if (id) ids.add(id);
+    }
+    if (rows.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return ids;
+}
+
+/**
  * Lightweight fetch of customer location fields only (skips photo_urls/notes)
  * used by Driver Jobs when resolving latest store pins for Pre-Order & Motocycle orders.
  */

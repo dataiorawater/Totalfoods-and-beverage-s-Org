@@ -212,6 +212,7 @@ import {
   fetchCheckInsFromSupabase,
   fetchCustomersFromSupabase,
   fetchDepositsFromSupabase,
+  fetchExistingCustomerIdsFromSupabase,
   fetchExpensesFromSupabase,
   fetchOrdersFromSupabase,
   isSupabaseSalesPrimaryActive,
@@ -227,7 +228,10 @@ import {
   isSupabaseLogisticsPrimaryActive,
   subscribeLogisticsRealtime,
 } from './services/logisticsSupabaseService';
-import { isSupabaseOnlineOpsPrimaryActive } from './services/onlineOpsSupabaseService';
+import {
+  invalidateOnlineOpsReadCache,
+  isSupabaseOnlineOpsPrimaryActive,
+} from './services/onlineOpsSupabaseService';
 import { isSupabaseConfigured } from './services/supabaseClient';
 import { playNotificationChime } from './utils/audio';
 import { extractCustomerCoords } from './utils/geoUtils';
@@ -445,6 +449,38 @@ function writeSalesDeltaWatermark(iso: string): void {
   }
 }
 
+function clearSalesDeltaWatermark(): void {
+  try {
+    localStorage.removeItem(SALES_DELTA_WATERMARK_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const LOCAL_SESSION_DATA_CACHE_KEYS: readonly string[] = [
+  'iora_orders',
+  'iora_customers',
+  'iora_checkins',
+  'iora_expenses',
+  'iora_deposits',
+  'iora_online_local_carryover_rows_v1',
+  'iora_sales_local_carryover_rows_v1',
+  'iora_online_delivery_cache',
+  'iora_online_delivery_cache_v2',
+  'iora_online_delivery_cache_v3',
+];
+
+function readPendingOfflineJobs(): PendingSyncJob[] {
+  try {
+    const raw = localStorage.getItem(PENDING_SYNC_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingSyncJob[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 function mergeRecordsByKey<T>(
   existing: T[],
   incoming: T[],
@@ -625,6 +661,15 @@ function flushAllPendingStorageWrites() {
   for (const key of Array.from(pendingStorageWrites.keys())) {
     flushStorageKey(key);
   }
+}
+
+function cancelPendingStorageWrite(key: string) {
+  const timer = pendingStorageTimers.get(key);
+  if (timer) {
+    clearTimeout(timer);
+    pendingStorageTimers.delete(key);
+  }
+  pendingStorageWrites.delete(key);
 }
 
 function scheduleStorageSave(key: string, value: unknown, delayMs = 350) {
@@ -2397,7 +2442,9 @@ export default function App() {
         let sheetOnlinePlanRows: any[] | null = null;
 
         let useSupabaseOnlineOps = false;
-        let usedSalesDeltaBoot = false;
+        let useSupabaseSalesBoot = false;
+        let usedCustomerDeltaBoot = false;
+        let existingCustomerIdsBoot: Set<string> | null = null;
         let skipLazyLogisticsFallback = false;
         const isCurrentlySalesMotocycle = effectiveUser?.role === 'sales_motorcycle';
 
@@ -2410,6 +2457,7 @@ export default function App() {
               isSupabaseOnlineOpsPrimaryActive(),
             ]);
           useSupabaseOnlineOps = onlineOpsActive;
+          useSupabaseSalesBoot = useSupabaseSales;
           setSalesRealtimeReady(useSupabaseSales && canAccessSalesTables);
           setLogisticsRealtimeReady(
             useSupabaseLogistics && (canAccessLogisticsTables || canAccessCallPlanSchedules)
@@ -2430,15 +2478,17 @@ export default function App() {
             canAccessSalesTables && (Boolean(onlineOpsId) || useSupabaseOnlineOps);
           const deferredLazyLogistics = useSupabaseLogistics;
           const salesSyncStartIso = new Date().toISOString();
-          const canRunSalesDeltaSync =
+          // Always fetch authoritative window for orders/checkins/expenses/deposits so hard-deleted rows
+          // are immediately pruned on every open/mobile resume; keep delta sync for full customer directory
+          // paired with a lightweight PK-only snapshot to prune deleted customers.
+          const salesAuthoritativeOpts =
+            salesHistoryMode === 'all_history'
+              ? { includeAllHistory: true }
+              : { daysBack: DEFAULT_SALES_HISTORY_DAYS };
+          const canRunCustomerDeltaSync =
             useSupabaseSales &&
-            salesHistoryMode === '14_days' &&
             Boolean(lastSalesSyncIsoRef.current) &&
-            ordersSnapshotRef.current.length > 0 &&
             customersSnapshotRef.current.length > 0;
-          const salesDeltaOpts = canRunSalesDeltaSync
-            ? { updatedAfterIso: lastSalesSyncIsoRef.current || undefined }
-            : { daysBack: DEFAULT_SALES_HISTORY_DAYS };
 
           const [
             coreBulkRes,
@@ -2450,6 +2500,7 @@ export default function App() {
             sbRoutesRes,
             sbOrdersRes,
             sbCustomersRes,
+            sbCustomerIdsRes,
             sbCheckInsRes,
             sbExpensesRes,
             sbDepositsRes,
@@ -2475,23 +2526,26 @@ export default function App() {
             useSupabaseCore ? fetchProductsFromSupabase() : Promise.resolve(null),
             useSupabaseCore ? fetchRoutesFromSupabase() : Promise.resolve(null),
             useSupabaseSales && canAccessSalesTables && !isCurrentlySalesMotocycle
-              ? fetchOrdersFromSupabase(salesDeltaOpts)
+              ? fetchOrdersFromSupabase(salesAuthoritativeOpts)
               : Promise.resolve(null),
             useSupabaseSales && canAccessSalesTables
               ? fetchCustomersFromSupabase(
-                  canRunSalesDeltaSync
+                  canRunCustomerDeltaSync
                     ? { updatedAfterIso: lastSalesSyncIsoRef.current || undefined }
                     : undefined
                 )
               : Promise.resolve(null),
-            useSupabaseSales && canAccessSalesTables
-              ? fetchCheckInsFromSupabase(salesDeltaOpts)
+            useSupabaseSales && canAccessSalesTables && canRunCustomerDeltaSync
+              ? fetchExistingCustomerIdsFromSupabase()
               : Promise.resolve(null),
             useSupabaseSales && canAccessSalesTables
-              ? fetchExpensesFromSupabase(salesDeltaOpts)
+              ? fetchCheckInsFromSupabase(salesAuthoritativeOpts)
+              : Promise.resolve(null),
+            useSupabaseSales && canAccessSalesTables
+              ? fetchExpensesFromSupabase(salesAuthoritativeOpts)
               : Promise.resolve(null),
             useSupabaseSales && (canAccessSalesTables || canAccessLogisticsTables)
-              ? fetchDepositsFromSupabase(salesDeltaOpts)
+              ? fetchDepositsFromSupabase(salesAuthoritativeOpts)
               : Promise.resolve(null),
             // Heavy back-office logistics tables are Lazy-Loaded on tab visit when Supabase is primary
             useSupabaseLogistics && !deferredLazyLogistics && canAccessLogisticsTables
@@ -2514,14 +2568,19 @@ export default function App() {
               : Promise.resolve(null),
             shouldFetchOnlinePlanInStep2
               ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId, {
-                  daysBack: DEFAULT_SALES_HISTORY_DAYS,
+                  bypassCache: true,
+                  includeAllHistory: salesHistoryMode === 'all_history',
+                  daysBack: salesHistoryMode === 'all_history' ? undefined : DEFAULT_SALES_HISTORY_DAYS,
                 })
               : Promise.resolve(null),
           ]);
 
           if (useSupabaseSales && canAccessSalesTables) {
-            if (canRunSalesDeltaSync) {
-              usedSalesDeltaBoot = true;
+            if (canRunCustomerDeltaSync) {
+              usedCustomerDeltaBoot = true;
+              if (sbCustomerIdsRes.status === 'fulfilled' && sbCustomerIdsRes.value instanceof Set) {
+                existingCustomerIdsBoot = sbCustomerIdsRes.value;
+              }
             }
             const salesSucceeded =
               (sbOrdersRes.status === 'fulfilled' && Array.isArray(sbOrdersRes.value)) ||
@@ -2733,7 +2792,9 @@ export default function App() {
           needsOrders ? fetchOrdersFromSheet(sheetsConfig) : Promise.resolve(sheetOrders),
           needsOnlinePlanForSales
             ? fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId, {
-                daysBack: DEFAULT_SALES_HISTORY_DAYS,
+                bypassCache: true,
+                includeAllHistory: salesHistoryMode === 'all_history',
+                daysBack: salesHistoryMode === 'all_history' ? undefined : DEFAULT_SALES_HISTORY_DAYS,
               })
             : Promise.resolve(sheetOnlinePlanRows),
           needsUsers ? fetchUsersFromSheets(coreId) : Promise.resolve(sheetUsers),
@@ -2829,21 +2890,27 @@ export default function App() {
                 resolvedUsersList
               )
             : null;
+        const pendingOfflineJobs = readPendingOfflineJobs();
+        const pendingCustomerJobs = pendingOfflineJobs
+          .filter((j): j is Extract<PendingSyncJob, { kind: 'customer' }> => j.kind === 'customer')
+          .map((j) => j.payload);
+        const pendingCheckInJobs = pendingOfflineJobs
+          .filter((j): j is Extract<PendingSyncJob, { kind: 'checkin' }> => j.kind === 'checkin')
+          .map((j) => j.payload);
+
         const mergedInitialOrders = mergeOrdersWithOnlineMotocycle(
           rawSalesOrders,
           onlineMcOrders,
           effectiveRole
         );
         if (mergedInitialOrders !== null) {
-          if (usedSalesDeltaBoot) {
-            setOrders((prev) =>
-              mergeRecordsByKey<Order>(
-                prev,
-                mergedInitialOrders,
-                (o) => String(o.orderNumber || o.id || '').trim().toUpperCase(),
-                (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-              )
-            );
+          // Guard against partial network failure: if sales_orders failed (null) while online plan succeeded,
+          // preserve non-online legacy orders from prev; otherwise replace authoritatively so deleted orders vanish.
+          if (useSupabaseSalesBoot && !isCurrentlySalesMotocycle && rawSalesOrders === null && onlineMcOrders !== null) {
+            setOrders((prev) => {
+              const legacyOnly = prev.filter((o) => !isStoredInOnlinePlanOrder(o));
+              return mergeOrdersWithOnlineMotocycle(legacyOnly, onlineMcOrders, effectiveRole) || prev;
+            });
           } else {
             setOrders(mergedInitialOrders);
           }
@@ -2853,64 +2920,57 @@ export default function App() {
           setProducts(productsRes.value);
         }
         if (customersRes.status === 'fulfilled' && Array.isArray(customersRes.value)) {
-          if (usedSalesDeltaBoot) {
-            const incomingCusts = customersRes.value;
-            setCustomers((prev) =>
-              sanitizeCustomerData(
-                mergeRecordsByKey(prev, incomingCusts, (c) => String(c.id || c.name || '').trim())
-              )
-            );
+          const incomingCusts = customersRes.value;
+          if (usedCustomerDeltaBoot) {
+            setCustomers((prev) => {
+              const prunedPrev = existingCustomerIdsBoot
+                ? prev.filter((c) => {
+                    const id = String(c.id || '').trim();
+                    return !id || existingCustomerIdsBoot!.has(id);
+                  })
+                : prev;
+              const merged = mergeRecordsByKey(
+                prunedPrev,
+                [...incomingCusts, ...pendingCustomerJobs],
+                (c) => String(c.id || c.name || '').trim()
+              );
+              return sanitizeCustomerData(merged);
+            });
           } else {
-            setCustomers(sanitizeCustomerData(customersRes.value));
+            const combined =
+              pendingCustomerJobs.length > 0
+                ? mergeRecordsByKey(
+                    incomingCusts,
+                    pendingCustomerJobs,
+                    (c) => String(c.id || c.name || '').trim()
+                  )
+                : incomingCusts;
+            setCustomers(sanitizeCustomerData(combined));
           }
         }
         if (routesRes.status === 'fulfilled' && Array.isArray(routesRes.value)) {
           setRoutes(routesRes.value);
         }
         if (checkInsRes.status === 'fulfilled' && Array.isArray(checkInsRes.value)) {
-          if (usedSalesDeltaBoot) {
-            const incomingCi = checkInsRes.value;
-            setCheckIns((prev) =>
+          const incomingCi = checkInsRes.value;
+          if (pendingCheckInJobs.length > 0) {
+            setCheckIns(
               mergeRecordsByKey(
-                prev,
                 incomingCi,
+                pendingCheckInJobs,
                 (c) => String(c.id || '').trim(),
                 (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
               )
             );
           } else {
-            setCheckIns(checkInsRes.value);
+            setCheckIns(incomingCi);
           }
         }
         if (expensesRes.status === 'fulfilled' && Array.isArray(expensesRes.value)) {
-          if (usedSalesDeltaBoot) {
-            const incomingExp = expensesRes.value;
-            setExpenses((prev) =>
-              mergeRecordsByKey(
-                prev,
-                incomingExp,
-                (e) => String(e.id || '').trim(),
-                (a, b) => String(b.date || b.createdAt || '').localeCompare(String(a.date || a.createdAt || ''))
-              )
-            );
-          } else {
-            setExpenses(expensesRes.value);
-          }
+          setExpenses(expensesRes.value);
         }
         if (depositsRes.status === 'fulfilled' && Array.isArray(depositsRes.value)) {
-          if (usedSalesDeltaBoot) {
-            const incomingDep = depositsRes.value;
-            setDeposits((prev) =>
-              mergeRecordsByKey(
-                prev,
-                incomingDep,
-                (d) => String(d.id || '').trim(),
-                (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-              )
-            );
-          } else {
-            setDeposits(depositsRes.value);
-          }
+          setDeposits(depositsRes.value);
         }
         if (hiredRes.status === 'fulfilled' && Array.isArray(hiredRes.value)) {
           setHiredVehicles(hiredRes.value);
@@ -3175,6 +3235,49 @@ export default function App() {
       loadAllDataFromDatabase();
     }
   }, [sheetsConfig?.spreadsheetId, loadAllDataFromDatabase, publicTrackingState.active, isLoggedIn]);
+
+  // Mobile foreground / reconnect reconciliation: when returning from screen-lock or background tab,
+  // re-sync authoritative records so any orders deleted from another device while offline/asleep are pruned.
+  useEffect(() => {
+    if (!isLoggedIn || publicTrackingState.active || !sheetsConfig?.spreadsheetId) {
+      return;
+    }
+    let hiddenSince = 0;
+    let lastResumeSyncAt = Date.now();
+
+    const triggerResumeSync = (force: boolean) => {
+      if (inFlightLoadRef.current) return;
+      const now = Date.now();
+      if (!force && now - lastResumeSyncAt < 30_000) return;
+      lastResumeSyncAt = now;
+      void loadAllDataFromDatabase();
+    };
+
+    const handleVisibilityResume = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenSince = Date.now();
+        return;
+      }
+      if (document.visibilityState === 'visible') {
+        const hiddenDurationMs = hiddenSince > 0 ? Date.now() - hiddenSince : 0;
+        hiddenSince = 0;
+        if (hiddenDurationMs >= 15_000) {
+          triggerResumeSync(false);
+        }
+      }
+    };
+
+    const handleReconnectResume = () => {
+      triggerResumeSync(true);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityResume);
+    window.addEventListener('online', handleReconnectResume);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityResume);
+      window.removeEventListener('online', handleReconnectResume);
+    };
+  }, [isLoggedIn, publicTrackingState.active, sheetsConfig?.spreadsheetId, loadAllDataFromDatabase]);
 
   // Cross-device Supabase Realtime subscription for all 5 Total_DB_Sales tables
   useEffect(() => {
@@ -3889,6 +3992,26 @@ export default function App() {
     }
   };
 
+  const clearLocalSalesSessionCaches = useCallback(() => {
+    for (const key of LOCAL_SESSION_DATA_CACHE_KEYS) {
+      cancelPendingStorageWrite(key);
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    clearSalesDeltaWatermark();
+    lastSalesSyncIsoRef.current = null;
+    invalidateOnlineOpsReadCache();
+    setOrders([]);
+    setCheckIns([]);
+    setExpenses([]);
+    setDeposits([]);
+    setSelectedOrderForDetail(null);
+    setSalesHistoryMode('14_days');
+  }, []);
+
   const handleLogout = useCallback(() => {
     const logoutSession = activeSession || readActiveSession();
     if (logoutSession?.email && logoutSession?.sessionId) {
@@ -3911,13 +4034,14 @@ export default function App() {
     void flushAuditLogQueue();
     pendingLoginUserRef.current = null;
     pendingLoginSessionRef.current = null;
+    clearLocalSalesSessionCaches();
     clearActiveSessionStorage();
     removeCriticalStorageItem(ACTIVE_TAB_STORAGE_KEY);
     setActiveSession(null);
     setSessionNotice(null);
     setIsLoggedIn(false);
     showToast('info', 'ออกจากระบบเรียบร้อย', 'ท่านสามารถเข้าสู่ระบบด้วยบัญชีอื่นได้');
-  }, [activeSession, sheetsConfig?.spreadsheetId, showToast, currentUser]);
+  }, [activeSession, sheetsConfig?.spreadsheetId, showToast, currentUser, clearLocalSalesSessionCaches]);
 
   // Enforce up to 2 simultaneous active devices per account: automatically log out the oldest device when a 3rd login occurs
   const triggerConcurrentLoginLogout = useCallback(
@@ -3947,6 +4071,7 @@ export default function App() {
         displacement.source !== 'local_storage' &&
         (!storedNow || !activeSession?.sessionId || storedNow.sessionId === activeSession.sessionId);
       if (shouldClearSharedStorage) {
+        clearLocalSalesSessionCaches();
         clearActiveSessionStorage();
         removeCriticalStorageItem(ACTIVE_TAB_STORAGE_KEY);
       }
@@ -3961,7 +4086,7 @@ export default function App() {
         `บัญชีนี้ถูกเข้าสู่ระบบเพิ่มจาก ${deviceText} แล้ว`
       );
     },
-    [activeSession?.email, activeSession?.sessionId, currentUser, showToast]
+    [activeSession?.email, activeSession?.sessionId, currentUser, showToast, clearLocalSalesSessionCaches]
   );
 
   // Instant & persistent concurrent-login enforcement (Realtime Broadcast/Presence + Sheets verification + multi-tab sync)
@@ -4404,7 +4529,11 @@ export default function App() {
     if (!onlineOpsId) return;
     setIsRefreshingBillingOrders(true);
     try {
-      const planRows = await fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId);
+      const planRows = await fetchPiggybackSalesDeliveryPlanFromSheet(onlineOpsId, {
+        bypassCache: true,
+        includeAllHistory: salesHistoryMode === 'all_history',
+        daysBack: salesHistoryMode === 'all_history' ? undefined : DEFAULT_SALES_HISTORY_DAYS,
+      });
       if (!Array.isArray(planRows)) return;
       const reconstructed = buildSalesOrdersFromOnlineDeliveryPlanRows(
         planRows,
@@ -4420,7 +4549,7 @@ export default function App() {
     } finally {
       setIsRefreshingBillingOrders(false);
     }
-  }, [sheetsConfig, products, staffList, currentUser?.role]);
+  }, [sheetsConfig, products, staffList, currentUser?.role, salesHistoryMode]);
 
   useEffect(() => {
     if (activeTab === 'sales_billing') {
@@ -5260,7 +5389,9 @@ export default function App() {
       let fetchedPartnerLoanTablesMissing = false;
 
       let useSupabaseOnlineOpsRefresh = false;
-      let usedSalesDeltaRefresh = false;
+      let useSupabaseSalesRefresh = false;
+      let usedCustomerDeltaRefresh = false;
+      let existingCustomerIdsRefresh: Set<string> | null = null;
       let skipLazyRefreshFallback = false;
 
       try {
@@ -5272,6 +5403,7 @@ export default function App() {
             isSupabaseOnlineOpsPrimaryActive(),
           ]);
         useSupabaseOnlineOpsRefresh = onlineOpsActive;
+        useSupabaseSalesRefresh = useSupabaseSales;
         setSalesRealtimeReady(useSupabaseSales && canAccessSalesTables);
         setLogisticsRealtimeReady(
           useSupabaseLogistics && (canAccessLogisticsTables || canAccessCallPlanSchedules)
@@ -5290,17 +5422,14 @@ export default function App() {
           logisticsId !== salesId;
 
         const refreshSyncStartIso = new Date().toISOString();
-        const canDeltaRefreshSales =
-          useSupabaseSales &&
-          salesHistoryMode === '14_days' &&
-          Boolean(lastSalesSyncIsoRef.current) &&
-          ordersSnapshotRef.current.length > 0 &&
-          customersSnapshotRef.current.length > 0;
-        const refreshSalesOpts = canDeltaRefreshSales
-          ? { updatedAfterIso: lastSalesSyncIsoRef.current || undefined }
-          : salesHistoryMode === 'all_history'
+        const refreshAuthoritativeOpts =
+          salesHistoryMode === 'all_history'
             ? { includeAllHistory: true }
             : { daysBack: DEFAULT_SALES_HISTORY_DAYS };
+        const canDeltaRefreshCustomers =
+          useSupabaseSales &&
+          Boolean(lastSalesSyncIsoRef.current) &&
+          customersSnapshotRef.current.length > 0;
         const loadedLazySet = loadedLazyDomainsRef.current;
 
         const [
@@ -5313,6 +5442,7 @@ export default function App() {
           sbRoutes,
           sbOrders,
           sbCustomers,
+          sbCustomerIds,
           sbCheckIns,
           sbExpenses,
           sbDeposits,
@@ -5343,23 +5473,26 @@ export default function App() {
           useSupabaseCore ? fetchProductsFromSupabase().catch(() => null) : Promise.resolve(null),
           useSupabaseCore ? fetchRoutesFromSupabase().catch(() => null) : Promise.resolve(null),
           useSupabaseSales && canAccessSalesTables
-            ? fetchOrdersFromSupabase(refreshSalesOpts).catch(() => null)
+            ? fetchOrdersFromSupabase(refreshAuthoritativeOpts).catch(() => null)
             : Promise.resolve(null),
           useSupabaseSales && canAccessSalesTables
             ? fetchCustomersFromSupabase(
-                canDeltaRefreshSales
+                canDeltaRefreshCustomers
                   ? { updatedAfterIso: lastSalesSyncIsoRef.current || undefined }
                   : undefined
               ).catch(() => null)
             : Promise.resolve(null),
-          useSupabaseSales && canAccessSalesTables
-            ? fetchCheckInsFromSupabase(refreshSalesOpts).catch(() => null)
+          useSupabaseSales && canAccessSalesTables && canDeltaRefreshCustomers
+            ? fetchExistingCustomerIdsFromSupabase().catch(() => null)
             : Promise.resolve(null),
           useSupabaseSales && canAccessSalesTables
-            ? fetchExpensesFromSupabase(refreshSalesOpts).catch(() => null)
+            ? fetchCheckInsFromSupabase(refreshAuthoritativeOpts).catch(() => null)
+            : Promise.resolve(null),
+          useSupabaseSales && canAccessSalesTables
+            ? fetchExpensesFromSupabase(refreshAuthoritativeOpts).catch(() => null)
             : Promise.resolve(null),
           useSupabaseSales && (canAccessSalesTables || canAccessLogisticsTables)
-            ? fetchDepositsFromSupabase(refreshSalesOpts).catch(() => null)
+            ? fetchDepositsFromSupabase(refreshAuthoritativeOpts).catch(() => null)
             : Promise.resolve(null),
           useSupabaseLogistics && canAccessLogisticsTables && loadedLazySet.has('hiredTrips')
             ? fetchHiredVehicleTripsFromSupabase().catch(() => null)
@@ -5382,7 +5515,12 @@ export default function App() {
         ]);
 
         if (useSupabaseSales && canAccessSalesTables) {
-          if (canDeltaRefreshSales) usedSalesDeltaRefresh = true;
+          if (canDeltaRefreshCustomers) {
+            usedCustomerDeltaRefresh = true;
+            if (sbCustomerIds instanceof Set) {
+              existingCustomerIdsRefresh = sbCustomerIds;
+            }
+          }
           if (Array.isArray(sbOrders) || Array.isArray(sbCustomers)) {
             lastSalesSyncIsoRef.current = refreshSyncStartIso;
             writeSalesDeltaWatermark(refreshSyncStartIso);
@@ -5604,16 +5742,20 @@ export default function App() {
         setActiveRolesRegistry(mergedRoles);
         setRoleList(mergedRoles);
       }
+      const pendingOfflineRefreshJobs = readPendingOfflineJobs();
+      const pendingRefreshCustomers = pendingOfflineRefreshJobs
+        .filter((j): j is Extract<PendingSyncJob, { kind: 'customer' }> => j.kind === 'customer')
+        .map((j) => j.payload);
+      const pendingRefreshCheckIns = pendingOfflineRefreshJobs
+        .filter((j): j is Extract<PendingSyncJob, { kind: 'checkin' }> => j.kind === 'checkin')
+        .map((j) => j.payload);
+
       if (finalOrders !== null) {
-        if (usedSalesDeltaRefresh) {
-          setOrders((prev) =>
-            mergeRecordsByKey<Order>(
-              prev,
-              finalOrders,
-              (o) => String(o.orderNumber || o.id || '').trim().toUpperCase(),
-              (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-            )
-          );
+        if (useSupabaseSalesRefresh && !isSalesMotocycleRefresh && rawSalesOrders === null && onlineMcOrders !== null) {
+          setOrders((prev) => {
+            const legacyOnly = prev.filter((o) => !isStoredInOnlinePlanOrder(o));
+            return mergeOrdersWithOnlineMotocycle(legacyOnly, onlineMcOrders, currentUser?.role) || prev;
+          });
         } else {
           setOrders(finalOrders);
         }
@@ -5621,61 +5763,55 @@ export default function App() {
       if (finalProducts) setProducts(finalProducts);
       if (finalUsers && finalUsers.length > 0) setStaffList(finalUsers);
       if (finalCustomers) {
-        if (usedSalesDeltaRefresh) {
-          setCustomers((prev) =>
-            sanitizeCustomerData(
-              mergeRecordsByKey(prev, finalCustomers, (c) => String(c.id || c.name || '').trim())
-            )
-          );
+        if (usedCustomerDeltaRefresh) {
+          setCustomers((prev) => {
+            const prunedPrev = existingCustomerIdsRefresh
+              ? prev.filter((c) => {
+                  const id = String(c.id || '').trim();
+                  return !id || existingCustomerIdsRefresh!.has(id);
+                })
+              : prev;
+            return sanitizeCustomerData(
+              mergeRecordsByKey(
+                prunedPrev,
+                [...finalCustomers, ...pendingRefreshCustomers],
+                (c) => String(c.id || c.name || '').trim()
+              )
+            );
+          });
         } else {
-          setCustomers(sanitizeCustomerData(finalCustomers));
+          const combined =
+            pendingRefreshCustomers.length > 0
+              ? mergeRecordsByKey(
+                  finalCustomers,
+                  pendingRefreshCustomers,
+                  (c) => String(c.id || c.name || '').trim()
+                )
+              : finalCustomers;
+          setCustomers(sanitizeCustomerData(combined));
         }
       }
       if (finalRoutes) setRoutes(finalRoutes);
       if (checkInsRes.status === 'fulfilled' && Array.isArray(checkInsRes.value)) {
-        if (usedSalesDeltaRefresh) {
-          const incomingCi = checkInsRes.value;
-          setCheckIns((prev) =>
+        const incomingCi = checkInsRes.value;
+        if (pendingRefreshCheckIns.length > 0) {
+          setCheckIns(
             mergeRecordsByKey(
-              prev,
               incomingCi,
+              pendingRefreshCheckIns,
               (c) => String(c.id || '').trim(),
               (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
             )
           );
         } else {
-          setCheckIns(checkInsRes.value);
+          setCheckIns(incomingCi);
         }
       }
       if (expensesRes.status === 'fulfilled' && Array.isArray(expensesRes.value)) {
-        if (usedSalesDeltaRefresh) {
-          const incomingExp = expensesRes.value;
-          setExpenses((prev) =>
-            mergeRecordsByKey(
-              prev,
-              incomingExp,
-              (e) => String(e.id || '').trim(),
-              (a, b) => String(b.date || b.createdAt || '').localeCompare(String(a.date || a.createdAt || ''))
-            )
-          );
-        } else {
-          setExpenses(expensesRes.value);
-        }
+        setExpenses(expensesRes.value);
       }
       if (depositsRes.status === 'fulfilled' && Array.isArray(depositsRes.value)) {
-        if (usedSalesDeltaRefresh) {
-          const incomingDep = depositsRes.value;
-          setDeposits((prev) =>
-            mergeRecordsByKey(
-              prev,
-              incomingDep,
-              (d) => String(d.id || '').trim(),
-              (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-            )
-          );
-        } else {
-          setDeposits(depositsRes.value);
-        }
+        setDeposits(depositsRes.value);
       }
       if (partnerDepositsRes.status === 'fulfilled' && partnerDepositsRes.value) {
         if (Array.isArray(partnerDepositsRes.value.deductions)) {
@@ -5712,9 +5848,9 @@ export default function App() {
 
       showToast(
         'success',
-        usedSalesDeltaRefresh ? 'อัปเดตข้อมูลล่าสุดแล้ว (Delta Sync)' : 'ซิงค์ข้อมูลสำเร็จ',
-        usedSalesDeltaRefresh
-          ? `อัปเดตเฉพาะรายการเปลี่ยนแปลง (ออเดอร์ +${finalOrders?.length || 0}, ลูกค้า +${finalCustomers?.length || 0})`
+        'ซิงค์ข้อมูลสำเร็จ',
+        usedCustomerDeltaRefresh
+          ? `ออเดอร์ ${finalOrders?.length || 0} รายการ, สินค้า ${finalProducts?.length || 0} รายการ, ลูกค้า ${existingCustomerIdsRefresh?.size ?? customersSnapshotRef.current.length} ราย`
           : `ออเดอร์ ${finalOrders?.length || 0} รายการ, สินค้า ${finalProducts?.length || 0} รายการ, ลูกค้า ${finalCustomers?.length || 0} ราย`
       );
     } catch (err: any) {
