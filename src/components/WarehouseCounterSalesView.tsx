@@ -16,6 +16,7 @@ import {
   Pencil,
   Plus,
   Printer,
+  QrCode,
   Receipt,
   RefreshCw,
   ScanBarcode,
@@ -83,6 +84,7 @@ const DEFAULT_PAYMENT_METHODS = [
 
 const CUSTOM_PAYMENT_METHODS_KEY = 'iora_warehouse_payment_methods_v1';
 const CUSTOM_BARCODE_MAP_KEY = 'iora_warehouse_barcode_map_v1';
+const WAREHOUSE_PAYMENT_QR_IMAGE_URL = '/assets/aistudio/S__123068439_9fd01b36.jpg';
 
 function getTodayIsoLocal(): string {
   const now = new Date();
@@ -226,8 +228,18 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
   } | null>(null);
   const [pendingDeleteBill, setPendingDeleteBill] = useState<WarehouseSaleRecord | null>(null);
   const [isDeletingBill, setIsDeletingBill] = useState(false);
+  const [isQrPaymentModalOpen, setIsQrPaymentModalOpen] = useState(false);
   const [isFullHistoryLoaded, setIsFullHistoryLoaded] = useState(false);
   const isFullHistoryLoadedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!isQrPaymentModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsQrPaymentModalOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isQrPaymentModalOpen]);
 
   const allPaymentMethods = useMemo(
     () => [...DEFAULT_PAYMENT_METHODS, ...customPaymentMethods],
@@ -981,6 +993,18 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
             </button>
           </div>
 
+          {/* Show Payment QR Code */}
+          <button
+            id="btn-warehouse-show-qr-header"
+            type="button"
+            onClick={() => setIsQrPaymentModalOpen(true)}
+            className="h-9 px-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            title="แสดง QR Code สำหรับให้ลูกค้าสแกนโอนเงิน"
+          >
+            <QrCode className="w-4 h-4 text-emerald-700" />
+            <span>QR รับโอน</span>
+          </button>
+
           {/* Refresh */}
           <button
             type="button"
@@ -1507,6 +1531,20 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                     </button>
                   </div>
                 )}
+
+                <button
+                  id="btn-warehouse-show-qr-pos"
+                  type="button"
+                  onClick={() => setIsQrPaymentModalOpen(true)}
+                  className={`w-full h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    paymentMethod.includes('โอน')
+                      ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white shadow-xs'
+                      : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  <QrCode className="w-4 h-4 shrink-0" />
+                  <span>แสดง QR Code ให้ลูกค้าสแกนโอนเงิน</span>
+                </button>
               </div>
 
               {/* Payment Slip Camera Capture & Instant Upload */}
@@ -2211,6 +2249,99 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
               >
                 {isDeletingBill && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>ยืนยันลบบิล</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Customer Payment QR Code Modal */}
+      {isQrPaymentModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setIsQrPaymentModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm sm:max-w-md bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xl flex flex-col max-h-[92vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 bg-white shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                  <QrCode className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">
+                    QR Code สำหรับสแกนโอนเงิน
+                  </h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    บัญชี: บจก. โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsQrPaymentModalOpen(false)}
+                className="w-8 h-8 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 flex items-center justify-center cursor-pointer shrink-0"
+                aria-label="ปิดหน้าต่าง QR Code"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Active Cart Net Amount Banner (if items in cart) */}
+            {cartItems.length > 0 && (
+              <div className="px-4 py-2.5 bg-emerald-50/90 border-b border-emerald-200/80 flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-emerald-800">
+                    ยอดที่ต้องโอนชำระ ({cartTotalQty.toLocaleString('th-TH')} หน่วย)
+                  </div>
+                  {canEdit && activeSubTab === 'pos' && paymentMethod !== 'โอนเงินเข้าบัญชี' && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('โอนเงินเข้าบัญชี')}
+                      className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 underline cursor-pointer mt-0.5"
+                    >
+                      สลับวิธีชำระเป็น &quot;โอนเงินเข้าบัญชี&quot;
+                    </button>
+                  )}
+                </div>
+                <div className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-emerald-700 shrink-0">
+                  ฿
+                  {cartNetTotal.toLocaleString('th-TH', {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* QR Code Image Body */}
+            <div className="p-3 sm:p-4 bg-slate-50 flex items-center justify-center overflow-auto flex-1">
+              <img
+                src={WAREHOUSE_PAYMENT_QR_IMAGE_URL}
+                alt="Thai QR Payment บจก. โทเทิล ฟู้ดส์ แอนด์ เบฟเวอเรจ"
+                className="w-full max-w-[360px] max-h-[64vh] object-contain rounded-xl shadow-sm bg-white"
+              />
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-4 py-3 border-t border-slate-200 bg-white flex items-center justify-between gap-2 shrink-0">
+              <a
+                href={WAREHOUSE_PAYMENT_QR_IMAGE_URL}
+                download="QR_รับโอนเงิน_โทเทิลฟู้ดส์.jpg"
+                className="h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>บันทึกรูป QR</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setIsQrPaymentModalOpen(false)}
+                className="h-9 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                ปิดหน้าต่าง
               </button>
             </div>
           </div>
