@@ -86,6 +86,23 @@ const CUSTOM_PAYMENT_METHODS_KEY = 'iora_warehouse_payment_methods_v1';
 const CUSTOM_BARCODE_MAP_KEY = 'iora_warehouse_barcode_map_v1';
 const WAREHOUSE_PAYMENT_QR_IMAGE_URL = '/assets/aistudio/S__123068439_9fd01b36.jpg';
 
+function isCashPaymentMethod(method?: string): boolean {
+  const clean = String(method || '').trim();
+  return clean === 'เงินสด' || clean.includes('เงินสด');
+}
+
+function isTransferSlipRequiredPaymentMethod(method?: string): boolean {
+  const clean = String(method || '').trim();
+  if (!clean || isCashPaymentMethod(clean)) return false;
+  const lower = clean.toLowerCase();
+  return (
+    clean === 'โอนเงินเข้าบัญชี' ||
+    clean.includes('โอน') ||
+    lower.includes('qr') ||
+    lower.includes('promptpay')
+  );
+}
+
 function getTodayIsoLocal(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -253,6 +270,10 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
     }
     return allPaymentMethods;
   }, [allPaymentMethods, paymentMethod]);
+
+  const isCashSelected = isCashPaymentMethod(paymentMethod);
+  const isTransferSlipRequired = isTransferSlipRequiredPaymentMethod(paymentMethod);
+  const isTransferSlipMissing = isTransferSlipRequired && !String(slipRemoteUrl || '').trim();
 
   // Fetch WarehouseSales from Supabase / Google Sheets (defaults to 14 days for Free-Tier efficiency)
   const loadBillsFromCloud = useCallback(
@@ -588,6 +609,17 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
       onShowToast?.('info', 'กำลังอัปโหลดรูปสลิป', 'กรุณารอสักครู่ให้อัปโหลดสลิปเสร็จสิ้นก่อนบันทึกบิล');
       return;
     }
+    if (isTransferSlipRequired && !String(slipRemoteUrl || '').trim()) {
+      setSlipUploadError('กรุณาแนบรูปสลิปการโอนเงินก่อนบันทึกบิล');
+      onShowToast?.(
+        'warning',
+        'กรุณาแนบรูปสลิปการโอนเงิน',
+        `การชำระเงินแบบ "${paymentMethod}" จำเป็นต้องแนบรูปสลิปทุกครั้งก่อนบันทึกบิล`
+      );
+      return;
+    }
+
+    const effectiveSlipPhotoUrl = isCashSelected ? '' : slipRemoteUrl || '';
 
     setIsSavingBill(true);
     const nowIso = new Date().toISOString();
@@ -605,7 +637,7 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
         discount: cartDiscount,
         netAmount: cartNetTotal,
         paymentMethod: paymentMethod || 'เงินสด',
-        slipPhotoUrl: slipRemoteUrl || '',
+        slipPhotoUrl: effectiveSlipPhotoUrl,
         note: note.trim(),
         updatedAt: nowIso,
       };
@@ -669,7 +701,7 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
       discount: cartDiscount,
       netAmount: cartNetTotal,
       paymentMethod: paymentMethod || 'เงินสด',
-      slipPhotoUrl: slipRemoteUrl || '',
+      slipPhotoUrl: effectiveSlipPhotoUrl,
       note: note.trim(),
       recordedBy: currentUser?.name || 'พนักงานสโตร์',
       recordedById: currentUser?.id || '',
@@ -1547,110 +1579,127 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                 </button>
               </div>
 
-              {/* Payment Slip Camera Capture & Instant Upload */}
-              <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                    <ImageIcon className="w-3.5 h-3.5 text-slate-500" />
-                    <span>แนบรูปสลิปการชำระเงิน</span>
+              {/* Payment Slip Camera Capture & Instant Upload (Hidden for Cash; Mandatory for Bank Transfer) */}
+              {!isCashSelected && (
+                <div
+                  className={`p-3 rounded-xl border space-y-2.5 transition-colors ${
+                    isTransferSlipMissing
+                      ? 'border-rose-300 bg-rose-50/40'
+                      : slipRemoteUrl
+                      ? 'border-emerald-200 bg-emerald-50/40'
+                      : 'border-slate-200 bg-slate-50/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-slate-500" />
+                      <span>แนบรูปสลิปการชำระเงิน</span>
+                      {isTransferSlipRequired && (
+                        <span className="text-[11px] font-bold text-rose-600">* บังคับ</span>
+                      )}
+                    </div>
+                    {isUploadingSlip && (
+                      <span className="text-[11px] font-semibold text-[#1D4ED8] inline-flex items-center gap-1">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        กำลังอัปโหลด...
+                      </span>
+                    )}
+                    {!isUploadingSlip && slipRemoteUrl && (
+                      <span className="text-[11px] font-bold text-emerald-700 inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        อัปโหลดแล้ว
+                      </span>
+                    )}
                   </div>
-                  {isUploadingSlip && (
-                    <span className="text-[11px] font-semibold text-[#1D4ED8] inline-flex items-center gap-1">
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                      กำลังอัปโหลด...
-                    </span>
-                  )}
-                  {!isUploadingSlip && slipRemoteUrl && (
-                    <span className="text-[11px] font-bold text-emerald-700 inline-flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      อัปโหลดแล้ว
-                    </span>
-                  )}
-                </div>
 
-                <input
-                  ref={cameraInputRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  className="hidden"
-                  onChange={(e) => void handleDraftSlipFileSelected(e.target.files?.[0])}
-                />
-                <input
-                  ref={galleryInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => void handleDraftSlipFileSelected(e.target.files?.[0])}
-                />
+                  <input
+                    ref={cameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => void handleDraftSlipFileSelected(e.target.files?.[0])}
+                  />
+                  <input
+                    ref={galleryInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => void handleDraftSlipFileSelected(e.target.files?.[0])}
+                  />
 
-                {slipPreviewUrl ? (
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={slipPreviewUrl}
-                      alt="ตัวอย่างสลิป"
-                      className="w-16 h-16 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
-                    />
-                    <div className="flex-1 min-w-0 space-y-1.5">
-                      <div className="text-xs font-semibold text-slate-800 truncate">
-                        {isUploadingSlip
-                          ? 'กำลังบันทึกรูปสลิปขึ้น Google Drive...'
-                          : slipRemoteUrl
-                          ? 'พร้อมแนบเข้าบิลขายทันที'
-                          : 'มีข้อผิดพลาดในการอัปโหลด'}
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={isUploadingSlip}
-                          onClick={() => cameraInputRef.current?.click()}
-                          className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Camera className="w-3.5 h-3.5" />
-                          <span>ถ่ายใหม่</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isUploadingSlip}
-                          onClick={() => {
-                            setSlipPreviewUrl('');
-                            setSlipRemoteUrl('');
-                            setSlipUploadError('');
-                          }}
-                          className="h-8 px-2.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-600 cursor-pointer"
-                        >
-                          ลบรูป
-                        </button>
+                  {slipPreviewUrl ? (
+                    <div className="flex items-center gap-3">
+                      <img
+                        src={slipPreviewUrl}
+                        alt="ตัวอย่างสลิป"
+                        className="w-16 h-16 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
+                      />
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="text-xs font-semibold text-slate-800 truncate">
+                          {isUploadingSlip
+                            ? 'กำลังบันทึกรูปสลิปขึ้น Google Drive...'
+                            : slipRemoteUrl
+                            ? 'พร้อมแนบเข้าบิลขายทันที'
+                            : 'มีข้อผิดพลาดในการอัปโหลด'}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isUploadingSlip}
+                            onClick={() => cameraInputRef.current?.click()}
+                            className="h-8 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>ถ่ายใหม่</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isUploadingSlip}
+                            onClick={() => {
+                              setSlipPreviewUrl('');
+                              setSlipRemoteUrl('');
+                              setSlipUploadError('');
+                            }}
+                            className="h-8 px-2.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-600 cursor-pointer"
+                          >
+                            ลบรูป
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={isUploadingSlip}
-                      onClick={() => cameraInputRef.current?.click()}
-                      className="h-10 px-3 rounded-xl bg-white border border-slate-200 hover:border-[#1D4ED8] hover:text-[#1D4ED8] text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Camera className="w-4 h-4" />
-                      <span>ถ่ายรูปสลิป</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isUploadingSlip}
-                      onClick={() => galleryInputRef.current?.click()}
-                      className="h-10 px-3 rounded-xl bg-white border border-slate-200 hover:border-[#1D4ED8] hover:text-[#1D4ED8] text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Upload className="w-4 h-4" />
-                      <span>เลือกรูปสลิป</span>
-                    </button>
-                  </div>
-                )}
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isUploadingSlip}
+                        onClick={() => cameraInputRef.current?.click()}
+                        className="h-10 px-3 rounded-xl bg-white border border-slate-200 hover:border-[#1D4ED8] hover:text-[#1D4ED8] text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Camera className="w-4 h-4" />
+                        <span>ถ่ายรูปสลิป</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isUploadingSlip}
+                        onClick={() => galleryInputRef.current?.click()}
+                        className="h-10 px-3 rounded-xl bg-white border border-slate-200 hover:border-[#1D4ED8] hover:text-[#1D4ED8] text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Upload className="w-4 h-4" />
+                        <span>เลือกรูปสลิป</span>
+                      </button>
+                    </div>
+                  )}
 
-                {slipUploadError && (
-                  <p className="text-[11px] font-semibold text-rose-600">{slipUploadError}</p>
-                )}
-              </div>
+                  {slipUploadError ? (
+                    <p className="text-[11px] font-semibold text-rose-600">{slipUploadError}</p>
+                  ) : isTransferSlipMissing ? (
+                    <p className="text-[11px] font-semibold text-rose-600">
+                      กรุณาถ่ายรูปหรือเลือกรูปสลิปการโอนเงินทุกครั้งก่อนบันทึกบิล
+                    </p>
+                  ) : null}
+                </div>
+              )}
 
               {/* Note */}
               <div>
@@ -1689,6 +1738,12 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                   </span>
                 </div>
 
+                {cartItems.length > 0 && isTransferSlipMissing && (
+                  <p className="text-[11px] font-semibold text-rose-600 text-center pt-1">
+                    ต้องแนบรูปสลิปการโอนเงินก่อนจึงจะบันทึกบิลได้
+                  </p>
+                )}
+
                 <div className="flex items-center gap-2 mt-2">
                   {editingBill && (
                     <button
@@ -1703,7 +1758,12 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                   <button
                     id="btn-save-warehouse-bill"
                     type="button"
-                    disabled={cartItems.length === 0 || isSavingBill || isUploadingSlip}
+                    disabled={
+                      cartItems.length === 0 ||
+                      isSavingBill ||
+                      isUploadingSlip ||
+                      isTransferSlipMissing
+                    }
                     onClick={() => void handleSaveBill()}
                     className={`flex-1 h-12 rounded-xl disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
                       editingBill
@@ -2080,7 +2140,8 @@ export const WarehouseCounterSalesView: React.FC<WarehouseCounterSalesViewProps>
                             <span>ดูสลิป</span>
                           </button>
                         ) : (
-                          canEdit && (
+                          canEdit &&
+                          !isCashPaymentMethod(bill.paymentMethod) && (
                             <button
                               type="button"
                               disabled={isUploadingThisBill}
